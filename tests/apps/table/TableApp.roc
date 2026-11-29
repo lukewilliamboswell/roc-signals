@@ -161,6 +161,11 @@ TableApp := [Todos].{
 		keys.fold(table, |acc, key| acc.update(key, |todo| { ..todo, title: "${todo.title}!" }))
 	}
 
+	## Declare both visibility tags at construction while Roc cannot infer
+	## the pair from the later writes (https://github.com/roc-lang/roc/issues/13620).
+	display_cell : () -> Engine.Cells(whole, [Hidden, Shown], Engine.Cell(whole, [Hidden, Shown]))
+	display_cell = || Engine.cell(Hidden)
+
 	description = {
 		items: {
 			todos: Engine.table(Table.empty({})),
@@ -169,10 +174,10 @@ TableApp := [Todos].{
 		shadow: Engine.table(Table.empty({})),
 		listing: Engine.cell({ show: Open, order: ByQty }),
 		window: Engine.cell({ start: 0.U64, count: 30.U64 }),
-		late: Engine.cell(Hidden),
-		few: Engine.cell(Hidden),
-		paged: Engine.cell(Hidden),
-		scrolled: Engine.cell(Hidden),
+		late: TableApp.display_cell(),
+		few: TableApp.display_cell(),
+		paged: TableApp.display_cell(),
+		scrolled: TableApp.display_cell(),
 		scroll_window: Engine.cell({ start: 0.U64, count: 5.U64 }),
 		scroll_position: Engine.cell({ top: 0.U32, left: 0.U32, turns: 0.U64 }),
 		scroll_loaded: Engine.cell(100.U64),

@@ -354,7 +354,7 @@ Checks := [].{
 			Path.copy!(Path.utf8(source), Path.utf8("${staged_engine}/${name}"))?
 		}
 		platform_source = Path.read_utf8!(Path.utf8("${staged_platform}/main.roc"))?
-		oracle_platform = platform_source.replace_each("\n\texposes [", "\n\texposes [Dom, ").replace_each("../engine/main.roc", "../engine/main-fuzz.roc")
+		oracle_platform = platform_source.replace_each("\n\texposes [", "\n\texposes [Dom, ").replace_each("\nimport Cli\n", "\nimport Cli\nimport Dom\n").replace_each("../engine/main.roc", "../engine/main-fuzz.roc")
 		Path.write_utf8!(Path.utf8("${staged_platform}/main.roc"), oracle_platform)?
 		fixture = Path.read_utf8!(Path.utf8("${o.root}/tests/key-contracts/oracle.roc.txt"))?
 		Path.write_utf8!(Path.utf8("${oracle_dir}/main.roc"), fixture.replace_each("<PLATFORM>", "./platform/main.roc").replace_each("<ENGINE>", "./engine/main-fuzz.roc"))?

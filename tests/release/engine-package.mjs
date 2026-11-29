@@ -68,7 +68,7 @@ try {
     join(directory, "Counter.roc"),
     await readFile(new URL("../../www/samples/counter/Counter.roc", import.meta.url)),
   );
-  const built = await run(["build", "--no-cache", "--target=wasm32", "--replace-dep", engineUrl, url, "web-app.roc"]);
+  const built = await run(["build", "--no-cache", "--opt=dev", "--target=wasm32", "--replace-dep", engineUrl, url, "web-app.roc"]);
   assert.equal(built.code, 0, built.output);
   console.log("engine package: external platform, app and packaged Web platform passed");
 } finally {

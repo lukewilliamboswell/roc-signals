@@ -1,6 +1,7 @@
 import cli.Path
 import Proc
 import SpecSuite
+import CompilerProfile
 
 ## The documentation's code samples. Every Roc sample in `www/content` comes
 ## from a file under `www/samples/` through the `sample` shortcode, so the
@@ -89,14 +90,15 @@ DocSamples := [].{
 		}
 		samples = DocSamples.apps!()?
 		limit = Proc.compiler_jobs!(App)?
+		flags = CompilerProfile.build_cache(o.nightly).flags
 		Proc.note!("== docs samples: roc check and roc test of ${samples.len().to_str()} sample apps, ${limit.to_str()} at a time")
-		checked = Proc.parallel!(samples.map(|sample| { program: o.compiler, args: ["check", sample], cwd: "." }), limit)?
+		checked = Proc.parallel!(samples.map(|sample| { program: o.compiler, args: ["check"].concat(flags).append(sample), cwd: "." }), limit)?
 		typed = List.map2(samples, checked, |sample, r| (sample, r.code)).keep_oks(|(sample, code)| if (code == 0) Ok(sample) else Err(Untyped))
 		for sample in samples.drop_if(|sample| typed.contains(sample)) {
 			$problems = $problems.append("docs sample ${sample} does not type-check")
 		}
 		# `roc test` of an app runs the expects of every module it imports.
-		tested = Proc.parallel!(typed.map(|sample| { program: o.compiler, args: ["test", sample], cwd: "." }), limit)?
+		tested = Proc.parallel!(typed.map(|sample| { program: o.compiler, args: ["test"].concat(flags).append(sample), cwd: "." }), limit)?
 		for (sample, r) in List.map2(typed, tested, |sample, r| (sample, r)) {
 			if r.code != 0 {
 				$problems = $problems.append("docs sample ${sample}: roc test fails (an expect of the sample does not hold)")
