@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildCache, effectiveProfile, profileNotice, parseProfiles } from "../compiler-profile.mjs";
+import { appLowering, buildCache, effectiveProfile, profileNotice, parseProfiles } from "../compiler-profile.mjs";
 
 const affected = { compiler: "nightly-2026-11-18-a520eed", target: "wasm32", requested: "dev" };
 assert.equal(effectiveProfile(affected), "size");
@@ -22,3 +22,8 @@ assert.deepEqual(cache.flags, ["--no-cache"]);
 assert.match(cache.notice, /issues\/13572; using --no-cache/);
 assert.deepEqual(buildCache("nightly-2026-11-28-future"), { flags: [], notice: "" });
 console.log("compiler profiles: exact-version scope, effective mode and explicit fallback notice passed");
+
+
+assert.deepEqual(appLowering("nightly-2026-11-27-f79ae91", "examples/log-explorer/main.roc"), ["--specialize=yes"]);
+assert.deepEqual(appLowering("nightly-2026-11-27-f79ae91", "examples/counter/main.roc"), []);
+assert.deepEqual(appLowering("nightly-2026-11-28-future", "examples/log-explorer/main.roc"), []);

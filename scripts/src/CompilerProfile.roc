@@ -28,6 +28,13 @@ CompilerProfile :: [].{
 		Err(_) => { flags: [], notice: "" }
 	}
 
+	## Lowering flags for repository fixtures on the affected compiler.
+	app_lowering : Str, Str -> List(Str)
+	app_lowering = |compiler, main| match rows.find_first(|row| row.compiler == compiler and row.target == "app-lowering" and row.requested == main) {
+		Ok(row) => [row.effective]
+		Err(_) => []
+	}
+
 	## Name the unavailable profile and the actual one before compiling. This
 	## skips a compiler profile, never a story, assertion or worker operation.
 	notice : { compiler : Str, target : Str, requested : Str } -> Str

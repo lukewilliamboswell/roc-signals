@@ -260,16 +260,14 @@ SpecSuite := [].{
 		profile = { compiler: o.nightly, target, requested: opt }
 		actual = CompilerProfile.effective(profile)
 		# ff5e544's Boxy lowering copies cells and keyed rows in this fixture.
-		# f79ae91 crashes lowering it on both Wasm and native: https://github.com/roc-lang/roc/issues/13619
-		# Both builds retain their optimizer and allocation guards.
+		# The shared profile table covers f79ae91's lowering crashes.
 		build_args = ["build", "--opt=${actual}", "--target=${target}", main, "--output=${output}"]
-		scaling_lowering = o.nightly == "nightly-2026-11-27-f79ae91" or (o.nightly == "nightly-2026-11-24-ff5e544" and target == "wasm32")
-		args = if main == "tests/apps/write-scaling/main.roc" and scaling_lowering {
-			build_args.append("--specialize=yes")
+		lowering = if o.nightly == "nightly-2026-11-24-ff5e544" and target == "wasm32" and main == "tests/apps/write-scaling/main.roc" {
+			["--specialize=yes"]
 		} else {
-			build_args
+			CompilerProfile.app_lowering(o.nightly, main)
 		}
-		{ program: o.compiler, args: args.concat(CompilerProfile.build_cache(o.nightly).flags), cwd: o.root }
+		{ program: o.compiler, args: build_args.concat(lowering).concat(CompilerProfile.build_cache(o.nightly).flags), cwd: o.root }
 	}
 
 	## Roc exits 2 after a successful build with warnings, including intentional

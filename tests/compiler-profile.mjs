@@ -29,3 +29,9 @@ export function buildCache(compiler) {
   const row = rows.find(row => row.compiler === compiler && row.target === "app-build" && row.requested === "cache");
   return row ? { flags: [row.effective], notice: `SKIP cached app builds on ${compiler}: ${row.issue}; using ${row.effective}.` } : { flags: [], notice: "" };
 }
+
+
+export function appLowering(compiler, main) {
+  const row = rows.find(row => row.compiler === compiler && row.target === "app-lowering" && row.requested === main);
+  return row ? [row.effective] : [];
+}

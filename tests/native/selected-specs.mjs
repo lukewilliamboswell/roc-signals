@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import { launch } from "../browser/cdp.mjs";
-import { buildCache, effectiveProfile, profileNotice } from "../compiler-profile.mjs";
+import { appLowering, buildCache, effectiveProfile, profileNotice } from "../compiler-profile.mjs";
 
 const options = Object.fromEntries(Array.from({ length: (process.argv.length - 2) / 2 }, (_, i) => [process.argv[2 + i * 2].replace(/^--/, ""), process.argv[3 + i * 2]]));
 for (const key of ["roc", "target", "exe", "chrome", "build"]) assert.ok(Object.hasOwn(options, key), `--${key} is required`);
@@ -68,8 +68,10 @@ for (const app of ["examples/log-explorer", "examples/kanban-board", "tests/apps
   const ids = specs.map(file => path.basename(file, ".scm"));
   const runner = path.join(dir, `runner${options.exe}`);
   const wasm = path.join(dir, "app.wasm");
-  run(options.roc, ["build", ...cache.flags, "--opt=dev", `--target=${options.target}`, `${app}/main.roc`, `--output=${runner}`]);
-  run(options.roc, ["build", ...cache.flags, `--opt=${effective}`, "--target=wasm32", `${app}/main.roc`, `--output=${wasm}`]);
+  const main = `${app}/main.roc`;
+  const flags = [...cache.flags, ...appLowering(compiler, main)];
+  run(options.roc, ["build", ...flags, "--opt=dev", `--target=${options.target}`, main, `--output=${runner}`]);
+  run(options.roc, ["build", ...flags, `--opt=${effective}`, "--target=wasm32", main, `--output=${wasm}`]);
   for (const args of [["--check-suite", ...specs], specs]) records(run(runner, args), ids, "roc-signals/spec-result/v2");
   const steps = run(runner, ["--emit-steps", ...specs]);
   records(steps, ids, null);
