@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Kanban
 
 ## The board's moves, against a model that keeps each column as its own

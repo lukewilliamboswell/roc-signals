@@ -1,17 +1,17 @@
 ## Independently selectable properties sharing one native build.
 app [target] {
-	fz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.7.0/HBigHQhVZWEF2EkLxpYK35u8P6UNsAmPYxpNFTxXK1Br.tar.zst",
 	p0: "fuzz/structure/fuzz-package.roc",
 	p1: "fuzz/dom/fuzz-package.roc",
 	p2: "fuzz/markup/fuzz-package.roc",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0-rc1/47WEERg4Tv2vSQ2YZhenqkxy2TEE38sJpfUkX1UgsRR8.tar.zst",
 }
 
-import fz.Fuzz
+import star.Star
 import p0.FuzzStructureProperty
 import p1.FuzzDomProperty
 import p2.FuzzMarkupProperty
 
-target = Fuzz.suite([
+target = Star.suite([
 	FuzzStructureProperty.target,
 	FuzzDomProperty.target,
 	FuzzMarkupProperty.target,

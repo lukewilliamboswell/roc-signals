@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Url
 
 ## The browser's fragment percent-encode set, independent of Url's builders.

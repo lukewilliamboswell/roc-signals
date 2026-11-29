@@ -82,5 +82,5 @@ walks through writing, testing and running a first app.
 ## License
 
 [UPL-1.0](LICENSE). The native spec runner links musl and Zig runtime
-archives from roc-fuzz's release; see
+archives from roc-star's release; see
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

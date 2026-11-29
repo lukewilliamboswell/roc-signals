@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Web
 import pf.Dom
 import NameModel

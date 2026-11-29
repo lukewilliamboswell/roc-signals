@@ -127,7 +127,7 @@ These are the development environment's Blueprint tasks, not an app's
 | `blueprint run check -- [--without-fuzz] [--without-sizes] [--part K/N] [--plan [--builds]]` | The pull-request gate (below), every fuzz target's fixed examples included; `--without-fuzz` skips the fuzz targets, each with a `SKIP` line, as CI's Check job does beside its Fuzz smoke job; `--without-sizes` skips the examples' size report with a `SKIP` line, as CI's Check job does because its Site job reports the sizes of the modules it publishes; `--part K/N` runs part K of the parts CI's Check job runs in parallel (below); `--plan` prints what each part runs and builds and runs nothing, and `--builds` adds every build |
 | `blueprint run check-slow` | Local only, never in CI: every fuzz target's fixed examples on its instrumented build, a walk of every app of 10,000 steps (`RUNNER --walk`), the native soak of each app's round-trip spec (`RUNNER --soak 48`, flat live allocations and bytes), and a long Chrome session per app |
 | `blueprint run spec -- [--browser] [--filter GLOB] [--target TARGET] [APP...]` | Some apps' specs, natively and optionally in Chrome. The native runners are built for `TARGET` (`x64musl`, `arm64mac`, `x64mac` or `x64win`); without it, for the system the task runs on as `uname -sm` names it (`x64musl` where that names none), so a contributor's Mac runs them as they are. `check` always builds for `x64musl`, as CI does. A run whose filter selects no spec fails: a filter that matches nothing is a mistake |
-| `blueprint run platform` | Build the platform's link inputs with the pinned Zig, including matching PIC musl startup and libraries, to build an app's `main.roc` by hand (a fuzz target needs none: `roc build --fuzz` fetches its roc-fuzz release) |
+| `blueprint run platform` | Build the platform's link inputs with the pinned Zig, including matching PIC musl startup and libraries, to build an app's `main.roc` by hand (a fuzz target needs none: `roc build --fuzz` fetches its roc-star release) |
 | `blueprint run jfb` | Build the js-framework-benchmark app as the benchmark measures it (`--opt=speed`) and check its operations in Chrome |
 | `blueprint run workers-scaling` | Measure worker jobs in Chrome on both candidate shipping builds of the Worker Lab: correctness (its drawn picture included), the time to draw a picture by pool size, speedup by pool size, responsiveness, payloads, robustness sequences and memory, as tables for a pull request |
 | `blueprint run startup-browsers -- [--with-deps]` | The small startup boundary corpus in Chromium, Firefox and WebKit: independent malformed-wire/native-state controls plus native prerendered HTML adopted by the same typed app compiled to Wasm. Builds only that app; the full SCM suite keeps its native/Chrome validation |
@@ -391,8 +391,8 @@ Each kind of test lives where its subject does:
 | A pure function: a decision's writes, a component's operations, a format | A top-level `expect` | Beside the function, in its module |
 | What an app shows and does, and how much work it costs | `.scm` specs, natively and in Chrome | `<app>/specs/` |
 | The engine over long sessions of real apps | The spec runner's walk (`--walk`) and soak (`--soak`) | Nothing is written: they run over each app's `main.roc` and specs |
-| The engine's rules over generated programs | The platform's roc-fuzz targets | `fuzz/`, and `fuzz-<subject>.roc` beside the `effects` and `controls` test apps |
-| An example's own pure logic over generated inputs | The example's roc-fuzz targets | `fuzz-<subject>.roc` beside the example's modules |
+| The engine's rules over generated programs | The platform's roc-star targets | `fuzz/`, and `fuzz-<subject>.roc` beside the `effects` and `controls` test apps |
+| An example's own pure logic over generated inputs | The example's roc-star targets | `fuzz-<subject>.roc` beside the example's modules |
 | The host, the runtime and the worker script against the wire protocol | Contract tests | `tests/` |
 
 No app has a `main-fuzz.roc`. An app's one entry point is `main.roc`, and
@@ -549,7 +549,7 @@ binding instance and checks its cold plan through `Dom.bind_cold` and its real
 acknowledgement before publication. The ordinary instance is dropped before
 the binding instance starts; only plain oracle metadata survives between them.
 This catches declaration-sensitive writers even when initially absent. Changes
-to this producer or the native oracle retain applicable optimized roc-fuzz fixed-example replays
+to this producer or the native oracle retain applicable optimized roc-star fixed-example replays
 as well as native and browser contracts; frontend checks supplement those gates.
 
 A change to the wire protocol changes the engine's encoder and decoders,
@@ -732,8 +732,8 @@ that answers them.
 
 ## Fuzzing
 
-Every fuzz property has an ordinary [roc-fuzz](https://github.com/lukewilliamboswell/roc-fuzz)
-app using the published 0.7.0 platform (`fz`). Its implementation and saved
+Every fuzz property has an ordinary [roc-star](https://github.com/lukewilliamboswell/roc-star)
+app using the published 0.9.0-rc1 platform (`star`). Its implementation and saved
 inputs live beside the modules it tests. There are two kinds.
 
 The platform's own targets import the engine package,
@@ -853,7 +853,7 @@ policy, every declared input and its hash, worker results, trace topology,
 allocation balance and peaks. Live-allocation gauges are absolute: a target's
 framework metadata can remain live before and after a property. The outer
 property must not grow its live allocations or bytes; it need not end at
-absolute zero. The roc-fuzz host independently checks the physical allocation
+absolute zero. The roc-star host independently checks the physical allocation
 baseline before creating the input and after the callback returns. A host
 leak finding fails the replay even when releasing the input masks growth
 inside the measured region.
@@ -910,9 +910,10 @@ look unchanged: every run builds every target it runs afresh.
 
 ### The plain and the instrumented builds
 
-The maintained targets pin roc-fuzz 0.6.2, which restores compatibility with
-`nightly-2026-11-13-03dce41` after its stricter duplicate-name check. The
-fixed-example inputs and public fuzz API are unchanged by that patch.
+The maintained targets pin roc-star 0.9.0-rc1. Its `Fuzz` module declares
+properties and fixed examples, and its `Star` module combines targets into
+suites and measures allocation. Saved inputs and reports from new runs use
+`.roc-star/` when no path is supplied.
 
 Fuzz builds print compiler phase timings. Use those alongside the replay
 report to distinguish time spent compiling the optimized target from time
@@ -921,7 +922,7 @@ spent running its fixed examples.
 For a fixed-example editing loop, run `blueprint run fuzz-smoke`, or select
 whole applicable targets with `blueprint run fuzz-smoke -- controls fx-channel`.
 It defaults to all entries in `Targets.fuzz_targets`, including the test-app
-targets, and is what `check` and CI run. It builds the same roc-fuzz apps
+targets, and is what `check` and CI run. It builds the same roc-star apps
 at `--opt=speed` without coverage instrumentation, then runs their actual
 `check` commands with the usual
 30-minute per-invocation deadline, allocator observations, trace rules and
@@ -933,7 +934,7 @@ while independent targets continue. Process spawn, polling, capture and
 filesystem errors fail the batch immediately; that failure never claims all
 selected targets were checked.
 
-Its executables, compiler/check logs, roc-fuzz reports and `validation.json`
+Its executables, compiler/check logs, roc-star reports and `validation.json`
 are under `.build/fuzz-smoke/<target>/` (or `ROC_SIGNALS_BUILD_DIR`). The
 validator checks supervised preparation, the complete declared inventory,
 saved input hashes, complete observations and traces, and zero outer live
@@ -949,7 +950,7 @@ are validated in full, which the instrumented replays' pass line is not.
 `.build/fuzz/`; campaigns never select the plain smoke executables. Keep the
 covered final checks and guided campaigns: the plain profile does not test
 coverage-generated machine code, so a change that could break the
-instrumented build (a roc-fuzz or compiler update) runs `check-slow` before
+instrumented build (a roc-star or compiler update) runs `check-slow` before
 it merges. The task prints compiler and fixed-replay
 batch wall times separately, while each build log has compiler phase timings.
 Those batch times include scheduling and are not individual target timings.
@@ -1081,7 +1082,7 @@ remove a skip, delete its entry once a nightly fixes the defect, with the
 note in `design.md`'s compiler limitations; a nightly not listed already
 runs the spec.
 
-The tooling compiler is `nightly-2026-11-25-d5a4f1e`. The scripts that read
+The tooling compiler is `nightly-2026-11-27-f79ae91`. The scripts that read
 Roc source or markup import roc-parser, so `roc-stable` moves only to a
 nightly the pinned parser release checks on; toolchains before
 `nightly-2026-11-13-03dce41` cannot resolve the parser's nominal type
@@ -1235,8 +1236,8 @@ with these deliberate exceptions:
   browser apps; `.scm` specs run in both runners. The examples archive
   carries a `spec.json` only for the shared nightly runner.
 - **Examples are directories** with a `main.roc`, which builds for the
-  browser and as the native spec runner, its specs, and any roc-fuzz
-  targets of its own pure logic (`fuzz-<subject>.roc`; roc-fuzz's entry
+  browser and as the native spec runner, its specs, and any roc-star
+  targets of its own pure logic (`fuzz-<subject>.roc`; roc-star's entry
   cannot share the app's).
   The examples archive carries `main.roc`, the example's modules, its specs
   and its own files beside them: the JavaScript its author wrote (port

@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.FxCore
 
 ## The request lifecycle (`FxCore`) against a model of it, with no engine in

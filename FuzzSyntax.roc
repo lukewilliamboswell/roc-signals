@@ -1,6 +1,5 @@
 ## Independently selectable properties sharing one native build.
 app [target] {
-	fz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.7.0/HBigHQhVZWEF2EkLxpYK35u8P6UNsAmPYxpNFTxXK1Br.tar.zst",
 	p0: "fuzz/links/fuzz-package.roc",
 	p1: "fuzz/base64/fuzz-package.roc",
 	p10: "fuzz/reconcile/fuzz-package.roc",
@@ -12,9 +11,10 @@ app [target] {
 	p7: "fuzz/table-changes/fuzz-package.roc",
 	p8: "fuzz/view-follow/fuzz-package.roc",
 	p9: "fuzz/fx-core/fuzz-package.roc",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0-rc1/47WEERg4Tv2vSQ2YZhenqkxy2TEE38sJpfUkX1UgsRR8.tar.zst",
 }
 
-import fz.Fuzz
+import star.Star
 import p0.FuzzLinksProperty
 import p1.FuzzBase64Property
 import p2.FuzzScmParseProperty
@@ -27,7 +27,7 @@ import p8.FuzzViewFollowProperty
 import p9.FuzzFxCoreProperty
 import p10.FuzzReconcileProperty
 
-target = Fuzz.suite([
+target = Star.suite([
 	FuzzLinksProperty.target,
 	FuzzBase64Property.target,
 	FuzzScmParseProperty.target,

@@ -66,7 +66,7 @@ Release := [].{
 	archive_name = |version| "roc-signals-examples-${version}"
 
 	## The examples archive omits an example's fuzz targets of its own logic
-	## (`fuzz-<subject>.roc`), which depend on a roc-fuzz release rather than
+	## (`fuzz-<subject>.roc`), which depend on a roc-star release rather than
 	## on the released platform.
 	is_archived : Str -> Bool
 	is_archived = |file| {
@@ -229,7 +229,7 @@ Release := [].{
 		\\
 		\\On `nightly-2026-11-18-a520eed` and `nightly-2026-11-19-54c51c9`, `signals.roc` builds requested development Wasm with `--opt=size` to avoid unwanted native imports in browser workers ([roc#13195](https://github.com/roc-lang/roc/issues/13195)). It prints the skipped profile and the actual profile; all behavior checks still run. Rebuilds take longer while this workaround is active. Other compiler versions retry the requested profile.
 		\\
-		\\Checked markup uses published roc-parser 6.0.0-rc.5. Contributor fuzz checks use roc-fuzz 0.7.0 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
+		\\Checked markup uses published roc-parser 6.0.0-rc.5. Contributor fuzz checks use roc-star 0.9.0-rc1 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
 		\\
 		\\## Breaking: checked links and typed clicks
 		\\
@@ -325,7 +325,7 @@ expect {
 ## The entry point and its modules are archived; a fuzz target is not.
 expect [Release.is_archived("e/main.roc"), Release.is_archived("e/fuzz-csv.roc"), Release.is_archived("e/Api.roc"), Release.is_archived("e/Fuzzy.roc")] == [True, False, True, True]
 
-## Shared fuzz properties depend on roc-fuzz, so they do not ship as app modules.
+## Shared fuzz properties depend on roc-star, so they do not ship as app modules.
 expect !Release.is_archived("examples/csv-converter/FuzzCsvConverterProperty.roc") and !Release.is_archived("examples/csv-converter/fuzz-package.roc") and Release.is_archived("examples/csv-converter/Csv.roc")
 
 ## A domain module with a similar name is preserved unless explicitly registered.

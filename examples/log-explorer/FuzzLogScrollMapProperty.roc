@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Log
 
 ## Scroll geometry is checked without a viewer or the platform. Inputs cover

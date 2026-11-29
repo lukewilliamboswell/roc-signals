@@ -22,7 +22,7 @@ is the largest example and worth reading alongside it.
 | `<Page>.roc` | A module that composes: it imports the store and the components and hands each its cells. |
 | `<Name>App.roc` | The root: the view, the effect sites that belong to the whole app, and `program`. In a small app it is also the store and the only composing module. |
 | `main.roc` | The one entry point: `main = <Name>App.program`. Built for `wasm32` it is the browser module; for `x64musl`, `arm64mac`, `x64mac` or `x64win`, the native spec runner. |
-| `fuzz-<subject>.roc` | Optional roc-fuzz target of the app's own pure logic, named for what it checks: it imports the domain modules and nothing of the platform ([Testing](@/docs/testing.md#fuzzing-your-own-logic)). |
+| `fuzz-<subject>.roc` | Optional roc-star target of the app's own pure logic, named for what it checks: it imports the domain modules and nothing of the platform ([Testing](@/docs/testing.md#fuzzing-your-own-logic)). |
 | `specs/*.scm` | Specs, run natively and in Chrome. |
 
 The imports go one way. Components know nothing of the app. The store knows

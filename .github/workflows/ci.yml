@@ -144,7 +144,7 @@ jobs:
           INDEX: ${{ strategy.job-index }}
           TOTAL: ${{ strategy.job-total }}
         run: blueprint run fuzz-smoke -- --shard "$((INDEX + 1))/$TOTAL"
-      # A failing target's build and check logs, roc-fuzz report and
+      # A failing target's build and check logs, roc-star report and
       # validation are gone with the runner unless they are uploaded.
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

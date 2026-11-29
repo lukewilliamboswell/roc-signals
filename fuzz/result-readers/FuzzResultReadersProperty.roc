@@ -1,4 +1,5 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import pf.Core
 import pf.Dom
 import pf.Engine
@@ -248,8 +249,8 @@ ownership_round = |engine, route, round| {
 	ended
 }
 
-measured_round! : Core.App({}), Dom.Target, U64 => { value : Core.App({}), stats : Fuzz.Stats }
-measured_round! = |engine, route, round| Fuzz.measure!("reader-retirement", || ownership_round(engine, route, round))
+measured_round! : Core.App({}), Dom.Target, U64 => { value : Core.App({}), stats : Star.Stats }
+measured_round! = |engine, route, round| Star.measure!("reader-retirement", || ownership_round(engine, route, round))
 
 ownership! : U64 => {}
 ownership! = |rounds| {
@@ -359,7 +360,7 @@ current_ownership! = |rounds| {
 	var $allocs = 0.U64
 	for round in 0..<rounds {
 		engine = $engine
-		measured = Fuzz.measure!("current-reader-retirement", || current_round(engine, route))
+		measured = Star.measure!("current-reader-retirement", || current_round(engine, route))
 		if round > 3 and (measured.stats.exit_live_bytes != $bytes or measured.stats.exit_live_allocs != $allocs) {
 			crash "current reader captures retained while mounted: ${Str.inspect(measured.stats)} previous ${$bytes.to_str()}/${$allocs.to_str()}"
 		}
@@ -386,8 +387,8 @@ large_ask = |value| {
 	Engine.http({ url: "/resource-reader" }).map(|_| Ok(capture.fold(0.U64, |sum, byte| sum + byte.to_u64())))
 }
 
-resource_result! : Core.App({}) => { value : Core.App({}), stats : Fuzz.Stats }
-resource_result! = |engine| Fuzz.measure!("resource-result", || Core.result(engine, 1, Timeout))
+resource_result! : Core.App({}) => { value : Core.App({}), stats : Star.Stats }
+resource_result! = |engine| Star.measure!("resource-result", || Core.result(engine, 1, Timeout))
 
 resource_plan! : () => {}
 resource_plan! = || {

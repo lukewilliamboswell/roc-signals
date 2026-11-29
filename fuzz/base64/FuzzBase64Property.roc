@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Base64
 
 alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_utf8()

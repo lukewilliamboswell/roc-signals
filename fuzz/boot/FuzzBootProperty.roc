@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Core
 
 ## Boot decoding is total over arbitrary bytes. Every accepted nonempty

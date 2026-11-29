@@ -128,13 +128,15 @@ Protocol := [].{
 	]
 
 	## The two credential modes expressible by the wire, in byte order.
+	# Keep this and namespaces as call initializers until roc-lang/roc#13618
+	# stops coalescing distinct same-length list literals in facts.
 	http_credentials : List(Code)
-	http_credentials = [{ code: 1, name: "same-origin" }, { code: 2, name: "include" }]
+	http_credentials = (|| [{ code: 1, name: "same-origin" }, { code: 2, name: "include" }])()
 
 	## Expanded-name namespace tags. URI carries an explicit nonempty URI;
 	## aliases compare by their resulting URI, never by this compact spelling.
 	namespaces : List(Code)
-	namespaces = [{ code: 0, name: "HTML" }, { code: 1, name: "SVG" }, { code: 2, name: "MATHML" }, { code: 3, name: "NONE" }, { code: 4, name: "URI" }]
+	namespaces = (|| [{ code: 0, name: "HTML" }, { code: 1, name: "SVG" }, { code: 2, name: "MATHML" }, { code: 3, name: "NONE" }, { code: 4, name: "URI" }])()
 
 	## Template node kinds occupy their own number space, separate from holes.
 	template_nodes : List(Code)

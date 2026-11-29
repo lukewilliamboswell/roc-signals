@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Csv
 
 ## The converter's reading and writing, against what a CSV writer would

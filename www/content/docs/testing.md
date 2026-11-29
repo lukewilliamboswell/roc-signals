@@ -1046,11 +1046,11 @@ what the app should show: `expect`s and specs say that.
 
 Specs check the paths you thought of. Where an app has pure logic of its
 own with a rule you can state, check it over inputs you did not think of
-with [roc-fuzz](https://github.com/lukewilliamboswell/roc-fuzz): a parser
+with [roc-star](https://github.com/lukewilliamboswell/roc-star): a parser
 that must read back what its writer wrote, a reducer that must agree with a
 simpler model of itself, an invariant that must hold after any sequence of
 operations. That is a test of your logic, apart from roc-signals: the
-target is an ordinary roc-fuzz app whose platform is a roc-fuzz release,
+target is an ordinary roc-star app whose platform is a roc-star release,
 and it imports your pure modules and nothing of the platform. Keep the
 logic you fuzz in modules that import nothing from `pf`, as you would to
 test it in any Roc program. A component's module imports the platform for
@@ -1061,7 +1061,7 @@ Name the target for what it checks, `fuzz-<subject>.roc`, beside the
 modules it imports. The CSV Converter's `examples/csv-converter/fuzz-csv.roc`
 is one: it generates tables of awkward fields and checks that what its
 `Csv` module writes reads back, and that reading in chunks of any size reads
-the same lines. Build and run one with roc-fuzz's own commands:
+the same lines. Build and run one with roc-star's own commands:
 
 ```sh
 roc build --fuzz fuzz-csv.roc --output=build/fuzz-csv

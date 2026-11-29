@@ -1,4 +1,5 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import pf.PortJson
 import pf.Wire
 
@@ -147,7 +148,7 @@ decode_numbers : List(U8) -> Try((U64, I128, Dec, List(I32)), PortJson.Error)
 decode_numbers = |input| PortJson.decode(message(input))
 
 ## Crash unless a decode's peak memory is within the bound for `input`.
-check_bound! : Str, List(U8), Fuzz.Stats => {}
+check_bound! : Str, List(U8), Star.Stats => {}
 check_bound! = |label, input, stats| {
 	grown = if (stats.peak_live_bytes > stats.entry_live_bytes) stats.peak_live_bytes - stats.entry_live_bytes else 0
 	bound = bytes_per_input_byte * input.len() + fixed_bytes
@@ -165,7 +166,7 @@ check_bound! = |label, input, stats| {
 ## come back from its own message equal, with the same message again.
 structural! : Str, List(U8), (List(U8) -> Try(a, PortJson.Error)) => {} where [a.PortJson.Sendable, a.is_eq : a, a -> Bool]
 structural! = |label, input, decode| {
-	measured = Fuzz.measure!(label, || decode(input))
+	measured = Star.measure!(label, || decode(input))
 	check_bound!(label, input, measured.stats)
 	match measured.value {
 		Ok(value) => {
@@ -202,7 +203,7 @@ deep = |records| (1.U64).until(records).fold(Deep.{ k: [] }, |inner, _| Deep.{ k
 
 test! : List(U8) => Fuzz.Outcome
 test! = |input| {
-	rich = Fuzz.measure!("Rich", || decode_rich(input))
+	rich = Star.measure!("Rich", || decode_rich(input))
 	check_bound!("Rich", input, rich.stats)
 	match rich.value {
 		Ok(value) => {

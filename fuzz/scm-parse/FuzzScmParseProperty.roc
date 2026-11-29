@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Scm
 
 ## Arbitrary-text totality and a separately decoded evidence-story model

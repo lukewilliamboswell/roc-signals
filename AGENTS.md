@@ -346,18 +346,18 @@
   runner soaks (`--soak`); the native runner's seeded walk of each app
   (`--walk`, run by the repository's scripts over the app's ordinary
   `main.roc`) for long leak-checked sessions of real apps; the platform's
-  roc-fuzz targets (`fuzz/`, and those beside test apps under
-  `tests/apps/`), ordinary roc-fuzz apps on the engine package, for engine
+  roc-star targets (`fuzz/`, and those beside test apps under
+  `tests/apps/`), ordinary roc-star apps on the engine package, for engine
   sequences checked against a model; and contract cases under `tests/` for
   `host.zig`, `runtime.mjs` and `worker.mjs` against the wire protocol.
   Keep semantic locators stable and assert structural work exactly.
 - Keep platform tests out of the examples. An example holds what an app
   author would write: its modules, `main.roc`, its specs, its own
-  JavaScript and, where its pure logic has a rule worth stating, a roc-fuzz
+  JavaScript and, where its pure logic has a rule worth stating, a roc-star
   target of that logic named for what it checks (`fuzz-<subject>.roc`)
   that imports nothing of the platform. Nothing in an example exists only
   so a platform test can drive it, and no public API exists only for one.
-- Run applicable roc-fuzz smoke checks; do not replace them with compiler
+- Run applicable roc-star smoke checks; do not replace them with compiler
   checks or ordinary `expect` tests. Deferring a campaign does not defer the
   fixed-example replays. Compiler, linker and replay failures fail the check,
   rather than exempting the target.

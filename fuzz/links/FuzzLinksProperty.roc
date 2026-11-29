@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Web
 
 ## Independent scheme model: find a colon before any non-scheme character in

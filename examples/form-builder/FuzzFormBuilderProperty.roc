@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Form
 
 ## The form builder's schema edits and its validation, against a model.

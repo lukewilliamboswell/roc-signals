@@ -1,4 +1,5 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import Saved
 import cbor.Cbor
 import pf.Core
@@ -188,7 +189,7 @@ decode_float_keys : List(U8) -> Try(Dict(F64, Str), WorkerCodec.Error)
 decode_float_keys = |bytes| WorkerCodec.decode(bytes)
 
 ## Crash unless a decode's peak memory is within the bound for `input`.
-check_bound! : Str, List(U8), Fuzz.Stats => {}
+check_bound! : Str, List(U8), Star.Stats => {}
 check_bound! = |label, input, stats| {
 	grown = if (stats.peak_live_bytes > stats.entry_live_bytes) stats.peak_live_bytes - stats.entry_live_bytes else 0
 	bound = bytes_per_input_byte * input.len() + fixed_bytes
@@ -202,7 +203,7 @@ check_bound! = |label, input, stats| {
 ## accepted input must be exactly the encoding of the value it decodes to.
 canonical! : Str, List(U8), (List(U8) -> Try(a, WorkerCodec.Error)) => {} where [a.Wire.Sendable]
 canonical! = |label, input, decode| {
-	measured = Fuzz.measure!(label, || decode(input))
+	measured = Star.measure!(label, || decode(input))
 	check_bound!(label, input, measured.stats)
 	match measured.value {
 		# The reader's backstop counts CBOR levels and admits values nested
@@ -223,7 +224,7 @@ canonical! = |label, input, decode| {
 
 test! : List(U8) => Fuzz.Outcome
 test! = |input| {
-	rich = Fuzz.measure!("Rich", || decode_rich(input))
+	rich = Star.measure!("Rich", || decode_rich(input))
 	check_bound!("Rich", input, rich.stats)
 	match rich.value {
 		Ok(value) => match WorkerCodec.try_encode(value) {
@@ -249,7 +250,7 @@ test! = |input| {
 		Err(_) => {}
 	}
 	table = table_of({})
-	filed = Fuzz.measure!("Filed", || decode_filed(input, table))
+	filed = Star.measure!("Filed", || decode_filed(input, table))
 	check_bound!("Filed", input, filed.stats)
 	match filed.value {
 		Ok(value) => {

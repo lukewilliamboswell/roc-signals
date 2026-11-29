@@ -1,4 +1,5 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import pf.Core
 import pf.Order
 import pf.Dom
@@ -1422,9 +1423,9 @@ Input : { mode : U8, events : List(U8) }
 test! : Input => Fuzz.Outcome
 test! = |{ mode, events }| {
 	if mode == 1 {
-		Fuzz.expect_no_leaks!(|| series(17 + events.len().to_u64(), 160))
+		Star.expect_no_leaks!(|| series(17 + events.len().to_u64(), 160))
 	} else {
-		Fuzz.expect_no_leaks!(|| run(steps_of(events)))
+		Star.expect_no_leaks!(|| run(steps_of(events)))
 	}
 	Fuzz.keep
 }

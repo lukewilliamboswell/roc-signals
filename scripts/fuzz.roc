@@ -1,7 +1,7 @@
 #!/usr/bin/env roc-stable
 app [main!] {
 	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
-	roc: "nightly-2026-11-25-d5a4f1e",
+	roc: "nightly-2026-11-27-f79ae91",
 }
 
 import cli.OsStr
@@ -14,12 +14,12 @@ import src/Targets
 
 ## The `fuzz` task, a campaign, run on a contributor's machine and never
 ## in CI: `fuzz.roc -- [--time SECONDS] [--timeout SECONDS] [TARGET...]`
-## (default: every roc-fuzz target, 600 seconds of exploration each, and a
+## (default: every roc-star target, 600 seconds of exploration each, and a
 ## 300-second timeout per input: an app target's inputs are whole sessions,
 ## leak-checked, and take seconds each). Each target is built instrumented
-## and explores (roc-fuzz `explore`; its fixed examples are `check`'s and
+## and explores (roc-star `explore`; its fixed examples are `check`'s and
 ## `check-slow`'s job) from its corpus under `.fuzz-out/<target>/corpus`,
-## kept between campaigns on that machine, and writes its roc-fuzz report,
+## kept between campaigns on that machine, and writes its roc-star report,
 ## findings included, to `.fuzz-out/<target>/report`. A target that does
 ## not build, or finds a failure, fails the task; reduce a finding to a
 ## `Fuzz.saved` example beside the target so every replay keeps it fixed.
@@ -53,7 +53,7 @@ main! = |raw_args| {
 	}
 	o = Checks.options!({ filter: "*" })?
 	selection = if ($names.is_empty()) Every else Named($names)
-	# Published roc-fuzz supplies the pure targets' native link inputs.
+	# Published roc-star supplies the pure targets' native link inputs.
 	problems = FuzzPlan.run!(Targets.fuzz_targets, selection, |selected| campaign!(o, selected, { time: $time, timeout: $timeout }))?
 	Checks.finish!("fuzz", problems)
 }

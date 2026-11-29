@@ -148,7 +148,7 @@ this document and the implementation are tracked in issues.
 ### Success criteria
 
 - **Engine invariants:** native specs with work and effect counters, the
-  `Dom.roc` oracle, roc-fuzz property targets, long seeded walks of every
+  `Dom.roc` oracle, roc-star property targets, long seeded walks of every
   app in the native spec runner, and soak runs with flat live allocations
   and Wasm pages.
 - **Author outcomes:** maintained apps contain no workaround encodings
@@ -252,7 +252,7 @@ The layers, in order of preference:
    does not undo an effect already performed.
 6. **Checked by tests the design requires.** An invariant no type expresses
    is held by a test (see [Testing Architecture](#testing-architecture)):
-   roc-fuzz targets with reference models, the settle check after every
+   roc-star targets with reference models, the settle check after every
    step, seeded walks, soaks with flat allocations, contract tests of the
    runtime and the host against the wire, the independent `Dom.roc` oracle,
    both spec runners meaning the same, and pure `expect`s over decisions. A
@@ -523,10 +523,10 @@ other request answered from the answers the app's own specs give. It is
 the platform's test of the engine over long sessions of real apps, built
 from each app's ordinary `main.roc`, so an app carries nothing for it.
 
-Fuzz targets cannot share that entry: roc-fuzz requires a `target : Target`
+Fuzz targets cannot share that entry: roc-star requires a `target : Target`
 value and links its own libFuzzer host, and a platform has one `requires`.
 The platform's own targets, under `fuzz/` and beside the test apps that
-drive the engine, are ordinary roc-fuzz apps: a roc-fuzz release is their
+drive the engine, are ordinary roc-star apps: a roc-star release is their
 platform, and the engine is a package, `platform/main-fuzz.roc`, a package
 root beside `main.roc` over the same files that exposes the internal
 `Core`, the runner and the oracle. That works because the engine is pure:
@@ -534,9 +534,9 @@ no module of the package reaches a hosted function (a job's effects arrive
 as values, see [Workers](#workers)), and the modules that do (`Files`,
 `Effects`, `Hosted`, `Cli`) belong to the platform alone. The package is
 repository-only and not in the release bundle, and no app uses it: an
-example that fuzzes its own pure logic does so with roc-fuzz alone, in a
+example that fuzzes its own pure logic does so with roc-star alone, in a
 target named for what it checks (`fuzz-<subject>.roc`) that imports
-nothing of the platform. roc-fuzz's allocation counters serve the fuzz
+nothing of the platform. roc-star's allocation counters serve the fuzz
 targets; the native host counts allocations itself for the spec runner's
 walks and soaks.
 
@@ -5474,12 +5474,12 @@ Each kind of test lives where its subject does. An app's behaviour is its
 `.scm` specs, beside it. The engine's behaviour over long sessions of real
 apps is the spec runner's walk, run by the repository's scripts over every
 app's ordinary `main.roc`. The engine's rules over generated programs are
-the platform's roc-fuzz targets, under `fuzz/` and beside the test apps.
-An example's own pure logic may have roc-fuzz targets of its own, which
+the platform's roc-star targets, under `fuzz/` and beside the test apps.
+An example's own pure logic may have roc-star targets of its own, which
 know nothing of the platform.
 
-- **The platform's roc-fuzz targets** (`fuzz/`, and `fuzz-<subject>.roc`
-  beside the effect-channel and controls test apps; roc-fuzz apps on the
+- **The platform's roc-star targets** (`fuzz/`, and `fuzz-<subject>.roc`
+  beside the effect-channel and controls test apps; roc-star apps on the
   engine package) decode arbitrary bytes into valid programs and check the
   engine against a reference model: keyed reconciliation, tables and their
   views (generated keyed writes, whole rewrites, many writes in one event,
@@ -5694,6 +5694,7 @@ of them is platform semantics.
 
 | Issue | Defect | Effect on the engine |
 |---|---|---|
+| [roc-lang/roc#13618](https://github.com/roc-lang/roc/issues/13618) | On `nightly-2026-11-27-f79ae91`, an aggregate constant can substitute another same-length list of records for a referenced list literal | `Protocol` initializes the credential and namespace constants through calls so the aggregate retains both vocabularies. Their contents and the encoded metadata stay identical; remove the calls when the existing canonical round trip passes with literal initializers. |
 | [roc-lang/roc#13412](https://github.com/roc-lang/roc/issues/13412), [roc-lang/roc#13413](https://github.com/roc-lang/roc/issues/13413) | Lambda-set specialization can take excessive compilation time or memory for Signals workloads | On `nightly-2026-11-24-ff5e544` and `nightly-2026-11-25-d5a4f1e`, the rendering and lifecycle fixed-example smoke suites select Boxy with `--specialize=no`. Both retain the speed optimizer and replay every case with the original deadlines |
 | [roc-lang/roc#13020](https://github.com/roc-lang/roc/issues/13020) | The development Wasm backend retains removed refcounted elements after empty and partial `List.drop_last`/`Dict.remove` results until their owner is dropped; optimized builds release them | Development builds keep a removed file-valued row alive until its table is dropped. There is no workaround in the engine: no container rebuild or host-forced release substitutes for ownership. On the verified nightlies (`nightly-2026-11-13-03dce41`, `nightly-2026-11-14-a87808d`, `nightly-2026-11-15-f25da45`) the spec suite skips the Files test app's `table-a-record-keeps-handles-until-the-next-write` and `table-d-retained-handles-count-at-the-bound` in Chrome on the development Wasm build only, printing `SKIP`, and runs them in Chrome on an `--opt=size` build instead, where they must pass; natively they always run. The skip is data in `scripts/src/CompilerSkips.roc`; any other compiler runs them, and the entries go when a nightly fixes the defect |
 | [roc-lang/roc#13056](https://github.com/roc-lang/roc/issues/13056) | Native compilation of an empty preparation catalogue whose error type is `Worker.Never` crashes in monotype lowering | The declaration-refusal fixture gives its always-succeeding empty preparation a named inhabited error type. Restore `Worker.Never` once fixed; no engine or declaration semantics change |
@@ -5702,7 +5703,7 @@ of them is platform semantics.
 | [roc-lang/roc#13018](https://github.com/roc-lang/roc/issues/13018) | `roc docs` on `nightly-2026-11-12-ce942d6` omits associated methods reachable through a public alias of an internal type | `ApiDocs` derives the inherited members and their comments from the source syntax tree and renders them in the API front page and PDF; coverage checks both direct module entries and this generated companion. Remove the companion when the compiler renders the inherited members |
 | [roc-lang/roc#13017](https://github.com/roc-lang/roc/issues/13017) | Development Wasm allocates backing for an empty `Str.to_utf8()` result with zero capacity; consuming it through `List.concat` leaks its four-byte reference count (reproduced on `nightly-2026-11-12-ce942d6` and `nightly-2026-11-15-f25da45`) | `PortJson` writes an empty string directly as two quotes before conversion. Core writes PBKDF2 passwords through its UTF-8 string writer and skips concatenation for empty crypto byte blocks, letting those lists drop normally. The real-port Reading List journey and the real-Wasm `crypto-empty-browser.mjs` contract (empty password, empty plaintext, both empty) assert zero live allocations and bytes after unmount. These guards preserve the wire bytes and go when the compiler is fixed |
 | [roc-lang/roc#12978](https://github.com/roc-lang/roc/issues/12978) | Since `nightly-2026-11-11-7679cc5`, a method's nominal defaulted props reject `{}` inside a callback stored in a record passed to a generic function | The File Effects test app gives its empty read props the explicit `Engine.ReadProps` type before constructing the callback, preserving the default read bound and every spec |
-| [roc-lang/roc#12949](https://github.com/roc-lang/roc/pull/12949) | Native links now require PIC libraries and PIE startup; roc-fuzz 0.6.0's immutable Linux inputs predate that requirement | The platform builds matching PIC musl inputs with its pinned Zig. Fuzz examples and campaigns always attempt their requested targets; compiler, linker and runtime failures fail the task. Linux needs matching PIC roc-fuzz inputs |
+| [roc-lang/roc#12949](https://github.com/roc-lang/roc/pull/12949) | Native links now require PIC libraries and PIE startup; roc-fuzz 0.6.0's immutable Linux inputs predate that requirement | The platform builds matching PIC musl inputs with its pinned Zig. Fuzz examples and campaigns always attempt their requested targets; compiler, linker and runtime failures fail the task. Linux needs matching PIC roc-star inputs |
 | [roc-lang/roc#12846](https://github.com/roc-lang/roc/issues/12846) | A record captured by one closure is copied on every update under `--opt=speed/size` in some call shapes | Sites return rebuilt closures from each branch; row sites rebuilt before running a handler |
 | [roc-lang/roc#13087](https://github.com/roc-lang/roc/issues/13087) | Under Boxy (`--specialize=no`, the default for size builds), `Dict.remove` copies its bucket data on every removal, making a sequence of removals quadratic; reproduced on `nightly-2026-11-18-a520eed` | The independent DOM oracle removes row membership through the equivalent `Dict.update` callback returning `Err(Missing)`. Removed keys leave the dictionary, with no tombstones, retained history or shared engine index. The original allocation-scaling guard and all inputs remain unchanged. Restore direct removal after the upstream fix passes those controls |
 | [roc-lang/roc#13221](https://github.com/roc-lang/roc/issues/13221) | On `nightly-2026-11-18-a520eed`, x64mac development builds corrupt interior strings extracted or rejoined after `Str.split_on`; retained lines from repeated `split_first` also reproduce it. Runtime inputs demonstrate lost leading bytes in filename IDs, compiler versions, scaffold lines, reports, requests and paths; the original filename control preserves its bytes on arm64mac and the Nov15 compiler | Validated filename, version and parent boundaries use equivalent `split_first`/`split_last` operations. The private CLI text helper assembles owned UTF-8 parts for affected ASCII-delimited lines, requests and path guards; hidden paths are classified directly from prefixes. No character is invented or repaired, all exact native/CLI checks remain required, and a byte comparison checks generated scaffolds. Remove the helper and workaround notes once the compiler preserves slicing |

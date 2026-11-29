@@ -1,6 +1,6 @@
 ## The root the platform's own fuzz targets use.
 ##
-## A roc-fuzz target must be pure Roc with no effects of its own. roc-fuzz
+## A roc-star target must be pure Roc with no effects of its own. roc-star
 ## is the target's platform, and an app has exactly one platform, so nothing
 ## a target imports may reach a hosted function. The platform root beside
 ## this file (`main.roc`) cannot serve a target: it binds the hosted
@@ -15,13 +15,13 @@
 ## spec, boot, wire and port format parsers and generated site trees) and those
 ## beside the test apps under `tests/apps/` that drive the engine (the
 ## effect channel's model and the controls). A target there is an ordinary
-## roc-fuzz app:
+## roc-star app:
 ##
-##     app [target] { fz: platform "<roc-fuzz release>", pf: "../../platform/main-fuzz.roc" }
+##     app [target] { star: platform "<roc-star release>", pf: "../../platform/main-fuzz.roc" }
 ##
 ## Apps do not use it. An app tests its behaviour with `.scm` specs through
 ## its `main.roc`, the spec runner walks it (`--walk`), and an example that
-## fuzzes its own pure modules does so with roc-fuzz alone, apart from the
+## fuzzes its own pure modules does so with roc-star alone, apart from the
 ## platform. This package is not published.
 ##
 ## A worker job's hosted effects reach the engine as values the platform

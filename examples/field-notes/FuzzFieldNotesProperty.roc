@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Notes
 
 ## The outbox's board, over any sequence of what the user and the sync

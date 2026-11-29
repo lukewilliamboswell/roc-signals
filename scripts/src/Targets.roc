@@ -4,11 +4,11 @@ import Proc
 import SpecSuite
 import CompilerProfile
 
-## The roc-fuzz targets, the browser contract tests, the soak runs and the
+## The roc-star targets, the browser contract tests, the soak runs and the
 ## js-framework-benchmark check.
 ##
 ## Every property remains beside the modules and saved inputs it tests, with a
-## thin standalone roc-fuzz app. Six repository suite roots share the compiler
+## thin standalone roc-star app. Six repository suite roots share the compiler
 ## work; the member registry names its standalone root, canonical property
 ## module and suite explicitly. Selection, reports and failures stay per member.
 ## Platform properties use the private engine package; example properties
@@ -143,7 +143,7 @@ Targets := [].{
 
 	## Whether a Roc file is a fuzz target, from its path and its text: a
 	## `main.roc` one directory below `fuzz/`, a file named `fuzz-<subject>.roc`,
-	## or any app whose header names a roc-fuzz release as its platform.
+	## or any app whose header names a roc-star release as its platform.
 	is_target : Str, Str -> Bool
 	is_target = |path, text| {
 		first = text.split_on("\n").find_first(|line| !line.trim().is_empty() and !line.trim().starts_with("#")) ?? ""
@@ -154,7 +154,7 @@ Targets := [].{
 		name = parts.last() ?? path
 		under_fuzz = parts.len() == 3 and parts.first() == Ok("fuzz") and name == "main.roc"
 		header = text.split_on("\n").take_first(4)
-		under_fuzz or (name.starts_with("fuzz-") and name.ends_with(".roc")) or header.any(|line| line.contains("/roc-fuzz/releases/download/"))
+		under_fuzz or (name.starts_with("fuzz-") and name.ends_with(".roc")) or header.any(|line| line.contains("/roc-star/releases/download/"))
 	}
 
 	## A fuzz target in the tree that no task builds or replays, with the
@@ -684,7 +684,7 @@ expect [
 	Targets.is_target("fuzz/z/main.roc", ""),
 	Targets.is_target("examples/x/fuzz-y.roc", ""),
 	Targets.is_target("tests/apps/x/fuzz-y.roc", ""),
-	Targets.is_target("examples/x/Rules.roc", "app [target] {\n\tfz: platform \"https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.7.0/h.tar.zst\",\n}\n"),
+	Targets.is_target("examples/x/Rules.roc", "app [target] {\n\tstar: platform \"https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0-rc1/h.tar.zst\",\n}\n"),
 	Targets.is_target("fuzz/wire/Saved.roc", "module [saved]\n"),
 	Targets.is_target("fuzz/z/lib/main.roc", ""),
 	Targets.is_target("examples/x/main.roc", "app [main] { pf: platform \"../../platform/main.roc\" }\n"),
@@ -708,5 +708,5 @@ expect {
 }
 
 ## Only real package manifests bypass app discovery, never an app with that name.
-expect !Targets.is_target("fuzz/dom/fuzz-package.roc", "## Private members\npackage [Property] { fz: platform \"release\" }\n")
+expect !Targets.is_target("fuzz/dom/fuzz-package.roc", "## Private members\npackage [Property] { star: platform \"release\" }\n")
 expect Targets.is_target("fuzz/dom/fuzz-package.roc", "app [target] {}\n")

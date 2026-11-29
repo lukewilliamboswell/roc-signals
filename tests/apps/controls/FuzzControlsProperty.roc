@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Core
 import pf.Engine
 import pf.Dom

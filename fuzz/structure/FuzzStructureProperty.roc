@@ -1,4 +1,5 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import pf.Core
 import pf.Dom
 import pf.Engine
@@ -820,7 +821,7 @@ run_input = |{ mode, tree, events }| {
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	Fuzz.expect_no_leaks!(|| run_input(input))
+	Star.expect_no_leaks!(|| run_input(input))
 	Fuzz.keep
 }
 

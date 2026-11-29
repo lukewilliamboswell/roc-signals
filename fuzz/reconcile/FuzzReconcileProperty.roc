@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Reconcile
 
 ## The plan of a keyed reconciliation, held to the lists it reconciles:

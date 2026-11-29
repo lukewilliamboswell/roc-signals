@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Sig
 
 ## Two generated sets of layer indices and of store cells, an index for a

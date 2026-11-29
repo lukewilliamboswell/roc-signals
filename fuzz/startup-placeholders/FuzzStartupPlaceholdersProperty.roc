@@ -1,4 +1,5 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import pf.Core
 import pf.Dom
 import pf.EntryRoutes
@@ -338,7 +339,7 @@ picture = |dom, index| {
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	Fuzz.expect_no_leaks!(|| run(input))
+	Star.expect_no_leaks!(|| run(input))
 	Fuzz.keep
 }
 
