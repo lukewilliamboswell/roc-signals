@@ -57,6 +57,10 @@ Compiler :: [].{
 		compiler = Compiler.version!()?
 		profile = { compiler, target, requested: opt }
 		actual = CompilerProfile.effective(profile)
+		cache = CompilerProfile.build_cache(compiler)
+		if !cache.notice.is_empty() {
+			Stdout.line!(cache.notice)?
+		}
 		notice = CompilerProfile.notice(profile)
 		if !notice.is_empty() {
 			Stdout.line!(notice)?
@@ -65,7 +69,7 @@ Compiler :: [].{
 			Ok(path) if !path.is_empty() => ["--replace-dep", Bundle.platform_url, path]
 			_ => []
 		}
-		args = ["build", "--target=${target}", "--opt=${actual}"].concat(replace).concat(["main.roc", "--output=${output}"])
+		args = ["build", "--target=${target}", "--opt=${actual}"].concat(cache.flags).concat(replace).concat(["main.roc", "--output=${output}"])
 		Ok(Cmd.new("roc").args(args.map(OsStr.from_str)).stdout(Capture).stderr(MergeWithStdout))
 	}
 

@@ -245,14 +245,21 @@ jobs:
           TARGET: ${{ matrix.target }}
           EXE: ${{ matrix.exe }}
           BUILD: .build/native
+          ROC_NIGHTLY: ${{ needs.nightly.outputs.tag }}
         run: |
+          cache_flags=()
+          read -r cache_flag issue < <(awk -F '\t' -v version="$ROC_NIGHTLY" '$1 == version && $2 == "app-build" && $3 == "cache" { print $4, $5 }' cli/compiler-profiles.tsv) || true
+          if [ -n "$cache_flag" ]; then
+            cache_flags=("$cache_flag")
+            echo "SKIP cached app builds on $ROC_NIGHTLY: ${issue%$'\r'}; using $cache_flag."
+          fi
           failed=0
           for app in examples/form-builder tests/apps/files tests/apps/tasks tests/apps/prepared tests/apps/workers tests/apps/dbg tests/apps/dbg-job-only; do
             name=$(basename "$app")
             runner="$BUILD/$name/runner$EXE"
             mkdir -p "$BUILD/$name"
             echo "== $app"
-            roc build --opt=dev --target="$TARGET" "$app/main.roc" --output="$runner" || { failed=1; continue; }
+            roc build "${cache_flags[@]}" --opt=dev --target="$TARGET" "$app/main.roc" --output="$runner" || { failed=1; continue; }
             "$runner" --check-suite "$app"/specs/*.scm > "$BUILD/$name/suite.jsonl" || failed=1
             "$runner" "$app"/specs/*.scm > "$BUILD/$name/results.jsonl" || failed=1
             grep -v '"status":"passed"' "$BUILD/$name/results.jsonl" || true

@@ -21,6 +21,13 @@ CompilerProfile :: [].{
 			Err(_) => given.requested
 		}
 
+	## The flags and notice for the app build cache on this exact compiler.
+	build_cache : Str -> { flags : List(Str), notice : Str }
+	build_cache = |compiler| match rows.find_first(|row| row.compiler == compiler and row.target == "app-build" and row.requested == "cache") {
+		Ok(row) => { flags: [row.effective], notice: "SKIP cached app builds on ${compiler}: ${row.issue}; using ${row.effective}." }
+		Err(_) => { flags: [], notice: "" }
+	}
+
 	## Name the unavailable profile and the actual one before compiling. This
 	## skips a compiler profile, never a story, assertion or worker operation.
 	notice : { compiler : Str, target : Str, requested : Str } -> Str

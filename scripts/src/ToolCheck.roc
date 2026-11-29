@@ -289,9 +289,9 @@ ToolCheck := [].{
 		target = SpecSuite.host_target(Str.from_utf8_lossy(Proc.capture!({ program: "uname", args: ["-sm"], cwd: o.root })?))?
 		suffix = if (target.ends_with("win")) ".exe" else ""
 		query_runner = "${o.build_dir}/startup-query${suffix}"
-		Proc.run!({ program: o.compiler, args: ["build", "--opt=dev", "--target=${target}", "tests/fixtures/startup-query/main.roc", "--output=${query_runner}"], cwd: o.root })?
+		Proc.run!(SpecSuite.build_job(o, "dev", "tests/fixtures/startup-query/main.roc", target, query_runner))?
 		unsafe_runner = "${o.build_dir}/startup-absent-writer${suffix}"
-		Proc.run!({ program: o.compiler, args: ["build", "--opt=dev", "--target=${target}", "tests/fixtures/startup-absent-writer/main.roc", "--output=${unsafe_runner}"], cwd: o.root })?
+		Proc.run!(SpecSuite.build_job(o, "dev", "tests/fixtures/startup-absent-writer/main.roc", target, unsafe_runner))?
 		producer_code = Proc.status!({ program: o.node, args: ["tests/native/startup-producer.mjs", "--runner", "${dir}/.signals/build/picture-runner${suffix}", "--query-runner", query_runner, "--unsafe-runner", unsafe_runner, "--template", "${fixture}/index.html"], cwd: o.root })?
 		if producer_code != 0 {
 			$problems = $problems.append("native startup producer contracts failed (exit ${producer_code.to_str()})")

@@ -127,9 +127,9 @@ Protocol := [].{
 		{ code: 5, name: "force-cache" },
 	]
 
+	# Keep this and namespaces as call initializers until the compiler stops
+	# coalescing distinct same-length literals: https://github.com/roc-lang/roc/issues/13618
 	## The two credential modes expressible by the wire, in byte order.
-	# Keep this and namespaces as call initializers until roc-lang/roc#13618
-	# stops coalescing distinct same-length list literals in facts.
 	http_credentials : List(Code)
 	http_credentials = (|| [{ code: 1, name: "same-origin" }, { code: 2, name: "include" }])()
 

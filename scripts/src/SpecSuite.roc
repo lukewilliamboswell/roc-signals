@@ -267,7 +267,7 @@ SpecSuite := [].{
 		} else {
 			build_args
 		}
-		{ program: o.compiler, args, cwd: o.root }
+		{ program: o.compiler, args: args.concat(CompilerProfile.build_cache(o.nightly).flags), cwd: o.root }
 	}
 
 	## Roc exits 2 after a successful build with warnings, including intentional

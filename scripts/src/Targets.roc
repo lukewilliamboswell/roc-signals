@@ -626,7 +626,8 @@ Targets := [].{
 		for build in [{ label: "size", flags: [], known: [] }, { label: "size-specialize-no", flags: ["--specialize=no"], known: ["--known-leak", leak] }] {
 			dir = "${o.build_dir}/workers-scaling/${build.label}"
 			Path.create_all!(Path.utf8(dir))?
-			Proc.run!({ program: o.compiler, args: ["build", "--opt=size"].concat(build.flags).concat(["--target=wasm32", "examples/worker-lab/main.roc", "--output=${dir}/app.wasm"]), cwd: o.root })?
+			job = SpecSuite.build_job(o, "size", "examples/worker-lab/main.roc", "wasm32", "${dir}/app.wasm")
+			Proc.run!({ ..job, args: job.args.concat(build.flags) })?
 			Proc.note!("== workers scaling, ${build.label}")
 			$problems = $problems.concat(Targets.browser!(o, "workers-scaling.mjs", ["--wasm", "${dir}/app.wasm", "--mode", "full", "--label", build.label].concat(build.known))?)
 		}

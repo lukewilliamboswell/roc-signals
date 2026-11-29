@@ -24,3 +24,8 @@ export function profileNotice(given) {
   const row = rows.find(row => row.compiler === given.compiler && row.target === given.target && row.requested === given.requested);
   return !row || row.effective === given.requested ? "" : `SKIP ${given.target} --opt=${given.requested} on ${given.compiler}: ${row.issue}; using --opt=${row.effective}, with every behavior check retained.`;
 }
+
+export function buildCache(compiler) {
+  const row = rows.find(row => row.compiler === compiler && row.target === "app-build" && row.requested === "cache");
+  return row ? { flags: [row.effective], notice: `SKIP cached app builds on ${compiler}: ${row.issue}; using ${row.effective}.` } : { flags: [], notice: "" };
+}

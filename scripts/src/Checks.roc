@@ -1,5 +1,6 @@
 import cli.Env
 import cli.Path
+import CompilerProfile
 import CompilerSkips
 import Proc
 import SpecSuite
@@ -24,6 +25,10 @@ Checks := [].{
 		}
 		version = Str.from_utf8_lossy(Proc.capture!({ program: "roc", args: ["version"], cwd: root })?).trim()
 		nightly = version.split_on(" ").last() ?? version
+		cache = CompilerProfile.build_cache(nightly)
+		if !cache.notice.is_empty() {
+			Proc.note!(cache.notice)
+		}
 		Ok({ root, build_dir, compiler: "roc", nightly, tooling: "roc-stable", zig: "zig", node: "node", chrome: "google-chrome", filter, target: "x64musl" })
 	}
 
@@ -38,7 +43,8 @@ Checks := [].{
 	app_expects! : SpecSuite.Options => Try(List(Str), _)
 	app_expects! = |o| {
 		dirs = SpecSuite.app_dirs!()?
-		results = Proc.parallel!(dirs.map(|dir| { program: o.compiler, args: ["test", "${dir}/main.roc"], cwd: o.root }), Proc.compiler_jobs!(App)?)?
+		flags = CompilerProfile.build_cache(o.nightly).flags
+		results = Proc.parallel!(dirs.map(|dir| { program: o.compiler, args: ["test"].concat(flags).append("${dir}/main.roc"), cwd: o.root }), Proc.compiler_jobs!(App)?)?
 		Ok(List.map2(dirs, results, |dir, r| if (r.code == 0) [] else ["roc test ${dir}/main.roc failed: ${r.output.trim()}"]).join())
 	}
 
