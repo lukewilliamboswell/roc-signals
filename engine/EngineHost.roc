@@ -22,6 +22,17 @@ EngineHost := [].{
 	## The file builder's name, media type and optional source file.
 	BuildProps : Core.BuildProps
 
+	## Time-zone facts encoded in a host's boot section.
+	ZoneTable : Core.ZoneTable
+
+	## Validate time-zone facts before using them to construct boot data.
+	zone_from : ZoneTable -> Try(Engine.Zone, Str)
+	zone_from = Core.zone_from
+
+	## Read the exact offset table a host will encode.
+	zone_table : Engine.Zone -> ZoneTable
+	zone_table = Core.zone_table
+
 	## Move the store and sites into the platform's opaque handle.
 	split : App(st) -> (st, Sites(st))
 	split = Core.split
@@ -36,19 +47,19 @@ EngineHost := [].{
 	## into the next turn for reuse. Teardown releases the state and buffers in Roc.
 	Driver(st) : {
 		version : U32,
+		tasks : List(Str),
 		keys : () -> List(U8),
 		init : List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		key : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
+		settled : App(st) -> Try({}, { cmds : List(U8), note : Str }),
+		live : App(st) -> List(U32),
 	}
 
 	## Bind the host's ingress to the app's program without mounting it.
 	driver : Engine.Program(st) -> Driver(st)
-	driver = |program| {
-		{ version, keys, init, event, files, key, .. } = Core.driver(program)
-		{ version, keys, init, event, files, key }
-	}
+	driver = Core.driver
 
 	## Run a registered job with its payload and freshly minted file handles.
 	work! : Engine.Program(st), JobEffects, List(U8), List(Box(U64)) => List(U8)
@@ -66,4 +77,8 @@ EngineHost := [].{
 	## Open a builder in the current job using the platform's hosted operations.
 	open_builder! : JobEffects, BuildProps => Engine.Builder
 	open_builder! = Core.open_builder!
+
+	## Give an adapter request its typed reader before it enters a plan.
+	make_ask : Engine.Request, (Engine.Result -> Try(output, error)) -> Engine.Ask(output, error)
+	make_ask = Core.make_ask
 }

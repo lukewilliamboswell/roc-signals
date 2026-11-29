@@ -1,8 +1,8 @@
 import star.Fuzz
 import star.Star
-import pf.Core
-import pf.TableCore exposing [Table]
-import pf.View
+import engine.Core
+import engine.TableCore exposing [Table]
+import engine.View
 import ChangeVectors
 
 ## A table's changes, held to a model of what they must say: bytes decode

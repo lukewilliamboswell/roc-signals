@@ -454,7 +454,7 @@ that row's — is the documented pattern that keeps app work local.
 
 ```mermaid
 flowchart LR
-    App["app: App.roc<br/>Elem tree of typed sites,<br/>a store of cells and tables"] --> Engine["platform/Core.roc (internal) behind Engine.roc (authoring API)<br/>pure engine: sites, layers, the store, each columns<br/>and their plan (Reconcile.roc),<br/>tables and their table views (TableCore.roc, View.roc, Seq.roc),<br/>effects, command encoding"]
+    App["app: App.roc<br/>Elem tree of typed sites,<br/>a store of cells and tables"] --> Engine["engine/Core.roc (internal) behind Engine.roc (authoring API)<br/>pure engine: sites, layers, the store, each columns<br/>and their plan (Reconcile.roc),<br/>tables and their table views (TableCore.roc, View.roc, Seq.roc),<br/>effects, command encoding"]
     Engine --> Main["platform/main.roc<br/>keys · init · event · files · drop ·<br/>work · prepare · ask · forget"]
     Main --> Host["platform/host/host.zig<br/>allocator · one opaque Handle holding the store beside boxed sites, or, in a worker, one Box(Kept) ·<br/>cmd buffer · staged payload · handle heaps · dbg text · fault class"]
     Host --> Wire["command bytes in linear memory"]
@@ -527,16 +527,15 @@ Fuzz targets cannot share that entry: roc-star requires a `target : Target`
 value and links its own libFuzzer host, and a platform has one `requires`.
 The platform's own targets, under `fuzz/` and beside the test apps that
 drive the engine, are ordinary roc-star apps: a roc-star release is their
-platform, and the engine is a package, `platform/main-fuzz.roc`, a package
-root beside `main.roc` over the same files that exposes the internal
-`Core`, the runner and the oracle. That works because the engine is pure:
-no module of the package reaches a hosted function (a job's effects arrive
-as values, see [Workers](#workers)), and the modules that do (`Files`,
-`Effects`, `Hosted`, `Cli`) belong to the platform alone. The package is
-repository-only and not in the release bundle, and no app uses it: an
-example that fuzzes its own pure logic does so with roc-star alone, in a
-target named for what it checks (`fuzz-<subject>.roc`) that imports
-nothing of the platform. roc-star's allocation counters serve the fuzz
+platform. They use `engine/main-fuzz.roc` for engine internals such as
+`Core`. Properties that drive the Web oracle use `platform/main-fuzz.roc`,
+which wraps that same engine test package. The engine is pure: no module
+reaches a hosted function. A job's effects arrive as values (see
+[Workers](#workers)), and the modules that call hosts (`Files`, `Effects`,
+`Hosted`, `Cli`) belong to the Web platform. The two fuzz roots are
+repository-only. An example that fuzzes its own pure logic does so with
+roc-star alone, with a target named for what it checks (`fuzz-<subject>.roc`).
+roc-star's allocation counters serve the fuzz
 targets; the native host counts allocations itself for the spec runner's
 walks and soaks.
 
@@ -5672,9 +5671,12 @@ architecture are recorded here:
   shows each compiles, links and runs; CI never explores. Campaigns run on
   a contributor's machine, on demand, and what they find comes back as a
   saved example every replay keeps.
-- **Releases.** A release publishes the standalone engine package and the platform bundle (engine, Wasm
-  host and runtime, and the native spec runner with its link inputs for
-  Linux x86-64, macOS and Windows), `runtime.mjs`, an examples archive naming that bundle, and the
+- **Releases.** A release publishes the standalone pure engine package from
+  `engine/main.roc` and the Web platform bundle. The Web root pins the engine
+  archive from that release by URL and wraps its authoring API for Web apps.
+  The Web archive contains the Wasm host and runtime and the native spec
+  runner with its link inputs for Linux x86-64, macOS and Windows. The release
+  also publishes `runtime.mjs`, an examples archive naming that bundle, and the
   generated API docs; `check` builds the same assets as a dry run. The shared
   roc-automation nightly runner builds the latest release's examples with the
   latest Roc nightly. Changing `roc-stable` is a maintainer's pull request.
@@ -5723,12 +5725,12 @@ of them is platform semantics.
 | [roc-lang/roc#12836](https://github.com/roc-lang/roc/issues/12836) | `Box.box` of a capture-free callable allocates on every call | Extra allocations per call |
 | [roc-lang/roc#13012](https://github.com/roc-lang/roc/issues/13012) | Updating storage captured by a boxed closure can borrow that capture and copy it, in development builds and, through the host's box, in optimized ones | The instance holds its store as plain data beside boxed sites. Local state still lives in a site's closure and remains affected: a write of a list in local state copies it, in development and `--opt=size` builds. The allocation guard measures and prints it; it asserts it once the compiler is fixed |
 | [roc-lang/roc#13081](https://github.com/roc-lang/roc/issues/13081) | On nightlies `2026-11-13-03dce41` and `2026-11-14-a87808d`, an opaque nominal record (`::`) with a function anywhere in its fields loses its unique hold on the list beside that field under `--opt=speed` and `--opt=size`, so every write of it copies the whole list | Three places hold such a record. `WorkerCodec`'s `Enc`, `Items` and `State` and `PortJson`'s `Out` and `Entries` hold each `Engine.File`'s job effects; `Core.App` and `Core.Sites` hold the root site beside the store. Each stays opaque, so an application cannot build or open it, and wraps a transparent body (`EncBody`, `ItemsBody`, `StateBody`; `PortJsonBody.Out`, `PortJsonBody.Entries`; `AppBody`, `SitesBody`) that only its module wraps, from a module an app cannot import: `PortJson`'s bodies live in the unexposed `PortJsonBody`, so an app can neither name one nor make an `Out` (fixtures `port-opaque-out`, `port-opaque-body`). A worker payload is then written and read in place, with the allocations of plain roc-cbor on the same values, and a write of a store cell's list is in place in a shipping build. Each body goes back into its opaque type once the compiler is fixed |
-| [roc-lang/roc#13022](https://github.com/roc-lang/roc/issues/13022) | Format derivation cannot resolve inherited hooks through a public format alias | Port.Registering declares its safe format hooks directly; catalogue accumulation remains in the unexposed PortRegistry module. Wire.Sendable names the unexposed WorkerCodec types in its constraint; `Wire` exposes no alias of them, and a handwritten codec is generic over its format |
+| [roc-lang/roc#13022](https://github.com/roc-lang/roc/issues/13022) | Format derivation cannot resolve inherited hooks through a public format alias | Port.Registering declares its safe format hooks directly; catalogue accumulation remains in the unexposed PortRegistry module. Web's Wire.Sendable names the canonical types from the shared engine's WorkerCodec module in its constraint; `Wire` exposes no alias of them, and a handwritten codec is generic over its format |
 | [roc-lang/roc#13057](https://github.com/roc-lang/roc/issues/13057) | A derived `Dict` parser inserts each decoded entry without a format hook that sees the key under its type's equality, so two encoded keys that the type equates silently become one entry | `WorkerCodec` admits only keys with the builtin equality (numbers, `Bool`, `Str`, tags without payloads) and notes, for each open dictionary, the zero signs of its `F32` and `F64` keys, refusing a dictionary holding both: under the strict reader that is the only collision such a key can have |
 | [roc-lang/roc#12919](https://github.com/roc-lang/roc/issues/12919) | A format with `encode_key_start` crashes monotype lowering when a derived encoder writes a `Dict` key that is a tuple, a record or a nominal type (even one over `U64` with derived codecs); `roc check` passes. Reproduced on `nightly-2026-11-13-03dce41` and `nightly-2026-11-14-a87808d` | `WorkerCodec` declares no `encode_key_start` or `parse_key_start`, so such a key in a payload is a `roc check` error naming the missing method (fixtures `wire-record-key`, `wire-nominal-key`). Restoring the hooks once #12919 and #13057 are fixed lets these keys cross |
 | [roc-lang/roc#13002](https://github.com/roc-lang/roc/issues/13002) | Compile-time Dict and Set work can be quadratic in the default page's rows | Engine.mounts has inherent default-mount work; the compiler's extra superlinear cost remains upstream. Removing the app constant disables the check |
 | [roc-lang/roc#13092](https://github.com/roc-lang/roc/issues/13092) | The compiler expands a mutually recursive group of two or more functions that are generic in a type variable again at every other function that calls into it, so its work is the number of calling functions times the size of the group. The native spec runner is generic in the app's state, and its event loop is such a group; reached directly from fifty other functions, it made a development build of the smallest app take about 25 seconds, against 1.1 on 0.5.0 | `SpecRunner`'s event-loop functions are named `*_in_loop` and call each other by those names; every other function reaches them through a one-line wrapper of the plain name, which the compiler expands once. `change_shown_with` calls itself rather than `change_shown`, so that pair is no group. The same build takes about 9 seconds. The wrappers and the suffix go once the compiler reuses a finished group |
-| [roc-lang/roc#13080](https://github.com/roc-lang/roc/issues/13080) | `roc bump` cannot extract a package's API when an exposed method's signature names an opaque type from a module the package does not expose, though `roc check` accepts the package | The API comparison's baseline is the published 0.7.0 bundle with `WorkerCodec` added to its exposed modules in a copy, a difference the gate prints; the repair verifies the published asset's SHA-256 and fails the gate once 0.7.0 is no longer the latest release. The candidate side needs the same extraction workaround: `Wire.Sendable`'s `where` clause names the unexposed `WorkerCodec` types (roc-lang/roc#13022), so the gate compares a copy of `platform/` that also exposes `WorkerCodec`, prints that it did, and fails once the unrepaired platform extracts |
+| [roc-lang/roc#13080](https://github.com/roc-lang/roc/issues/13080) | `roc bump` cannot extract a package's API when an exposed method's signature names an opaque type from a module the package does not expose, though `roc check` accepts the package | The API comparison's baseline is the published 0.7.0 bundle with `WorkerCodec` added to its exposed modules in a copy, a difference the gate prints; the repair verifies the published asset's SHA-256 and fails the gate once 0.7.0 is no longer the latest release. |
 | [roc-lang/roc#12953](https://github.com/roc-lang/roc/issues/12953) | Since roc-lang/roc#12887, the host boundary rejects an opaque `Box` of a value that contains functions, though it accepts the same value as `Box(Iter(...))` | The sites cross as `Box(Iter(Core.Sites(st)))` inside the one outer `Handle`, beside the plain store; `platform/main.roc` alone wraps and unwraps them. `Core.Kept` holds its task runner as a `Box` of its own |
 | [roc-lang/roc#12945](https://github.com/roc-lang/roc/issues/12945) | Under `--specialize=no`, a derived record decode leaks on every call | Worker instances grow per job in that build, so the scaling task's memory checks fail for it |
 | [roc-lang/roc#12951](https://github.com/roc-lang/roc/issues/12951) | A lambda passed to a generic function is rejected when its body uses `?` on a method of its own parameter and then `?` again | A task whose `run!` reads a file and then uses `?` again is written as a named function, not a lambda in the props record; the Workers guide says so |
@@ -6264,7 +6266,7 @@ Clipboard.html : { html : Str, text : Str } -> Ask({}, [NotAllowed, Unavailable,
 Html.on_paste_text : HandlerOf(ctx, Paste) -> Attr(ctx)
 ```
 
-`Engine.Table` (`platform/Engine.roc`) is the value a table cell holds. Its key type
+`Engine.Table` (`engine/Engine.roc`) is the value a table cell holds. Its key type
 has `is_eq` and `to_hash`:
 
 ```roc

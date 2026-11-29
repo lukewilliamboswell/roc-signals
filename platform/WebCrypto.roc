@@ -1,5 +1,5 @@
-import Core
-import Engine
+import engine.EngineHost
+import engine.Engine
 
 ## Cryptography through the ordinary effect channel. The browser keeps keys
 ## non-extractable; Roc owns parameters, envelopes and the decision to unlock.
@@ -12,7 +12,7 @@ WebCrypto := [].{
 	## while unlocked; releasing its last Roc reference releases the browser
 	## key. Other values holding it, such as a resource's answer, keep it alive.
 	## Keys cannot be serialized, exported, sent to a port or sent to a worker.
-	Key : Core.CryptoKey
+	Key : Engine.CryptoKey
 
 	## Closed SHA-2 choices for hashing bytes.
 	Hash : [Sha256, Sha384, Sha512]
@@ -26,7 +26,7 @@ WebCrypto := [].{
 	## Unavailable means secure browser cryptography is absent. NotAuthentic
 	## means GCM authentication failed; no plaintext is delivered. Failed is
 	## another failure reported by the cryptography service.
-	Error : Core.CryptoError
+	Error : Engine.CryptoError
 
 	## The PBKDF2-HMAC parameters that derive an AES-256-GCM key. Generate a
 	## fresh salt with random_bytes when creating an envelope, save it beside
@@ -55,7 +55,7 @@ WebCrypto := [].{
 	## Zero is valid and reads no entropy. A request beyond maxCryptoBytes
 	## answers TooLarge; unavailable secure entropy answers Unavailable.
 	random_bytes : U64 -> Engine.Ask(List(U8), Error)
-	random_bytes = |count| Core.make_ask(Crypto(RandomBytes(count)), read_bytes)
+	random_bytes = |count| EngineHost.make_ask(Crypto(RandomBytes(count)), read_bytes)
 
 	## Derive one non-extractable AES-256-GCM key with PBKDF2-HMAC. A key is an
 	## ordinary value: put it in a cell while unlocked and remove it to lock.
@@ -64,7 +64,7 @@ WebCrypto := [].{
 	## or iterations beyond maxCryptoIterations, answer TooLarge. An instance
 	## already holding 64 keys answers Refused for another derivation.
 	derive_key : DeriveProps -> Engine.Ask(Key, Error)
-	derive_key = |props| Core.make_ask(Crypto(DeriveKey({ password: props.password, salt: props.salt, iterations: props.iterations, hash: props.hash })), read_key)
+	derive_key = |props| EngineHost.make_ask(Crypto(DeriveKey({ password: props.password, salt: props.salt, iterations: props.iterations, hash: props.hash })), read_key)
 
 	## Seal bytes with a fresh secure 96-bit IV chosen by the platform for
 	## every operation. There is no caller-supplied encryption IV to reuse.
@@ -72,7 +72,7 @@ WebCrypto := [].{
 	## tag, must fit maxCryptoBytes, else TooLarge. The returned ciphertext
 	## includes that tag; keep its IV alongside it in the saved envelope.
 	encrypt : Key, EncryptProps -> Engine.Ask(Sealed, Error)
-	encrypt = |key, props| Core.make_ask(Crypto(Encrypt({ key, plaintext: props.plaintext, associated: props.associated })), read_sealed)
+	encrypt = |key, props| EngineHost.make_ask(Crypto(Encrypt({ key, plaintext: props.plaintext, associated: props.associated })), read_sealed)
 
 	## Authenticate before returning any plaintext. Wrong passwords, changed
 	## ciphertext and changed associated data answer NotAuthentic alike.
@@ -80,17 +80,17 @@ WebCrypto := [].{
 	## InvalidParameters. Ciphertext and associated data together must fit
 	## maxCryptoBytes, else TooLarge. An empty plaintext is valid.
 	decrypt : Key, DecryptProps -> Engine.Ask(List(U8), Error)
-	decrypt = |key, props| Core.make_ask(Crypto(Decrypt({ key, iv: props.iv, ciphertext: props.ciphertext, associated: props.associated })), read_bytes)
+	decrypt = |key, props| EngineHost.make_ask(Crypto(Decrypt({ key, iv: props.iv, ciphertext: props.ciphertext, associated: props.associated })), read_bytes)
 
 	## Hash bytes with the chosen SHA-2 algorithm. For a file already behind a
 	## handle use File.sha256 to avoid reading its bytes into Roc. Input beyond
 	## maxCryptoBytes answers TooLarge; the fixed digest output is excluded
 	## from that ceiling, so hashing empty bytes is legal at a zero ceiling.
 	digest : Hash, List(U8) -> Engine.Ask(List(U8), Error)
-	digest = |hash, bytes| Core.make_ask(Crypto(Hash({ hash, bytes })), read_bytes)
+	digest = |hash, bytes| EngineHost.make_ask(Crypto(Hash({ hash, bytes })), read_bytes)
 }
 
-read_bytes : Core.Result -> Try(List(U8), WebCrypto.Error)
+read_bytes : Engine.Result -> Try(List(U8), WebCrypto.Error)
 read_bytes = |result| match result {
 	CryptoBytes(bytes) => Ok(bytes)
 	CryptoFailed(reason) => Err(reason)
@@ -98,7 +98,7 @@ read_bytes = |result| match result {
 	_ => crash "contract: a byte crypto request received a result of another kind"
 }
 
-read_key : Core.Result -> Try(WebCrypto.Key, WebCrypto.Error)
+read_key : Engine.Result -> Try(WebCrypto.Key, WebCrypto.Error)
 read_key = |result| match result {
 	CryptoKey(key) => Ok(key)
 	CryptoFailed(reason) => Err(reason)
@@ -106,7 +106,7 @@ read_key = |result| match result {
 	_ => crash "contract: derive_key received a result of another kind"
 }
 
-read_sealed : Core.Result -> Try(WebCrypto.Sealed, WebCrypto.Error)
+read_sealed : Engine.Result -> Try(WebCrypto.Sealed, WebCrypto.Error)
 read_sealed = |result| match result {
 	CryptoSealed(sealed) => Ok(sealed)
 	CryptoFailed(reason) => Err(reason)

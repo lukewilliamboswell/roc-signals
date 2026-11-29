@@ -9,7 +9,8 @@ import Targets
 ## and for the release workflow:
 ##
 ## - the platform bundle, `<hash>.tar.zst`: one platform for both targets,
-##   `platform/main.roc` with every module it uses, the Wasm host, the native
+##   `platform/main.roc` pinned to the same release's engine URL, the Web
+##   adapters, the Wasm host, the native
 ##   spec runner's link inputs for every system it builds for (Linux
 ##   x86-64, macOS on Apple silicon and Intel, Windows x86-64),
 ##   `runtime.mjs`, its fact readers `environment.mjs`, startup binder
@@ -32,13 +33,17 @@ import Targets
 Release := [].{
 	repo_url = "https://github.com/lukewilliamboswell/roc-signals"
 
+	## The versioned engine URL shared by the Web root and downstream platforms.
+	engine_asset_url : Str, Str -> Str
+	engine_asset_url = |version, archive| "${Release.repo_url}/releases/download/${version}/${archive}"
+
 	## The platform files a bundle carries, relative to `platform/`.
 	bundle_files : List(Str)
-	bundle_files = ["main.roc", "Base64.roc", "Engine.roc", "Web.roc", "Spelling.roc", "MarkupAdvice.roc", "MarkupLiteral.roc", "Clipboard.roc", "WebCrypto.roc", "Html.roc", "Svg.roc", "Layout.roc", "Order.roc", "Url.roc", "Worker.roc", "Wire.roc", "WorkerCodec.roc", "Port.roc", "PortJson.roc", "PortJsonBody.roc", "PortRegistry.roc", "Protocol.roc", "ProtocolFacts.roc", "Core.roc", "ReadyIndex.roc", "EntryRoutes.roc", "SignalCore.roc", "Sig.roc", "Reconcile.roc", "FxCore.roc", "TableCore.roc", "View.roc", "Seq.roc", "Effects.roc", "Files.roc", "Hosted.roc", "Cli.roc", "SpecRunner.roc", "PicturePage.roc", "Scm.roc", "Dom.roc", "JsonOut.roc", "host/crypto.zig", "host/crypto_result.zig", "host/crypto_abi.zig", "targets/wasm32/host.wasm"].concat(PlatformTest.spec_inputs).concat(SpecSuite.runtime_files)
+	bundle_files = ["main.roc", "Base64.roc", "Engine.roc", "Layout.roc", "Port.roc", "PortJson.roc", "Url.roc", "Web.roc", "Wire.roc", "Worker.roc", "MarkupLiteral.roc", "Clipboard.roc", "WebCrypto.roc", "Html.roc", "Svg.roc", "Order.roc", "Protocol.roc", "ProtocolFacts.roc", "Effects.roc", "Files.roc", "Hosted.roc", "Cli.roc", "SpecRunner.roc", "PicturePage.roc", "Scm.roc", "Dom.roc", "JsonOut.roc", "host/crypto.zig", "host/crypto_result.zig", "host/crypto_abi.zig", "targets/wasm32/host.wasm"].concat(PlatformTest.spec_inputs).concat(SpecSuite.runtime_files)
 
-	## The production package's pure source closure, relative to platform/.
+	## The production package's pure source closure, relative to engine/.
 	engine_files : List(Str)
-	engine_files = ["Core", "Engine", "EngineHost", "EntryRoutes", "FxCore", "Layout", "MarkupAdvice", "Port", "PortJson", "PortJsonBody", "PortRegistry", "ReadyIndex", "Reconcile", "Seq", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "Worker", "WorkerCodec"].map(|name| "${name}.roc")
+	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "Layout", "MarkupAdvice", "Port", "PortJson", "PortJsonBody", "PortRegistry", "ReadyIndex", "Reconcile", "Seq", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "Worker", "WorkerCodec"].map(|name| "${name}.roc")
 
 	engine_bundle! : SpecSuite.Options, Str => Try(Str, _)
 	engine_bundle! = |o, out| {
@@ -46,10 +51,10 @@ Release := [].{
 		packed = "${o.build_dir}/release-engine-packed"
 		SpecSuite.fresh_dir!(stage)?
 		SpecSuite.fresh_dir!(packed)?
-		Path.copy!(Path.utf8("${o.root}/platform/main-engine.roc"), Path.utf8("${stage}/main.roc"))?
+		Path.copy!(Path.utf8("${o.root}/engine/main.roc"), Path.utf8("${stage}/main.roc"))?
 		Path.copy!(Path.utf8("${o.root}/LICENSE"), Path.utf8("${stage}/LICENSE"))?
 		for file in Release.engine_files {
-			Path.copy!(Path.utf8("${o.root}/platform/${file}"), Path.utf8("${stage}/${file}"))?
+			Path.copy!(Path.utf8("${o.root}/engine/${file}"), Path.utf8("${stage}/${file}"))?
 		}
 		Proc.run!({ program: o.compiler, args: ["bundle", "main.roc", "LICENSE"].concat(Release.engine_files).concat(["--output-dir", packed]), cwd: stage })?
 		match SpecSuite.files_with!(packed, ".tar.zst")? {
@@ -59,6 +64,48 @@ Release := [].{
 				Ok(name)
 			}
 			found => Err(EngineBundleNotFound(Str.inspect(found)))
+		}
+	}
+
+	## Write a staging root that pins the engine asset. The checked-in root
+	## keeps the local path so contributors build against this checkout.
+	pin_engine! : Str, Str, Str => Try({}, _)
+	pin_engine! = |root, stage, engine_url| {
+		source = Path.read_utf8!(Path.utf8("${root}/platform/main.roc"))?
+		local = "engine: \"../engine/main.roc\""
+		if source.split_on(local).len() != 2 {
+			return Err(NoEnginePath)
+		}
+		Path.write_utf8!(Path.utf8("${stage}/main.roc"), source.replace_each(local, "engine: \"${engine_url}\""))
+	}
+
+	## Bundle only the Web platform's own files. The released root points to
+	## the engine archive from the same release; the checkout uses its source.
+	web_bundle! : SpecSuite.Options, Str, Str, Str => Try(Str, _)
+	web_bundle! = |o, engine_archive, engine_url, out| {
+		stage = "${o.build_dir}/release-platform"
+		packed = "${o.build_dir}/release-platform-packed"
+		SpecSuite.fresh_dir!(stage)?
+		SpecSuite.fresh_dir!(packed)?
+		for file in Release.bundle_files.drop_if(|name| name == "main.roc") {
+			destination = "${stage}/${file}"
+			{ before: parent, .. } = destination.split_last("/") ?? crash "release platform file has no parent"
+			Path.create_all!(Path.utf8(parent))?
+			Path.copy!(Path.utf8("${o.root}/platform/${file}"), Path.utf8(destination))?
+		}
+		Release.pin_engine!(o.root, stage, engine_url)?
+		Proc.run!({
+			program: o.node,
+			args: ["scripts/with_engine_archive.mjs", o.compiler, engine_archive, engine_url, stage, "${o.build_dir}/release-package-cache", "bundle"].concat(Release.bundle_files).concat(["--output-dir", packed]),
+			cwd: o.root,
+		})?
+		match SpecSuite.files_with!(packed, ".tar.zst")? {
+			[archive] => {
+				name = archive.split_on("/").last() ?? archive
+				Path.copy!(Path.utf8(archive), Path.utf8("${out}/${name}"))?
+				Ok(name)
+			}
+			found => Err(BundleNotFound(Str.inspect(found)))
 		}
 	}
 
@@ -125,12 +172,9 @@ Release := [].{
 		SpecSuite.fresh_dir!(out)?
 		SpecSuite.build_web_platform!(o)?
 		PlatformTest.prepare!({ root: o.root, build_dir: o.build_dir, zig: o.zig })?
-		Proc.run!({ program: o.compiler, args: ["bundle"].concat(Release.bundle_files).concat(["--output-dir", out]), cwd: "${o.root}/platform" })?
-		bundle = match SpecSuite.files_with!(out, ".tar.zst")? {
-			[one] => one.split_on("/").last() ?? one
-			found => return Err(BundleNotFound(Str.inspect(found)))
-		}
 		engine_bundle = Release.engine_bundle!(o, out)?
+		engine_url = Release.engine_asset_url(version, engine_bundle)
+		bundle = Release.web_bundle!(o, "${out}/${engine_bundle}", engine_url, out)?
 		SpecSuite.copy_runtime!(o.root, out)?
 		bundle_url = "${Release.repo_url}/releases/download/${version}/${bundle}"
 		compiler = Str.from_utf8_lossy(Proc.capture!({ program: o.compiler, args: ["version"], cwd: o.root })?).trim()
@@ -145,7 +189,7 @@ Release := [].{
 		SpecSuite.copy_runtime!(o.root, "${root}/runtime")?
 		Path.copy!(Path.utf8("${o.root}/tests/release/check.mjs"), Path.utf8("${root}/runtime/check.mjs"))?
 		var $problems = []
-		engine_status = Proc.status!({ program: o.node, args: ["tests/release/engine-package.mjs", o.compiler, "${out}/${engine_bundle}"], cwd: o.root })?
+		engine_status = Proc.status!({ program: o.node, args: ["tests/release/engine-package.mjs", o.compiler, "${out}/${engine_bundle}", "${out}/${bundle}", engine_url], cwd: o.root })?
 		if engine_status != 0 {
 			$problems = $problems.append("released engine package contract failed (exit ${engine_status.to_str()})")
 		}

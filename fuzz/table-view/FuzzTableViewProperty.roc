@@ -1,9 +1,9 @@
 import star.Fuzz
 import star.Star
-import pf.Core
+import engine.Core
 import pf.Order
 import pf.Dom
-import pf.Engine exposing [Elem, Signal, State, Table]
+import engine.Engine exposing [Elem, Signal, State, Table]
 
 ## Tables and their views: bytes decode into a session of events over one
 ## app, and after every event each view must draw what a model that filters,

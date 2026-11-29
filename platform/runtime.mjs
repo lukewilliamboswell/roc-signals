@@ -2,7 +2,7 @@ import { StartupFrame } from "./startup.mjs";
 import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, checkedSeed, browserSeed, checkedZone, probeTimeZone } from "./environment.mjs";
 
 // Browser runtime of the web platform. The engine, which is Roc code
-// (platform/Core.roc, behind the authoring API in platform/Engine.roc),
+// (engine/Core.roc, behind the authoring API in platform/Engine.roc),
 // decides everything; this file applies its command bytes to the DOM and
 // routes DOM events back as (node id, handler number, payload bytes).
 // Commands are read straight out of Wasm linear memory after each call; views

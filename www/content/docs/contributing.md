@@ -35,7 +35,8 @@ recipe ready.
 
 | Path | Contents |
 |---|---|
-| `platform/` | The platform (`main.roc`): the engine (`Core.roc`, with read signatures, write sets and the scheduling decisions taken from them in `Sig.roc`, the plan of a keyed reconciliation in `Reconcile.roc`, the effect channel's request lifecycle in `FxCore.roc`, and a table, its views and their ordered keys in `TableCore.roc`, `View.roc` and `Seq.roc`), the authoring API (`Engine.roc`, including its opaque `Table`, `Html.roc`, the plain layout payloads in `Layout.roc`, clipboard requests in `Clipboard.roc`, cryptographic requests and key handles in `WebCrypto.roc`, pure utility modules `Base64.roc`, `Order.roc` and `Url.roc`, checked browser-name and HTTP-method primitives in public `Web.roc`, `Worker.roc` with its payload format `Wire.roc`, and `Port.roc` with its message format `PortJson.roc`), the hosted effects a worker job calls (`Hosted.roc`, bound in both hosts and reached only through `Effects.roc`, which the platform root hands to the engine with each job, and `Files.roc`, whose `build!` opens a builder), the Wasm host (`host/host.zig`, with the typed heaps behind file handles in `host/resources.zig`), the browser runtime (`runtime.mjs`, its fact-reader helper `environment.mjs` and worker script `worker.mjs`), and the native spec runner (`SpecRunner.roc`, with its walks and soaks, `PicturePage.roc` for exact host-template ranges and static route projection, the `Scm.roc` parser, the `Dom.roc` oracle, `host/spec.zig` with its system services in `host/os_posix.zig` and `host/os_windows.zig`, and `host/kernel32.def`, the Windows host's imports). Also `main-fuzz.roc`, a package root over the same pure modules (all but `Files.roc`, `Effects.roc`, `Hosted.roc` and `Cli.roc`) that the platform's own fuzz targets depend on |
+| `engine/` | The pure Roc engine package (`main.roc`), its authoring types and its host interface (`EngineHost.roc`). The engine implements scheduling (`Core.roc`, `Sig.roc`), reconciliation (`Reconcile.roc`), requests (`FxCore.roc`) and tables and their views (`TableCore.roc`, `View.roc`, `Seq.roc`). Its internal test root is `main-fuzz.roc`. |
+| `platform/` | The Web platform wraps the engine's authoring API and adds the HTML and SVG vocabularies, hosted worker effects, the Wasm host and JavaScript runtime, and the native spec runner. Its internal `main-fuzz.roc` also exposes the Web oracle and spec parser for properties that exercise them. |
 | `tests/` | Native lifetime contracts, browser contract tests and the apps they drive (`tests/apps/`, for example `store` for cells read and written at depth, `writes` for decisions, resets and `also`, `table` for a table and its table views, `remount` for `remount_on`, `files` for file handles, `file-effects` for operations on files, `ports` for ports, `worker-typed` for the task API, `deep-payload` for the payload's nesting bound, `prepared` for preparations, `tasks` for jobs that read and build files, `outbox` for posting requests and `gather` for one question split over several jobs, with the platform's fuzz targets of the effect channel and the controls beside their test apps as `fuzz-<subject>.roc`), the Chrome spec replay, and the release check helper |
 | `fuzz/` | The platform's fuzz targets of the shared support (the spec, wire and port formats, generated site trees, and tables with their views) and of the engine's pure cores (read signatures and write sets, a table's changes, a view kept from them, the request lifecycle and the reconciliation plan) |
 | `examples/` | The example apps, each with its specs, any fuzz targets of its own pure logic (`fuzz-<subject>.roc`), and any JavaScript of its own beside it (the port handlers of the Reading List, the Status Page and the Million-Row Explorer, `ports.mjs`; the simulated service of Conduit, Field Notes and the Status Page, `backend.mjs`; the Log Explorer's `log-timings` element, `timings.mjs`, the Status Page's `latency-feed-monitor`, `feed-monitor.mjs`, and the Million-Row Explorer's `query-meter`, `meter.mjs`); `examples/shared/` holds the JavaScript several examples load (the `plume-chart` and `worker-pool-panel` elements) |
@@ -195,20 +196,16 @@ published baseline. A release `roc bump` cannot read as it shipped is compared
 through one reviewed repair, recorded in `ApiDocs.baseline_repairs`: the gate
 downloads the published bundle, refuses it unless its SHA-256 is the recorded
 one, makes the repair's exact edits to its `main.roc` and says so in its
-output. 0.5.0 is repaired by exposing `EngineOnly`, because `roc bump` cannot
+output. 0.7.0 is repaired by exposing `WorkerCodec`, because `roc bump` cannot
 extract an API whose signatures name a type from an unexposed module. A repair
 kept after its release is no longer the latest fails the gate until it is
 removed.
 
-The working tree's side has the same limitation: `Wire.Sendable`'s `where`
-clause names the unexposed `WorkerCodec` types (roc-lang/roc#13022), so
-`roc bump` refuses the platform as it is. The gate compares it unrepaired
-first; when the refusal names a `WorkerCodec` type, it compares a copy of
-`platform/` whose root also exposes and imports `WorkerCodec`
-(`ApiDocs.candidate_repair`, edits that must apply exactly once), says so in
-its output, and so lists `WorkerCodec` as an added module the release does
-not expose. Any other refusal fails the gate, and once the unrepaired
-platform extracts, the kept repair fails the gate until it is removed.
+The candidate comparison bundles the local engine, stages the Web root
+with a versioned engine URL and warms Roc's package cache with the archive.
+`roc bump` then compares the staged root using the engine's release
+identity. Candidate checks use the published version as the comparison
+line. A release check uses the requested release version.
 
 The stages run in this order (`scripts/check_all.roc`). A problem does not
 stop the later stages; every problem is printed as a `FAIL` line at the end,
@@ -239,7 +236,7 @@ problems found before it.
 7. The API: every public `Engine` and `Html` symbol is documented, no Roc
    file but the platform's own fuzz targets names the internal engine package,
    and `roc bump` against the latest published platform bundle (above).
-8. `roc test` on the platform, the engine package (`platform/main-fuzz.roc`)
+8. `roc test` on the platform, the engine package (`engine/main-fuzz.roc`)
    and the tool (`cli/`); on the `main.roc` of every example and test app,
    which runs the `expect`s of every module the app imports (the tests of
    its transitions); on every registered fuzz target's root
@@ -397,8 +394,8 @@ Each kind of test lives where its subject does:
 
 No app has a `main-fuzz.roc`. An app's one entry point is `main.roc`, and
 nothing in an example exists only so that a platform test can drive it.
-`platform/main-fuzz.roc` is something else: the root of the engine package
-that the platform's own fuzz targets import.
+The platform's targets use `engine/main-fuzz.roc` for engine internals and
+`platform/main-fuzz.roc` when they need the Web oracle or parser.
 
 ## Expects
 
@@ -575,8 +572,8 @@ must not be a member of a type an app can name. A witness argument does not
 make a public member internal.
 
 `check` audits source comments, generated API coverage and dependencies on
-`platform/main-fuzz.roc`. Only registered platform fuzz targets may name that
-internal package outside the platform and tooling. Type-error fixtures under
+`engine/main-fuzz.roc` and `platform/main-fuzz.roc`. Only registered platform
+fuzz targets may name these internal packages outside the platform and tooling. Type-error fixtures under
 `tests/type-errors/` verify that apps cannot reach internal operations.
 `blueprint run api` builds and audits the reference without building examples.
 The release API comparison uses the actual published platform bundle, or its
@@ -736,8 +733,8 @@ Every fuzz property has an ordinary [roc-star](https://github.com/lukewilliambos
 app using the published 0.9.0-rc1 platform (`star`). Its implementation and saved
 inputs live beside the modules it tests. There are two kinds.
 
-The platform's own targets import the engine package,
-`platform/main-fuzz.roc`, as `pf`; they are its only users. They live under
+The platform's own targets import `engine/main-fuzz.roc` as `engine` and
+use `platform/main-fuzz.roc` as `pf` where they need Web helpers. They live under
 `fuzz/`, one directory each with a `main.roc`, and as `fuzz-<subject>.roc`
 beside the two test apps whose engine sequences they generate. They decode
 arbitrary bytes into valid programs and check the engine against a model:
@@ -1197,8 +1194,10 @@ place of the release's.
 ## Releases
 
 The standalone engine archive, `engine-<hash>.tar.zst`, ships under the
-same tag as the browser platform. Declare the same package URL in the
-native platform and in apps that import the package's authoring types.
+same tag as the Web platform. Its source lives in `engine/`. The Web
+platform's release bundle pins that engine URL and wraps its authoring API.
+Web apps name the Web platform URL and import its modules as usual. Other
+platforms can declare the engine package URL as a dependency.
 The platform root uses `EngineHost` for turns and worker callbacks and
 supplies its own linker inputs, hosted functions and protocol consumer.
 

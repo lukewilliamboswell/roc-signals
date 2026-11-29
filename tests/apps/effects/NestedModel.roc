@@ -1,4 +1,4 @@
-import pf.Core
+import engine.Core
 import pf.Dom
 import pf.SpecRunner
 

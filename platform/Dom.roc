@@ -1,4 +1,4 @@
-import Spelling
+import engine.Spelling
 import Base64
 import Protocol
 import parser.Html as MarkupHtml

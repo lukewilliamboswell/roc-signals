@@ -1,9 +1,9 @@
 app [main] {
-    pf: platform "<PLATFORM>",
+    engine: "<ENGINE>", pf: platform "<PLATFORM>",
 }
 
-import pf.Engine
-import pf.Core
+import engine.Engine
+import engine.Core
 import pf.Dom
 
 ## The contracts the native oracle and the engine package keep, one case per

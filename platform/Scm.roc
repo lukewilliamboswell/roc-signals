@@ -1,7 +1,8 @@
 import Protocol
 import JsonOut
-import Core
-import Web
+import engine.Engine
+import engine.EngineHost
+import engine.Web
 import Base64
 
 ## The `.scm` spec language: the one parser both spec runners use.
@@ -291,7 +292,7 @@ Scm := [].{
 		InitialTime(I64),
 		Seed(U128),
 		Languages(List(Str)),
-		TimeZone(Core.Zone),
+		TimeZone(Engine.Zone),
 		LocalStorage({ key : Str, value : Str }),
 
 		## Local storage cannot be used at all: every access throws, as in a
@@ -362,7 +363,7 @@ Scm := [].{
 
 	## The browser facts a spec starts from. Boot owns their fixed defaults, so
 	## empty boot bytes, a pure Boot literal and a spec agree on every value.
-	Environment : Core.Boot
+	Environment : Engine.Boot
 
 	## Resolve the environment forms once, retaining the source position of a
 	## cross-form error. Fixtures and deployment limits do not set browser facts.
@@ -456,7 +457,7 @@ Scm := [].{
 
 	## Specs state an initial offset followed by exact UTC-millisecond
 	## transitions. Their table covers all I64 time, independently of a probe.
-	time_zone : Sx, List(Sx) -> Try(Core.Zone, Problem)
+	time_zone : Sx, List(Sx) -> Try(Engine.Zone, Problem)
 	time_zone = |form, args| {
 		if args.len() < 2 or args.len() > 129 {
 			return Err(Scm.bad(form, "time-zone takes a name, an offset and at most 127 transitions"))
@@ -480,7 +481,7 @@ Scm := [].{
 			$offsets = $offsets.append({ from_ms, minutes: Scm.zone_minutes(Scm.arg(pair, 1))? })
 			$previous = from_ms
 		}
-		Core.zone_from({ name, from_ms: -9223372036854775808, until_ms: 9223372036854775807, offsets: $offsets }).map_err(|why| Scm.bad(form, why))
+		EngineHost.zone_from({ name, from_ms: -9223372036854775808, until_ms: 9223372036854775807, offsets: $offsets }).map_err(|why| Scm.bad(form, why))
 	}
 
 	## Check that a declared offset fits the boot protocol's signed minute
@@ -517,9 +518,9 @@ Scm := [].{
 	## Emit the explicit zone table with millisecond boundaries as decimal
 	## text, preserving I64 precision in JavaScript. Offsets keep their checked
 	## I32 representation and their declared order.
-	zone_json : Core.Zone -> JsonOut.Value
+	zone_json : Engine.Zone -> JsonOut.Value
 	zone_json = |held| {
-		zone = Core.zone_table(held)
+		zone = EngineHost.zone_table(held)
 		Object([
 			JsonOut.field("name", Text(zone.name)),
 			JsonOut.field("from_ms", Text(zone.from_ms.to_str())),
@@ -530,8 +531,8 @@ Scm := [].{
 
 	## The table a spec's zone holds, for a runner that writes it into boot
 	## bytes.
-	zone_table : Core.Zone -> Core.ZoneTable
-	zone_table = |zone| Core.zone_table(zone)
+	zone_table : Engine.Zone -> EngineHost.ZoneTable
+	zone_table = |zone| EngineHost.zone_table(zone)
 
 	## Pointer steps carry a zone-relative percentage or ask for the located
 	## element's centre. The runner rejects an ambiguous centre inside a zone.
@@ -3472,7 +3473,7 @@ expect {
 ## Unset specs use Boot's defaults, with no independent runner default.
 expect {
 	spec = Scm.parse("(test \"defaults\" (steps (mark-metrics)))")?
-	boot : Core.Boot
+	boot : Engine.Boot
 	boot = {}
 	spec.environment == boot
 }

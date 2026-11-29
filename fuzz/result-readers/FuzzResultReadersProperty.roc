@@ -1,9 +1,9 @@
 import star.Fuzz
 import star.Star
-import pf.Core
+import engine.Core
 import pf.Dom
-import pf.Engine
-import pf.Port
+import engine.Engine
+import engine.Port
 import pf.SpecRunner
 
 ## Stored result readers over generated issue, sample, dispose, progress and

@@ -1,9 +1,9 @@
 import star.Fuzz
 import star.Star
 import parser.Markup
-import pf.Core
+import engine.Core
 import pf.Dom
-import pf.Engine
+import engine.Engine
 import pf.MarkupLiteral
 import pf.Html
 import parser.Html as ParsedHtml

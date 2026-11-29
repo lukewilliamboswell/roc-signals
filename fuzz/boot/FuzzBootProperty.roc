@@ -1,5 +1,5 @@
 import star.Fuzz
-import pf.Core
+import engine.Core
 
 ## Boot decoding is total over arbitrary bytes. Every accepted nonempty
 ## input must be the exact encoding of the value it describes: tags, section

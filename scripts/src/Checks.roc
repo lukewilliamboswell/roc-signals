@@ -334,9 +334,8 @@ Checks := [].{
 		in_browser = browser_fixtures(Path.read_utf8!(Path.utf8("${o.root}/${browser_test}"))?, cases.keep_if(|test| test.program == Contracts).map(|test| test.name))
 		var $problems = in_browser.unknown.map(|name| "${browser_test} mounts the key contract ${name}, which is no case of tests/apps/key-contracts")
 		oracle_dir = "${dir}/oracle"
-		# Use one package root for the spec runner and the fixture's direct
-		# calls to Core and Dom. Two roots over the same modules can crash
-		# Roc while checking the fixture, even with the compiler cache off.
+		# This oracle fixture drives raw commands. Its staged Web platform
+		# shares the test-only engine root with the fixture's Core access.
 		staged_platform = "${oracle_dir}/platform"
 		Path.create_all!(Path.utf8(staged_platform))?
 		for source in SpecSuite.roc_files!("${o.root}/platform")? {
@@ -348,10 +347,17 @@ Checks := [].{
 			Path.create_all!(Path.utf8("${staged_platform}/${parent}"))?
 			Path.copy!(Path.utf8("${o.root}/platform/${file}"), Path.utf8("${staged_platform}/${file}"))?
 		}
+		staged_engine = "${oracle_dir}/engine"
+		Path.create_all!(Path.utf8(staged_engine))?
+		for source in SpecSuite.roc_files!("${o.root}/engine")? {
+			name = source.split_on("/").last() ?? source
+			Path.copy!(Path.utf8(source), Path.utf8("${staged_engine}/${name}"))?
+		}
 		platform_source = Path.read_utf8!(Path.utf8("${staged_platform}/main.roc"))?
-		Path.write_utf8!(Path.utf8("${staged_platform}/main.roc"), platform_source.replace_each("\n\texposes [", "\n\texposes [Core, Dom, ").replace_each("\nimport Core\n", "\nimport Core\nimport Dom\n"))?
+		oracle_platform = platform_source.replace_each("\n\texposes [", "\n\texposes [Dom, ").replace_each("../engine/main.roc", "../engine/main-fuzz.roc")
+		Path.write_utf8!(Path.utf8("${staged_platform}/main.roc"), oracle_platform)?
 		fixture = Path.read_utf8!(Path.utf8("${o.root}/tests/key-contracts/oracle.roc.txt"))?
-		Path.write_utf8!(Path.utf8("${oracle_dir}/main.roc"), fixture.replace_each("<PLATFORM>", "./platform/main.roc"))?
+		Path.write_utf8!(Path.utf8("${oracle_dir}/main.roc"), fixture.replace_each("<PLATFORM>", "./platform/main.roc").replace_each("<ENGINE>", "./engine/main-fuzz.roc"))?
 		runner_of = |program| match program {
 			Contracts => "${dir}/runner"
 			Oracle => "${oracle_dir}/runner"

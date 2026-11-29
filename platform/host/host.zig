@@ -1,5 +1,5 @@
 //! The Wasm host of the web platform, whose engine is Roc code
-//! (`platform/Core.roc`, behind the authoring API in `platform/Engine.roc`).
+//! (`engine/Core.roc`, behind the authoring API in `platform/Engine.roc`).
 //!
 //! The host owns exactly three things between calls: one opaque
 //! `Box(App)` (wrapped as `Box(Iter(App))` until roc-lang/roc#12953 is

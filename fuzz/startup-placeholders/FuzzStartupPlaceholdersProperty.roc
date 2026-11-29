@@ -1,8 +1,8 @@
 import star.Fuzz
 import star.Star
-import pf.Core
+import engine.Core
 import pf.Dom
-import pf.EntryRoutes
+import engine.EntryRoutes
 import Reference
 
 Input : { initial : U8, mode : U8, events : List(U8) }

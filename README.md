@@ -69,7 +69,8 @@ walks through writing, testing and running a first app.
 
 | Path | Contents |
 |---|---|
-| `platform/` | The engine (`Core.roc`, with read signatures and write sets in `Sig.roc`, tables and their table views in `TableCore.roc`, `View.roc` and `Seq.roc`), its authoring API (`Engine.roc`), the `Html` vocabulary, ordered sort values (`Order.roc`), typed worker tasks (`Worker.roc`, `Wire.roc`), ports (`Port.roc`, `PortJson.roc`), the Wasm host, the browser runtime and its worker script, the native spec runner, and the engine package the platform's own fuzz targets depend on (`main-fuzz.roc`) |
+| `engine/` | The pure Roc engine (`Core.roc`), its authoring API and the package consumed by platforms (`main.roc`). The repository’s fuzz targets can also reach internals through `main-fuzz.roc`. |
+| `platform/` | The Web platform wraps the engine package and adds HTML, browser services, the Wasm host, the browser runtime and worker script, and the native spec runner. |
 | `cli/` | `signals.roc`, the tool app authors use to create, serve, build and test an app; each release bundles it |
 | `examples/` | Example apps, each with its specs and, where its pure logic has a rule worth stating, a fuzz target of that logic (`fuzz-<subject>.roc`) |
 | `tests/`, `fuzz/` | Browser contract tests and the apps they drive, the Chrome spec replay, and the platform's own fuzz targets |

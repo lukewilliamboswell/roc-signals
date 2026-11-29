@@ -1,5 +1,5 @@
 import star.Fuzz
-import pf.Web
+import engine.Web
 import pf.Dom
 import NameModel
 import NameCorpus

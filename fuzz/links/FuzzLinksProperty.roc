@@ -1,5 +1,5 @@
 import star.Fuzz
-import pf.Web
+import engine.Web
 
 ## Independent scheme model: find a colon before any non-scheme character in
 ## browser-preprocessed input. A refusal never changes the original text.

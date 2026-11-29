@@ -1,7 +1,7 @@
 import star.Fuzz
 import star.Star
-import pf.TableCore exposing [Table]
-import pf.View
+import engine.TableCore exposing [Table]
+import engine.View
 import FollowVectors
 
 ## A table view kept from its table's changes, held to a filter, a sort and

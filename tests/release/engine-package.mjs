@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { readFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-const [roc, archive] = process.argv.slice(2);
+const [roc, archive, webArchive, engineUrl] = process.argv.slice(2);
 const artifact = await readFile(archive);
 const directory = await mkdtemp(join(tmpdir(), "signals-engine-package-"));
 const route = `/0.8.0-rc1/${basename(archive)}`;
@@ -55,7 +55,22 @@ try {
   const refused = await run(["check", "--no-cache", "private.roc"]);
   assert.notEqual(refused.code, 0);
   assert.match(refused.output, /package module is private/i);
-  console.log("engine package: external platform and app passed");
+  const web = join(directory, "web");
+  await mkdir(web);
+  execFileSync("tar", ["-xf", webArchive, "-C", web]);
+  const webRoot = await readFile(join(web, "main.roc"), "utf8");
+  assert.equal(webRoot.split(`engine: "${engineUrl}"`).length, 2);
+  const webFiles = execFileSync("tar", ["-tf", webArchive], { encoding: "utf8" }).split("\n");
+  assert.ok(!webFiles.some((file) => basename(file) === "Core.roc"));
+  const counter = await readFile(new URL("../../www/samples/counter/main.roc", import.meta.url), "utf8");
+  await writeFile(join(directory, "web-app.roc"), counter.replace("../../../platform/main.roc", "./web/main.roc"));
+  await writeFile(
+    join(directory, "Counter.roc"),
+    await readFile(new URL("../../www/samples/counter/Counter.roc", import.meta.url)),
+  );
+  const built = await run(["build", "--no-cache", "--target=wasm32", "--replace-dep", engineUrl, url, "web-app.roc"]);
+  assert.equal(built.code, 0, built.output);
+  console.log("engine package: external platform, app and packaged Web platform passed");
 } finally {
   server.close();
   await rm(directory, { recursive: true, force: true });

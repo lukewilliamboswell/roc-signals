@@ -1,5 +1,5 @@
 import star.Fuzz
-import pf.FxCore
+import engine.FxCore
 
 ## The request lifecycle (`FxCore`) against a model of it, with no engine in
 ## the loop. Bytes drive admissions, refusals, `Self` follow-ups, give-ups,

@@ -1,11 +1,10 @@
 import parser.Markup
-import Engine exposing [Attr, Elem, FilesHandler, Handler, HandlerOf, Signal]
-import Layout
-import Core
-import Web
-import Spelling
+import engine.Engine exposing [Attr, Elem, FilesHandler, Handler, HandlerOf, Signal]
+import engine.Layout
+import engine.EngineMarkup
+import engine.Web
+import engine.Spelling
 import MarkupLiteral
-import SignalCore
 
 ## Typed helpers for common HTML elements, attributes and events, built on
 ## `Engine.element`, `Engine.attr` and `Engine.on`.
@@ -78,7 +77,7 @@ Html := [].{
 			Static.Checked(plan, parts) => MarkupLiteral.render(plan, parts.map(Engine.const))
 			Static.Escaped(value) => Engine.text(value)
 		}
-		Core.placeholder(SignalCore.to_core(props.ready), static, body)
+		EngineMarkup.placeholder(props.ready, static, body)
 	}
 
 	## A checked HTML input keyword. Raw Engine.attr("type", text) remains
@@ -420,7 +419,7 @@ Html := [].{
 	## label. Following it is ordinary browser navigation. The destination must
 	## be checked; extra href attributes are a construction contract error.
 	link : Str, Web.Link, List(Attr(ctx)) -> Elem(ctx)
-	link = |label, destination, attrs| Core.checked_link(label, destination, attrs)
+	link = |label, destination, attrs| EngineMarkup.checked_link(label, destination, attrs)
 
 	## Set a checked destination on a custom link layout. Scheme checking belongs
 	## to Web.Link; raw Engine.attr remains available for deliberate raw text.
@@ -450,7 +449,7 @@ Html := [].{
 	## replacement cost the imported content. Engine updates never traverse it.
 	## Pictures refuse this wrapper even when its initial HTML is empty.
 	unsafe_html : Engine.Tag, List(Attr(ctx)), Signal(ctx, Str) -> Elem(ctx)
-	unsafe_html = |tag, attrs, html| Core.unsafe_html(tag, attrs, Engine.attr_s("title", html))
+	unsafe_html = |tag, attrs, html| EngineMarkup.unsafe_html(tag, attrs, html)
 
 	## `label_for(text, for_id, attrs)`: a caption for the control whose `id` is `for_id`.
 	label_for : Str, Str, List(Attr(ctx)) -> Elem(ctx)

@@ -1,5 +1,5 @@
-import Engine
-import Core
+import engine.Engine
+import engine.EngineHost
 
 ## Clipboard writes use the ordinary effect channel. They are kept on disposal;
 ## their result tells the app whether the browser accepted the user's copy.
@@ -7,11 +7,11 @@ Clipboard := [].{
 
 	## Copy plain text in the current batch, retaining a click's activation.
 	text : Str -> Engine.Ask({}, [NotAllowed, Unavailable, Refused])
-	text = |value| Core.make_ask(ClipboardWrite({ text: value, html: Plain }), read_copy)
+	text = |value| EngineHost.make_ask(ClipboardWrite({ text: value, html: Plain }), read_copy)
 
 	## Copy one item with both rich HTML and a plain-text representation.
 	html : { html : Str, text : Str } -> Engine.Ask({}, [NotAllowed, Unavailable, Refused])
-	html = |value| Core.make_ask(ClipboardWrite({ text: value.text, html: Html(value.html) }), read_copy)
+	html = |value| EngineHost.make_ask(ClipboardWrite({ text: value.text, html: Html(value.html) }), read_copy)
 
 }
 

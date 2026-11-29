@@ -1,12 +1,12 @@
 import star.Fuzz
 import star.Star
-import pf.Core
+import engine.Core
 import pf.Dom
-import pf.Engine
+import engine.Engine
 import pf.SpecRunner
-import pf.WorkerCodec
-import pf.Wire
-import pf.Worker
+import engine.WorkerCodec
+import engine.Wire
+import engine.Worker
 
 ## Generated structure: bytes decode into a site tree and a session over it,
 ## so the engine meets nestings no fixed app happens to contain.

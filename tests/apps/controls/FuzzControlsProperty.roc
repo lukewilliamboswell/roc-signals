@@ -1,6 +1,6 @@
 import star.Fuzz
-import pf.Core
-import pf.Engine
+import engine.Core
+import engine.Engine
 import pf.Dom
 import pf.Scm
 import pf.SpecRunner
