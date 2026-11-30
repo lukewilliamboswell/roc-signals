@@ -1413,7 +1413,7 @@ result would outlive its owner, and no value of that type is one, so a
 cleanup that asks for one does not compile. The rule is the type's, because
 a check made when a scope is disposed would first run in whichever branch
 closes last. The engine turns each command into the request it issues with a
-total `match`. A function that builds a command (`File.save`, a port
+total `match`. A function that builds a command (`File.download`, a port
 command's `send`) is typed by the one tag it returns, so its value fits a
 list of requests and a list of commands alike. Cleanup runs are counted per
 name in the engine's work record (Appendix B) so specs assert them
@@ -3825,26 +3825,16 @@ requests that take the handle and are performed on the browser's own file:
 
 Digests and URLs are pure in effect, like a read, so they are scoped.
 
-**Files leave the app as downloads, and arrive from the network.**
+**Files leave the app as downloads and arrive from the network.**
 
-- `File.save` is a command (`SAVE`, opcode 20) that saves the file's range
-  as a download under its own name or another. The runtime resolves the
-  handle when it applies the batch and, after the batch, clicks a link
-  with a `download` attribute over an object URL it revokes a moment
-  later. For a marked batch starting a view transition, resolution and the
-  download happen when the call returns, before its deferred DOM update.
-  A save issued in a click's turn runs inside that click's listener,
-  so the browser sees the user's gesture; a save issued later (from a
-  task's answer) runs without one, and Chrome may hold back a second
-  automatic download, which the platform documents rather than hides. The
-  browser tells the page nothing when it does, so no layer can report it
-  and no spec can see it. A save issued in the turn of the click that asks
-  for it carries the user's gesture. The save picker (`showSaveFilePicker`)
-  is not built. The same synchronous turn preserves activation for
-  `ClipboardWrite`, an app's port command and a port call (permission or
-  sharing, for example), provided its handler starts the browser operation
-  before yielding; a later result turn has no
-  such guarantee.
+- `File.download` is a Web service command (kind 63) that hands the file's
+  range to the download manager under its own name or another. The runtime
+  resolves the handle when it applies the batch, then clicks a link with a
+  `download` attribute over a temporary object URL. In a marked batch the
+  handle resolution and download happen before the deferred DOM update.
+  A command issued in the click's turn can use that click's transient
+  activation. A later command may be held back by the browser. The
+  platform learns only that it offered the download.
 - `File.fetch` is an HTTP request whose response body becomes a file the
   page holds (`Fetch`, FX kind 15, answered `Fetched({ status, headers,
   body })`, result tag 21 with one staged handle). The body is the
@@ -3879,14 +3869,84 @@ the handles the batch released, and the request keeps that `File`
 can therefore name a file whose last handle Roc drops in the same batch, and
 the runtime's handle table holds only the files of live handles.
 
-### Target effects
+### Entry selection and replacement
 
-**Target:** further browser services, each as a request kind or subscription
-in this channel, each landed whole (see
-[When a capability is built](#when-a-capability-is-built)):
+A `File` is a snapshot. Its Blob handle names its content, and an optional
+`SaveTarget` names the entry and the base it expects that entry to hold.
+The target's handle belongs to a separate heap of 64 slots. A target
+alone keeps no Blob. `File.read_only`, `File.slice` and the worker/port
+wire codec keep only read access. A result carrying a refreshed snapshot
+reuses the target of its replacement. Equality distinguishes a writable
+snapshot from its read-only form. Target equality compares both entry and
+base, and `same_entry` compares the entry only.
 
-- a save destination the user picks (`showSaveFilePicker`, Chromium only and
-  needing a gesture), as a request answering `[Canceled, Chosen(handle)]`.
+`File.open` requests a file picker with checked `FileType` hints, one or
+more choices and read or read-write access. A write grant gives a target
+for the snapshot. A declined or expired grant still gives the chosen
+read-only snapshot. An open result is all or nothing at either heap
+bound. A browser without the native picker APIs uses an input picker,
+which gives read-only files. One pending picker can hold the dialog at a
+time. Further open requests answer `Refused` and a Save As that needs the
+occupied picker answers `Busy`.
+
+The checked descriptor has a label of 1–128 UTF-8 bytes with no C0
+controls, a concrete lowercase ASCII media type of at most 128 bytes and
+1–32 distinct suffixes. Each suffix is a dot followed by 1–31 lowercase
+ASCII letters, digits, underscores or hyphens. The native Web chooser
+accepts alphanumeric suffixes up to 16 characters including the dot.
+The Web adapter passes compatible suffixes and the MIME hint to native
+pickers and all validated suffixes to the HTML fallback. Handoffs use the
+complete descriptor.
+[File System Access picker options](https://wicg.github.io/file-system-access/#api-file-picker-options).
+
+`SaveTarget.replace` checks write permission before it compares a base.
+An existing grant permits a later result turn to save. A permission prompt
+needs transient activation. The browser uses `getFile()` to compare
+modification time and size and uses the writable stream's staging file to
+publish on close. The conflict check cannot be made atomic with that
+commit. An outside edit can race the check or the subsequent snapshot
+read. `Overwrite` allows a different base when the app chooses to write
+it. Before publication, a failed copy or write aborts its staging stream.
+After a possible commit, a failed close answers `Uncertain(CommitUnknown)`.
+Failure to read or mint the resulting snapshot after a known commit answers
+`Uncertain(SnapshotUnavailable)`.
+
+`File.save_as` offers a suggested leaf name and optional type choices.
+A browser that supports writable pickers may create an empty destination
+during selection. The adapter checks the selected base before it writes.
+The platform cannot atomically distinguish another process's creation
+from the browser's provision of that entry. A browser without both native
+picker methods hands off a download and answers `Downloaded`. A picker
+interruption answers `Canceled`. The environment advertises this API
+capability as `save_in_place`.
+
+The platform deduplicates an entry with `isSameEntry` over the bounded live
+targets, unresolved target results and current writes. Each replacement
+reserves its nonzero entry id at engine admission and retains its typed
+target until the result is delivered. A second request to write to the same
+entry is refused with `Busy`. Save As checks the same entry lock after the
+user chooses a destination. The engine applies site policy before any
+admission. Picks and writes are kept and reparent to a surviving ancestor.
+Superseding sites and `keep_current` reject them as a contract error.
+The Web executor caps unresolved picker and write operations at 64, including
+work from a retired instance that the browser has yet to settle.
+
+Inline `Bytes` are checked against the `maxSaveBytes` deployment cap
+before the command buffer grows. The limit is 8 MiB by default and can be
+zero through 64 MiB. `Copy(file)` resolves the file range as a Blob and
+streams it under the `maxFileBytes` cap. A copy that can no longer read its
+source answers `Unreadable`. A fallback download hands off the Blob and
+cannot later confirm that a browser could read it successfully.
+
+| Failure | Control |
+|---|---|
+| Calling replace without authority or forging a target | Opaque type and the fallible `save_target` accessor |
+| Invalid descriptor | `InvalidFileType` at construction |
+| Invalid suggested leaf name, forbidden effect site or malformed transport | Contract fault at the request or decoder |
+| Cap refusal before execution, or an entry already writing | Typed `Refused`, `TooLarge` or `Busy` |
+| Missing user activation or denied authority | `Denied` carries its reason. Open can still deliver a read-only snapshot after write denial |
+| External edit, read failure or unpublished write failure | `Changed`, `Unreadable` or `Unavailable` |
+| Possible publication without confirmation, or confirmed publication without a new snapshot | `Uncertain` with the reason. The platform performs no retry |
 
 ## Browser Events and Policies
 
@@ -4889,9 +4949,14 @@ of steps written against the rendered UI:
   answer, its body becoming the file. `(max-output-bytes N)` in the setup is
   the runtime's
   `maxOutputBytes`; `(max-paste-bytes N)` likewise sets `maxPasteBytes`.
-  `expect-saved K NAME TEXT` asserts the K-th file the app
-  saved in this document (its name and contents) and `expect-saves N` how
-  many it saved.
+  `expect-download K NAME TEXT` and `expect-downloads N` read the
+  download log. Picker questions use `answer-open` or `answer-save-as`.
+  `run-effect` performs a replacement. Fixture edits and permission changes
+  use `change-file`, `revoke-file` and `prompt-file`. `expect-file` observes
+  an entry's content and `expect-saved K NAME TEXT` observes a committed
+  write. `expect-targets N` counts writable handles. The fixture capability
+  and inline limit use `save-in-place` and `max-save-bytes`. A file's setup
+  form may include `:writable` after its optional repeat count.
 - **Ports** — neither runner calls the page's port handlers; port traffic
   is stubbed as HTTP is. A port call shares `run-effect`'s occurrence
   numbering: `expect-port-call N port json` checks its message and
@@ -6148,9 +6213,16 @@ UploadProps := { url : Str, method : UploadMethod ?? "POST", headers : List((Str
                  timeout : [Unlimited, Ms(U32)] ?? Unlimited, credentials : Credentials ?? SameOrigin }
 File.sha256 : File -> Ask(List(U8), FileError)      # 32 digest bytes
 File.object_url : File -> Ask(Str, FileError)       # URL valid while the handle lives
-File.save : File, { name : [Same, Named(Str)] ?? Same }
-            -> [Save({ file : File, name : Str })]   # a command: a download; typed by its one tag,
-                                              # use command(...) in a typed plan; cleanup takes List(Command)
+File.download : File, { name : [Same, Named(Str)] ?? Same } -> Command
+FileType.make : { label : Str, mime : Str, extensions : List(Str) } -> Try(FileType, [InvalidFileType(Str)])
+File.save_target : File -> Try(SaveTarget, [ReadOnly])
+File.read_only : File -> File
+SaveTarget.name : SaveTarget -> Str
+SaveTarget.same_entry, SaveTarget.is_eq : SaveTarget, SaveTarget -> Bool
+File.open : File.OpenProps -> Ask(File.OpenResult, File.OpenError)
+File.save_as : File.Contents, File.SaveAsProps -> Ask(File.SaveAsResult, File.SaveAsError)
+SaveTarget.replace : SaveTarget, File.Contents, SaveTarget.ReplaceProps -> Ask(File, SaveTarget.ReplaceError)
+File.Contents : [Bytes(List(U8)), Copy(File)]
 File.fetch : File.FetchProps -> Ask(Fetched, FetchFailure)
 File.FetchProps := { url : Str, method : Method ?? "GET", headers : List((Str, Str)) ?? [],
                 timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default,
@@ -6356,7 +6428,7 @@ Port.SubscriptionProps := { name : Str, delivery : Delivery }
 registrations : ports -> List(PortRegistration) # derive an annotated record, including nested records
 Command.name, Call.name, Subscription.name : ... -> Str
 Command.send : Command(output), output -> [PortCommand({ port : Str, message : PortMessage, refusal : [None, TooDeep] })]
-                                              # typed by its one tag, as File.save is
+                                              # usable in a typed plan through command(...)
 Call.ask : Call(input, output), input -> Ask(output, Port.Error)
 Call.request : Call(input, output), input -> Request       # a PortCall
 Call.result : Call(input, output), Result -> Try(output, Port.Error)
@@ -7067,6 +7139,41 @@ A reference hole carries no name on the wire: the engine alone holds the
 name. Its `INST` operand assigns its element an id for commands such as
 `REF`, freed with the row. The runtime keeps that command address separate
 from event routing, which still uses the row's id.
+
+**Web file services.** Kinds 60, 61 and 62 are open, replace and Save As
+questions. A descriptor list is
+`count:u32 (label:str mime:str n:u32 extension:str*n)*count`.
+Their payloads follow. Flags are strictly zero or one.
+
+| Service kind | Payload | Handles in issue order |
+|---|---|---|
+| 60 Open | `multiple:u8 write:u8 types` | None |
+| 61 Replace | `overwrite:u8 entry:u64 size:u64 modified:i64 contents` | Target (kind 4), followed by a Blob (kind 1) only for a copy |
+| 62 Save As | `name:str types contents` | One Blob only for a copy |
+| 63 Download | `start:u64 len:u64 name:str` | One Blob |
+
+`contents` is `0:u8 bytes:rest` for inline contents or
+`1:u8 start:u64 len:u64` for a copy. Save As and replace cap inline
+contents before admission. Web boot section 15 carries
+`save_in_place:u8 max_save_bytes:u32`. An absent section has a false
+capability and an 8 MiB cap.
+
+A file-service answer's tag 0 carries `count:u32` and then that many
+snapshot records in order. Each record is `size:u64 name:str mime:str
+mode:u8`, followed by `entry_id:u64 modified:i64` for modes 1 and 2.
+Every record stages a Blob handle. Mode 0 is read-only. Mode 1 stages a
+target handle after its Blob. Mode 2 appears only on replace, where the
+typed reader verifies the entry and carries the original target forward
+with the new conflict base. Malformed framing and a wrong handle kind
+are contract faults. The same snapshot records are used by Web handoffs.
+
+The other tags are 1 canceled, 2 handed to downloads, 3 changed, 4 busy,
+5 permission denied, 6 no activation, 7 too large, 8 unavailable,
+9 commit unknown, 10 snapshot unavailable, 11 unreadable and 12
+refused. Only 7 and 8 carry bytes, respectively `actual:u64 limit:u64`
+and `reason:str`. All of these tags have no handles. The engine's local
+inline limit refusal carries the same two measures without emitting a
+service command.
 
 **Attribute presence and values.** In `ATTR`, `HATTR` and an attribute
 hole's `INST` operand, `presence` is `0` (remove, with no value operand)

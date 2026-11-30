@@ -7,8 +7,8 @@ template = "page.html"
 
 # Files
 
-A user gives your app a file by choosing it in a file input, dropping it on
-the page or pasting it. The app receives a `File`: a handle with the file's
+A user gives your app a file by choosing it in a picker or file input,
+dropping it on the page or pasting it. The app receives a `File`: a handle with the file's
 name, size and type. It does not receive the bytes on the page: the
 browser keeps the file, and the app decides what crosses into its memory.
 
@@ -25,7 +25,8 @@ ranges it needs straight into the worker's memory.
 | Process it: parse, convert, search, count | A [worker task](#reading-a-file-in-a-worker) that is sent the file and reads it with `file.contents!` or `file.read!` | Read into the worker, off the page's thread, as much as the job asks for |
 | Read a small file in a simple app | A page read: `file.read_bytes({})`, `file.read_utf8({})` | Read on the page's thread and copied into the page's memory |
 | Produce a new file to save or send on | A task whose job writes it with `Files.build!` (see [Files in Tasks](@/docs/files-in-tasks.md)) | Built in the worker; the new file never enters the page's memory |
-| Download a file, or save one | [`File.fetch`](@/docs/files-in-tasks.md#downloading-into-a-file) and [`File.save`](@/docs/files-in-tasks.md#saving) | Stay in the browser |
+| Fetch a file or download it to disk | `File.fetch` or `File.download` | Stay in the browser |
+| Choose an entry to edit, replace it or save to another entry | `File.open`, `SaveTarget.replace` or `File.save_as` | Inline bytes for small writes or a copy by handle |
 
 ## Receiving files
 
@@ -60,6 +61,55 @@ The handler family is generic over its payload: `FilesHandler(ctx)` is
 `also` as a text handler. Attaching a files handler to a text event is a
 compile error. For a raw element, `Engine.on_files` takes `Change`, `Drop`
 or `Paste`, so an event that cannot carry files cannot be selected.
+
+## Open and save from a button
+
+Use `File.open({ access: ReadWrite })` when the app edits a document and
+can save to its original entry. The first choice of file starts in the
+user's click. `Read` is the default, and `multiple: True` permits more than
+one file. Add an `accept` list of checked `FileType` descriptors to offer
+type filters. A picker dismissal answers `Ok(Canceled)`. When write access
+is denied, the files still arrive for reading in `Ok(Opened(files))`.
+
+Each `File` is a snapshot. To write the same entry, get a `SaveTarget` with
+`file.save_target()` and handle `Err(ReadOnly)`. `target.replace(contents, {})`
+checks the entry against the base it was opened from. Keep the returned
+snapshot after a successful save so the next replacement checks the new base.
+The previous snapshot and target still refer to their earlier base.
+When two opens refer to the same entry, their targets agree under
+`same_entry` and share one in-flight write. `is_eq` checks the base too.
+
+`File.save_as(contents, { name })` asks the user where to write, using
+`name` as the suggested leaf name. It answers `Saved(file)` with its new
+snapshot, or `Canceled`. When the browser lacks native writable pickers,
+open offers read-only files and Save As hands the contents to the download
+manager and answers `Downloaded`. Read `Boot.save_in_place` to reflect
+this capability in the page. A download is a browser handoff, and the
+platform cannot tell whether the user kept it.
+
+Both write requests accept `Bytes(bytes)` for small inline writes, or
+`Copy(file)` to stream a file or range by handle. A task can use
+`Files.build!` to produce the file before the page copies it. The deployment
+sets the inline ceiling with `maxSaveBytes` (8 MiB by default, at most
+64 MiB). Copying is bounded by `maxFileBytes` (256 MiB by default). A byte
+limit failure answers `TooLarge({ bytes, limit })`.
+
+A replace can run from a later turn when permission is already granted.
+A picker or permission prompt needs transient user activation. Plan
+pickers and writes in an effect site that keeps the answer, such as
+`watch_changes` or `on_post`. A superseding site or `keep_current`
+cannot issue them. A write already in flight for the same entry answers
+`Busy`. `Changed` means an outside edit or removal left a different base.
+Ask the user whether to overwrite before choosing `on_conflict: Overwrite`.
+If a write answers `Uncertain`, reopen the entry and inspect it before
+trying again. The browser's conflict check compares file size and
+modification time. An outside write can race that check or the new
+snapshot read after the commit.
+
+`File.read_only` retains the bytes handle and drops write authority.
+Taking a slice or sending the file to a worker also gives a read-only
+file. An instance can hold up to 64 targets independently of its 64 file
+handles. A target alone holds no file contents.
 
 ## How long a file lasts
 

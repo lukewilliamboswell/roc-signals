@@ -871,7 +871,7 @@ asks for one does not compile.
 {{ sample(file="effects.roc", region="cleanup") }}
 
 A command written as a tag (`Title("Search")`) fits a list of commands and
-a list of requests alike, and so does one built by `File.save` or by a port
+a list of requests alike, and so does one built by `File.download` or by a port
 command's `send`. A function of your own that builds a command for a
 cleanup returns `Engine.Command`, and a plan written as a named function
 returns `List(Engine.Command)`.

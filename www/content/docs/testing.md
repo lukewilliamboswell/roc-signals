@@ -787,12 +787,24 @@ that needs deterministic stamps makes them in Roc, as Reading List does.
 | `(expect-keys N)` | The app holds exactly N [cryptographic key handles](@/docs/effects-and-browser.md#cryptography-and-bytes-in-text); a pending request may keep its browser key after its Roc handle is released |
 | `(expect-files N)` | The app holds exactly N [file handles](@/docs/files.md) |
 | `(expect-upload N "name" START LEN)` | The N-th effect occurrence is a pending upload whose body is `LEN` bytes from `START` of the setup file `name` |
-| `(expect-saved K "name" "text")` | The K-th file (from 1) the app saved in this document (`File.save`) was saved under `name` and held exactly `text` |
-| `(expect-saves N)` | The app saved exactly N files in this document |
+| `(answer-open N "name" …)`, `(answer-open N cancel)` | Resolve the N-th effect occurrence, a pending `File.open` |
+| `(answer-save-as N "name")`, `(answer-save-as N cancel)`, `(answer-save-as N download)` | Choose an entry or dismiss a pending save picker, or hand off a fallback download |
+| `(run-effect N)` | Perform the N-th effect occurrence, including a pending replacement |
+| `(change-file "name" "text")` | Edit the entry outside the app |
+| `(revoke-file "name")`, `(prompt-file "name")` | Revoke write access or make the entry require a new permission prompt |
+| `(expect-file "name" "text")` | The entry has exactly the given contents |
+| `(expect-saved K "name" "text")` | The K-th committed write (from 1) targeted the given entry and wrote exactly the given contents |
+| `(expect-targets N)` | The app holds exactly N save-target handles |
+| `(expect-download K "name" "text")` | The K-th download (from 1) handed the given name and contents to the download manager |
+| `(expect-downloads N)` | The app requested exactly N downloads in this document |
 
-A spec writes out the contents of the files it uses, so both runners give
-the app the same bytes; a step that names a file no `file` form declares
-fails.
+A spec writes out the contents of the files it uses so both runners give
+the app the same bytes. Use `(file "name" "mime" "text" :writable)` to
+grant a picker write permission. An optional repeat count goes before
+`:writable`. `(save-in-place false)` exercises read-only open and Save As
+download fallback. `(max-save-bytes N)` sets the deployment's inline save
+limit. Specs use fixture entries for pickers and writes. A Save As answer
+can create a new entry without a prior setup form.
 `expect-files` counts handles, so it shows when the app lets a file go:
 after the state that held it is written without it, or its scope is
 disposed. A file step gives the app exactly the declared name, type and
@@ -821,8 +833,8 @@ any reuse in the browser must equal. The files its answer holds are then
 handles the app holds, with the bytes the job built, in both runners, so a
 later read, digest or save of them gives the same bytes. A `File.fetch`
 takes the staged `stub-http` answer, its body becoming the file. Neither
-runner downloads anything: a save is logged, and `expect-saved` reads its
-name and contents.
+runner starts a download manager. `expect-download` reads the download
+log and `expect-saved` reads committed fixture writes.
 
 ### Ports
 
