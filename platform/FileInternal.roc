@@ -1,6 +1,7 @@
 import engine.Engine
 import engine.EngineHost
 import engine.Web
+import engine.WorkerCodec
 import FileCapabilities
 import FileType
 import WebServiceWire
@@ -285,6 +286,37 @@ FileInternal := [].{
 			bytes = File.contents!(file)?
 			Str.from_utf8(bytes).map_err(|_| InvalidUtf8)
 		}
+
+		## Carry a file by its read handle. The wire metadata names the
+		## original file and the accepted range. Only its read handle crosses.
+		encoder_for : encoding -> (File, state -> Try(state, err))
+			where [encoding.encode_handle : encoding, { attachment : WorkerCodec.Attachment(Scope), metadata : List(WorkerCodec.Field) }, state -> Try(state, err)]
+		encoder_for = |encoding| {
+			Encoding : encoding
+			|file, encoder_state| {
+				attachment = FileInternal.wire_attachment(file)
+				Encoding.encode_handle(encoding, { attachment, metadata: [Text(file.name), Text(file.mime), Number(file.size), Number(file.start), Number(file.len)] }, encoder_state)
+			}
+		}
+
+		## Decode the original file's metadata and validate its exact range.
+		## A worker's host effects come from the receiving attachment scope.
+		parser_for : encoding -> (state -> Try({ value : File, rest : state }, err))
+			where [encoding.parse_handle : encoding, { fields : List(WorkerCodec.FieldKind), state : state } -> Try({ value : { attachment : WorkerCodec.Attachment(Scope), metadata : List(WorkerCodec.Field) }, rest : state }, err), encoding.invalid_value : encoding, state -> err]
+		parser_for = |encoding| {
+			Encoding : encoding
+			|parser_state| {
+				{ value: { attachment, metadata }, rest } = Encoding.parse_handle(encoding, { fields: [Text, Text, Number, Number, Number], state: parser_state })?
+				match metadata {
+					[Text(filename), Text(media_type), Number(total), Number(start), Number(len)] => {
+						file = FileInternal.placed_file(FileInternal.attachment_file(attachment), { name: filename, mime: media_type, size: total, start, len }) ? |_| Encoding.invalid_value(encoding, rest)
+						Ok({ value: file, rest })
+					}
+					_ => Err(Encoding.invalid_value(encoding, rest))
+				}
+			}
+		}
+
 	}
 
 	## The write authority for one named file entry and the base snapshot
@@ -489,6 +521,58 @@ FileInternal := [].{
 		EngineHost.on_handles({ event: name, kind: 2, policy: { prevent: False, stop: False }, decode: decode_files }, handler)
 	}
 
+	## The hosted operations a worker's files and builders carry by value.
+	JobEffects : {
+		read! : U64, U64, U64 => List(U8),
+		size! : U64 => U64,
+		mint! : () => Box(U64),
+		open! : U64, List(U8), List(U8), U64, U64, U64 => U8,
+		append! : U64, List(U8) => U8,
+		append_file! : U64, U64, U64, U64 => U8,
+		finish! : U64, U64 => U8,
+	}
+
+	## The Web attachment scope retains the metadata and local job access
+	## associated with a Blob. It never carries a SaveTarget.
+	Scope : { name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }
+
+	## Only a read-only file is reconstructed from an attachment.
+	attachment_file : WorkerCodec.Attachment(Scope) -> File
+	attachment_file = |{ handle, scope: { name, mime, size, start, len, reach } }|
+		File.{ blob: handle, name, mime, size, start, len, reach, target: ReadOnly }
+
+	## Send the Blob handle and metadata without its write target.
+	wire_attachment : File -> WorkerCodec.Attachment(Scope)
+	wire_attachment = |file| {
+		handle: file.blob,
+		scope: { name: file.name, mime: file.mime, size: file.size, start: file.start, len: file.len, reach: file.reach },
+	}
+
+	## Attach the job's effects to boxes minted in the worker instance.
+	job_files : List(Box(U64)), JobEffects -> List(File)
+	job_files = |handles, effects| handles.map(|handle| { ..FileInternal.held_file(handle), reach: InJob(effects) })
+
+	## An instance's freshly minted Blob. The decoder supplies metadata.
+	held_file : Box(U64) -> File
+	held_file = |handle| { blob: EngineHost.handle_from_box(handle), name: "", mime: "", size: 0, start: 0, len: 0, reach: OnPage, target: ReadOnly }
+
+	## Fill a receiving Blob with the metadata decoded from a payload.
+	placed_file : File, { name : Str, mime : Str, size : U64, start : U64, len : U64 } -> Try(File, [Malformed])
+	placed_file = |source, { name, mime, size, start, len }|
+		if FileInternal.handle_kind(source.blob) != 1 or start > size or len > size - start {
+			Err(Malformed)
+		} else {
+			Ok({ ..source, name, mime, size, start, len, target: ReadOnly })
+		}
+
+	## The file facts the worker and port protocols carry with each Blob.
+	file_parts : File -> { name : Str, mime : Str, size : U64, start : U64, len : U64 }
+	file_parts = |file| { name: file.name, mime: file.mime, size: file.size, start: file.start, len: file.len }
+
+	## Resolve the handle and its range for a Web service's request.
+	file_ref : File -> { token : U64, start : U64, len : U64 }
+	file_ref = |file| { token: file.blob.token(), start: file.start, len: file.len }
+
 	## Decode the snapshot record shared by open/save and Web handoffs.
 	## Handoffs mint each writable target alongside its snapshot.
 	decode_snapshots : List(U8), List(EngineHost.HostHandle) -> Try(List(File), Str)
@@ -528,63 +612,17 @@ FileInternal := [].{
 	]
 
 	decode_request : { kind : U16, payload : List(U8), handles : U64 } -> Try(Request, Str)
-	decode_request = |{ kind, payload, handles }| {
-		start = { bytes: payload, offset: 0 }
-		if kind == FileInternal.open_kind {
-			more = get_flag(start)?
-			write = get_flag(more.rest)?
-			types = get_types(write.rest)?
-			finish(types.rest)?
-			if handles != 0 {
-				return Err("a file picker does not take handles")
-			}
-			return Ok(Open({ multiple: more.value, writable: write.value, accept: types.value }))
-		}
-		if kind == FileInternal.replace_kind {
-			conflict = get_flag(start)?
-			entry = get_u64(conflict.rest)?
-			size = get_u64(entry.rest)?
-			modified = get_u64(size.rest)?
-			contents = get_contents(modified.rest)?
-			if entry.value == 0 or handles != count_copy(contents) + 1 {
-				return Err("replace requires an entry and ordered target and source handles")
-			}
-			return Ok(Replace({ overwrite: conflict.value, entry: entry.value, size: size.value, modified: modified.value.to_i64_wrap(), contents }))
-		}
-		if kind == FileInternal.save_as_kind {
-			name = get_text(start)?
-			if !is_leaf_name(name.value) {
-				return Err("File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes")
-			}
-			types = get_types(name.rest)?
-			contents = get_contents(types.rest)?
-			if handles != count_copy(contents) {
-				return Err("save-as takes a handle only with a copied source")
-			}
-			return Ok(SaveAs({ name: name.value, accept: types.value, contents }))
-		}
-		if kind == FileInternal.download_kind {
-			from = get_u64(start)?
-			len = get_u64(from.rest)?
-			name = get_text(len.rest)?
-			finish(name.rest)?
-			if handles != 1 {
-				return Err("download takes exactly one file handle")
-			}
-			return Ok(Download({ name: name.value, start: from.value, len: len.value }))
-		}
-		Err("unknown file service kind")
-	}
+	decode_request = |{ kind, payload, handles }| read_request({ kind, payload, handles: Counted(handles) })
 
 	## Check a mount's deployment limit on inline save bytes before the
 	## engine publishes the request. The slice can share the encoded
 	## request while checking its length. Bytes are copied to no command.
-	inline_budget : U64, { kind : U16, payload : List(U8), handles : U64 } -> [None, Refused(List(U8))]
-	inline_budget = |limit, request| {
-		if request.kind != FileInternal.save_as_kind and request.kind != FileInternal.replace_kind {
+	inline_budget : U64, { kind : U16, payload : List(U8) } -> [None, Refused(List(U8))]
+	inline_budget = |limit, { kind, payload }| {
+		if kind != FileInternal.save_as_kind and kind != FileInternal.replace_kind {
 			return None
 		}
-		size = match FileInternal.decode_request(request) {
+		size = match read_request({ kind, payload, handles: Uncounted }) {
 			Ok(SaveAs({ contents: Inline(bytes), .. })) | Ok(Replace({ contents: Inline(bytes), .. })) => bytes.len()
 			Ok(_) => return None
 			Err(reason) => crash "contract: ${reason}"
@@ -599,20 +637,64 @@ FileInternal := [].{
 	handle_kind = |handle| handle.token().shr_zf_wrap(16).to_u8_wrap()
 }
 
+read_request : { kind : U16, payload : List(U8), handles : [Counted(U64), Uncounted] } -> Try(FileInternal.Request, Str)
+read_request = |{ kind, payload, handles }| {
+	start = { bytes: payload, offset: 0 }
+	if kind == FileInternal.open_kind {
+		more = get_flag(start)?
+		write = get_flag(more.rest)?
+		types = get_types(write.rest)?
+		finish(types.rest)?
+		if !handle_count_is(handles, 0) {
+			return Err("a file picker does not take handles")
+		}
+		return Ok(Open({ multiple: more.value, writable: write.value, accept: types.value }))
+	}
+	if kind == FileInternal.replace_kind {
+		conflict = get_flag(start)?
+		entry = get_u64(conflict.rest)?
+		size = get_u64(entry.rest)?
+		modified = get_u64(size.rest)?
+		contents = get_contents(modified.rest)?
+		if entry.value == 0 or !handle_count_is(handles, count_copy(contents) + 1) {
+			return Err("replace requires an entry and ordered target and source handles")
+		}
+		return Ok(Replace({ overwrite: conflict.value, entry: entry.value, size: size.value, modified: modified.value.to_i64_wrap(), contents }))
+	}
+	if kind == FileInternal.save_as_kind {
+		name = get_text(start)?
+		if !is_leaf_name(name.value) {
+			return Err("File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes")
+		}
+		types = get_types(name.rest)?
+		contents = get_contents(types.rest)?
+		if !handle_count_is(handles, count_copy(contents)) {
+			return Err("save-as takes a handle only with a copied source")
+		}
+		return Ok(SaveAs({ name: name.value, accept: types.value, contents }))
+	}
+	if kind == FileInternal.download_kind {
+		from = get_u64(start)?
+		len = get_u64(from.rest)?
+		name = get_text(len.rest)?
+		finish(name.rest)?
+		if !handle_count_is(handles, 1) {
+			return Err("download takes exactly one file handle")
+		}
+		return Ok(Download({ name: name.value, start: from.value, len: len.value }))
+	}
+	Err("unknown file service kind")
+}
+
+handle_count_is : [Counted(U64), Uncounted], U64 -> Bool
+handle_count_is = |actual, expected| match actual {
+	Counted(count) => count == expected
+	Uncounted => True
+}
+
 Target : [ReadOnly, Writable(SaveTarget)]
 
 Reach : [OnPage, InJob(JobEffects)]
-
-## The hosted operations a worker's files and builders carry by value.
-JobEffects : {
-	read! : U64, U64, U64 => List(U8),
-	size! : U64 => U64,
-	mint! : () => Box(U64),
-	open! : U64, List(U8), List(U8), U64, U64, U64 => U8,
-	append! : U64, List(U8) => U8,
-	append_file! : U64, U64, U64, U64 => U8,
-	finish! : U64, U64 => U8,
-}
 
 picker_policy : EngineHost.ServicePolicy
 picker_policy = { dispose: Keep, supersede: Forbid, keep_current: Forbid, delivery: OneShot, exclusive: 0 }
@@ -1041,10 +1123,10 @@ expect {
 ## The inline budget counts only content data, before a save reaches the host.
 expect {
 	body = put_types(put_text([], "note.txt"), []).append(0).concat([1, 2, 3])
-	request = { kind: FileInternal.save_as_kind, payload: body, handles: 0 }
+	request = { kind: FileInternal.save_as_kind, payload: body }
 	[
 		FileInternal.inline_budget(3, request) == None,
 		FileInternal.inline_budget(2, request) == Refused(put_u64(put_u64([], 3), 2)),
-		FileInternal.decode_request({ ..request, handles: 1 }).is_err(),
+		FileInternal.decode_request({ kind: request.kind, payload: request.payload, handles: 1 }).is_err(),
 	] == List.repeat(True, 3)
 }
