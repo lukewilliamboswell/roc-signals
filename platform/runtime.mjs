@@ -759,7 +759,7 @@ function readServiceCommand(runtime, reader, requested) {
   const count = dv.getUint32(at, true); at += 4;
   if (kind === 0 || progressMs > 0 && progressMs < 16 || count > 192) throw new ContractFault("contract: invalid service command header");
   need(count * 8 + 4);
-  const handles = [];
+  const handles = [], handleKinds = [], tokens = [];
   const preflight = reader.mode === "preflight";
   for (let index = 0; index < count; index += 1) {
     const token = dv.getBigUint64(at, true); at += 8;
@@ -768,12 +768,14 @@ function readServiceCommand(runtime, reader, requested) {
     const object = preflight ? undefined : heap.get(token);
     if (!preflight && object === undefined) throw new ContractFault("contract: service command names an unheld handle");
     handles.push(object);
+    handleKinds.push(kindByte);
+    tokens.push(token);
   }
   const length = dv.getUint32(at, true); at += 4;
   need(length);
   // A queued effect can outlive the command buffer. Preflight never retains it.
   const payload = preflight ? u8.subarray(at, at + length) : u8.slice(at, at + length);
-  const effect = runtime.decodeServiceCommand({ id, kind, progressMs, payload, handles });
+  const effect = runtime.decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens });
   queueEffect(runtime, reader, effect);
   return at + length;
 }
@@ -3591,6 +3593,7 @@ export class RocEngineRuntime {
     this.fxOut = [];
     // id -> { kind, req, cancel } for every effect this runtime holds.
     this.live = new Map();
+    this.serviceRoutes = new Map();
     // Manual mode: awaited non-subscription requests in issue order.
     this.issued = [];
     this.win = options.window ?? globalThis.window;
@@ -3992,7 +3995,8 @@ export class RocEngineRuntime {
           } else refused += 1;
         }
         const encoded = encodeSnapshots(kept);
-        parts.push(u32(refused), u32(item.unreadable), ...encoded.parts);
+        const [count, ...snapshots] = encoded.parts;
+        parts.push(count, u32(refused), u32(item.unreadable), ...snapshots);
         resources.push(...encoded.resources);
       }
     }
@@ -4210,6 +4214,7 @@ export class RocEngineRuntime {
     this.clearIngress();
     this.clearStorageFailures();
     this.live.clear();
+    this.serviceRoutes.clear();
     this.pushSubs.clear();
     this.stopWorkers();
     this.files.clear();
@@ -4288,6 +4293,7 @@ export class RocEngineRuntime {
     this.templates = [];
     this.clearIngress();
     this.live = new Map();
+    this.serviceRoutes = new Map();
     this.files = new Map();
     this.keys = new Map();
     this.saveTargets = new Map();
@@ -5082,15 +5088,128 @@ export class RocEngineRuntime {
     return { files: 64 - Number(this.x.metric(6)), targets: 64 - Number(this.x.metric(9)) };
   }
 
-  decodeServiceCommand({ id, kind, payload, handles }) {
-    if (id !== undefined && (kind === FILE_OPEN || kind === FILE_REPLACE || kind === FILE_SAVE_AS)) {
-      try {
-        return { op: "fileService", id, request: decodeFileRequest(kind, payload, handles.length), handles };
-      } catch (error) {
-        throw new ContractFault(`contract: malformed file service request: ${error.message}`);
+  decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens }) {
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    let at = 0;
+    const take = size => {
+      if (size > payload.length - at) throw new ContractFault("contract: short Web service operand");
+      const offset = at;
+      at += size;
+      return offset;
+    };
+    const byte = () => view.getUint8(take(1));
+    const word = () => view.getUint32(take(4), true);
+    const natural = () => view.getBigUint64(take(8), true);
+    const text = () => {
+      const length = word();
+      try { return readStr(payload, take(length), length); }
+      catch (error) { throw new ContractFault(`contract: invalid Web service text: ${error.message}`); }
+    };
+    const checkedHandles = expected => {
+      if (handleKinds.length !== expected.length || handleKinds.some((kindByte, index) => kindByte !== expected[index])) {
+        throw new ContractFault("contract: service handles do not match the service's resource kinds");
+      }
+    };
+    const checkedEnd = () => {
+      if (at !== payload.length) throw new ContractFault("contract: trailing Web service bytes");
+    };
+    const ref = () => {
+      checkedHandles([1]);
+      const start = natural(), length = natural();
+      if (start > BigInt(Number.MAX_SAFE_INTEGER) || length > BigInt(Number.MAX_SAFE_INTEGER)) throw new ContractFault("contract: unrepresentable file range");
+      const offset = Number(start), len = Number(length);
+      const file = handles[0];
+      if (file && (offset > file.size || len > file.size - offset)) throw new ContractFault("contract: file range is outside the held file");
+      return { file, start: offset, len, token: tokens[0], blob: file === undefined || offset === 0 && len === file.size ? file : file.slice(offset, offset + len) };
+    };
+    const network = () => {
+      const method = text(), url = text(), count = word();
+      if (count > (payload.length - at) / 8) throw new ContractFault("contract: malformed HTTP header count");
+      const headers = [];
+      for (let index = 0; index < count; index += 1) headers.push([text(), text()]);
+      const file = kind === 12 ? ref() : {};
+      const body = kind === 1 ? text() : "";
+      const timeout = word(), cacheByte = byte(), credentialsByte = byte();
+      const cache = this.protocol.HTTP_CACHE[cacheByte], credentials = this.protocol.HTTP_CREDENTIALS[credentialsByte];
+      if (!cache || !credentials || (kind === 12 && cacheByte !== 1)) throw new ContractFault("contract: invalid HTTP cache or credentials");
+      return { method, url, headers, body, timeout, cache, credentials, progressMs, ...file };
+    };
+    const request = (op, fields = {}) => ({ op, id, serviceKind: kind, ...fields });
+    let effect;
+    if (id !== undefined) {
+      if (kind === FILE_OPEN || kind === FILE_REPLACE || kind === FILE_SAVE_AS) {
+        try {
+          const decoded = decodeFileRequest(kind, payload, handles.length);
+          const expected = kind === FILE_REPLACE ? [4] : [];
+          if (decoded.contents && !Object.hasOwn(decoded.contents, "bytes")) expected.push(1);
+          checkedHandles(expected);
+          return { op: "fileService", id, request: decoded, handles };
+        } catch (error) {
+          throw new ContractFault(`contract: malformed file service request: ${error.message}`);
+        }
+      }
+      if (![11, 12, 13, 14].includes(kind)) checkedHandles([]);
+      if (progressMs !== 0 && ![1, 12, 15].includes(kind)) throw new ContractFault("contract: service has no transfer progress");
+      switch (kind) {
+        case 1: effect = request("http", network()); break;
+        case 2: effect = request("get", { key: text() }); break;
+        case 3: case 4: {
+          const ms = word();
+          if (ms > 0x7fffffff || kind === 4 && ms === 0) throw new ContractFault("contract: invalid timer or interval delay");
+          effect = request(kind === 3 ? "timer" : "interval", { ms });
+          break;
+        }
+        case 5: effect = request("popstate"); break;
+        case 6: effect = request("online"); break;
+        case 7: effect = request("visibility"); break;
+        case 11: {
+          const mode = byte(), range = ref(), maxBytes = natural();
+          if (mode !== 1 && mode !== 2) throw new ContractFault("contract: invalid file read mode");
+          effect = request("read", { mode, ...range, maxBytes });
+          break;
+        }
+        case 12: effect = request("upload", network()); break;
+        case 13: {
+          const algorithm = byte();
+          if (algorithm !== 1) throw new ContractFault("contract: invalid digest algorithm");
+          effect = request("digest", { algorithm, ...ref() });
+          break;
+        }
+        case 14: effect = request("url", ref()); break;
+        case 15: effect = request("fetch", network()); break;
+        case 16: effect = request("media", { query: text() }); break;
+        case 17: effect = request("sessionget", { key: text() }); break;
+        case 18: effect = request("storagechanges", { key: text() }); break;
+        case 19: {
+          const plain = text(), html = byte();
+          if (html > 1) throw new ContractFault("contract: invalid clipboard HTML flag");
+          effect = request("clipboard", { text: plain, html: html ? text() : null });
+          break;
+        }
+        case 20: effect = request("storagefailures"); break;
+        case 22: effect = request("environment"); break;
+      }
+    } else {
+      if (kind !== 63) checkedHandles([]);
+      switch (kind) {
+        case 63: {
+          const range = ref(), name = text();
+          effect = { op: "save", name, blob: range.blob, type: range.file?.type };
+          break;
+        }
+        case 100: effect = { op: "push", url: text() }; break;
+        case 101: effect = { op: "replace", url: text() }; break;
+        case 102: effect = { op: "title", text: text() }; break;
+        case 103: case 104: case 105: case 106: {
+          const key = text(), set = kind === 103 || kind === 105;
+          effect = { op: set ? "set" : "remove", session: kind >= 105, key, value: set ? text() : undefined };
+          break;
+        }
       }
     }
-    throw new ContractFault(`contract: unknown Web service kind ${kind}`);
+    if (!effect) throw new ContractFault(`contract: unknown Web service kind ${kind}`);
+    checkedEnd();
+    return effect;
   }
 
   runFileService(fx, entry) {
@@ -5111,6 +5230,29 @@ export class RocEngineRuntime {
     });
   }
 
+  callWebServiceAnswer(id, { original, ends }) {
+    const encode = payload => {
+      const [head, ...parts] = payload.parts ?? [payload];
+      if (!head?.length) throw new ContractFault("contract: Web service answer has no tag");
+      return { tag: head[0], parts: [head.subarray(1), ...parts], resources: [], ends };
+    };
+    try {
+      const answer = encode(original);
+      for (const file of original.files ?? []) {
+        answer.parts.push(u64le(file.size), encStr(file.name ?? ""), encStr(file.type ?? ""));
+        answer.resources.push({ kind: 1, object: file });
+      }
+      answer.parts.push(...(original.tail ?? []));
+      if (answer.resources.length) answer.overflow = ({ files }) => {
+        original.overflowed?.(answer.resources.length, files);
+        return encode(original.overflow ?? Uint8Array.of(RES_PORT_FAILED, 2));
+      };
+      return this.callServiceResult(id, answer);
+    } finally {
+      original.after?.();
+    }
+  }
+
   callServiceResult(id, answer) {
     try {
       const free = this.serviceHandleCapacity();
@@ -5124,7 +5266,7 @@ export class RocEngineRuntime {
       }
       const header = new Uint8Array(12);
       const view = new DataView(header.buffer);
-      header.set([32, 1]);
+      header.set([32, staged.ends === false ? 0 : 1]);
       view.setUint16(2, staged.tag, true);
       view.setUint32(4, staged.resources.length, true);
       view.setUint32(8, staged.parts.reduce((sum, part) => sum + part.length, 0), true);
@@ -5142,6 +5284,7 @@ export class RocEngineRuntime {
   // One engine call for an event: a files-kind event stages its handles and
   // file record (design.md, Appendix B); other events stage their bytes or text.
   call(node, handler, payload) {
+    if (payload?.serviceAnswer) return this.callWebServiceAnswer(handler, payload.serviceAnswer);
     if (payload?.serviceResult) return this.callServiceResult(handler, payload.serviceResult);
     if (payload?.rootIngress) return this.callRootIngress(payload.rootIngress);
     if (payload?.opportunity) this.cancelOpportunity();
@@ -5711,12 +5854,25 @@ export class RocEngineRuntime {
   // ---------------------------------------------------------------------
   // Effects.
 
+  serviceAnswer(id, payload, report) {
+    const kind = this.serviceRoutes.get(id);
+    if (kind === undefined || payload[0] === 26) return payload;
+    const ends = !report && ![4, 5, 6, 7, 16, 18, 20].includes(kind);
+    if (ends) this.serviceRoutes.delete(id);
+    return {
+      serviceAnswer: { original: payload, ends },
+      before: payload.before,
+      isLive: payload.isLive,
+      discard: payload.discard,
+    };
+  }
+
   result(id, bytes) {
-    this.dispatch(FX_NODE, id, bytes);
+    this.dispatch(FX_NODE, id, this.serviceAnswer(id, bytes, false));
   }
 
   report(id, payload) {
-    return this.dispatch(FX_NODE, id, payload, undefined, id);
+    return this.dispatch(FX_NODE, id, this.serviceAnswer(id, payload, true), undefined, id);
   }
 
   // A request's file, `token:u64 start:u64 len:u64` at `at`, resolved while
@@ -5969,6 +6125,7 @@ export class RocEngineRuntime {
 
   perform(fx) {
     const w = this.win;
+    if (fx.serviceKind !== undefined) this.serviceRoutes.set(fx.id, fx.serviceKind);
     switch (fx.op) {
       case "fileService": {
         const entry = { kind: "fileService", req: fx, cancel() {} };
@@ -7057,6 +7214,7 @@ export class RocEngineRuntime {
   }
 
   cancel(id) {
+    this.serviceRoutes.delete(id);
     const e = this.live.get(id);
     if (e === undefined) return;
     this.dropReports(id, e);
