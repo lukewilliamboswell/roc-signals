@@ -39,9 +39,9 @@
 // A report step supplies its own frame unless `hold-reports` is active;
 // assertions leave that frame pending and occurrences deliver it first.
 //
-// Work assertions read the engine's work counters through the `metric` export
-// (each metric step names the counters it sums; the parser emits them), the
-// cleanup runs through the work record, and `expect-updates` counts the DOM
+// Work assertions read the engine’s work record and the adapter’s title write
+// count. The parser names the counters for each metric. Cleanup runs come
+// from the work record. `expect-updates` counts the DOM
 // mutations a MutationObserver saw: an element's creation plus every later
 // attribute or text write on it or a text node directly inside it.
 //

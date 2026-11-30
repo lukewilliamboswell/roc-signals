@@ -1275,7 +1275,7 @@ hidden and `document.startViewTransition` exists, application has two reads:
 
 1. Read the whole buffer in place, retain `TEMPLATE` definitions and collect
    effects and types, without changing the live DOM. After framing validation,
-   perform `FX`, `CANCEL`, `NAV`, `STORAGE`, `TITLE`, `PORT`, `SAVE` and `GUARD` in
+   perform `SERVICE_FX`, `SERVICE_CMD`, `CANCEL` and `GUARD` in
    stream order. These effects name no node. Saves and port commands issued
    in a click's turn still run in its listener's stack.
 2. Ask `document.startViewTransition({ update, types })`, falling back to
@@ -1403,11 +1403,11 @@ into a typed plan; `raw` deliberately exposes the whole raw Result union.
 
 ### Request kinds
 
-- **Commands** are emitted and forgotten: history `Push`/`Replace` (`NAV`),
-  `Title` (`TITLE`), local and session storage set/remove (`STORAGE`), and
+- **Commands** are emitted and forgotten: history `Push`/`Replace`, `Title`, and
+  local and session storage set/remove (`SERVICE_CMD`), plus
   `Focus`/`Blur`/`SelectText`/`ApplyValue`/`FocusInPlace`, `ScrollIntoView`
   and `ScrollTo` on a named reference (`REF`, resolved at the
-  end of the turn). With a port's command and a save, below, they are the
+  end of the turn). With a port's command and a download, below, they are the
   tags of `Command`, the type a cleanup's plan returns (see
   [Explicit Scopes and Disposal](engine/design.md#explicit-scopes-and-disposal)).
 - **`ViewTransition(types)`** is also a command: it marks the call's batch,
@@ -1474,7 +1474,7 @@ into a typed plan; `raw` deliberately exposes the whole raw Result union.
   site changes state in response to its value changing without writing during
   the turn that is evaluating.
 - **Ports** reach a service the page's JavaScript supplies. `PortCommand` is
-  a command (`PORT`); `PortCall` is awaited with one result and kept on
+  a command (`SERVICE_CMD`); `PortCall` is awaited with one result and kept on
   disposal like `Http`; `PortSubscribe` is a scoped subscription. Each
   carries a port name and a message: JSON text in the `PortJson` encoding,
   the byte blocks its `{"$bytes":N}` markers name and the files its
@@ -2018,7 +2018,7 @@ The counters keep one law, true after every host call, when the follow-up
 queue is empty:
 
 - **Every request id is issued or refused.** A request either takes a slot
-  in the in-flight table, with one `FX`, and counts `issued`, or is refused
+  in the in-flight table, with one `SERVICE_FX`, and counts `issued`, or is refused
   without being admitted and counts `refused`: at the in-flight cap, and
   the engine-local refusals (`WorkRefused`, `PortRefused`, a crypto request
   the engine rejects before any work). A refused request takes an id but no
@@ -2067,7 +2067,7 @@ runs next at what depth, or that a bound stops it. Each decision is
 returned once, so no caller recomputes it. The typed parts stay with the
 sites in `Core`: the issued-for values and readers, the orphans and their
 lowering through retired layers, whether a kind is kept or scoped, the
-`FX` and `CANCEL` bytes, and the crash text of a bound.
+`SERVICE_FX` and `CANCEL` bytes, and the crash text of a bound.
 
 ### Observation
 
@@ -2527,7 +2527,7 @@ files is `WorkLost(resource_limit)`, a port's answer or message is
 **Reading a file is delegation to a worker.** A task's input may hold
 files: `File` is `Wire.Sendable`, and its encoding is its place in the
 request's file list plus its name, type, size and range, while the handles
-and ranges travel beside the payload in the `FX` (Appendix B). When the
+and ranges travel beside the payload in the `SERVICE_FX` (Appendix B). When the
 runtime performs the request it resolves each handle to its `File` while
 the batch's released handles still name their files, and posts the whole
 files with the job: a `Blob` crosses to the worker by reference, so no byte
@@ -3410,7 +3410,7 @@ again frees the undelivered one. The host never holds a seamless slice.
 
 There is no other host state. No registry of values, closures, listeners,
 timers or tasks lives in Zig: timers, network requests and work are performed
-by the runtime from `FX` commands and come back as events.
+by the runtime from `SERVICE_FX` commands and come back as events.
 
 The host keeps **typed handle heaps**, one for files (see [Files](#files))
 and one for cryptographic keys (see [Bytes in text and cryptography](#bytes-in-text-and-cryptography)):
@@ -3612,7 +3612,7 @@ back to it, as one that is not JSON data is. A command has no result to carry a 
 that must know its message was handled declares a call, whose failure is a
 value. A message the app's value nests more than 512 containers deep is
 not sent: a call or a subscription is answered `TooDeep` without being
-admitted, and a command is written as `UNSENT` instead of `PORT`, which the
+admitted, and a command is written as a refused port service command, which the
 runtime reports to the console and `onPortFault` as a command handler's
 failure, never poisoning.
 
@@ -3943,7 +3943,7 @@ assertions are `expect-clipboard`, `expect-clipboard-html` and
 by themselves in the following turn, as a storage read does, and take no
 `run-effect` occurrence number. Clipboard assertions observe successful
 writes in the current document rather than reading the OS clipboard; like
-SAVE observations they reset on remount. A denied copy changes neither
+download observations they reset on remount. A denied copy changes neither
 contents nor count. Exhausting the U64 count fails observation only.
 
 `leave-page URL stay|leave|unasked` alone may leave a guarded, activated
@@ -4289,7 +4289,7 @@ record (Appendix B). Both runners read that record: natively through the
 program's call results, in Chrome through the `metric` export and
 `workRecord()`. The native runner also checks, at every work step, that the
 per-opcode counters agree with the commands the `Dom.roc` oracle decoded (and
-the issued and cancelled effect counters with its `FX` and `CANCEL` commands),
+the issued and cancelled effect counters with its `SERVICE_FX` and `CANCEL` commands),
 and the walks and the effect-channel fuzz target check it after every batch. A
 metric name not in this table is a parse error. What an instance retains has no
 metric: soak plateaus assert it.
@@ -4314,7 +4314,7 @@ metric: soak plateaus assert it.
 | `dirty_source_roots` | What a turn wrote: one for each cell, and one for each layer when its readers are refreshed, whether its site started the pass, joined it or was reached by the walk after it (a layer disposed before then counts none; a `resource` answer that folds to an equal value writes none, and a decision that returns no write counts nothing) |
 | `each_key_hashes` / `each_key_compares` | Keys hashed and full-key comparisons made by keyed reconciliation (lookups and inserts; a key hashed for a lookup is not hashed again to insert it, and a removal uses the stored hash) |
 | `effects_progress` | Delivered transfer reports, including those withheld by `keep_current`, excluding replacements; the request remains in flight and the final-delivery counter is unchanged |
-| `effects_issued`, `effects_delivered`, `effects_stale`, `effects_refused`, `effects_cancelled`, `effects_reparented`, `effects_skipped` | The engine's effect counters (The Effect Channel, "Counters", which states the law they keep): awaited requests issued (one `FX` each); results, subscription messages and follow-ups delivered to a site that holds their id (including withheld keep_current results); stale results, dropped follow-ups and unresolved reference commands; requests refused without being admitted (at the in-flight cap, and the engine-local refusals); requests cancelled (one `CANCEL` each); adoptions of an orphan by a surviving ancestor; and reparented writes skipped because their state was retired |
+| `effects_issued`, `effects_delivered`, `effects_stale`, `effects_refused`, `effects_cancelled`, `effects_reparented`, `effects_skipped` | The engine's effect counters (The Effect Channel, "Counters", which states the law they keep): awaited requests issued (one `SERVICE_FX` each); results, subscription messages and follow-ups delivered to a site that holds their id (including withheld keep_current results); stale results, dropped follow-ups and unresolved reference commands; requests refused without being admitted (at the in-flight cap, and the engine-local refusals); requests cancelled (one `CANCEL` each); adoptions of an orphan by a surviving ancestor; and reparented writes skipped because their state was retired |
 | `expect-updates loc n` | The located element's creation plus every later `ATTR`, `HATTR`, `SETTEXT` or `TEXT` that wrote it or a text node directly inside it, and `PROP`/`HPROP` whose row claims an attribute; natively from the oracle, in Chrome from a MutationObserver of the mirrored attributes |
 | `expect-interval ms n` | Live `INTERVAL` subscriptions with period `ms` |
 | `tick-interval ms` | Deliver `Fired(current_clock)` to every live interval with period `ms`; a step with none live fails. `tick-interval-if-active` is a no-op when none is live |
@@ -5687,7 +5687,7 @@ that has run, in first-run order, with its run count.
 
 | Index | Counter |
 |---|---|
-| 1–18 | Commands emitted, by opcode (`1` is `INST`, `4` `MOVE`, …) |
+| 1–18 | Commands emitted by opcode, except slot 13 counts `SERVICE_FX` (opcode 32) and retired slots 15–17 are reserved |
 | 19 | `set_value`: control values set (`PROP`/`HPROP` for property 1, and `INST` value property holes) |
 | 20 | `set_checked`: the same for `checked` |
 | 21 | Evaluations of app closures (`derived_calls_into_roc`) |
@@ -5701,7 +5701,7 @@ that has run, in first-run order, with its run count.
 | 31 | Cleanup runs, all names |
 | 32–38 | Effect counters (The Effect Channel, "Counters"): requests issued, results delivered, stale results, requests refused at the in-flight cap, requests cancelled, requests reparented, writes skipped |
 | 39 | Live awaited ids now (a gauge, not cumulative) |
-| 40 | Port commands sent (`PORT`, opcode 19, which is counted here and not at index 19) |
+| 40 | `SERVICE_CMD` commands emitted (opcode 33) |
 | 41, 42 | `PROP`, `HPROP` commands (opcodes 21, 22; counted here rather than by opcode) |
 | 43 | `RELEASE` commands (`registrations_released`; opcode 23, counted here rather than as rows reused; excluded from `patches_emitted`) |
 | 44 | Live observations (`observations_live`), a gauge |

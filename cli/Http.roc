@@ -78,6 +78,7 @@ Http :: [].{
 			"wasm" => "application/wasm"
 			"css" => "text/css; charset=utf-8"
 			"json" => "application/json"
+			"webmanifest" => "application/manifest+json"
 			"map" => "application/json"
 			"svg" => "image/svg+xml"
 			"png" => "image/png"
@@ -179,7 +180,7 @@ expect {
 expect Http.event("failed", "a\r\nb") == "event: failed\ndata: a\ndata: b\n\n"
 
 ## Modules, the module and pages get the types browsers require.
-expect ["runtime.mjs", "app.wasm", "index.html", "x.bin"].map(Http.content_type) == ["text/javascript; charset=utf-8", "application/wasm", "text/html; charset=utf-8", "application/octet-stream"]
+expect ["runtime.mjs", "app.wasm", "index.html", "app.webmanifest", "x.bin"].map(Http.content_type) == ["text/javascript; charset=utf-8", "application/wasm", "text/html; charset=utf-8", "application/manifest+json", "application/octet-stream"]
 
 ## The script goes first in the head, or first in a page without one.
 expect [Http.inject("<html><head><title>x</title></head>", "S"), Http.inject("<p>x", "S")] == ["<html><head>S<title>x</title></head>", "S<p>x"]

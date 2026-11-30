@@ -32,9 +32,9 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // batch and drain. A drain delivers at most MAX_QUEUED turns for raised
 // entries, bounding a one-event-per-turn feedback loop.
 //
-// Effects (see "Effects" in Engine.roc): the engine emits FX requests with
-// ids, CANCEL, NAV, STORAGE and TITLE commands. They are collected while a
-// batch is applied and performed after its DOM changes. A marked transition
+// Effects: the engine emits SERVICE_FX requests with ids, SERVICE_CMD
+// commands and CANCEL commands. The runtime collects them while applying a
+// batch and performs them after its DOM changes. A marked transition
 // performs commands naming no node before waiting for its update callback;
 // node commands and shown properties wait until its DOM changes are applied.
 // The page instance cannot be called or staged while that batch is waiting.
@@ -49,7 +49,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // clears its timeout timer. Disposal never cancels one (it reparents), so
 // a request that is not superseded is always answered.
 //
-// Work (FX kind 8): a job of a task of the app's catalogue runs in a Web
+// Work (service request kind 8): a job of a task of the app's catalogue runs in a Web
 // Worker that instantiates this same compiled module (`worker.mjs`,
 // beside this file or at options.workerUrl). The pool holds at most
 // options.maxWorkers workers (default min(hardwareConcurrency, 8)), one job
@@ -97,7 +97,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // after every call whose batch the runtime applied and whose effects it
 // performed, `handles_released` lists the handles Roc let go, and the runtime
 // lets go of their files. Poisoning or unmounting lets go of all of them.
-// A work request names the files its input holds (FX kind 8): the runtime
+// A work request names the files its input holds (service request kind 8): the runtime
 // resolves them while the batch's released handles still name their files
 // and posts the whole files with the job, by reference; the worker mints a
 // handle for each in its instance, and the job reads the ranges it needs
@@ -106,7 +106,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // handles; when the page has no slots for all of them the job is answered
 // WorkLost(resource_limit).
 //
-// Operations on a file the app holds (FX kinds 11 and up) are performed here,
+// Operations on a file the app holds are performed here,
 // on the browser's own `File`, which each request resolves when the batch is
 // applied and holds until it is answered. A page read (kind 11) reads the
 // file's range into a buffer of its own and copies it once into the
@@ -125,7 +125,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // until runEffect(id) performs them. An upload (kind 12) is an HTTP request
 // whose body is the range, which the browser streams from the file; it is
 // performed, held and answered as an HTTP request (kind 1) is.
-// WebCrypto (FX kind 21) is an awaited, scoped primitive: random bytes,
+// WebCrypto (service request kind 21) is an awaited, scoped primitive: random bytes,
 // PBKDF2 to a non-extractable AES-256-GCM key, authenticated encryption with
 // a fresh 96-bit IV, authenticated decryption, or a SHA digest. Keys live in
 // a separate typed host heap and this runtime holds each CryptoKey under its
@@ -154,10 +154,10 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // runtime.emitPort(name, value). The engine lists the app's declarations
 // in declaration sections; the runtime refuses to mount (it throws) when a
 // declared port has no handler of its shape or a handler names a port the
-// app does not declare. A command is performed after the
-// batch like NAV; a call (FX kind 9) is answered once (result tag 14 or
-// 15), aborted on CANCEL or at its timeout (Timeout); a subscription (FX
-// kind 10) declares its delivery: `Latest` reports the newest waiting value
+// app does not declare. A command is performed with the batch’s other
+// service commands. A call (kind 9) is answered once (result tag 14 or
+// 15) and aborts on CANCEL or timeout. A subscription (kind 10) declares
+// its delivery: `Latest` reports the newest waiting value
 // at the frame; `Every(n)` keeps n and `emit` returns false beyond them.
 // Every queues at most one message per subscription in ingress while the
 // next waits for its turn. close() ends it with Closed,
@@ -171,8 +171,8 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // options.maxPortBytes (default 4 MiB, at most 64 MiB) PortFailed
 // (TooLarge). A command handler's or an unsubscribe function's failure goes
 // to console.error and options.onPortFault, as does a command the engine
-// did not send because its message nests more than 512 deep (opcode 27
-// service command kind 108, performed in the command's place; its handler is not called).
+// did not send because its message nests more than 512 deep (service
+// command kind 108 reports the failure without calling the port handler).
 // A call or subscription refused for that reason never reaches the
 // runtime: the engine answers it TooDeep itself. Nothing a handler does poisons
 // the instance. Poisoning and unmounting abort every call's signal and
