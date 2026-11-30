@@ -60,43 +60,66 @@ TableCore := [].{
 		## does.
 		insert : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		insert = |table, key, row| if (table.rows.contains(key)) table else write(table, key, Absent, Ok(row))
+		insert = |table, key, row| keyed_write(
+			table,
+			key,
+			|held| match held {
+				Ok(_) => Keep
+				Err(_) => Write(Absent, Ok(row))
+			},
+		)
 
 		## Capture the current row or absence for the shared write path, which
 		## keeps the first earlier row even when this key is written again.
 		put : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		put = |table, key, row| match table.rows.get(key) {
-			Ok(old) => write(table, key, Was(old), Ok(row))
-			Err(_) => write(table, key, Absent, Ok(row))
-		}
+		put = |table, key, row| keyed_write(
+			table,
+			key,
+			|held| match held {
+				Ok(old) => Write(Was(old), Ok(row))
+				Err(_) => Write(Absent, Ok(row))
+			},
+		)
 
 		## Record and replace an existing row. A missing key is inert because
 		## an earlier operation in the same event may have removed it.
 		replace : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		replace = |table, key, row| match table.rows.get(key) {
-			Ok(old) => write(table, key, Was(old), Ok(row))
-			Err(_) => table
-		}
+		replace = |table, key, row| keyed_write(
+			table,
+			key,
+			|held| match held {
+				Ok(old) => Write(Was(old), Ok(row))
+				Err(_) => Keep
+			},
+		)
 
 		## Apply the modifier to the current row while preserving the first
 		## earlier row for this turn. A missing key invokes no modifier.
 		update : Table(k, v), k, (v -> v) -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		update = |table, key, change| match table.rows.get(key) {
-			Ok(old) => write(table, key, Was(old), Ok(change(old)))
-			Err(_) => table
-		}
+		update = |table, key, change| keyed_write(
+			table,
+			key,
+			|held| match held {
+				Ok(old) => Write(Was(old), Ok(change(old)))
+				Err(_) => Keep
+			},
+		)
 
 		## Record an existing row before deletion, retaining it in the change
 		## record until the next recording phase or holder disposal.
 		remove : Table(k, v), k -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		remove = |table, key| match table.rows.get(key) {
-			Ok(old) => write(table, key, Was(old), Err(Missing))
-			Err(_) => table
-		}
+		remove = |table, key| keyed_write(
+			table,
+			key,
+			|held| match held {
+				Ok(old) => Write(Was(old), Err(Missing))
+				Err(_) => Keep
+			},
+		)
 
 		## Map every row and replace keyed history with Rewritten. Preserve
 		## cell identity and phase while advancing the version; work is linear
@@ -243,30 +266,51 @@ TableCore := [].{
 		}
 }
 
-## Remember `key`'s state when the turn began (its first write wins) and
-## apply the write: `Ok(row)` stores the row, `Err(Missing)` removes it.
+## Look `key` up and let `decide` choose the write: `Keep` leaves the table
+## as it was, `Write(before, after)` remembers `before` as the key's state
+## when the turn began (its first write wins) and applies `after`:
+## `Ok(row)` stores the row, `Err(Missing)` removes it.
 ##
-## The table is taken apart by `match`: a destructuring statement left its
-## dictionaries shared until the function returned, so the insert copied
-## every row, and a loop of writes was quadratic. The changes take the key
-## with `contains` and `insert`, not `Dict.update`, which copied the
-## changes it shared when they grew. Both are compiler behaviour (see
-## design.md's compiler limitations); the meaning is the same.
-write : Table(k, v), k, [Absent, Was(v)], Try(v, [Missing]) -> Table(k, v)
+## The table is taken apart by `match` before anything reads it, and the
+## lookup and the write use its parts. Under Boxy (`--specialize=no`), a
+## generic function outside the root module that read a field of the table
+## (`table.rows.get(key)`) and then passed the table on to be written lost
+## its unique hold on the rows, so each keyed write from an app copied every
+## row and a fold of writes was quadratic (roc-lang/roc#TBD-boxy-cross-module).
+## A destructuring statement left the dictionaries shared until the function
+## returned, so the parts come from `match` (destructure-sharing). The
+## changes take the key with `contains` and `insert`, not `Dict.update`,
+## which copied the changes it shared when they grew (dict-update-sharing).
+## A removal goes through `Dict.update` in a function of its own
+## (`drop_key`): `Dict.remove` copies the rows on every removal under Boxy
+## (roc-lang/roc#13087), and the same `Dict.update` written inline here
+## copied them under `--opt=speed`. A removal never grows the rows. All are
+## compiler behaviour (see design.md's compiler limitations); the meaning
+## is the same.
+keyed_write : Table(k, v), k, (Try(v, [KeyNotFound]) -> [Keep, Write([Absent, Was(v)], Try(v, [Missing]))]) -> Table(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-write = |table, key, before, after| match table {
-	{ rows, record, whole, version: now, start, id, phase } => {
-		next_record = match whole {
-			Rewritten => record
-			Keyed => if (record.contains(key)) record else record.insert(key, before)
+keyed_write = |table, key, decide| match table {
+	{ rows, record, whole, version: now, start, id, phase } => match decide(rows.get(key)) {
+		Keep => { rows, record, whole, version: now, start, id, phase }
+		Write(before, after) => {
+			next_record = match whole {
+				Rewritten => record
+				Keyed => if (record.contains(key)) record else record.insert(key, before)
+			}
+			next_rows = match after {
+				Ok(row) => rows.insert(key, row)
+				Err(Missing) => drop_key(rows, key)
+			}
+			{ rows: next_rows, record: next_record, whole, version: now + 1, start, id, phase }
 		}
-		next_rows = match after {
-			Ok(row) => rows.insert(key, row)
-			Err(Missing) => rows.remove(key)
-		}
-		{ rows: next_rows, record: next_record, whole, version: now + 1, start, id, phase }
 	}
 }
+
+## Remove `key` from the rows, as `Dict.remove` would; see `keyed_write`
+## for why it is spelled through `Dict.update` (roc-lang/roc#13087).
+drop_key : Dict(k, v), k -> Dict(k, v)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+drop_key = |rows, key| rows.update(key, |_| Err(Missing))
 
 ## How many keys a table's changes hold, or `Rewritten`.
 recorded : Table(k, v) -> Try(U64, [Rewritten])
