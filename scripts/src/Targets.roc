@@ -19,6 +19,7 @@ Targets := [].{
 	fuzz_targets : List(Fuzz)
 	fuzz_targets = [
 		{ name: "links", main: "fuzz/links/main.roc", property: "fuzz/links/FuzzLinksProperty.roc", suite: "FuzzSyntax.roc" },
+		{ name: "file-type", main: "fuzz/file-type/main.roc", property: "fuzz/file-type/FuzzFileTypeProperty.roc", suite: "FuzzSyntax.roc" },
 		{ name: "base64", main: "fuzz/base64/main.roc", property: "fuzz/base64/FuzzBase64Property.roc", suite: "FuzzSyntax.roc" },
 		{ name: "crypto", main: "fuzz/crypto/main.roc", property: "fuzz/crypto/FuzzCryptoProperty.roc", suite: "FuzzCodecs.roc" },
 		{ name: "boot", main: "fuzz/boot/main.roc", property: "fuzz/boot/FuzzBootProperty.roc", suite: "FuzzCodecs.roc" },
