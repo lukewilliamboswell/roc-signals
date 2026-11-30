@@ -18,6 +18,10 @@ Services := [].{
 	from_box : Box(U64) -> HostHandle
 	from_box = |held| HostHandle.(held)
 
+	## Move ownership of the underlying box through a platform ABI.
+	into_box : HostHandle -> Box(U64)
+	into_box = |HostHandle.(held)| held
+
 	## How a request lives in the effect channel. A nonzero exclusive key is
 	## an instance-wide lease held while the request is in flight.
 	Policy : {

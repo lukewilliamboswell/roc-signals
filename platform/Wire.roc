@@ -1,4 +1,5 @@
 import engine.Wire as SharedWire
+import engine.FileWire
 import engine.WorkerCodec
 
 ## The Web platform’s Wire API forwards to the shared engine package.
@@ -8,8 +9,8 @@ Wire := [].{
 	## codecs. Functions and absent codecs are compile errors.
 	a.Sendable :
 		where [
-			a.encoder_for : WorkerCodec.Format -> (a, WorkerCodec.Enc -> Try(WorkerCodec.Enc, [])),
-			a.parser_for : WorkerCodec.Format -> (WorkerCodec.State -> Try({ value : a, rest : WorkerCodec.State }, WorkerCodec.Error)),
+			a.encoder_for : WorkerCodec.Format -> (a, WorkerCodec.Enc(FileWire.Scope) -> Try(WorkerCodec.Enc(FileWire.Scope), [])),
+			a.parser_for : WorkerCodec.Format -> (WorkerCodec.State(FileWire.Scope) -> Try({ value : a, rest : WorkerCodec.State(FileWire.Scope) }, WorkerCodec.Error)),
 		]
 
 	## A bulk byte string, written and read as one block. Decoding may share

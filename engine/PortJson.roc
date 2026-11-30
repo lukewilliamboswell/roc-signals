@@ -1,4 +1,5 @@
 import Core
+import WorkerCodec
 import Engine
 import PortJsonBody
 import Wire
@@ -765,16 +766,17 @@ PortJson := [].{
 
 		## A file: a marker naming its place in the message's file list,
 		## which travels beside the text.
-		encode_file : Format, Engine.File, Out -> Try(Out, [])
-		encode_file = |_, file, Out.(out)| {
+		encode_handle : Format, { attachment : WorkerCodec.Attachment(Core.WireScope), metadata : List(WorkerCodec.Field) }, Out -> Try(Out, [])
+		encode_handle = |_, { attachment, .. }, Out.(out)| {
+			file = Core.attachment_file(attachment)
 			index = out.files.len()
 			text = out.text.concat(Str.to_utf8("{\"$file\":${index.to_str()}}"))
 			Ok(Out.(PortJsonBody.Out.{ text, blobs: out.blobs, files: out.files.append(file), depth: out.depth, over: out.over }))
 		}
 
 		## A file: the one a marker names.
-		parse_file : Format, State -> Try({ value : Engine.File, rest : State }, Error)
-		parse_file = |_, state| {
+		parse_handle : Format, { fields : List(WorkerCodec.FieldKind), state : State } -> Try({ value : { attachment : WorkerCodec.Attachment(Core.WireScope), metadata : List(WorkerCodec.Field) }, rest : State }, Error)
+		parse_handle = |_, { state, .. }| {
 			s = skip_ws(state)
 			if byte_at(s) != open_curly {
 				return Err(Expected("a file marker", position_of(s)))
@@ -787,7 +789,8 @@ PortJson := [].{
 			index = parse_int(index_at, Narrow, U64.from_str)?
 			end = expect_byte(index.rest, close_curly)?
 			file = (body_of(s)).files.get(index.value) ? |_| NoSuchFile(index.value)
-			Ok({ value: file, rest: end })
+			attachment = Core.wire_attachment(file)
+			Ok({ value: { attachment, metadata: Core.file_wire_metadata(attachment.scope) }, rest: end })
 		}
 	}
 

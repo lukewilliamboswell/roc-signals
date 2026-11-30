@@ -1,6 +1,6 @@
 import Core
 import Engine exposing [Elem, In, Signal]
-import Wire
+import FileWire as Wire
 import WorkerCodec
 
 ## Worker tasks: registered Roc functions an app runs off the page's thread.
@@ -76,11 +76,11 @@ Worker := [].{
 		is_eq : _
 
 		## Never called: there is no value to encode.
-		encoder_for : WorkerCodec.Format -> (Never, WorkerCodec.Enc -> Try(WorkerCodec.Enc, []))
+		encoder_for : WorkerCodec.Format -> (Never, WorkerCodec.Enc(scope) -> Try(WorkerCodec.Enc(scope), []))
 		encoder_for = |_| |_, _| crash "internal: a Never value was encoded, and Never has no values"
 
 		## Any bytes are not a `Never`: there is no value to decode.
-		parser_for : WorkerCodec.Format -> (WorkerCodec.State -> Try({ value : Never, rest : WorkerCodec.State }, WorkerCodec.Error))
+		parser_for : WorkerCodec.Format -> (WorkerCodec.State(scope) -> Try({ value : Never, rest : WorkerCodec.State(scope) }, WorkerCodec.Error))
 		parser_for = |format| |state| Err(WorkerCodec.Format.invalid_value(format, state))
 	}
 
@@ -452,7 +452,7 @@ WorkerPreparation(init, state, error) :: {
 ## a platform bug, or a handwritten codec whose parser does not read what
 ## its encoder writes: the app's contract error.
 held_input : Str, List(U8), List(Engine.File) -> input where [input.Wire.Sendable]
-held_input = |name, bytes, files| match WorkerCodec.decode_with_held(bytes, files) {
+held_input = |name, bytes, files| match Wire.decode_with_held(bytes, files) {
 	Ok(input) => input
 	Err(_) => crash "contract: worker task \"${name}\" was sent bytes that are not its input type"
 }
@@ -474,7 +474,7 @@ answer_of = |name, answer| match answer {
 
 ## One side of an answer, with its flag byte.
 encoded_answer : Str, value, U8 -> List(U8) where [value.Wire.Sendable]
-encoded_answer = |name, value, flag| match WorkerCodec.encode_with_files(name, value) {
+encoded_answer = |name, value, flag| match Wire.encode_with_files(name, value) {
 	Ok({ files, .. }) if files.len() > Core.answer_file_limit => Core.task_answer(name, [3], [])
 	Ok({ bytes, files }) => Core.task_answer(name, bytes.append(flag), files)
 	Err(TooDeep) => Core.task_answer(name, [2], [])
@@ -496,11 +496,11 @@ received : Str, List(U8), List(Engine.File) -> Answer(output, error) where [outp
 received = |name, bytes, files| {
 	body = bytes.drop_last(1)
 	match bytes.last() {
-		Ok(0) => match WorkerCodec.decode_with_held(body, files) {
+		Ok(0) => match Wire.decode_with_held(body, files) {
 			Ok(value) => Value(value)
 			Err(_) => crash "contract: worker task \"${name}\" answered with bytes that are not its output type"
 		}
-		Ok(1) => match WorkerCodec.decode_with_held(body, files) {
+		Ok(1) => match Wire.decode_with_held(body, files) {
 			Ok(error) => TaskError(error)
 			Err(_) => crash "contract: worker task \"${name}\" answered with bytes that are not its error type"
 		}
@@ -534,7 +534,7 @@ answered = |res, receive| match res {
 ## `TooDeep` when the input is nested past the payload bound, `NanKeys` when
 ## a dictionary in it holds two NaN keys.
 sent : Str, input -> Try({ bytes : List(U8), files : List(Engine.File) }, [TooDeep, NanKeys]) where [input.Wire.Sendable]
-sent = |name, input| WorkerCodec.encode_with_files(name, input)
+sent = |name, input| Wire.encode_with_files(name, input)
 
 ## Why a request's input is not sent, as the request's `refusal`.
 refusal_of : [TooDeep, NanKeys] -> [None, TooDeep, NanKeys]

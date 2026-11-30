@@ -7,6 +7,7 @@ import TableCore exposing [Table]
 import Sig
 import FxCore
 import Services
+import WorkerCodec
 import View
 import Reconcile
 import MarkupAdvice
@@ -859,24 +860,36 @@ Core := [].{
 			Core.make_ask(Fetch({ method, url, headers, timeout_ms, cache, credentials }), read_fetch_response)
 		}
 
-		## Write the file with the format's `encode_file`: in a worker request
-		## the handle and range travel beside the payload, which refers to them.
+		## Carry a file by its read handle. The wire metadata names the
+		## original file and the accepted range, never its contents.
 		encoder_for : encoding -> (File, state -> Try(state, err))
-			where [encoding.encode_file : encoding, File, state -> Try(state, err)]
+			where [encoding.encode_handle : encoding, { attachment : WorkerCodec.Attachment(WireScope), metadata : List(WorkerCodec.Field) }, state -> Try(state, err)]
 		encoder_for = |encoding| {
-			## The format's type, named so its methods can be called.
 			Encoding : encoding
-			|file, encoder_state| Encoding.encode_file(encoding, file, encoder_state)
+			|file, encoder_state| {
+				attachment = Core.wire_attachment(file)
+				Encoding.encode_handle(encoding, { attachment, metadata: Core.file_wire_metadata(attachment.scope) }, encoder_state)
+			}
 		}
 
-		## Read the file with the format's `parse_file`.
+		## Decode the original file's metadata and validate its exact range.
+		## A worker's host effects come from the receiving attachment scope.
 		parser_for : encoding -> (state -> Try({ value : File, rest : state }, err))
-			where [encoding.parse_file : encoding, state -> Try({ value : File, rest : state }, err)]
+			where [encoding.parse_handle : encoding, { fields : List(WorkerCodec.FieldKind), state : state } -> Try({ value : { attachment : WorkerCodec.Attachment(WireScope), metadata : List(WorkerCodec.Field) }, rest : state }, err), encoding.invalid_value : encoding, state -> err]
 		parser_for = |encoding| {
-			## The format's type, named so its methods can be called.
 			Encoding : encoding
-			|parser_state| Encoding.parse_file(encoding, parser_state)
+			|parser_state| {
+				{ value: { attachment, metadata }, rest } = Encoding.parse_handle(encoding, { fields: Core.file_wire_fields, state: parser_state })?
+				match metadata {
+					[Text(filename), Text(media_type), Number(total), Number(start), Number(len)] => {
+						file = Core.placed_file(Core.attachment_file(attachment), { name: filename, mime: media_type, size: total, start, len }) ? |_| Encoding.invalid_value(encoding, rest)
+						Ok({ value: file, rest })
+					}
+					_ => Err(Encoding.invalid_value(encoding, rest))
+				}
+			}
 		}
+
 	}
 
 	## A file a task's job is writing (`Files.build!`): private to the job,
@@ -2445,6 +2458,23 @@ Core := [].{
 	## For test platforms and harnesses: the ids of the requests in flight, in issue order.
 	fx_live : App(st) -> List(U32)
 	fx_live = |App.(AppBody.({ tx, .. }))| tx.fx.life.live.map(|l| l.id)
+
+	## The file facts and its reach belong to the Web adapter beside a
+	## generic wire attachment. The attachment owns the only handle reference
+	## this value needs.
+	WireScope : { name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }
+
+	wire_attachment : File -> WorkerCodec.Attachment(WireScope)
+	wire_attachment = |File.({ blob: Blob.(handle), name, mime, size, start, len, reach })| { handle: Services.from_box(handle), scope: { name, mime, size, start, len, reach } }
+
+	attachment_file : WorkerCodec.Attachment(WireScope) -> File
+	attachment_file = |{ handle, scope: { name, mime, size, start, len, reach } }| File.{ blob: Blob.(Services.into_box(handle)), name, mime, size, start, len, reach }
+
+	file_wire_fields : List(WorkerCodec.FieldKind)
+	file_wire_fields = [Text, Text, Number, Number, Number]
+
+	file_wire_metadata : WireScope -> List(WorkerCodec.Field)
+	file_wire_metadata = |scope| [Text(scope.name), Text(scope.mime), Number(scope.size), Number(scope.start), Number(scope.len)]
 
 	## For the wire format: what a file's encoding carries beside its handle.
 	file_parts : File -> { name : Str, mime : Str, size : U64, start : U64, len : U64 }

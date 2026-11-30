@@ -2,8 +2,7 @@ import star.Fuzz
 import star.Star
 import Saved
 import cbor.Cbor
-import engine.Core
-import engine.Engine
+import engine.EngineHost
 import engine.WorkerCodec
 import engine.Wire
 
@@ -124,16 +123,45 @@ written! = |input| match written_problem(input) {
 	Err(problem) => crash problem
 }
 
-## A value holding files, as a worker task's input does.
-Filed : { title : Str, docs : List(Engine.File), extra : Try(Engine.File, [Missing]) }
+## A test platform's attachment route and typed metadata. The same
+## CBOR references exercise the canonical tuple without a Web type.
+Scope : [First, Second]
 
-## The handles an input's `Filed` decoding places files at, as a worker's
-## host mints them for a job.
-table_of : {} -> List(Engine.File)
-table_of = |_| [Core.held_file(Box.box(1)), Core.held_file(Box.box(2))]
+Slot : WorkerCodec.Attachment(Scope)
 
-decode_filed : List(U8), List(Engine.File) -> Try(Filed, WorkerCodec.Error)
-decode_filed = |input, table| WorkerCodec.decode_with_held(input, table)
+Facts : { name : Str, mime : Str, size : U64, start : U64, len : U64 }
+
+Ref := { slot : Slot, facts : Facts }.{
+	is_eq : _
+
+	encoder_for : WorkerCodec.Format -> (Ref, WorkerCodec.Enc(Scope) -> Try(WorkerCodec.Enc(Scope), []))
+	encoder_for = |format| |ref, state| {
+		{ name, mime, size, start, len } = ref.facts
+		WorkerCodec.Format.encode_handle(format, { attachment: ref.slot, metadata: [Text(name), Text(mime), Number(size), Number(start), Number(len)] }, state)
+	}
+
+	parser_for : WorkerCodec.Format -> (WorkerCodec.State(Scope) -> Try({ value : Ref, rest : WorkerCodec.State(Scope) }, WorkerCodec.Error))
+	parser_for = |format| |state| {
+		{ value: { attachment, metadata }, rest } = WorkerCodec.Format.parse_handle(format, { fields: [Text, Text, Number, Number, Number], state })?
+		match metadata {
+			[Text(name), Text(mime), Number(size), Number(start), Number(len)] if start <= size and len <= size - start =>
+				Ok({ value: Ref.{ slot: attachment, facts: { name, mime, size, start, len } }, rest })
+			_ => Err(WorkerCodec.Format.invalid_value(format, rest))
+		}
+	}
+}
+
+## A payload with several attachments and an optional attachment field.
+Filed : { title : Str, docs : List(Ref), extra : Try(Ref, [Missing]) }
+
+table_of : {} -> List(Slot)
+table_of = |_| [
+	{ handle: EngineHost.handle_from_box(Box.box(1)), scope: First },
+	{ handle: EngineHost.handle_from_box(Box.box(2)), scope: Second },
+]
+
+decode_filed : List(U8), List(Slot) -> Try(Filed, WorkerCodec.Error)
+decode_filed = |input, table| WorkerCodec.decode_with_handles(input, table)
 
 Canon : {
 	id : U64,
@@ -258,13 +286,13 @@ test! = |input| {
 				Ok(f) => value.docs.append(f)
 				Err(_) => value.docs
 			}
-			if !all.all(|f| table.any(|t| Core.placed_file(t, Core.file_parts(f)) == Ok(f))) {
+			if !all.all(|f| table.contains(f.slot)) {
 				crash "a decoded file is not a table entry's handle"
 			}
-			if !all.all(|f| within(Core.file_parts(f))) {
+			if !all.all(|f| within(f.facts)) {
 				crash "a decoded file's range lies outside its size"
 			}
-			again = match WorkerCodec.encode_with_files("wire fuzz", value) {
+			again = match WorkerCodec.encode_with_handles("wire fuzz", value) {
 				Ok(encoded) => encoded
 				Err(TooDeep) => crash "a decoded Filed, which cannot nest, is refused as too deep"
 				Err(NanKeys) => crash "a decoded Filed, which has no dictionary, holds two NaN keys"
@@ -274,7 +302,7 @@ test! = |input| {
 			if well_formed.is_err() {
 				crash "an encoded Filed is not a CBOR item"
 			}
-			match decode_filed(again.bytes, again.files) {
+			match decode_filed(again.bytes, again.handles) {
 				Ok(back) if back == value => {}
 				Ok(_) => crash "a re-encoded Filed decodes to a different value"
 				Err(problem) => crash "a re-encoded Filed is refused: ${Str.inspect(problem)}"
@@ -339,15 +367,13 @@ within = |{ size, start, len, .. }| start <= size and len <= size - start
 ## A `Filed` payload naming the table's first handle, an empty file.
 sample_filed : List(U8)
 sample_filed = {
-	empty = match Core.placed_file(Core.held_file(Box.box(1)), { name: "e.txt", mime: "text/plain", size: 0, start: 0, len: 0 }) {
-		Ok(f) => f
-		Err(_) => crash "an empty range lies within an empty file"
-	}
+	slot = table_of({}).first() ?? crash "test attachment table is empty"
+	empty = Ref.{ slot, facts: { name: "e.txt", mime: "text/plain", size: 0, start: 0, len: 0 } }
 	# Annotated: an unannotated `Err(Missing)` is a tag union of its own,
 	# not the `Try` the derivation omits as an absent optional field.
 	seed : Filed
 	seed = { title: "t", docs: [empty], extra: Err(Missing) }
-	match WorkerCodec.encode_with_files("wire fuzz", seed) {
+	match WorkerCodec.encode_with_handles("wire fuzz", seed) {
 		Ok(encoded) => encoded.bytes
 		Err(TooDeep) => crash "a seed Filed, which cannot nest, is refused as too deep"
 		Err(NanKeys) => crash "a seed Filed, which has no dictionary, holds two NaN keys"

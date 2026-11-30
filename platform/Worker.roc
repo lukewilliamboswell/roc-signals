@@ -1,6 +1,5 @@
 import engine.Worker as SharedWorker
 import Engine exposing [Elem, In, Signal]
-import Wire
 
 ## The Web platform’s Worker API forwards to the shared engine package.
 Worker := [].{
@@ -69,8 +68,7 @@ Worker := [].{
 	## returns. The input, the output and the error must be `Wire.Sendable`;
 	## a file in any of them crosses as a handle. Names share the
 	## catalogue's namespace with preparations and their tasks.
-	task : TaskProps(input, output, error) -> Task(input, output, error)
-		where [input.Wire.Sendable, output.Wire.Sendable, error.Wire.Sendable]
+	task : _
 	task = SharedWorker.task
 
 	## `resource(task, input, body)` follows the task's answers as `input`
@@ -156,8 +154,7 @@ Worker := [].{
 	## on each job, so a large input should be a `File` (or a slice of one),
 	## whose identity is its handle and range, not its bytes, and which
 	## `prepare!` reads with `contents!`.
-	preparation : PreparationProps(init, state, error) -> Preparation(init, state, error)
-		where [init.Wire.Sendable, error.Wire.Sendable]
+	preparation : _
 	preparation = SharedWorker.preparation
 
 	## What a preparation's `task` is told about a task: as [TaskProps],

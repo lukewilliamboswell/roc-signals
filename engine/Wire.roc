@@ -1,10 +1,8 @@
 import WorkerCodec
-import Core
-import Engine
 
 ## The derived payload types an app uses in worker task signatures.
 ## A task's types derive their codecs over the platform's payload format;
-## the platform carries the resulting CBOR item and the files it owns
+## the platform carries the resulting CBOR item and the referenced platform handles
 ## between instances of one module.
 Wire := [].{
 
@@ -17,8 +15,8 @@ Wire := [].{
 	## codecs. Functions and absent codecs are compile errors.
 	a.Sendable :
 		where [
-			a.encoder_for : WorkerCodec.Format -> (a, WorkerCodec.Enc -> Try(WorkerCodec.Enc, [])),
-			a.parser_for : WorkerCodec.Format -> (WorkerCodec.State -> Try({ value : a, rest : WorkerCodec.State }, WorkerCodec.Error)),
+			a.encoder_for : WorkerCodec.Format -> (a, WorkerCodec.Enc({}) -> Try(WorkerCodec.Enc({}), [])),
+			a.parser_for : WorkerCodec.Format -> (WorkerCodec.State({}) -> Try({ value : a, rest : WorkerCodec.State({}) }, WorkerCodec.Error)),
 		]
 
 	## A bulk byte string, written and read as one block. Decoding may share
@@ -114,14 +112,6 @@ Nested := { children : List(Nested) }.{
 	is_eq : _
 }
 
-## A payload and the files beside it, for a value within the bound.
-held : a -> { bytes : List(U8), files : List(Engine.File) } where [a.Wire.Sendable]
-held = |value| match WorkerCodec.encode_with_files("wire unit", value) {
-	Ok(encoded) => encoded
-	Err(TooDeep) => crash "internal: a platform test's value is nested past the bound"
-	Err(NanKeys) => crash "internal: a platform test's value holds two NaN keys in one dictionary"
-}
-
 ## A chain of tags with two payloads, ending in a payload-free tag.
 Deep := [Down(Deep, Dec), Stop].{
 	parser_for : _
@@ -131,20 +121,6 @@ Deep := [Down(Deep, Dec), Stop].{
 
 ## A chain of tags with two payloads, each holding a `U128`.
 Wide := [Across(Wide, U128), Edge].{
-	parser_for : _
-	encoder_for : _
-	is_eq : _
-}
-
-## A chain of tags with two payloads, each holding a file.
-Paired := [Pair(Paired, Engine.File), Unpaired].{
-	parser_for : _
-	encoder_for : _
-	is_eq : _
-}
-
-## A chain of one-payload tags holding a file at its end.
-Filed := [In(Filed), Doc(Engine.File)].{
 	parser_for : _
 	encoder_for : _
 	is_eq : _
@@ -166,26 +142,6 @@ across = |levels, leaf| {
 	var $value = Wide.Edge
 	for _ in (0.U64).until(levels) {
 		$value = Wide.Across($value, leaf)
-	}
-	$value
-}
-
-## `levels` nested `Pair`s, each holding `file`.
-paired : U64, Engine.File -> Paired
-paired = |levels, file| {
-	var $value = Paired.Unpaired
-	for _ in (0.U64).until(levels) {
-		$value = Paired.Pair($value, file)
-	}
-	$value
-}
-
-## A file inside `levels` nested `In`s and its own `Doc`.
-filed : U64, Engine.File -> Filed
-filed = |levels, file| {
-	var $value = Filed.Doc(file)
-	for _ in (0.U64).until(levels) {
-		$value = Filed.In($value)
 	}
 	$value
 }
@@ -491,33 +447,17 @@ expect {
 ## two payloads are 256 levels of maps and arrays, and the deepest leaf in
 ## the last is three more (a `Dec` fraction whose mantissa is past 64 bits:
 ## tag 4, its array and a bignum's tag), the reader's backstop of 259. A
-## `U128` past 64 bits is one level, a bignum's tag. A file is a level of
-## its own, so it is accepted inside 127 counted levels and refused inside
-## 128.
+## `U128` past 64 bits is one more level, a bignum tag.
 expect {
-	file = match Core.placed_file(Core.held_file(Box.box(1)), { name: "a.bin", mime: "", size: 2, start: 0, len: 2 }) {
-		Ok(f) => f
-		Err(_) => crash "a range outside its file"
-	}
 	# Past 64 bits with no trailing zero digit, so the mantissa is a bignum.
 	big_fraction = 100000000000.000000001
 	big_u128 = 340282366920938463463374607431768211455
-	filed_at = held(filed(126, file))
-	filed_back : Try(Filed, WorkerCodec.Error)
-	filed_back = WorkerCodec.decode_with_held(filed_at.bytes, filed_at.files)
-	paired_at = held(paired(127, file))
-	paired_back : Try(Paired, WorkerCodec.Error)
-	paired_back = WorkerCodec.decode_with_held(paired_at.bytes, paired_at.files)
 	actual =
 		\\deepest: ${Str.inspect([round_trips(down(128, 0.5)), round_trips(down(128, big_fraction)), round_trips(down(128, 100.0 / 3.0)), WorkerCodec.try_encode(down(129, big_fraction)) == Err(TooDeep)])}
 		\\wide: ${Str.inspect([round_trips(across(128, big_u128)), WorkerCodec.try_encode(across(129, big_u128)) == Err(TooDeep)])}
-		\\filed: ${Str.inspect([filed_back == Ok(filed(126, file)), filed_at.files.len() == 1, WorkerCodec.encode_with_files("wire unit", filed(127, file)) == Err(TooDeep)])}
-		\\paired: ${Str.inspect([paired_back == Ok(paired(127, file)), paired_at.files.len() == 127, WorkerCodec.encode_with_files("wire unit", paired(128, file)) == Err(TooDeep)])}
 	expected =
 		\\deepest: [True, True, True, True]
 		\\wide: [True, True]
-		\\filed: [True, True, True]
-		\\paired: [True, True, True]
 	actual == expected
 }
 
@@ -539,58 +479,6 @@ expect {
 	past : Try(Nested, WorkerCodec.Error)
 	past = WorkerCodec.decode(bytes(130))
 	at == Ok(nest(129)) and past.is_err()
-}
-
-## Files travel beside the payload as handles: decoding with the handle list
-## gives each file the handle at its place with the name, type and range the
-## payload carries, and a payload naming a file that is not there, or a
-## range outside its file, is refused.
-expect {
-	file = |token, parts| match Core.placed_file(Core.held_file(Box.box(token)), parts) {
-		Ok(f) => f
-		Err(_) => crash "a range outside its file"
-	}
-	a = file(1, { name: "a.bin", mime: "", size: 10, start: 4, len: 3 })
-	b = file(2, { name: "b.txt", mime: "text/plain", size: 0, start: 0, len: 0 })
-	sent = held({ note: "x", docs: [a, b] })
-	back : Try({ note : Str, docs : List(Engine.File) }, WorkerCodec.Error)
-	back = WorkerCodec.decode_with_held(sent.bytes, sent.files)
-	missing : Try({ note : Str, docs : List(Engine.File) }, WorkerCodec.Error)
-	missing = WorkerCodec.decode_with_held(sent.bytes, sent.files.take_first(1))
-	outside = Core.placed_file(Core.held_file(Box.box(3)), { name: "c", mime: "", size: 4, start: 2, len: 3 })
-	back == Ok({ note: "x", docs: [a, b] }) and missing.is_err() and outside.is_err()
-}
-
-## Each file a payload holds is one entry of the list beside its bytes, in
-## a record with an absent optional field too: the encoder that came before
-## CBOR listed such a record's files twice, so 9 of them made 18 entries and
-## an answer of 9 to 16 was refused at the 16-file bound. Now 9 and 16 files
-## make 9 and 16 entries, an answer of 16 is within the bound (17 is past
-## it, which the worker layer answers as `TooManyFiles`), and two
-## occurrences of one file are still two entries.
-expect {
-	file = |token| match Core.placed_file(Core.held_file(Box.box(token)), { name: "f${token.to_str()}", mime: "", size: 8, start: 0, len: 8 }) {
-		Ok(f) => f
-		Err(_) => crash "a range outside its file"
-	}
-	docs = |count| {
-		var $docs = []
-		for token in (1.U64).until(count + 1) {
-			$docs = $docs.append({ doc: file(token), note: Err(Missing) })
-		}
-		$docs
-	}
-	listed = |count| {
-		value : List({ doc : Engine.File, note : Try(Str, [Missing]) })
-		value = docs(count)
-		sent = held(value)
-		back : Try(List({ doc : Engine.File, note : Try(Str, [Missing]) }), WorkerCodec.Error)
-		back = WorkerCodec.decode_with_held(sent.bytes, sent.files)
-		if (back == Ok(value)) sent.files else []
-	}
-	twice = held([file(1), file(1)])
-	answered = Core.task_answer("wire unit", [], listed(16))
-	listed(9).len() == 9 and listed(16).len() == 16 and listed(17).len() == 17 and twice.files.len() == 2 and answered.len() == 4 + 8 * 16
 }
 
 ## A typed numeric dictionary must refuse physical zero keys that would otherwise overwrite one entry (https://github.com/roc-lang/roc/issues/13057).
@@ -678,7 +566,7 @@ expect {
 	set_back = WorkerCodec.decode(WorkerCodec.encode(set))
 	nan_keys = |d| d.to_list().keep_if(|(k, _)| k.is_nan()).len()
 	actual =
-		\\two: ${Str.inspect((two_f64.len(), WorkerCodec.try_encode(two_f64) == Err(NanKeys), WorkerCodec.encode_with_files("wire unit", two_f64) == Err(NanKeys)))}
+		\\two: ${Str.inspect((two_f64.len(), WorkerCodec.try_encode(two_f64) == Err(NanKeys)))}
 		\\two_f32: ${Str.inspect((two_f32.len(), WorkerCodec.try_encode(two_f32) == Err(NanKeys)))}
 		\\one: ${Str.inspect(one_back.map_ok(|d| (d.len(), nan_keys(d), d.get(1.0))))}
 		\\siblings: ${Str.inspect(siblings_back.map_ok(|ds| ds.map(nan_keys)))}
@@ -686,7 +574,7 @@ expect {
 		\\around: ${Str.inspect((around.len(), WorkerCodec.try_encode(around) == Err(NanKeys)))}
 		\\set: ${Str.inspect((set.len(), set_back.map_ok(|s| s.len())))}
 	expected =
-		\\two: (2, True, True)
+		\\two: (2, True)
 		\\two_f32: (2, True)
 		\\one: Ok((2, 1, Ok("b")))
 		\\siblings: Ok([1, 1])
