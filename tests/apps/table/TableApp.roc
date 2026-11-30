@@ -253,7 +253,7 @@ TableApp := [Todos].{
 	## quantity with three ways to raise it, a remove button, and a count
 	## of marks the row keeps in a state of its own. Its text is
 	## `key:quantity:marks`.
-	row : Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Todo) -> Elem(Engine.Row(ctx, U64))
+	row : Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Todo) -> Elem(Engine.ViewRow(ctx, U64))
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	row = |key, todo| {
 		named = |what| key.map(|k| "${what} ${k.to_str()}")
@@ -295,7 +295,7 @@ TableApp := [Todos].{
 	## reports its progress; and it reads its row with `watch`, whose
 	## reaction reads the row again when the answer arrives. Each reaction
 	## appends to the `saved` log.
-	saving : Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Todo) -> Elem(Engine.Row(ctx, U64))
+	saving : Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Todo) -> Elem(Engine.ViewRow(ctx, U64))
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	saving = |key, todo| {
 		saved = TableApp.cells.saved
@@ -315,7 +315,7 @@ TableApp := [Todos].{
 	}
 
 	## A list of `todos` named `name`: the window `window` of `listing`.
-	list : Str, Signal(ctx, Listing), Signal(ctx, Engine.Window), (Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Todo) -> Elem(Engine.Row(ctx, U64))) -> Elem(ctx)
+	list : Str, Signal(ctx, Listing), Signal(ctx, Engine.Window), (Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Todo) -> Elem(Engine.ViewRow(ctx, U64))) -> Elem(ctx)
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	list = |name, listing, window, template| Html.ul(
 		[Engine.test_id(name)],

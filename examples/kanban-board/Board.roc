@@ -1,4 +1,4 @@
-import pf.Engine exposing [Cell, Elem, Handler, Row, Signal, State, Table]
+import pf.Engine exposing [Cell, Elem, Handler, Signal, State, Table, ViewRow]
 import pf.Html
 import Kanban
 
@@ -245,7 +245,7 @@ edit = |cards, decide| [cards.update(|table| table.apply(decide(table.to_list())
 ##
 ## A flag is a write of the row itself. Every other button changes more
 ## than this card's row, so it is a transition over the cards' cell.
-card_row : { cards : Cell(st, Board.Cards), drag : Cell(st, Board.Drag), column : Kanban.Column, size : Signal(Row(ctx, Str), Kanban.Size), marker : Signal(Row(ctx, Str), Marker) }, Signal(Row(ctx, Str), Str), State(Row(ctx, Str), Kanban.Card) -> Elem(Row(ctx, Str))
+card_row : { cards : Cell(st, Board.Cards), drag : Cell(st, Board.Drag), column : Kanban.Column, size : Signal(ViewRow(ctx, Str), Kanban.Size), marker : Signal(ViewRow(ctx, Str), Marker) }, Signal(ViewRow(ctx, Str), Str), State(ViewRow(ctx, Str), Kanban.Card) -> Elem(ViewRow(ctx, Str))
 	where [ctx.store : () -> Engine.Reach(ctx, st)]
 card_row = |{ cards, drag, column, size, marker }, title, card| {
 	held = card.signal()
@@ -253,7 +253,7 @@ card_row = |{ cards, drag, column, size, marker }, title, card| {
 	within = |toward| Engine.handle_by(title, |name, _| Board.moved_within(cards, { title: name, toward }))
 	look = "button button-sm w-8 justify-center px-0"
 	position_text = held.map2(size, |now, lane_size| "${(now.place + 1).to_str()} of ${lane_size.cards.to_str()} in ${Kanban.Column.to_str(column)}")
-	position : Html.Markup(Row(ctx, Str))
+	position : Html.Markup(ViewRow(ctx, Str))
 	position = "<p class='hint numeric' data-testid='${title.map(|name| "card-position-${name}")}'>${position_text}</p>"
 	Engine.element(
 		"section",

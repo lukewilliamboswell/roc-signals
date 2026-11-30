@@ -36,9 +36,11 @@ SignalCore := [].{
 			Varies(value) => Varies(value.lift())
 		}
 
-		## Use this reading inside a row, preserving its dependencies. A row key
-		## remains varying even though it reads no layer.
-		lift_row : Value(ctx, a) -> Value(Core.Row(ctx, item), a)
+		## Use this reading inside a row of an `each` or a table view,
+		## preserving its dependencies. A row key remains varying even though
+		## it reads no layer.
+		lift_row : Value(ctx, a) -> Value(row, a)
+			where [row.row_key : () -> Core.KeyReach(row, ctx, k)]
 		lift_row = |signal| match signal {
 			Fixed(value) => Fixed(value)
 			Varies(value) => Varies(value.lift_row())

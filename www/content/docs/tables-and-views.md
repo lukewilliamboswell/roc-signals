@@ -176,6 +176,10 @@ row's key, fixed for the drawn row's lifetime, and a `State` of the row:
   draws a local state or a cell.
 - The template must return a single element. Values from outside the row
   enter with `lift_row`; cells need no lift.
+- The template's context is `ViewRow(ctx, k)`: a drawn row of a table
+  view, known by the table's key. An `each` row is a `Row(ctx, item)`, a
+  different context, so a component written for one cannot be drawn by the
+  other by mistake.
 
 ## Write the table
 
@@ -231,6 +235,36 @@ A value that reads the table's cell without a table view is an ordinary reader:
 It is evaluated on every write to the table, and pruned if its result is
 equal. That is fine for a count or one row by key. Only a row of a table view
 wakes for its own row alone.
+
+## Selecting rows {#selection}
+
+Which rows are picked, expanded or focused is state about the rows that is
+not part of them. Keep it in a second table whose rows are `{}`, a set of
+keys, and let each drawn row read it as a *selection*:
+
+{{ sample(file="scores/Scores.roc", region="picked") }}
+
+- `Engine.keyed_table(cell, see)` is what each drawn row sees: `see` of what
+  the table holds at the row's key, `Ok` or `Err(Missing)`. A table of
+  richer rows works the same way, for state that belongs to one key (a
+  draft, whether a row is open, a request's progress).
+- `picked.select()` reads it in the row. It is a signal of the row, so it
+  goes wherever a signal goes, and it compiles only directly in a row whose
+  key has the selection's key type.
+- Picking one player writes one key of `picked`, and only that player's
+  drawn row is evaluated again: not every drawn row, and nothing for a key
+  that is not drawn. A rewrite of the picks table (a `set` of a new table)
+  evaluates every drawn row once, and the rows whose class did not change
+  emit nothing.
+- `Engine.keyed(selected, yes, no)` is the selection of one key, and
+  `Engine.keyed_maybe` of one key or `Unselected`: a change of either
+  evaluates the row it leaves and the row it selects. The same selections
+  read the rows of an `each` (whose keys are its text keys).
+
+A selection read in a `state` nested in the row, or joined with another
+signal by `map2` or an interpolation, is an ordinary reading there: it is
+evaluated on every write of what the selection reads, and pruned. Read it
+directly in the row, and pass what it gives to the parts that need it.
 
 ## A drawn row's own state {#row-state}
 

@@ -310,7 +310,7 @@ Engine := [].{
 	## `window` costs the two windows. A row removed from the table must
 	## not be read again by the handler that removed it: that is a
 	## contract error.
-	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view = SharedEngine.table_view
 
@@ -338,7 +338,7 @@ Engine := [].{
 	## such parent stops the app when it mounts, naming the site. The
 	## attribute belongs to the view: do not also set it on the element,
 	## or the two overwrite each other.
-	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view_counted = SharedEngine.table_view_counted
 
@@ -369,10 +369,24 @@ Engine := [].{
 	## from `outer` enter with `lift`.
 	In(outer, s) : SharedEngine.In(outer, s)
 
-	## The context inside one row of an `each` or a `table_view` template,
-	## nested in `outer`: the row's key and item (for a view's row, the
-	## table's key). Values and handlers from `outer` enter with `lift_row`.
+	## The context inside one row of an `each` template, nested in `outer`:
+	## the row's text key and its item. Values and handlers from `outer`
+	## enter with `lift_row`.
 	Row(outer, item) : SharedEngine.Row(outer, item)
+
+	## The context inside one drawn row of a `table_view`, nested in
+	## `outer`: the table's key of the row, fixed for the drawn row's
+	## lifetime. Values and handlers from `outer` enter with `lift_row`,
+	## as in an `each` row.
+	ViewRow(outer, k) : SharedEngine.ViewRow(outer, k)
+
+	## How a row context `row`, nested in `outer`, gives its key of type `k`
+	## to a reader: the answer of the `row_key` method a [Row] and a
+	## [ViewRow] have, and nothing else does. A function that must run
+	## directly in a row asks for it, as `Selection.select` and `lift_row` do:
+	## `where [row.row_key : () -> Engine.KeyReach(row, outer, k)]`. It is
+	## opaque: only the engine builds one.
+	KeyReach(row, outer, k) : SharedEngine.KeyReach(row, outer, k)
 
 	## A read-only signal of type `a`, readable in context `ctx`.
 	##
@@ -610,16 +624,49 @@ Engine := [].{
 	## receive the value uniquely owned, so list and record updates happen in place.
 	State(ctx, s) : SharedEngine.State(ctx, s)
 
-	## A keyed selection for `RowRef.select`: the selected key and the values a
-	## selected and an unselected row see. Make one with `keyed`.
-	Keyed(ctx, v) : SharedEngine.Keyed(ctx, v)
+	## What each drawn row of an `each` or a `table_view` sees as a
+	## function of its key, read in the row with `select`. A selection
+	## knows which keys a change concerns, so a change re-evaluates only the
+	## drawn rows of those keys instead of every row. Make one with `keyed`
+	## (one selected key), `keyed_maybe` (one key or none) or `keyed_table`
+	## (a table cell: a set of keys, or state that belongs to a key).
+	Selection(outer, k, v) : SharedEngine.Selection(outer, k, v)
 
 	## `keyed(selected, yes, no)`: rows whose key equals `selected` see `yes`, all
-	## others `no`. Read through `RowRef.select`, a change of `selected`
+	## others `no`. Read through `select`, a change of `selected`
 	## re-evaluates exactly the previously and the newly selected rows instead of
 	## every row.
-	keyed : Signal(ctx, Str), v, v -> Keyed(ctx, v)
+	keyed : Signal(ctx, k), v, v -> Selection(ctx, k, v)
+		where [k.is_eq : k, k -> Bool]
 	keyed = SharedEngine.keyed
+
+	## `keyed_maybe(selected, yes, no)`: as `keyed`, for a selection that may
+	## name no row (`Unselected`), such as a focused row of a table whose keys
+	## are numbers with no spare value. A change re-evaluates at most the row
+	## it leaves and the row it selects.
+	keyed_maybe : Signal(ctx, [Selected(k), Unselected]), v, v -> Selection(ctx, k, v)
+		where [k.is_eq : k, k -> Bool]
+	keyed_maybe = SharedEngine.keyed_maybe
+
+	## `keyed_table(cell, see)`: each row sees `see` of what the table in
+	## `cell` holds at the row's key, or `Err(Missing)`. A table of `{}`
+	## rows is a set of keys:
+	##
+	## ```
+	## picked = Engine.keyed_table(cells.picked, |held| if (held.is_ok()) "picked" else "")
+	## ```
+	##
+	## A table of richer rows holds view state that belongs to a key: a
+	## draft, whether a row is expanded, a request's progress. A turn that
+	## writes some keys of the table re-evaluates the drawn rows of those
+	## keys alone, however many rows are drawn and however many keys the
+	## table holds; a rewrite of the table, or a turn that writes as many
+	## keys as there are drawn rows, re-evaluates the drawn rows, whose
+	## holes then prune. A plain reader of the table cell, by contrast, is
+	## evaluated on every write of it.
+	keyed_table : Cell(st, Table(k, a)), (Try(a, [Missing]) -> v) -> Selection(ctx, k, v)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	keyed_table = SharedEngine.keyed_table
 
 	## The current row of an `each` template. The template runs once per `each`
 	## site, not once per row, so it reads the row through these accessors rather

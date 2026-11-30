@@ -83,8 +83,10 @@ is the shape of your update cost:
 - **Row-local state lives in the row.** An "expanded" flag per row belongs
   in a `state` inside the row template, not in the row's record or in a map
   beside it, unless it must survive the row leaving the page.
-- **Keyed selection for "the selected one".** In an `each` list, use `keyed`
-  and `row.select`, so moving the selection touches two rows.
+- **Keyed selection for "the selected one".** In an `each` list or a table
+  view, use `keyed` and `select`, so moving the selection touches two rows,
+  and `keyed_table` over a table of `{}` rows for a set of picked rows, so
+  picking one touches one.
 - **`change` for large values.** A function of the value updates it in
   place. A `put` of a value built from a reading of the same cell copies it.
 

@@ -1,4 +1,4 @@
-import pf.Engine exposing [Cell, Elem, Row, Signal, State]
+import pf.Engine exposing [Cell, Elem, Signal, State, ViewRow]
 import pf.Html
 import Form
 import Schema
@@ -104,7 +104,7 @@ Designer := [].{
 }
 
 ## Label editing stays inline; the rule controls live in a row-owned modal.
-editor : Designer.Props(st), { key : Signal(Row(ctx, U64), U64), field : State(Row(ctx, U64), Form.Field) } -> Elem(Row(ctx, U64))
+editor : Designer.Props(st), { key : Signal(ViewRow(ctx, U64), U64), field : State(ViewRow(ctx, U64), Form.Field) } -> Elem(ViewRow(ctx, U64))
 	where [ctx.store : () -> Engine.Reach(ctx, st)]
 editor = |props, { key, field }| {
 	named = |prefix| key.map(|number| "${prefix} ${Form.id_of(number)}")

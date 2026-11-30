@@ -4790,9 +4790,9 @@ the context a value or handler is used in.
 through the modules `platform/main.roc` exposes, including members inherited
 through aliases. Nothing in it mentions, requires or returns a type an app
 cannot name. The reactive and storage
-types `Signal`, `State`, `HandlerOf`, `Prop`, `RowRef`, `Cell`, `Cells`, `Store` and `Table` are
+types `Signal`, `State`, `HandlerOf`, `Prop`, `RowRef`, `Selection`, `Cell`, `Cells`, `Store` and `Table` are
 opaque wrappers whose methods are documented here, and the contexts, `Elem`,
-`Attr`, `Keyed`, `Write`, `Reach`, `Stored`, `Reaction`, `Program(st)`,
+`Attr`, `KeyReach`, `Write`, `Reach`, `Stored`, `Reaction`, `Program(st)`,
 `Registration` and `Outbox` are aliases of opaque types in the internal
 `Core` module, which holds the implementation. `Core` is not exposed, so an
 app can neither name a representation nor call the interfaces only hosts and
@@ -4880,7 +4880,8 @@ Signal.map : Signal(ctx, a), (a -> b) -> Signal(ctx, b)
 Signal.map2 : Signal(ctx, a), Signal(ctx, b), (a, b -> c) -> Signal(ctx, c)   # what the record builder calls:
                                               # { a: va, b: vb }.Engine.Signal is a Signal of the record
 Signal.lift : Signal(ctx, a) -> Signal(In(ctx, s), a)
-Signal.lift_row : Signal(ctx, a) -> Signal(Row(ctx, item), a)
+Signal.lift_row : Signal(ctx, a) -> Signal(row, a)                  # row is a Row or a ViewRow:
+    where [row.row_key : () -> KeyReach(row, ctx, k)]                 # an each row or a table view row
 Signal.from_quote : Str -> Try(Signal(ctx, Str), [BadQuotedBytes(Str)])
 Signal.from_interpolation : List(Str) -> Try((Iter(part) -> Signal(ctx, Str)), [InvalidInterpolation(Str)])
     where [part.to_text_signal : part -> Signal(ctx, Str)]
@@ -4966,13 +4967,23 @@ each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ct
 RowRef.key : RowRef(o, item) -> Signal(Row(o, item), Str)
 RowRef.field : RowRef(o, item), (item -> a) -> Signal(Row(o, item), a)
 RowRef.item : RowRef(o, item) -> Signal(Row(o, item), item)         # the whole item
-RowRef.select : RowRef(o, item), Keyed(o, v) -> Signal(Row(o, item), v)
-keyed : Signal(ctx, Str), v, v -> Keyed(ctx, v)
+RowRef.select : RowRef(o, item), Selection(o, Str, v) -> Signal(Row(o, item), v)   # = selection.select()
+Row(outer, item), ViewRow(outer, k)           # an each row (text key, item); a table view row (table key)
+KeyReach(row, outer, k)                       # opaque: answered by Row.row_key and ViewRow.row_key only
+Selection(outer, k, v)                        # what a drawn row sees as a function of its key
+keyed : Signal(ctx, k), v, v -> Selection(ctx, k, v) where [k.is_eq]
+keyed_maybe : Signal(ctx, [Selected(k), Unselected]), v, v -> Selection(ctx, k, v) where [k.is_eq]
+keyed_table : Cell(st, Table(k, a)), (Try(a, [Missing]) -> v) -> Selection(ctx, k, v)
+    where [ctx.store : () -> Reach(ctx, st), k.is_eq, k.to_hash]
+Selection.select : Selection(outer, k, v) -> Signal(row, v)
+    where [row.row_key : () -> KeyReach(row, outer, k)]               # directly in a row whose key is k
+Selection.lift : Selection(ctx, k, v) -> Selection(In(ctx, s), k, v)
+Selection.lift_row : Selection(ctx, k, v) -> Selection(row, k, v) where [row.row_key : () -> KeyReach(row, ctx, j)]
 TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
 table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),
-            (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)   # q has is_eq
+            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq
 table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName,
-            (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] }
 sort_by : { keep : k, v -> Bool, sort : k, v -> s } -> QueryPlan(k, v, (s, k))
     where [s.order_relative_to : s, s -> [Before, Same, After], k.order_relative_to : k, k -> [Before, Same, After]]

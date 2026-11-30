@@ -14,9 +14,10 @@ HandlerCore := [].{
 		lift : HandlerOf(ctx, p) -> HandlerOf(Core.In(ctx, s), p)
 		lift = |{ h }| { h: h.lift() }
 
-		## Use a handler from the enclosing context inside an `each` row template
-		## nested in it.
-		lift_row : HandlerOf(ctx, p) -> HandlerOf(Core.Row(ctx, item), p)
+		## Use a handler from the enclosing context inside the row template
+		## of an `each` or a table view nested in it.
+		lift_row : HandlerOf(ctx, p) -> HandlerOf(row, p)
+			where [row.row_key : () -> Core.KeyReach(row, ctx, k)]
 		lift_row = |{ h }| { h: h.lift_row() }
 
 		## `first.also(second)` is one handler that runs `first` and then

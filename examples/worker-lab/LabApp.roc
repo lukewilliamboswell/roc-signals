@@ -1,4 +1,4 @@
-import pf.Engine exposing [Elem, File, Row, Signal, State]
+import pf.Engine exposing [Elem, File, Signal, State, ViewRow]
 import pf.Html
 import pf.Worker
 import pf.Wire
@@ -159,7 +159,7 @@ LabApp := [].{
 	## is, and the two sites that ask for its work and for its strip's URL.
 	## Their answers are decisions over the table, since finishing one job
 	## admits another.
-	job_row : Signal(Row(ctx, U64), U64), State(Row(ctx, U64), Lab.Job) -> Elem(Row(ctx, U64))
+	job_row : Signal(ViewRow(ctx, U64), U64), State(ViewRow(ctx, U64), Lab.Job) -> Elem(ViewRow(ctx, U64))
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	job_row = |index, held| {
 		job = held.signal()
@@ -282,7 +282,7 @@ LabApp := [].{
 	## One band of the picture, handed its strip's job: the strip once it
 	## has a URL, and until then a placeholder of the strip's shape that
 	## says where the strip is.
-	band : Signal(Row(ctx, U64), U64), State(Row(ctx, U64), Lab.Job) -> Elem(Row(ctx, U64))
+	band : Signal(ViewRow(ctx, U64), U64), State(ViewRow(ctx, U64), Lab.Job) -> Elem(ViewRow(ctx, U64))
 	band = |index, held| {
 		job = held.signal()
 		look = job.map(|j| Lab.look_of(j.phase))

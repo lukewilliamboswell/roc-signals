@@ -1,4 +1,4 @@
-import pf.Engine exposing [Elem, Handler, Row, RowRef, Signal, State]
+import pf.Engine exposing [Elem, Handler, Row, RowRef, Signal, State, ViewRow]
 import pf.Html
 import Cells
 import Sheet
@@ -123,7 +123,7 @@ SheetApp := [].{
 	## A row of the sheet, drawn over the handle the grid's view hands it:
 	## its number, and its cells matched by address, so a row that an edit
 	## wrote touches only the cells that changed.
-	row_line : Signal(Row(ctx, U64), U64), State(Row(ctx, U64), Sheet.Row) -> Elem(Row(ctx, U64))
+	row_line : Signal(ViewRow(ctx, U64), U64), State(ViewRow(ctx, U64), Sheet.Row) -> Elem(ViewRow(ctx, U64))
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	row_line = |number, held| {
 		label = number.map(|n| (n + 1).to_str())

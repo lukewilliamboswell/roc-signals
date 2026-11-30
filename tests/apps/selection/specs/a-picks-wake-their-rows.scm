@@ -1,0 +1,42 @@
+(test "Selection — picking keys re-evaluates the drawn rows of those keys alone"
+  (steps
+    (expect-attr (test-id "row-3") "class" "")
+    (mark-metrics)
+    (click (role button :name "Pick 3 and 5"))
+    (expect-attr (test-id "row-3") "class" "picked")
+    (expect-attr (test-id "row-5") "class" "picked")
+    (expect-attr (test-id "row-4") "class" "")
+    (expect-metric-delta derived_calls_into_roc 2)
+    (expect-metric-delta patches_emitted 2)
+    (expect-metric-delta rows_created 0)
+    (expect-metric-delta rows_removed 0)
+    (expect-metric-delta rows_updated 0)
+    ; A key outside the window wakes no row.
+    (mark-metrics)
+    (click (role button :name "Pick 500"))
+    (expect-metric-delta derived_calls_into_roc 0)
+    (expect-metric-delta patches_emitted 0)
+    ; A row's own button writes its own key.
+    (mark-metrics)
+    (click (role button :name "Pick 3"))
+    (expect-attr (test-id "row-3") "class" "")
+    (expect-metric-delta derived_calls_into_roc 1)
+    (expect-metric-delta patches_emitted 1)
+    ; The inverse of that turn puts the one key back.
+    (mark-metrics)
+    (click (role button :name "Undo picks"))
+    (expect-attr (test-id "row-3") "class" "picked")
+    (expect-metric-delta derived_calls_into_roc 1)
+    (expect-metric-delta patches_emitted 1)
+    ; A whole rewrite of the picks evaluates the ten drawn rows once; the
+    ; two already picked emit nothing.
+    (mark-metrics)
+    (click (role button :name "Pick the first hundred"))
+    (expect-attr (test-id "row-9") "class" "picked")
+    (expect-metric-delta derived_calls_into_roc 10)
+    (expect-metric-delta patches_emitted 8)
+    (mark-metrics)
+    (click (role button :name "Pick none"))
+    (expect-attr (test-id "row-3") "class" "")
+    (expect-metric-delta derived_calls_into_roc 10)
+    (expect-metric-delta patches_emitted 10)))

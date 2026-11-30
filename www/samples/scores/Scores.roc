@@ -42,6 +42,8 @@ Scores := [League].{
 			window: Engine.cell({ start: 0.U64, count: 3.U64 }),
 			scroll_window: Engine.cell({ start: 0.U64, count: 3.U64 }),
 			scrolled: Engine.cell(False),
+			picking: Engine.cell(False),
+			picked: Engine.table(Table.empty({})),
 		}.Engine.Cells,
 	)
 
@@ -198,6 +200,7 @@ Scores := [League].{
 				Html.button("Clear the points", [], Engine.does([players.update(|table| table.update_all(|_, player| { ..player, points: 0 }))])),
 				Html.button("New season", [], Engine.does([Scores.cells.league.reset])),
 				Html.button("Show scrolled scores", [], Engine.does([Scores.cells.scrolled.set(True)])),
+				Html.button("Pick players", [], Engine.does([Scores.cells.picking.set(True)])),
 			],
 		)
 	}
@@ -223,6 +226,34 @@ Scores := [League].{
 		)
 	# endregion podium
 
+	# region picked
+	## The players picked for a match: a table whose rows are `{}`, so a set
+	## of keys, read by every drawn row as a selection. Picking one player
+	## re-evaluates that player's row and no other, however many are drawn.
+	picks : {} -> Elem(ctx)
+		where [ctx.store : () -> Engine.Reach(ctx, _)]
+	picks = |{}| {
+		picked = Engine.keyed_table(Scores.cells.picked, |held| if (held.is_ok()) "picked" else "")
+		Html.ul(
+			[Engine.test_id("picks")],
+			[
+				Engine.table_view(
+					Scores.cells.league.players,
+					{ query: Engine.const({ show: Everyone, order: Highest }), plan: Scores.plan, window: Engine.const(Engine.every_row) },
+					|key, player| Html.li(
+						[Engine.class_s(picked.select()), Engine.test_id_s(key.map(|id| "pick-${id.to_str()}"))],
+						[Html.button_s(player.signal().map(|held| "Pick ${held.name}"), [], Engine.handle_by(key, |id, _| [Scores.cells.picked.update(|table| Scores.toggled(table, id))]))],
+					),
+				),
+			],
+		)
+	}
+
+	## The picks with `key` picked if it was not, and put back if it was.
+	toggled : Table(U64, {}), U64 -> Table(U64, {})
+	toggled = |table, key| if (table.contains(key)) table.remove(key) else table.insert(key, {})
+	# endregion picked
+
 	# region reader
 	## How many players the league has: a plain reader of the table's cell,
 	## evaluated on every write of the table.
@@ -233,7 +264,7 @@ Scores := [League].{
 
 	## The page: the buttons, the count, the podium and the board.
 	view : {} -> Elem(Engine.StoreRoot(_))
-	view = |{}| Html.div("scores", [Scores.toolbar({}), Scores.size({}), Scores.podium({}), Scores.board({}), Engine.when(Scores.cells.scrolled.signal(), || Scores.scroll_board({}), || Engine.text(""))])
+	view = |{}| Html.div("scores", [Scores.toolbar({}), Scores.size({}), Scores.podium({}), Scores.board({}), Engine.when(Scores.cells.scrolled.signal(), || Scores.scroll_board({}), || Engine.text("")), Engine.when(Scores.cells.picking.signal(), || Scores.picks({}), || Engine.text(""))])
 }
 
 # region expects
@@ -267,5 +298,12 @@ expect {
 		\\played: 7 players, Ada on Ok(31)
 		\\again: 6 players, Ada on Ok(30), next 7
 	actual == expected
+}
+
+## Picking a player twice puts the picks back as they were.
+expect {
+	once = Scores.store.after([Scores.cells.picked.update(|table| Scores.toggled(table, 3))])
+	twice = once.after([Scores.cells.picked.update(|table| Scores.toggled(table, 3))])
+	(once.read(Scores.cells.picked).contains(3), twice.read(Scores.cells.picked).contains(3)) == (Bool.True, Bool.False)
 }
 # endregion expects

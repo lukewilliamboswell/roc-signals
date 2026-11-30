@@ -482,7 +482,7 @@ Engine := [].{
 	## `window` costs the two windows. A row removed from the table must
 	## not be read again by the handler that removed it: that is a
 	## contract error.
-	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view = |{ c }, { query, plan, window }, template| Core.table_view(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
 
@@ -510,7 +510,7 @@ Engine := [].{
 	## such parent stops the app when it mounts, naming the site. The
 	## attribute belongs to the view: do not also set it on the element,
 	## or the two overwrite each other.
-	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view_counted = |{ c }, { query, plan, window }, name, template| Core.table_view_counted(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
 
@@ -576,10 +576,24 @@ Engine := [].{
 	## from `outer` enter with `lift`.
 	In(outer, s) : Core.In(outer, s)
 
-	## The context inside one row of an `each` or a `table_view` template,
-	## nested in `outer`: the row's key and item (for a view's row, the
-	## table's key). Values and handlers from `outer` enter with `lift_row`.
+	## The context inside one row of an `each` template, nested in `outer`:
+	## the row's text key and its item. Values and handlers from `outer`
+	## enter with `lift_row`.
 	Row(outer, item) : Core.Row(outer, item)
+
+	## The context inside one drawn row of a `table_view`, nested in
+	## `outer`: the table's key of the row, fixed for the drawn row's
+	## lifetime. Values and handlers from `outer` enter with `lift_row`,
+	## as in an `each` row.
+	ViewRow(outer, k) : Core.ViewRow(outer, k)
+
+	## How a row context `row`, nested in `outer`, gives its key of type `k`
+	## to a reader: the answer of the `row_key` method a [Row] and a
+	## [ViewRow] have, and nothing else does. A function that must run
+	## directly in a row asks for it, as `Selection.select` and `lift_row` do:
+	## `where [row.row_key : () -> Engine.KeyReach(row, outer, k)]`. It is
+	## opaque: only the engine builds one.
+	KeyReach(row, outer, k) : Core.KeyReach(row, outer, k)
 
 	## A read-only signal of type `a`, readable in context `ctx`.
 	##
@@ -685,23 +699,78 @@ Engine := [].{
 		lift : State(ctx, s) -> State(In(ctx, t), s)
 		lift = |{ s }| { s: s.lift() }
 
-		## Use state from the enclosing context inside an `each` row template
-		## nested in it.
-		lift_row : State(ctx, s) -> State(Row(ctx, item), s)
+		## Use state from the enclosing context inside the row template of
+		## an `each` or a `table_view` nested in it.
+		lift_row : State(ctx, s) -> State(row, s)
+			where [row.row_key : () -> KeyReach(row, ctx, k)]
 		lift_row = |{ s }| { s: s.lift_row() }
 
 	}
 
-	## A keyed selection for `RowRef.select`: the selected key and the values a
-	## selected and an unselected row see. Make one with `keyed`.
-	Keyed(ctx, v) : Core.Keyed(ctx, v)
+	## What each drawn row of an `each` or a `table_view` sees as a
+	## function of its key, read in the row with `select`. A selection
+	## knows which keys a change concerns, so a change re-evaluates only the
+	## drawn rows of those keys instead of every row. Make one with `keyed`
+	## (one selected key), `keyed_maybe` (one key or none) or `keyed_table`
+	## (a table cell: a set of keys, or state that belongs to a key).
+	Selection(outer, k, v) :: { s : Core.Selection(outer, k, v) }.{
+
+		## What this row sees of the selection, as a function of the row's
+		## key: an `each` row's text key, a `table_view` row's table key. It
+		## compiles only directly in a row whose key has the selection's
+		## key type; a value made from it and lifted into a `state` in the
+		## row is an ordinary reading there, evaluated on every change.
+		select : Selection(outer, k, v) -> Signal(row, v)
+			where [row.row_key : () -> KeyReach(row, outer, k)]
+		select = |{ s }| SignalCore.varying(s.select())
+
+		## Use a selection from the enclosing context inside a `state` or
+		## `derive` body nested in it, for the rows of a site there.
+		lift : Selection(ctx, k, v) -> Selection(In(ctx, t), k, v)
+		lift = |{ s }| { s: s.lift() }
+
+		## Use a selection from the enclosing context inside a row nested
+		## in it, for the rows of an `each` or a `table_view` in that row.
+		lift_row : Selection(ctx, k, v) -> Selection(row, k, v)
+			where [row.row_key : () -> KeyReach(row, ctx, j)]
+		lift_row = |{ s }| { s: s.lift_row() }
+	}
 
 	## `keyed(selected, yes, no)`: rows whose key equals `selected` see `yes`, all
-	## others `no`. Read through `RowRef.select`, a change of `selected`
+	## others `no`. Read through `select`, a change of `selected`
 	## re-evaluates exactly the previously and the newly selected rows instead of
 	## every row.
-	keyed : Signal(ctx, Str), v, v -> Keyed(ctx, v)
-	keyed = |sel, yes, no| Core.keyed(core_signal(sel), yes, no)
+	keyed : Signal(ctx, k), v, v -> Selection(ctx, k, v)
+		where [k.is_eq : k, k -> Bool]
+	keyed = |sel, yes, no| { s: Core.keyed(core_signal(sel), yes, no) }
+
+	## `keyed_maybe(selected, yes, no)`: as `keyed`, for a selection that may
+	## name no row (`Unselected`), such as a focused row of a table whose keys
+	## are numbers with no spare value. A change re-evaluates at most the row
+	## it leaves and the row it selects.
+	keyed_maybe : Signal(ctx, [Selected(k), Unselected]), v, v -> Selection(ctx, k, v)
+		where [k.is_eq : k, k -> Bool]
+	keyed_maybe = |sel, yes, no| { s: Core.keyed_maybe(core_signal(sel), yes, no) }
+
+	## `keyed_table(cell, see)`: each row sees `see` of what the table in
+	## `cell` holds at the row's key, or `Err(Missing)`. A table of `{}`
+	## rows is a set of keys:
+	##
+	## ```
+	## picked = Engine.keyed_table(cells.picked, |held| if (held.is_ok()) "picked" else "")
+	## ```
+	##
+	## A table of richer rows holds view state that belongs to a key: a
+	## draft, whether a row is expanded, a request's progress. A turn that
+	## writes some keys of the table re-evaluates the drawn rows of those
+	## keys alone, however many rows are drawn and however many keys the
+	## table holds; a rewrite of the table, or a turn that writes as many
+	## keys as there are drawn rows, re-evaluates the drawn rows, whose
+	## holes then prune. A plain reader of the table cell, by contrast, is
+	## evaluated on every write of it.
+	keyed_table : Cell(st, Table(k, a)), (Try(a, [Missing]) -> v) -> Selection(ctx, k, v)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	keyed_table = |{ c }, see| { s: Core.keyed_table(inner_cell(c), see) }
 
 	## The current row of an `each` template. The template runs once per `each`
 	## site, not once per row, so it reads the row through these accessors rather
@@ -725,10 +794,10 @@ Engine := [].{
 		item : RowRef(outer, item) -> Signal(Row(outer, item), item)
 		item = |{ r }| SignalCore.varying(r.item())
 
-		## `yes` or `no` from a [Keyed] selection, depending on whether this row's key
-		## is the selected one.
-		select : RowRef(outer, item), Keyed(outer, v) -> Signal(Row(outer, item), v)
-		select = |{ r }, kd| SignalCore.varying(r.select(kd))
+		## What this row sees of a [Selection] of text keys: the same as
+		## `selection.select()`, which also reads a `table_view` row.
+		select : RowRef(outer, item), Selection(outer, Str, v) -> Signal(Row(outer, item), v)
+		select = |_, selection| selection.select()
 	}
 
 	## An attribute, event listener or focus reference on an element, in context
@@ -1512,15 +1581,15 @@ expect {
 
 ## map2 keeps a varying row's selection when its other input is truly fixed.
 expect {
-	selected : Engine.Signal(Str, Str)
-	selected = SignalCore.varying({ mask: 0, read: |key| key, sel: Sel(8, |key| key) })
-	joined = selected.map2(Engine.const("!"), |key, ending| "${key}${ending}")
+	row : Engine.Signal(Engine.Row(Core.Root({}), {}), Str)
+	row = Engine.keyed(SignalCore.varying({ mask: 8, read: |_| "A", sel: NoSel }), "yes", "no").select()
+	joined = row.map2(Engine.const("!"), |seen, ending| "${seen}${ending}")
 	value = core_signal(joined)
 	selection = match value.sel {
-		Sel(mask, read) => { mask, key: read("A") }
-		NoSel => { mask: 0.U128, key: "none" }
+		Sel(mask, _) => mask
+		NoSel => 0
 	}
-	{ selection, text: (value.read)("A") } == { selection: { mask: 8.U128, key: "A" }, text: "A!" }
+	{ selection, mask: value.mask, text: (value.read)(Row.{ outer: Root.{ store: {} }, key: "A", item: {} }) } == { selection: 8.U128, mask: 0.U128, text: "yes!" }
 }
 
 ## Fixed text, ordinary attributes and block properties use their existing

@@ -44,13 +44,25 @@ A site's environment is a typed context:
 - `Root(st)` — the top of the tree. It carries the program's store, whose
   store type is `st` (`{}` for a program without one).
 - `In(outer, s)` — inside a state, derived or asynchronous layer of type `s`.
-- `Row(outer, item)` — inside one row: of an `each` site (its key and item)
-  or of a table view (the table's key).
+- `Row(outer, item)` — inside one row of an `each` site: its text key and
+  its item.
+- `ViewRow(outer, k)` — inside one drawn row of a table view: the table's
+  key, typed as the table types it.
 
-Each `In` or `Row` adds a *layer*, named by its index on the path from the
-root. Values crossing into a nested context are lifted explicitly (`lift`,
-`lift_row`). Lifting changes the reader's path through the environment, never
-what it reads: a layer keeps its index.
+Each `In`, `Row` or `ViewRow` adds a *layer*, named by its index on the path
+from the root. Values crossing into a nested context are lifted explicitly
+(`lift`, `lift_row`). Lifting changes the reader's path through the
+environment, never what it reads: a layer keeps its index.
+
+The two row contexts are distinct types, so a component written for the
+rows of a table view cannot be drawn by an `each` of the same key type, nor
+the other way round. Both answer one method, `row_key`, with a
+`KeyReach(row, outer, k)`: how a row-side reader reaches the row's key and
+the enclosing context, and how it makes the same row context with another
+key. `In` and `Root` do not answer it, so `lift_row` and `Selection.select`
+compile only directly in a row, and a selection's key type must be the
+row's key type. `KeyReach` is opaque: no app can build one, so no other
+type can pass itself off as a row.
 
 Every context type also answers one method, `store`, with a
 `Reach(ctx, st)`: how that context reads the store, and how it returns itself
@@ -237,9 +249,9 @@ its own representation:
   owns a small list of child instances.
 - Handlers in a row template receive the row's key and item through the
   context when they fire; they never capture a row.
-- Keyed selection (`keyed` with `RowRef.select`) lets a row depend on "is this
-  row the selected one" so a selection change re-evaluates exactly the old and
-  the new selected rows.
+- Keyed selection (see [Keyed selection](#keyed-selection)) lets a row depend
+  on what a selection holds at its key, so a change re-evaluates only the rows
+  of the keys it concerns.
 
 Reconciliation compares the new list against the site's columns with fast
 paths for a common prefix and suffix, swapped ends, pure insertion and pure
@@ -291,6 +303,52 @@ is right for a list that is small or computed: the options of a select, the
 items of an answer, a list a `derive` produced, a few rows in local state.
 Rows the user edits by key, and anything sorted, filtered or long, are a
 table drawn through a view.
+
+### Keyed selection
+
+A `Selection(outer, k, v)` is what each drawn row of a site nested in
+`outer` sees as a function of its key: `keyed(selected, yes, no)` (one
+key), `keyed_maybe(selected, yes, no)` (one key or `Unselected`) and
+`keyed_table(cell, see)` (what a table cell holds at the key, or `Missing`).
+A row reads it with `Selection.select`, the same reader for an `each` row
+(whose key is its text key) and a table view row (the table's key). What a
+change concerns comes from the write, not from a comparison of two sets:
+
+- **A row hole holds a selector.** A selection's reading is a hole of the row
+  template with no ordinary mask and a *selector*: the selection's
+  signature and a small typed state machine the site's columns hold, one
+  per hole. It is a closure over its own state, so the state is typed and
+  has one holder. The site's signature includes the selection's; a pass
+  that meets it asks each selector which rows the change concerns, before
+  the site reconciles its list or changes the rows it draws, so a row that
+  enters is evaluated once, at creation, and a kept row whose reading
+  changed is evaluated once, when the rows settle.
+- **One key.** The selector keeps the key it last saw. A change marks the
+  row of that key and the row of the new one: two at most, found in the
+  site's own index of its rows (an `each` site's text-key index, a view
+  site's index by the table's key).
+- **A table.** The selector keeps the version of the table it last saw,
+  never the table. A version equal to the table's marks nothing. One equal
+  to the version the table's changes start from marks the drawn rows of the
+  keys those changes record, when they are fewer than the rows drawn; a
+  rewrite, missed writes, or as many keys as drawn rows marks every drawn
+  row, whose holes prune. A table of `{}` rows is a set of keys; a table of
+  richer rows holds view state that belongs to a key (a draft, a request's
+  progress) without a field in the drawn table's rows.
+- **Learnt from a row.** A selector reads its selection through a row
+  context, which a site with no rows drawn does not have. Such a site's
+  selectors start again, and the first row it draws records what they read
+  without marking anything, since that row is evaluated whole.
+- **Below the row it is an ordinary read.** `lift` and `lift_row` of a
+  signal made from a selection, and `map2` or an interpolation joining it
+  with another reading, keep its signature as an ordinary read: the row's
+  nested sites and the joined hole are evaluated on every change of what
+  the selection reads, and prune. `Selection.lift` and `Selection.lift_row`
+  instead carry a selection into a nested context for the rows of a site
+  there.
+- **Settled.** The settle check asks every selector that has learnt from a
+  row whether it is up to date: one key equal to what its selection reads,
+  a table selector at its table's version with the table rearmed.
 
 ### Tables and views
 
@@ -1159,7 +1217,8 @@ keys a turn wrote in a table.
 | Write a store cell | O(R) evaluations, plus the static structure on the path to them, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
 | Write several things in one event (`also`) | One evaluation of each reader of any of them, O(R) over them all, plus a walk of the event's path, O(path depth), for a written layer the pass did not reach | evaluating a reader of two of them twice; visiting the readers of a sibling layer at a written layer's depth |
 | Apply a decision's list | O(writes), plus a check of each replacing write against the writes before it | declaring the write set apart from the list |
-| Keyed selection change | 2 rows re-evaluated | O(L) row re-evaluation |
+| Keyed selection change (`keyed`, `keyed_maybe`) | 2 rows re-evaluated, found by two lookups in the site's index | O(L) or O(W) row re-evaluation |
+| A turn that writes J keys of a table read by `keyed_table` | J lookups in the site's index and at most J row evaluations when J is less than the rows drawn; otherwise O(W) evaluations that prune | a copy of the table or of an earlier set; a comparison of two sets; a pass over the table |
 | `when`/`switch` flip, `remount_on` key change | O(disposed + mounted subtree) | rebuilding siblings |
 | `each` list change | O(L) key and item comparisons, O(K) row evaluations and DOM commands | O(L) row re-evaluation or rebuild; O(L²) planning |
 | Refresh an echoed shown property | One paired hole, in the ordinary pass or its path walk | refreshing siblings or discovering changes from DOM state |

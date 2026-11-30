@@ -645,7 +645,7 @@ press = |name, handler| Engine.element("button", [Engine.attr("data-do", name), 
 ## state of the row's own. `bump` and `tint` write the row through its
 ## `State`, `drop` removes it through the table's cell, `mark` writes the
 ## row's state and `both` writes that state and the row as one event.
-row_view : Engine.Cell(st, Table(U64, Item)), Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Item) -> Elem(Engine.Row(ctx, U64))
+row_view : Engine.Cell(st, Table(U64, Item)), Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Item) -> Elem(Engine.ViewRow(ctx, U64))
 	where [ctx.store : () -> Engine.Reach(ctx, st)]
 row_view = |table, key, row| Engine.element(
 	"li",

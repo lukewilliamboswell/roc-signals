@@ -140,14 +140,27 @@ Core := [].{
 		}
 	}
 
-	## The context inside one row of an `each` or a `table_view` template,
-	## nested in `outer`: the row's key and item. Values and handlers from
-	## `outer` enter with `lift_row`.
-	##
-	## A view's row is known by its item, the table's key, which its site
-	## finds in an index of its own; it has no text key, so its `key` is
-	## empty and nothing reads it.
+	## The context inside one row of an `each` template, nested in `outer`:
+	## the row's text key and its item. Values and handlers from `outer`
+	## enter with `lift_row`. A table view's row is a [ViewRow].
 	Row(outer, item) := { outer : outer, key : Str, item : item }.{
+
+		## How a row-side reader reaches this row's key and its enclosing
+		## context (`select`, `lift_row`): the key is the row's text key.
+		row_key : () -> KeyReach(Row(outer, item), outer, Str)
+		row_key = || {
+			outer: |r| r.outer,
+			key: |r| r.key,
+			with_key: |r, key| {
+				{ outer, key: _, item } = r
+				Row.{ outer, key, item }
+			},
+			swap: |r, f| {
+				{ outer, key, item } = r
+				(next, wrote) = f(outer)
+				(Row.{ outer: next, key, item }, wrote)
+			},
+		}
 
 		## How this scope reaches the root store: through the enclosing one.
 		store : () -> StoreReach(Row(outer, item), st)
@@ -167,6 +180,60 @@ Core := [].{
 			}
 		}
 	}
+
+	## The context inside one row of a table view's template, nested in
+	## `outer`: the table's key of the drawn row, fixed for the row's
+	## lifetime. The site finds the row by that key in an index of its own,
+	## through the key's own equality and hash. Values and handlers from
+	## `outer` enter with `lift_row`.
+	ViewRow(outer, k) := { outer : outer, key : k }.{
+
+		## How this scope reaches the root store: through the enclosing one.
+		store : () -> StoreReach(ViewRow(outer, k), st)
+			where [outer.store : () -> StoreReach(outer, st)]
+		store = || {
+			## The enclosing scope's type, named so its method can be called.
+			Outer : outer
+			up = Outer.store()
+			up_get = up.get
+			up_over = up.over
+			{
+				get: |r| up_get(r.outer),
+				over: |r, f| {
+					{ outer: held, key } = r
+					ViewRow.{ outer: up_over(held, f), key }
+				},
+			}
+		}
+
+		## How a row-side reader reaches this row's key and its enclosing
+		## context (`select`, `lift_row`): the key is the table's key.
+		row_key : () -> KeyReach(ViewRow(outer, k), outer, k)
+		row_key = || {
+			outer: |r| r.outer,
+			key: |r| r.key,
+			with_key: |r, key| {
+				{ outer, key: _ } = r
+				ViewRow.{ outer, key }
+			},
+			swap: |r, f| {
+				{ outer, key } = r
+				(next, wrote) = f(outer)
+				(ViewRow.{ outer: next, key }, wrote)
+			},
+		}
+	}
+
+	## How a row context `row` of a site nested in `outer` reaches the
+	## row's key, of type `k`, and the enclosing context. [Row] and
+	## [ViewRow] answer one from their `row_key` method; `In` and `Root`
+	## do not, so `select` and `lift_row` compile only directly in a row.
+	## `with_key` gives the same row context with another key, which is
+	## how a selector asks the site for another key's row (its slot) in
+	## the site's own index; `swap` runs a function of the enclosing
+	## context and gives the row context back, for a lifted handler. It is
+	## opaque, so no app can build one and pass another type off as a row.
+	KeyReach(row, outer, k) :: { outer : (row -> outer), key : (row -> k), with_key : (row, k -> row), swap : (row, (outer -> (outer, Sig.Wrote)) -> (row, Sig.Wrote)) }
 
 	## How a context `ctx` reaches the root store whose type is `st`: `get`
 	## reads it, and `over` gives the context with a function applied to it,
@@ -540,25 +607,27 @@ Core := [].{
 		}
 
 		## Use a value from the enclosing context inside a `state` or `derive` body
-		## nested in it. The value keeps reading the same layers.
+		## nested in it. The value keeps reading the same layers. A keyed
+		## selection is a row hole's: below the row it becomes an ordinary
+		## read of what the selection reads, which over-approximates.
 		lift : Signal(ctx, a) -> Signal(In(ctx, s), a)
-		lift = |{ mask, read, sel }| {
-			sel2 = match sel {
-				NoSel => NoSel
-				Sel(m, k) => Sel(m, |e| k(e.outer))
-			}
-			{ mask, read: |e| read(e.outer), sel: sel2 }
+		lift = |signal| {
+			read = signal.read
+			{ mask: eff_mask(signal), read: |e| read(e.outer), sel: NoSel }
 		}
 
-		## Use a value from the enclosing context inside an `each` row template
-		## nested in it. The value keeps reading the same layers.
-		lift_row : Signal(ctx, a) -> Signal(Row(ctx, item), a)
-		lift_row = |{ mask, read, sel }| {
-			sel2 = match sel {
-				NoSel => NoSel
-				Sel(m, k) => Sel(m, |e| k(e.outer))
-			}
-			{ mask, read: |e| read(e.outer), sel: sel2 }
+		## Use a value from the enclosing context inside the row template of
+		## an `each` or a table view nested in it. The value keeps reading the
+		## same layers. A keyed selection of an enclosing row is not a
+		## selection of these rows, so it becomes an ordinary read here.
+		lift_row : Signal(ctx, a) -> Signal(row, a)
+			where [row.row_key : () -> KeyReach(row, ctx, k)]
+		lift_row = |signal| {
+			## The row context's type, named so its method can be called.
+			Row : row
+			outer = Row.row_key().outer
+			read = signal.read
+			{ mask: eff_mask(signal), read: |e| read(outer(e)), sel: NoSel }
 		}
 	}
 
@@ -637,15 +706,15 @@ Core := [].{
 			},
 		}
 
-		## Use a handler from the enclosing context inside an `each` row template
-		## nested in it.
-		lift_row : HandlerOf(ctx, p) -> HandlerOf(Row(ctx, item), p)
+		## Use a handler from the enclosing context inside the row template
+		## of an `each` or a table view nested in it.
+		lift_row : HandlerOf(ctx, p) -> HandlerOf(row, p)
+			where [row.row_key : () -> KeyReach(row, ctx, k)]
 		lift_row = |{ run }| {
-			run: |e, p, site| {
-				{ outer, key, item } = e
-				(next, wrote) = run(outer, p, site)
-				(Row.{ outer: next, key, item }, wrote)
-			},
+			## The row context's type, named so its method can be called.
+			Row : row
+			swap = Row.row_key().swap
+			{ run: |e, p, site| swap(e, |outer| run(outer, p, site)) }
 		}
 
 		## One handler that runs `first` and then `second` for the same
@@ -758,32 +827,140 @@ Core := [].{
 			},
 		}
 
-		## Use state from the enclosing context inside an `each` row template
-		## nested in it.
-		lift_row : State(ctx, s) -> State(Row(ctx, item), s)
+		## Use state from the enclosing context inside the row template of
+		## an `each` or a table view nested in it.
+		lift_row : State(ctx, s) -> State(row, s)
+			where [row.row_key : () -> KeyReach(row, ctx, k)]
 		lift_row = |{ mask, writes, get, modify }| {
-			mask,
-			writes,
-			get: |e| get(e.outer),
-			modify: |e, f| {
-				{ outer, key, item } = e
-				Row.{ outer: modify(outer, f), key, item }
-			},
+			## The row context's type, named so its method can be called.
+			Row : row
+			reach = Row.row_key()
+			outer = reach.outer
+			swap = reach.swap
+			{
+				mask,
+				writes,
+				get: |e| get(outer(e)),
+				modify: |e, f| swap(e, |held| (modify(held, f), Sig.none)).0,
+			}
 		}
 	}
 
-	## A keyed selection for `RowRef.select`: the selected key and the values a
-	## selected and an unselected row see. Make one with `keyed`.
-	Keyed(ctx, v) :: { mask : U128, selected : (ctx -> Str), yes : v, no : v }
+	## Which drawn rows a change of a keyed selection concerns: every row, or
+	## the rows of these slots.
+	Marks : [All, Slots(List(U32))]
+
+	## What a site tells a selector of its rows when the selection changed:
+	## how many are drawn, and the slot of a key's row.
+	Drawn(k) : { count : U64, slot : (k -> Try(U32, [Missing])) }
+
+	## The state a [Core.Selection] keeps to learn which keys a change
+	## concerns, over the enclosing context `outer`: the selected key, or the
+	## version of the table it reads. It is one closure state machine per
+	## selector hole, so its state is typed and owned by the site's columns,
+	## and it never holds a copy of what the selection reads.
+	##
+	## - `observe` records the selection as `outer` holds it now, marking
+	##   nothing: a site does that when it draws rows its selector did not
+	##   know, which are evaluated whole.
+	## - `changed` answers the keys' rows a change concerns, and the tracker
+	##   observing now.
+	## - `check` is the settle check: "" when the tracker is up to date with
+	##   what it reads, otherwise what drifted.
+	Tracker(outer, k) :: [Tracker({ observe : (outer -> Tracker(outer, k)), changed : (outer, Drawn(k) -> (Marks, Tracker(outer, k))), check : (outer -> Str) })]
+
+	## A [Tracker] as a site holds it, over the row context `r` of its rows:
+	## a site has a row context (its first drawn row's) and finds another
+	## key's row from a row context with that key.
+	Selector(r) :: [Selector({ observe : (r -> Selector(r)), changed : (r, Drawn(r) -> (Marks, Selector(r))), check : (r -> Str) })]
+
+	## A keyed selection: what each drawn row of an `each` or a table view
+	## sees, as a function of the row's key, read through `select`. It
+	## knows which keys a change of what it reads can concern, so a change
+	## re-evaluates only the rows of those keys. Make one with `keyed`,
+	## `keyed_maybe` or `keyed_table`.
+	##
+	## `mask` is what the selection reads, `read` what a row of a key sees
+	## and `tracker` how a site learns the keys a turn's change concerns.
+	Selection(outer, k, v) :: { mask : U128, read : (outer, k -> v), tracker : Tracker(outer, k) }.{
+
+		## Use a selection from the enclosing context inside a `state` or
+		## `derive` body nested in it, for the rows of a site there.
+		lift : Selection(ctx, k, v) -> Selection(In(ctx, s), k, v)
+		lift = |{ mask, read, tracker }| { mask, read: |e, key| read(e.outer, key), tracker: tracker_through(tracker, |e| e.outer) }
+
+		## Use a selection from the enclosing context inside a row of an
+		## `each` or a table view nested in it, for the rows of a site in
+		## that row.
+		lift_row : Selection(ctx, k, v) -> Selection(row, k, v)
+			where [row.row_key : () -> KeyReach(row, ctx, j)]
+		lift_row = |{ mask, read, tracker }| {
+			## The row context's type, named so its method can be called.
+			Row : row
+			outer = Row.row_key().outer
+			{ mask, read: |e, key| read(outer(e), key), tracker: tracker_through(tracker, outer) }
+		}
+
+		## What a drawn row sees of `selection`, as a function of its key: the
+		## same reader for a row of an `each` (whose key is its text key) and
+		## of a table view (the table's key). It compiles only directly in a
+		## row whose key is the selection's key type.
+		select : Selection(outer, k, v) -> Signal(row, v)
+			where [row.row_key : () -> KeyReach(row, outer, k)]
+		select = |{ mask, read, tracker }| {
+			## The row context's type, named so its method can be called.
+			Row : row
+			reach = Row.row_key()
+			outer = reach.outer
+			key = reach.key
+			{ mask: 0, read: |e| read(outer(e), key(e)), sel: Sel(mask, row_selector(tracker, reach)) }
+		}
+	}
 
 	## `keyed(selected, yes, no)`: rows whose key equals `selected` see `yes`, all
-	## others `no`. Read through `RowRef.select`, a change of `selected`
-	## re-evaluates exactly the previously and the newly selected rows instead of
-	## every row.
-	keyed : Signal(ctx, Str), v, v -> Keyed(ctx, v)
-	keyed = |sv, yes, no| {
-		{ mask, read, sel } = sv
-		{ mask: mask.bitwise_or(sel_mask(sel)), selected: read, yes, no }
+	## others `no`. Read through `select`, a change of `selected` re-evaluates
+	## exactly the previously and the newly selected rows instead of every row.
+	keyed : Signal(ctx, k), v, v -> Selection(ctx, k, v)
+		where [k.is_eq : k, k -> Bool]
+	keyed = |signal, yes, no| {
+		read = signal.read
+		Core.keyed_maybe({ mask: eff_mask(signal), read: |e| Selected(read(e)), sel: NoSel }, yes, no)
+	}
+
+	## `keyed_maybe(selected, yes, no)`: like `keyed`, for a selection that
+	## can name no row (`Unselected`), which a key type with no spare value
+	## needs. A change re-evaluates at most the two rows it concerns.
+	keyed_maybe : Signal(ctx, [Selected(k), Unselected]), v, v -> Selection(ctx, k, v)
+		where [k.is_eq : k, k -> Bool]
+	keyed_maybe = |signal, yes, no| {
+		read = signal.read
+		{
+			mask: eff_mask(signal),
+			read: |e, key| if (read(e) == Selected(key)) yes else no,
+			tracker: one_tracker(read, Unselected),
+		}
+	}
+
+	## `keyed_table(cell, see)`: each row sees `see` of what the table in
+	## `cell` holds at the row's key, or `Err(Missing)`. A table of `{}`
+	## rows is a set of keys (multi-selection, expanded rows); a table of
+	## richer rows holds state that belongs to a key (a draft, a request's
+	## progress). A turn that writes J keys of the table re-evaluates at
+	## most the drawn rows of those keys, found from the table's changes:
+	## no copy of the table or of an earlier set is kept to compare with.
+	keyed_table : Cell(st, Table(k, a)), (Try(a, [Missing]) -> v) -> Selection(ctx, k, v)
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	keyed_table = |source, see| {
+		## The context's type, named so its method can be called.
+		Ctx : ctx
+		store_get = Ctx.store().get
+		cell_get = source.get
+		get = |e| cell_get(store_get(e))
+		{
+			mask: Sig.cell_bit(source.cell),
+			read: |e, key| see(get(e).get(key)),
+			tracker: table_tracker(get, Unknown),
+		}
 	}
 
 	## The current row of an `each` template. The template runs once per `each`
@@ -806,13 +983,9 @@ Core := [].{
 		item : RowRef(outer, item) -> Signal(Row(outer, item), item)
 		item = |{ depth }| { mask: Sig.bit(depth), read: |e| e.item, sel: NoSel }
 
-		## `yes` or `no` from a [Keyed] selection, depending on whether this row's key
-		## is the selected one.
-		select : RowRef(outer, item), Keyed(outer, v) -> Signal(Row(outer, item), v)
-		select = |_, kd| {
-			{ mask, selected, yes, no } = kd
-			{ mask: 0, read: |e| if (selected(e.outer) == e.key) yes else no, sel: Sel(mask, |e| selected(e.outer)) }
-		}
+		## What this row sees of a [Selection] of text keys (`Selection.select`).
+		select : RowRef(outer, item), Selection(outer, Str, v) -> Signal(Row(outer, item), v)
+		select = |_, selection| selection.select()
 	}
 
 	## An attribute, event listener or focus reference on an element, in context
@@ -910,9 +1083,8 @@ Core := [].{
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
 				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key, plan, dynamic, outer_mask, sel_mask: smask_all }
 				ncols = plan.ncols
-				nholes = plan.holes.len()
 				list = (rows.read)(env)
-				(cols, tx4) = append_rows(cfg, cols_empty(ncols, nholes), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
+				(cols, tx4) = append_rows(cfg, cols_empty(ncols, plan_selectors(plan)), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
 				# Nested sites in the template report their static reads (kreads),
 				# which also covers rows mounted later.
 				reads = eff_mask(rows).bitwise_or(outer_mask).bitwise_or(smask_all).bitwise_or(plan.kreads.bitwise_and(Sig.above_bits(depth)))
@@ -969,7 +1141,7 @@ Core := [].{
 	## The site finds a mounted row by the table's key itself, in an index
 	## it keeps through the key's `is_eq` and `to_hash`, never by a text of
 	## the key.
-	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view = |source, props, template| Core.table_view_site(source, props, Uncounted, template)
 
@@ -982,7 +1154,7 @@ Core := [].{
 	## site at the top of a branch or of the page, or anywhere in a drawn
 	## row, knows only an anchor, and a counted view there is a contract
 	## error at mount, as is a reserved transport name.
-	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), Web.AttrName, (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view_counted = |source, props, name, template| {
 		if Core.attribute_reserved(name) {
@@ -994,7 +1166,7 @@ Core := [].{
 	## The site of a table view, counted into its parent's attribute or not
 	## (see [Core.table_view_counted]). An uncounted site emits exactly what
 	## a view without a count emits.
-	table_view_site : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), ViewCount, (Signal(Row(ctx, k), k), State(Row(ctx, k), v) -> Elem(Row(ctx, k))) -> Elem(ctx)
+	table_view_site : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view_site = |source, props, counted, template| Site(
 		Mount(
@@ -1026,19 +1198,22 @@ Core := [].{
 					(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
 				}
 				var $om = 0.U128
+				var $sm = 0.U128
 				for h in plan.holes {
 					$om = $om.bitwise_or(h.mask)
+					$sm = $sm.bitwise_or(h.smask)
 				}
 				outer_mask = $om.bitwise_and(Sig.above_bits(depth))
+				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: 0 }
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
 				q = (props.query.read)(env)
 				window = (props.window.read)(env)
 				rows = get(env)
 				view = View.build(rows, { query: (props.plan)(q), window, limit: view_chunk, site: show_path(args.path) })
 				# The query, the window, and one placement for every row of the table.
-				(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan.holes.len()), |_, key| Row.{ outer: env, key: "", item: key }, view.shown_keys(), count_evals(tx3, 2 + rows.len()))
-				reads = Sig.cell_bit(source.cell).bitwise_or(eff_mask(props.query)).bitwise_or(eff_mask(props.window)).bitwise_or(outer_mask).bitwise_or(plan.kreads.bitwise_and(Sig.above_bits(depth)))
+				(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan_selectors(plan)), |_, key| ViewRow.{ outer: env, key }, view.shown_keys(), count_evals(tx3, 2 + rows.len()))
+				reads = Sig.cell_bit(source.cell).bitwise_or(eff_mask(props.query)).bitwise_or(eff_mask(props.window)).bitwise_or(outer_mask).bitwise_or(smask_all).bitwise_or(plan.kreads.bitwise_and(Sig.above_bits(depth)))
 				if counted != Uncounted and args.parent == 0 {
 					crash "contract: a counted table view sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
 				}
@@ -2692,7 +2867,135 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 
 ## A row-selection dependency: a structural alias, so the public `Signal` may
 ## carry it without exposing a private nominal type.
-Sel(ctx) : [NoSel, Sel(U128, (ctx -> Str))]
+## A row hole's keyed selection: what it reads, and the selector that
+## tells its site which rows a change of that concerns.
+Sel(ctx) : [NoSel, Sel(U128, Selector(ctx))]
+
+## The selector of a hole with no keyed selection.
+no_selector : {} -> Selector(r)
+no_selector = |_| Selector({ observe: |_| no_selector({}), changed: |_, _| (Slots([]), no_selector({})), check: |_| "" })
+
+## A selector that has recorded the selection as `probe`'s environment
+## holds it now.
+observe_selector : Selector(r), r -> Selector(r)
+observe_selector = |Selector({ observe, .. }), probe| observe(probe)
+
+## Adapt a tracker over the enclosing context to the rows of a site, by
+## the row context's [Core.KeyReach].
+row_selector : Tracker(outer, k), Core.KeyReach(row, outer, k) -> Selector(row)
+row_selector = |Tracker({ observe, changed, check }), reach| {
+	outer = reach.outer
+	with_key = reach.with_key
+	Selector({
+		observe: |probe| row_selector(observe(outer(probe)), reach),
+		changed: |probe, drawn| {
+			find = drawn.slot
+			(marks, next) = changed(outer(probe), { count: drawn.count, slot: |key| find(with_key(probe, key)) })
+			(marks, row_selector(next, reach))
+		},
+		check: |probe| check(outer(probe)),
+	})
+}
+
+## A tracker read through a nested context.
+tracker_through : Tracker(outer, k), (inner -> outer) -> Tracker(inner, k)
+tracker_through = |Tracker({ observe, changed, check }), up| Tracker({
+	observe: |e| tracker_through(observe(up(e)), up),
+	changed: |e, drawn| {
+		(marks, next) = changed(up(e), drawn)
+		(marks, tracker_through(next, up))
+	},
+	check: |e| check(up(e)),
+})
+
+## The tracker of one selected key: a change concerns the rows of the key
+## it held and of the key it holds, two at most. It keeps that key, which
+## is small, never a copy of anything larger.
+one_tracker : (outer -> [Selected(k), Unselected]), [Selected(k), Unselected] -> Tracker(outer, k)
+	where [k.is_eq : k, k -> Bool]
+one_tracker = |selected, held| Tracker({
+	observe: |e| one_tracker(selected, selected(e)),
+	changed: |e, drawn| {
+		now = selected(e)
+		if now == held {
+			(Slots([]), one_tracker(selected, held))
+		} else {
+			find = drawn.slot
+			slots = [held, now].fold(
+				[],
+				|acc, choice| match choice {
+					Selected(key) =>
+						match find(key) {
+							Ok(slot) => acc.append(slot)
+							Err(Missing) => acc
+						}
+					Unselected => acc
+				},
+			)
+			(Slots(slots), one_tracker(selected, now))
+		}
+	},
+	check: |e| if (selected(e) == held) "" else "a keyed selection holds ${Str.inspect(held)} but reads ${Str.inspect(selected(e))}",
+})
+
+## The tracker of a table read as a selection: it keeps the version of the
+## table it is up to date with, never the table. A change at the version
+## the table's changes start from concerns the keys they record, when they
+## are fewer than the rows drawn; any other change (a rewrite, missed
+## writes, as many keys as rows drawn) concerns every drawn row, which
+## their holes then prune.
+table_tracker : (outer -> Table(k, a)), [Unknown, Seen(U64)] -> Tracker(outer, k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+table_tracker = |get, held| Tracker({
+	observe: |e| table_tracker(get, Seen(TableCore.version(get(e)))),
+	changed: |e, drawn| {
+		table = get(e)
+		now = TableCore.version(table)
+		marks = match held {
+			Unknown => All
+			Seen(seen) =>
+				if seen == now {
+					Slots([])
+				} else if seen != TableCore.changes_start(table) {
+					All
+				} else {
+					match table.changes() {
+						Rewritten => All
+						Keyed(record) =>
+							if record.len() >= drawn.count {
+								All
+							} else {
+								find = drawn.slot
+								Slots(
+									record.fold(
+										List.with_capacity(record.len()),
+										|acc, key, _| match find(key) {
+											Ok(slot) => acc.append(slot)
+											Err(Missing) => acc
+										},
+									),
+								)
+							}
+					}
+				}
+		}
+		(marks, table_tracker(get, Seen(now)))
+	},
+	check: |e| {
+		table = get(e)
+		match held {
+			Unknown => "a keyed table selection never observed its table"
+			Seen(seen) =>
+				if !TableCore.is_ready(table) {
+					"the table a keyed selection reads was not rearmed when its last writing turn ended"
+				} else if seen != TableCore.version(table) {
+					"a keyed table selection is at version ${seen.to_str()} of its table, which is at version ${TableCore.version(table).to_str()}"
+				} else {
+					""
+				}
+		}
+	},
+})
 
 sel_mask : Sel(ctx) -> U128
 sel_mask = |sel| match sel {
@@ -5084,7 +5387,7 @@ index_remove = |{ hs, vals, count, bits, by_slot }, slot| {
 ## `ctl`: the work counter a property hole's updates also count in
 ## (`w_set_value`, `w_set_checked`), or 0; for a reference, its index
 ## among reference holes, after the nested-site ids in the row's bindings.
-RHole(ctx) : { is_observation : Bool, evaluated : Bool, kind : U8, mask : U128, smask : U128, skey : (ctx -> Str), read : (ctx -> [Absent, Present(Str)]), col : U64, live : Bool, ctl : U64, value_control : Bool, property : U8 }
+RHole(ctx) : { is_observation : Bool, evaluated : Bool, kind : U8, mask : U128, smask : U128, selector : Selector(ctx), read : (ctx -> [Absent, Present(Str)]), col : U64, live : Bool, ctl : U64, value_control : Bool, property : U8 }
 
 Plan(ctx) : {
 	tree : List(U8),
@@ -5112,13 +5415,13 @@ narrow = |n, what| if (n > 255) crash "resource_limit: a row template's ${what} 
 val_hole : Plan(ctx), { kind : U8, value : Signal(ctx, [Absent, Present(Str)]), extra : List(U8), counter : U64, evaluated : Bool } -> Plan(ctx)
 val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, extra, counter, evaluated }| {
 	{ mask, read, sel } = v
-	(smask, skey) = match sel {
-		NoSel => (0, |_| "")
+	(smask, selector) = match sel {
+		NoSel => (0, no_selector({}))
 		Sel(m, k) => (m, k)
 	}
 	property = if (kind == 6) extra.last() ?? crash "internal: property row has an index" else 0
 	live = mask.bitwise_or(smask) != 0 or property == 6 or property == 7
-	hole = { is_observation: False, evaluated, kind, mask, smask, skey, read, col: if (live) ncols else 0, live, ctl: if (kind == 5) holes.keep_if(|prior| prior.kind == 5).len() else counter, value_control: kind == 5 and counter == 1, property }
+	hole = { is_observation: False, evaluated, kind, mask, smask, selector, read, col: if (live) ncols else 0, live, ctl: if (kind == 5) holes.keep_if(|prior| prior.kind == 5).len() else counter, value_control: kind == 5 and counter == 1, property }
 	{ tree, htab: htab.concat(extra), holes: holes.append(hole), handlers, mounts, ncols: if (live) ncols + 1 else ncols, kreads, adoption_problem, initial_problem }
 }
 
@@ -5183,7 +5486,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 					On(ev, handler) => {
 						bound = bind_row_echo(handler, $holes)
 						$htab = put_u32(put_str(put_path($htab, 3, path).append(narrow($handlers.len(), "event handler count")), ev.event).append(ev.kind), ev.policies)
-						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: 0, smask: 0, skey: |_| "", read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
+						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: 0, smask: 0, selector: no_selector({}), read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
 						$handlers = $handlers.append(bound)
 					}
 					Ref(value) => {
@@ -5228,7 +5531,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 		Site(m, rf) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (nested site anchor)" })
 			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
-			hole = { is_observation: False, evaluated: False, kind: 4, mask: 0, smask: 0, skey: |_| "", read: |_| Absent, col: mounts.len(), live: False, ctl: 0, value_control: False, property: 0 }
+			hole = { is_observation: False, evaluated: False, kind: 4, mask: 0, smask: 0, selector: no_selector({}), read: |_| Absent, col: mounts.len(), live: False, ctl: 0, value_control: False, property: 0 }
 			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(hole), handlers, mounts: mounts.append(mount_in_context(m, enclosing)), ncols, kreads: kreads.bitwise_or(rf(depth)), adoption_problem, initial_problem }
 		}
 	}
@@ -5482,7 +5785,7 @@ Cols(r, item) : {
 	binds : List(List(U32)),
 	pend : List(U128),
 	dirty : List(U32),
-	sels : List(Str),
+	sels : List(Selector(r)),
 	known : Bool,
 	kid_mask : U128,
 
@@ -5507,8 +5810,8 @@ Cols(r, item) : {
 	rnodes : List(U32),
 }
 
-cols_empty : U64, U64 -> Cols(r, item)
-cols_empty = |ncols, nholes| {
+cols_empty : U64, List(Selector(r)) -> Cols(r, item)
+cols_empty = |ncols, sels| {
 	items: [],
 	keys: [],
 	order: [],
@@ -5519,7 +5822,7 @@ cols_empty = |ncols, nholes| {
 	binds: [],
 	pend: [],
 	dirty: [],
-	sels: List.repeat("", nholes),
+	sels,
 	known: False,
 	kid_mask: 0,
 	dropped: [],
@@ -5624,7 +5927,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				$lasts = list.set(hole.col, put_at(prev, si, v)) ?? crash "lasts"
 			}
 			if hole.smask != 0 and !known {
-				$sels = $sels.set($hi, (hole.skey)(row_env)) ?? $sels
+				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
 			}
 		} else if hole.kind == 5 {
 			(bid, t2) = alloc_id($t)
@@ -5638,7 +5941,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				$lasts = list.set(hole.col, put_at(prev, si, Present(name))) ?? crash "lasts"
 			}
 			if hole.smask != 0 and !known {
-				$sels = $sels.set($hi, (hole.skey)(row_env)) ?? $sels
+				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
 			}
 		} else if hole.is_observation {
 			$t = observe_node($t, node)
@@ -6185,52 +6488,91 @@ settle = |cfg, cols, env, pass, tx| {
 	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, count_evals($tx, $evals))
 }
 
-## Selection changed: mark only the previously and newly selected rows.
-select_changed : EachCfg(r, find), Cols(r, item), (Str, item -> r), Sig.Pass -> Cols(r, item)
-select_changed = |cfg, cols, env, pass| {
-	first = cols.order.first()
-	match first {
-		Err(_) => {
-			{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known: _, kid_mask, dropped, shown, pending_echo, rnodes } = cols
-			{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known: False, kid_mask, dropped, shown, pending_echo, rnodes }
-		}
+## A keyed selection changed: mark the rows each selector hole's change
+## concerns, found by `find` in the site's own index (an `each` site's
+## text keys, a view site's table keys). A single key marks at most the
+## rows of the key it held and the key it holds; a table read as a
+## selection marks the rows of the keys its changes record, or every row
+## drawn when they are as many or it cannot tell. A site with no rows
+## drawn has no row context to read the selection through, so its
+## selectors start again and observe the first row placed.
+select_changed : EachCfg(r, find), Cols(r, item), (Str, item -> r), (Cols(r, item), r -> Try(U32, [Missing])), Sig.Pass -> Cols(r, item)
+select_changed = |cfg, cols, env, find, pass| {
+	match cols.order.first() {
+		Err(_) => with_sels(cols, plan_selectors(cfg.plan), False)
 		Ok(s0) => {
 			key0 = cols.keys.get(s0.to_u64()) ?? crash "key"
 			item0 = cols.items.get(s0.to_u64()) ?? crash "item"
 			probe = env(key0, item0)
-			var $cols = cols
+			count = cols.order.len()
+			known = cols.known
+			(taken, sels) = take_sels(cols)
+			var $cols = taken
+			var $sels = sels
 			var $hi = 0.U64
 			for hole in cfg.plan.holes {
 				if Sig.meets(pass, hole.smask) {
-					nk = (hole.skey)(probe)
-					ok = $cols.sels.get($hi) ?? ""
-					if !$cols.known or nk != ok {
-						if $cols.known {
-							match index_find($cols.index, $cols.keys, ok, hash_str(ok)) {
-								Ok(s) => {
-									$cols = mark($cols, s, hole.smask)
-								}
-								Err(_) => {}
-							}
-						} else {
-							# Unknown previous selection: every row may be stale.
-							$cols = mark_all($cols, hole.smask)
+					if known {
+						{ list, prev } = $sels.replace($hi, no_selector({})) ?? crash "internal: a selector hole without its selector"
+						Selector({ changed, .. }) = prev
+						held = $cols
+						(marks, next) = changed(probe, { count, slot: |row| find(held, row) })
+						$sels = list.set($hi, next) ?? crash "internal: a selector hole without its selector"
+						$cols = match marks {
+							All => mark_all($cols, hole.smask)
+							Slots(slots) => slots.fold($cols, |acc, slot| mark(acc, slot, hole.smask))
 						}
-						match index_find($cols.index, $cols.keys, nk, hash_str(nk)) {
-							Ok(s) => {
-								$cols = mark($cols, s, hole.smask)
-							}
-							Err(_) => {}
-						}
-						{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known: _, kid_mask, dropped, shown, pending_echo, rnodes } = $cols
-						$cols = { items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels: sels.set($hi, nk) ?? sels, known: True, kid_mask, dropped, shown, pending_echo, rnodes }
+					} else {
+						# Unknown previous selection: every row may be stale.
+						$cols = mark_all($cols, hole.smask)
+						$sels = $sels.set($hi, observe_selector(hole.selector, probe)) ?? crash "internal: a selector hole without its selector"
 					}
 				}
 				$hi = $hi + 1
 			}
-			$cols
+			with_sels($cols, $sels, True)
 		}
 	}
+}
+
+## The settle check of a site's keyed selections: each selector that has
+## observed a row must be up to date with what its selection reads. ""
+## when every one is, otherwise what drifted.
+select_drift : EachCfg(r, find), Cols(r, item), (Str, item -> r) -> Str
+select_drift = |cfg, cols, env| {
+	match cols.order.first() {
+		Err(_) => ""
+		Ok(s0) =>
+			if !cols.known {
+				""
+			} else {
+				key0 = cols.keys.get(s0.to_u64()) ?? crash "key"
+				item0 = cols.items.get(s0.to_u64()) ?? crash "item"
+				probe = env(key0, item0)
+				var $drift = ""
+				var $hi = 0.U64
+				for hole in cfg.plan.holes {
+					if hole.smask != 0 and $drift.is_empty() {
+						Selector({ check, .. }) = cols.sels.get($hi) ?? crash "internal: a selector hole without its selector"
+						$drift = check(probe)
+					}
+					$hi = $hi + 1
+				}
+				if ($drift.is_empty()) "" else "the site at ${show_path(cfg.path)}: ${$drift}"
+			}
+	}
+}
+
+## The columns without their selectors, and the selectors.
+take_sels : Cols(r, item) -> (Cols(r, item), List(Selector(r)))
+take_sels = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
+	({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels: [], known, kid_mask, dropped, shown, pending_echo, rnodes }, sels)
+}
+
+## The columns with these selectors, which have observed a row or not.
+with_sels : Cols(r, item), List(Selector(r)), Bool -> Cols(r, item)
+with_sels = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels: _, known: _, kid_mask, dropped, shown, pending_echo, rnodes }, sels, known| {
+	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## Whether slot `si` holds a row: a row that was removed has no node
@@ -6242,7 +6584,8 @@ is_live = |cols, si| (cols.rnodes.get(si) ?? 0) != 0
 ## Takes the columns owned and hands back only the outer environment, so
 ## nothing that references the columns or the row item is alive when the
 ## site is rebuilt (roc-lang/roc#12846 class).
-each_fire_kid : Cols(Row(ctx, item), item), Row(ctx, item), U64, List(U32), U64, U32, Payload, Tx -> (Cols(Row(ctx, item), item), ctx, Sig.Wrote, Tx)
+each_fire_kid : Cols(r, item), r, U64, List(U32), U64, U32, Payload, Tx -> (Cols(r, item), ctx, Sig.Wrote, Tx)
+	where [r.row_key : () -> KeyReach(r, ctx, k)]
 each_fire_kid = |cols, row_env, si, path, pos, h, payload, tx| {
 	start = tx.observations.shown.len()
 	j = (path.get(pos + 1) ?? 0).to_u64()
@@ -6257,20 +6600,30 @@ each_fire_kid = |cols, row_env, si, path, pos, h, payload, tx| {
 		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "shown column"
 		({ items, keys, order, free, index, lasts, kids: kids2, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown2, pending_echo, rnodes }, outer, m, t2)
 	} else {
-		{ outer, key: _, item: _ } = row_env
-		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "kids", binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, outer, Sig.none, tx)
+		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "kids", binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
 	}
 }
 
-row_out : Out(Row(ctx, item)) -> (ctx, Sig.Wrote)
+## The context a row is nested in, the row context given up.
+row_outer : r -> ctx
+	where [r.row_key : () -> KeyReach(r, ctx, k)]
+row_outer = |row_env| {
+	## The row context's type, named so its method can be called.
+	R : r
+	(R.row_key().outer)(row_env)
+}
+
+row_out : Out(r) -> (ctx, Sig.Wrote)
+	where [r.row_key : () -> KeyReach(r, ctx, k)]
 row_out = |out| match out {
-	Pending(e2, m) => {
-		{ outer, key: _, item: _ } = e2
-		(outer, m)
-	}
+	Pending(e2, m) => (row_outer(e2), m)
 	Done => crash "internal: fire must hand the environment back"
 	Orphaned(_) => crash "internal: fire must hand the environment back"
 }
+
+## The slot of an `each` row of the row context's text key.
+each_find : Cols(Row(ctx, item), item), Row(ctx, item) -> Try(U32, [Missing])
+each_find = |cols, row| index_find(cols.index, cols.keys, row.key, hash_str(row.key))
 
 ## `adopted`: orphans reparented here from removed rows.
 each_inst : EachCfg(Row(ctx, item), (item -> Str)), Signal(ctx, List(item)), List(Orphan(ctx)), Cols(Row(ctx, item), item) -> Inst(ctx)
@@ -6283,13 +6636,22 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 			mk = |k, it| Row.{ outer: env, key: k, item: it }
 			match msg {
 				Changed(pass) => {
+					# The settle check: a keyed selection that a turn left behind
+					# is reported, and the discarded pass stops here for this site.
+					drift = match pass {
+						Check => select_drift(cfg, cols, mk)
+						Turn(_) => ""
+					}
+					if !drift.is_empty() {
+						return (each_inst(cfg, rows, adopted, cols), Done, with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Drift(drift)) }))
+					}
 					# Mark existing rows first (outer layers, then the keyed selector),
 					# then reconcile: rows created now are evaluated once, at creation;
 					# rows removed now drop their marks. Rows settle their own layer
 					# locally, so the settle check reaches into them whole.
 					full = row_marks(pass, cfg.outer_mask.bitwise_or(cols.kid_mask), cfg.depth)
 					c1 = if (full != 0) mark_all(cols, full) else cols
-					c2 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c1, mk, pass) else c1
+					c2 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c1, mk, each_find, pass) else c1
 					(c3, t1) = if Sig.meets(pass, eff_mask(rows)) {
 						list = (rows.read)(env)
 						reconcile(cfg, c2, mk, list, count_evals(tx, 1))
@@ -6386,8 +6748,8 @@ view_count = |shows, parent, count, tx| match shows.counted {
 
 ## A view row's key. It is fixed for the row's lifetime, so it never
 ## triggers a refresh.
-view_key : {} -> Signal(Row(ctx, k), k)
-view_key = |_| { mask: 0, read: |e| e.item, sel: NoSel }
+view_key : {} -> Signal(ViewRow(ctx, k), k)
+view_key = |_| { mask: 0, read: |e| e.key, sel: NoSel }
 
 ## A handle on a view row's value. A read is the row of the row's key in
 ## the table, and reads the row's layer: the site marks the rows whose
@@ -6395,7 +6757,7 @@ view_key = |_| { mask: 0, read: |e| e.item, sel: NoSel }
 ## and no other row's. A write is `Table.update` of that key through the
 ## table's cell, so it is recorded like any other keyed write and reports
 ## the cell as written.
-view_row : Cell(st, Table(k, v)), U64, List(U32) -> State(Row(ctx, k), v)
+view_row : Cell(st, Table(k, v)), U64, List(U32) -> State(ViewRow(ctx, k), v)
 	where [ctx.store : () -> Core.StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 view_row = |source, depth, path| {
 	## The enclosing scope's type, named so its method can be called.
@@ -6408,13 +6770,13 @@ view_row = |source, depth, path| {
 	{
 		mask: Sig.bit(depth),
 		writes: Sig.one_cell(source.cell),
-		get: |e| match get(store_get(e.outer)).get(e.item) {
+		get: |e| match get(store_get(e.outer)).get(e.key) {
 			Ok(row) => row
 			Err(Missing) => crash "contract: a drawn row of the table_view at site ${show_path(path)} was read after its key left the table: a handler that removes a row must not read that row afterwards in the same event"
 		},
 		modify: |e, f| {
-			{ outer, key, item } = e
-			Row.{ outer: store_over(outer, |st| modify(st, |table| table.update(item, f))), key, item }
+			{ outer, key } = e
+			ViewRow.{ outer: store_over(outer, |st| modify(st, |table| table.update(key, f))), key }
 		},
 	}
 }
@@ -6426,6 +6788,14 @@ view_slot : Dict(k, U32), k -> U32
 view_slot = |slots, key| match slots.get(key) {
 	Ok(slot) => slot
 	Err(_) => crash "internal: a view's window names a row that is not mounted (key ${Str.inspect(key)})"
+}
+
+## The slot of the mounted row of `key`, if the view draws it.
+view_find : Dict(k, U32), k -> Try(U32, [Missing])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+view_find = |slots, key| match slots.get(key) {
+	Ok(slot) => Ok(slot)
+	Err(_) => Err(Missing)
 }
 
 ## The node a row placed before `before` goes before.
@@ -6522,7 +6892,7 @@ view_read = |read| if (read) 1 else 0
 ## recording phase ready for the next turn, and its rows must be its window. A
 ## difference can only come from a turn that left the view behind; it is
 ## answered as what to report, or "" when there is none.
-view_check : EachCfg(Row(ctx, k), {}), Shows(ctx, q, k, v, s), q, View(k, v, s), Cols(Row(ctx, k), k), Table(k, v), ctx -> Str
+view_check : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, s), q, View(k, v, s), Cols(ViewRow(ctx, k), k), Table(k, v), ctx -> Str
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 view_check = |cfg, shows, q, view, cols, table, env| {
 	asked = (shows.query.read)(env)
@@ -6554,14 +6924,14 @@ view_check = |cfg, shows, q, view, cols, table, env| {
 ## key: how the site finds the row a change of its window names. A view's
 ## row has no text key, so its context's `key` is empty. `adopted`: orphans
 ## reparented here from removed rows.
-view_inst : EachCfg(Row(ctx, k), {}), Shows(ctx, q, k, v, s), q, View(k, v, s), List(Orphan(ctx)), Cols(Row(ctx, k), k), Dict(k, U32) -> Inst(ctx)
+view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, s), q, View(k, v, s), List(Orphan(ctx)), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 	held = { cfg: cfg0, shows: shows0, q: q0, view: view0, adopted: adopted0, cols: cols0, slots: slots0 }
 	Inst(
 		|env, msg, tx| {
 			{ cfg, shows, q, view, adopted, cols, slots } = held
-			mk = |_, key| Row.{ outer: env, key: "", item: key }
+			mk = |_, key| ViewRow.{ outer: env, key }
 			match msg {
 				Changed(pass) => {
 					# Whatever the pass is for, the table first: every write of the
@@ -6576,14 +6946,23 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					# is reported, and the pass (which is discarded) stops here for
 					# this site, whose rows may name keys the table no longer has.
 					drift = match pass {
-						Check => view_check(cfg, shows, q, view, cols, table, env)
+						Check => {
+							viewed = view_check(cfg, shows, q, view, cols, table, env)
+							if (viewed.is_empty()) select_drift(cfg, cols, mk) else viewed
+						}
 						Turn(_) => ""
 					}
 					if !drift.is_empty() {
 						return (view_inst(cfg, shows, q, view, adopted, cols, slots), Done, with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Drift(drift)) }))
 					}
 					full = row_marks(pass, cfg.outer_mask.bitwise_or(cols.kid_mask), cfg.depth)
-					c1 = if (full != 0) mark_all(cols, full) else cols
+					c0 = if (full != 0) mark_all(cols, full) else cols
+					# A keyed selection's rows are marked before the rows drawn
+					# change, as an `each` site marks them before it reconciles:
+					# a row that leaves drops its mark, one that enters is
+					# evaluated once, at creation, and observes the selection.
+					found = slots
+					c1 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c0, mk, |_, row| view_find(found, row.key), pass) else c0
 					window = view.window_of()
 					kept = view.len()
 					# `view` moves into `follow` and is not used again, so the ordered
@@ -6632,7 +7011,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						(view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(env, Sig.none), tx)
 					} else {
 						key = cols.items.get(si) ?? crash "item"
-						row_env = Row.{ outer: env, key: "", item: key }
+						row_env = ViewRow.{ outer: env, key }
 						if pos + 1 >= path.len() and !fires(payload) {
 							(c2, t2) = settle(cfg, cols, mk, Turn(0), tx)
 							(view_inst(cfg, shows, q, view, adopted, c2, slots), Pending(env, Sig.none), t2)
@@ -6644,11 +7023,11 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 									(c2, prepared, t2) = row_echo(cols, cfg.plan, slot, handler, payload, cfg.path, tx)
 									next = view_inst(cfg, shows, q, view, adopted, c2, slots)
 									(row, wrote) = (handler.run)(row_env, prepared, cfg.path)
-									{ outer, key: _, item: _ } = row
+									{ outer, key: _ } = row
 									(next, Pending(outer, wrote), t2)
 								}
 								Err(_) => {
-									{ outer, key: _, item: _ } = row_env
+									{ outer, key: _ } = row_env
 									(view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(outer, Sig.none), tx)
 								}
 							}
@@ -7675,6 +8054,28 @@ lower_row = |os, key, item, depth| {
 	)
 }
 
+## Lower orphans through a removed view row (its key is a snapshot).
+lower_view_row : List(Orphan(ViewRow(ctx, k))), k, U64 -> List(Orphan(ctx))
+lower_view_row = |os, key, depth| {
+	os.map(
+		|o| {
+			run = o.run
+			{
+				id: o.id,
+				run: |e, r| {
+					(row, m, sk) = run(ViewRow.{ outer: e, key }, r)
+					{ outer, key: _ } = row
+					(outer, Sig.below(m, depth), if (Sig.is_empty(Sig.from(m, depth))) sk else sk + 1)
+				},
+			}
+		},
+	)
+}
+
+## The selectors of a template's holes, as its site's columns start them.
+plan_selectors : Plan(r) -> List(Selector(r))
+plan_selectors = |plan| plan.holes.map(|hole| hole.selector)
+
 ## Take a site's dropped rows and lower their orphans to the site.
 take_dropped : Cols(Row(ctx, item), item), U64 -> (Cols(Row(ctx, item), item), List(Orphan(ctx)))
 take_dropped = |cols, depth| {
@@ -7699,7 +8100,7 @@ take_dropped = |cols, depth| {
 ## does not run, its result still counts as delivered and the run counts
 ## once as `skipped`. This costs one lookup of the key per result, and
 ## nothing for a row that leaves without orphans.
-take_dropped_view : Cols(Row(ctx, k), k), U64, (ctx -> Table(k, v)) -> (Cols(Row(ctx, k), k), List(Orphan(ctx)))
+take_dropped_view : Cols(ViewRow(ctx, k), k), U64, (ctx -> Table(k, v)) -> (Cols(ViewRow(ctx, k), k), List(Orphan(ctx)))
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 take_dropped_view = |cols, depth, get| {
 	if cols.dropped.is_empty() {
@@ -7709,7 +8110,7 @@ take_dropped_view = |cols, depth, get| {
 		var $o = []
 		for d in dropped {
 			row_key = d.item
-			for lowered in lower_row(d.orphans, d.key, row_key, depth) {
+			for lowered in lower_view_row(d.orphans, row_key, depth) {
 				run = lowered.run
 				$o = $o.append({ id: lowered.id, run: |e, r| if (get(e).contains(row_key)) run(e, r) else (e, Sig.none, 1) })
 			}
@@ -8853,6 +9254,114 @@ expect {
 	template_bytes(plan) == expected
 }
 
+## A keyed table read as a selection by a table view's rows wakes only the
+## drawn rows of the keys a turn wrote: one row for a key in the window, no
+## row for a key outside it, and every drawn row (pruned at their holes)
+## for a rewrite of the selection table. A key written in the table and
+## the window moved in one event changes the rows drawn once: the rows that
+## enter are evaluated once, at creation (with the window's one reading),
+## and the selected key that was not drawn marks nothing.
+expect {
+	start = Table.from_list([0.U64, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|key| { key, row: "row ${key.to_str()}" }))?
+	store = Core.store_of({}, { items: Core.table(start), picked: Core.table(Table.empty({})), window: Core.cell({ start: 0, count: 4 }) }.Cells)
+	cells = store.cells()
+	replaced = Table.from_list([{ key: 0.U64, row: {} }])?
+	picked = Core.keyed_table(cells.picked, |held| if (held.is_ok()) "on" else "off")
+	decide = |payload| match payload {
+		"in" => [cells.picked.update(|table| table.insert(2, {}))]
+		"out" => [cells.picked.update(|table| table.insert(8, {}))]
+		"two" => [cells.picked.update(|table| table.insert(1, {}).insert(3, {}))]
+		"whole" => [cells.picked.set(replaced)]
+		"scroll" => [cells.picked.update(|table| table.remove(3).insert(4, {})), cells.window.set({ start: 2, count: 4 })]
+		_ => []
+	}
+	view = Core.element(
+		"div",
+		[Core.on("input", Core.store_handler(|payload| decide(payload)))],
+		[
+			Core.table_view(
+				cells.items,
+				{
+					query: Core.const({}),
+					plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same },
+					window: cells.window.signal(),
+				},
+				|_key, _row| Core.element("p", [Core.class_s(picked.select())], []),
+			),
+		],
+	)
+	mounted = Core.mount_store(32, store.initial(), view)
+	counts = |instance| { evals: Core.evals(instance), attrs: Core.work_counters(instance).get(3) ?? 0, inst: Core.work_counters(instance).get(1) ?? 0, removed: Core.work_counters(instance).get(5) ?? 0 }
+	report = |before, after| {
+		(was, now) = (counts(before), counts(after))
+		{ evals: now.evals - was.evals, attrs: now.attrs - was.attrs, inst: now.inst - was.inst, removed: now.removed - was.removed, settled: Core.settled(after).is_ok() }
+	}
+	one = Core.event(mounted, 1, 0, "in")
+	out = Core.event(one, 1, 0, "out")
+	two = Core.event(out, 1, 0, "two")
+	whole = Core.event(two, 1, 0, "whole")
+	scrolled = Core.event(whole, 1, 0, "scroll")
+	actual =
+		\\one: ${Str.inspect(report(mounted, one))}
+		\\out: ${Str.inspect(report(one, out))}
+		\\two: ${Str.inspect(report(out, two))}
+		\\whole: ${Str.inspect(report(two, whole))}
+		\\scrolled: ${Str.inspect(report(whole, scrolled))}
+	expected =
+		\\one: { attrs: 1, evals: 1, inst: 0, removed: 0, settled: True }
+		\\out: { attrs: 0, evals: 0, inst: 0, removed: 0, settled: True }
+		\\two: { attrs: 2, evals: 2, inst: 0, removed: 0, settled: True }
+		\\whole: { attrs: 4, evals: 4, inst: 0, removed: 0, settled: True }
+		\\scrolled: { attrs: 0, evals: 3, inst: 2, removed: 2, settled: True }
+	actual == expected
+}
+
+## One selected key over an `each` and a table view: a change marks the
+## row it leaves and the row it selects, in either site, and a selection of
+## no key marks only the row it leaves.
+expect {
+	start = Table.from_list([1.U64, 2, 3].map(|key| { key, row: {} }))?
+	store = Core.store_of({}, { items: Core.table(start), focus: Core.cell(Unselected) }.Cells)
+	cells = store.cells()
+	focused = Core.keyed_maybe(cells.focus.signal(), "focus", "")
+	named = Core.keyed(cells.focus.signal().map(|held| match held { Selected(key) => key.to_str(), Unselected => "" }), "focus", "")
+	decide = |payload| match payload {
+		"two" => [cells.focus.set(Selected(2))]
+		"three" => [cells.focus.set(Selected(3))]
+		_ => [cells.focus.set(Unselected)]
+	}
+	view = Core.element(
+		"div",
+		[Core.on("input", Core.store_handler(|payload| decide(payload)))],
+		[
+			Core.table_view(
+				cells.items,
+				{ query: Core.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same }, window: Core.const({ start: 0, count: 10 }) },
+				|_key, _row| Core.element("p", [Core.class_s(focused.select())], []),
+			),
+			Core.element("ul", [], [Core.each(Core.const(["1", "2", "3"]), |key| key, |row| Core.element("li", [Core.class_s(row.select(named))], []))]),
+		],
+	)
+	mounted = Core.mount_store(32, store.initial(), view)
+	counts = |instance| { evals: Core.evals(instance), attrs: Core.work_counters(instance).get(3) ?? 0 }
+	report = |before, after| {
+		(was, now) = (counts(before), counts(after))
+		{ evals: now.evals - was.evals, attrs: now.attrs - was.attrs, settled: Core.settled(after).is_ok() }
+	}
+	two = Core.event(mounted, 1, 0, "two")
+	three = Core.event(two, 1, 0, "three")
+	none = Core.event(three, 1, 0, "none")
+	actual =
+		\\two: ${Str.inspect(report(mounted, two))}
+		\\three: ${Str.inspect(report(two, three))}
+		\\none: ${Str.inspect(report(three, none))}
+	expected =
+		\\two: { attrs: 2, evals: 2, settled: True }
+		\\three: { attrs: 4, evals: 4, settled: True }
+		\\none: { attrs: 2, evals: 2, settled: True }
+	actual == expected
+}
+
 ## A table view names references from its typed key signal. A keyed removal
 ## retires just that drawn row's name and preserves the other row's address.
 expect {
@@ -9658,22 +10167,18 @@ expect {
 ## remains different for each row. Each part contributes its own text once.
 expect {
 	chosen : Core.Signal(Str, Str)
-	chosen = { mask: 0, read: |key| key, sel: Sel(8, |key| key) }
+	chosen = { mask: 0, read: |key| key, sel: Sel(8, no_selector({})) }
 	key : Core.Signal(Str, Str)
 	key = { mask: 0, read: |value| "key-${value}", sel: NoSel }
 	joined = Core.join_text([{ prefix: "pick ", value: chosen }, { prefix: "/", value: key }], ".")
-	selected = match joined.sel {
-		Sel(_, read) => read("A")
-		NoSel => "no selection"
-	}
-	{ mask: joined.mask, selection: sel_mask(joined.sel), selected, text: (joined.read)("A") } == { mask: 0.U128, selection: 8.U128, selected: "A", text: "pick A/key-A." }
+	{ mask: joined.mask, selection: sel_mask(joined.sel), text: (joined.read)("A") } == { mask: 0.U128, selection: 8.U128, text: "pick A/key-A." }
 }
 
 ## A second selected part or another part's ordinary dependency folds the
 ## selection dependencies into the mask, matching Core.Signal.map2.
 expect {
 	selected : Core.Signal(U64, Str)
-	selected = { mask: 0, read: |value| value.to_str(), sel: Sel(8, |value| value.to_str()) }
+	selected = { mask: 0, read: |value| value.to_str(), sel: Sel(8, no_selector({})) }
 	other : Core.Signal(U64, Str)
 	other = { mask: 2, read: |value| value.to_str(), sel: NoSel }
 	two = Core.join_text([{ prefix: "", value: selected }, { prefix: "", value: selected }], "")

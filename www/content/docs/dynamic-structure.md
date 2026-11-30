@@ -91,7 +91,11 @@ nothing is compared: see [Tables and Table Views](@/docs/tables-and-views.md).
 "Is this row the selected one?" read naively from the model would re-evaluate
 every row whenever the selection changes. `Engine.keyed(selected, yes, no)` and
 `row.select(...)` express it so the engine re-evaluates only the previously
-selected row and the newly selected one.
+selected row and the newly selected one. `Engine.keyed_maybe` is the same for
+a selection that can name no row, and `Engine.keyed_table` reads a set of
+keys, or state that belongs to a key, from a table cell, re-evaluating only
+the rows of the keys a write names: see
+[Selecting rows](@/docs/tables-and-views.md#selection).
 
 ### Row state
 
