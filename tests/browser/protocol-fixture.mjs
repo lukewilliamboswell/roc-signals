@@ -64,7 +64,7 @@ export async function installProtocolFixture(page) {
         boot_keys() { new Uint8Array(memory.buffer).set(declarations); length = declarations.length; },
         cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 65536,
         init() { new Uint8Array(memory.buffer)[0] = 0; length = 1; return 0; },
-        keys_released: () => 0, files_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop() {},
+        handles_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop() {},
       };
       const root = document.createElement("div");
       const runtime = new Runtime(x, root, { manualEffects: true });

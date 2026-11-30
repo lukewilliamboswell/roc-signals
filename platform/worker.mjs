@@ -62,7 +62,7 @@ let measures = 0;
 // What this instance's handles name, by its full-width token: a file,
 // { blob, name, type }, or a builder, { parts, name, type, open, expired }.
 // A token's entry goes when the instance's host releases the handle
-// (`files_released`, drained after each call), so a builder's parts go
+// (`handles_released`, drained after each call), so a builder's parts go
 // with the job that made them, finished or not, a file a prepared state
 // keeps stays as long as the state does, and a terminated worker takes
 // everything with it.

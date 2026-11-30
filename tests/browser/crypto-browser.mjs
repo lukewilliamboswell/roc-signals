@@ -62,7 +62,7 @@ try {
       handles_stage(kind) { if (kind !== 2) throw new Error("wrong crypto handle kind"); memory.grow(1); new DataView(memory.buffer).setBigUint64(32768, token++, true); keyStages++; return 1; },
       handles_tokens: () => 32768,
       handles_released(kind) { if (kind !== 2) return 0; const count = release.length; release.forEach((value, index) => new DataView(memory.buffer).setBigUint64(32768 + index * 8, BigInt(value), true)); release = []; return count; },
-      files_released: () => 0, work_len: () => 0, metric: () => 0n, fault: () => 0, drop() {},
+      work_len: () => 0, metric: () => 0n, fault: () => 0, drop() {},
     };
     const root = document.createElement("div"); document.body.append(root);
     const runtime = new RocEngineRuntime(x, root, { manualEffects: true });

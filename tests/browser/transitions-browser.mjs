@@ -41,7 +41,7 @@ try {
       const root = document.createElement("main"); document.body.append(root);
       const memory = new WebAssembly.Memory({ initial: 64 }); let length = 0, releases = 0;
       const calls = [], starts = [], effects = [];
-      const x = { memory, cmd_ptr: () => 0, cmd_len: () => length, keys_released: () => 0, files_released: () => { releases++; return 0; }, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {}, payload_reserve: () => { throw new Error("unexpected staging"); } };
+      const x = { memory, cmd_ptr: () => 0, cmd_len: () => length, handles_released: kind => { if (kind === 1) releases++; return 0; }, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {}, payload_reserve: () => { throw new Error("unexpected staging"); } };
       const start = options.start ?? (arg => {
         let ready, finish;
         const transition = { ready: new Promise(r => { ready = r; }), finished: new Promise(r => { finish = r; }), skips: 0, skipTransition() { this.skips++; } };
@@ -118,7 +118,7 @@ try {
     [[["normal"], ["early", "update"], 1], ...Array(3).fill([["normal"], ["normal"], 1])]);
   const emptyRelease = await page.evaluate(() => {
     const f = __transitionFixture(); f.rt.files.set(1n, new File(["x"], "released.txt"));
-    f.x.cmd_len = () => 0; f.x.files_released = () => 1; f.x.files_tokens = () => 100;
+    f.x.cmd_len = () => 0; f.x.handles_released = kind => kind === 1 ? 1 : 0; f.x.handles_tokens = () => 100;
     new DataView(f.x.memory.buffer).setBigUint64(100, 1n, true);
     const bytes = f.rt.apply(), held = f.rt.files.size; f.end(); return [bytes, held];
   });
@@ -279,7 +279,7 @@ try {
   });
   check("synchronous early-effect ingress cannot force apply before later early effects", earlyIngress, [0, 0, "resource_limit", ["first"], 0]);
   const staged = await page.evaluate(() => {
-    const f = __transitionFixture(); f.x.files_stage = () => { throw new Error("page file staging in gap"); };
+    const f = __transitionFixture(); f.x.handles_begin = () => { throw new Error("page handle staging in gap"); };
     f.raw(1, f.elem(1), f.mark());
     const file = new File(["answer"], "result.txt"); f.rt.result(7, { parts: [new Uint8Array([14])], files: [file] });
     const before = [f.calls.length, f.rt.queue.length, f.rt.poisoned]; f.starts[0].update();

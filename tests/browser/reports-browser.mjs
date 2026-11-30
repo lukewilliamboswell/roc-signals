@@ -216,7 +216,7 @@ const full = await page.evaluate(async () => {
   const fixture = () => {
     const root = document.createElement("main"); document.body.append(root);
     const memory = new WebAssembly.Memory({ initial: 2 }); let length = 0;
-    const exports = { memory, cmd_ptr: () => 0, cmd_len: () => length, keys_released: () => 0, files_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
+    const exports = { memory, cmd_ptr: () => 0, cmd_len: () => length, handles_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
     const frames = new Map(); let frameId = 0;
     const win = { requestAnimationFrame: (cb) => { frames.set(++frameId, cb); return frameId; }, cancelAnimationFrame: (id) => frames.delete(id) };
     const rt = new RocEngineRuntime(exports, root, { window: win, environment: { visible: () => true } });

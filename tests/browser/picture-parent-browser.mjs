@@ -48,7 +48,7 @@ try {
           write([0, 8, ...word(1), ...word(0), ...word(0), ns, ...text(""), ...text(tag), 0,
             ...(kind === "svg" ? [...attribute(1, "width", "300"), ...attribute(1, "height", "80")] : []),
             8, ...word(2), ...word(1), ...word(0), 0, ...text(""), ...text("input"), 0, ...attribute(2, "style", "interactivity:auto!important"), 18, 1, ...word(2)]); return 0; },
-        keys_released: () => 0, files_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop,
+        handles_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop,
       };
       return { kind, wrapper, parent, root, old, script, owner, x, faults, get calls() { return calls; }, runtime() { return new RocEngineRuntime(x, root, { manualEffects: true, onFault: fault => faults.push(fault) }); }, cleanup(rt) { if (rt) rt.unmount(); wrapper.remove(); } };
     };

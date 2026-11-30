@@ -19,7 +19,7 @@ const wasmString = value => { const bytes = [...new TextEncoder().encode(value)]
 const wasmSection = (tag, bytes) => [tag, ...leb(bytes.length), ...bytes];
 const vector = entries => [...leb(entries.length), ...entries.flat()];
 const moduleBytes = (() => {
-  const names = ["protocol_version", "boot_keys", "cmd_ptr", "cmd_len", "payload_reserve", "init", "files_released", "fault", "work_len", "metric", "drop", "dbg_ptr", "dbg_len"];
+  const names = ["protocol_version", "boot_keys", "cmd_ptr", "cmd_len", "payload_reserve", "init", "handles_released", "fault", "work_len", "metric", "drop", "dbg_ptr", "dbg_len"];
   const bodies = [
     [0x41, 23],
     [0x41, 0, 0x24, 0, 0x41, ...leb(declarations.length), 0x24, 1],
@@ -30,10 +30,10 @@ const moduleBytes = (() => {
   ].map(code => { const body = [0, ...code, 0x0b]; return [...leb(body.length), ...body]; });
   return Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0,
     ...wasmSection(1, vector([[0x60, 0, 1, 0x7f], [0x60, 0, 0], [0x60, 1, 0x7f, 1, 0x7f], [0x60, 0, 1, 0x7e]])),
-    ...wasmSection(3, vector([0, 1, 0, 0, 2, 1, 0, 0, 0, 3, 1, 0, 0].map(i => [i]))),
+    ...wasmSection(3, vector([0, 1, 0, 0, 2, 1, 2, 0, 0, 3, 1, 0, 0].map(i => [i]))),
     ...wasmSection(5, [1, 0, 2]),
     ...wasmSection(6, vector([[0x7f, 1, 0x41, 0, 0x0b], [0x7f, 1, 0x41, 0, 0x0b]])),
-    ...wasmSection(7, vector([...names.map((name, i) => [...wasmString(name), 0, ...leb(i)]), [...wasmString("keys_released"), 0, ...leb(6)], [...wasmString("memory"), 2, 0]])),
+    ...wasmSection(7, vector([...names.map((name, i) => [...wasmString(name), 0, ...leb(i)]), [...wasmString("memory"), 2, 0]])),
     ...wasmSection(10, vector(bodies)),
     ...wasmSection(11, [1, 0, 0x41, 0, 0x0b, ...leb(declarations.length), ...declarations]),
   ]);
@@ -84,7 +84,7 @@ try {
           write(declarations);
         }, cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 65536,
         init() { initCalls++; beforeInit(root, old); if (trap) throw new Error("init trap"); write(batch); return 0; },
-        event() { events++; write([0]); return 0; }, keys_released: () => 0, files_released: () => 0, fault: () => code, err_ptr: () => 4096, err_len: () => errLength, work_len: () => 0, metric: () => 0n, drop() {},
+        event() { events++; write([0]); return 0; }, handles_released: () => 0, fault: () => code, err_ptr: () => 4096, err_len: () => errLength, work_len: () => 0, metric: () => 0n, drop() {},
       };
       const runtime = new RocEngineRuntime(x, root, { manualEffects: true, onFault: fault => faults.push(fault) });
       return { root, old, comment, oldText, runtime, faults, get events() { return events; }, get initCalls() { return initCalls; }, get bootCalls() { return bootCalls; }, cleanup() { runtime.unmount(); root.remove(); } };

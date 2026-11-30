@@ -63,9 +63,10 @@ try {
         const observed = { ...exports,
           reset_metrics() { resets += 1; throw new Error("Teardown reset allocator counters"); },
           drop() { drops += 1; return exports.drop(); },
-          files_released() {
-            const length = exports.files_released();
-            const address = exports.files_tokens();
+          handles_released(kind) {
+            const length = exports.handles_released(kind);
+            if (kind !== 1) return length;
+            const address = exports.handles_tokens();
             for (const token of new BigUint64Array(exports.memory.buffer, address, length)) released.push(String(token));
             return length;
           },
@@ -76,11 +77,11 @@ try {
         // metric(6) includes retired slots. This protocol drain can release
         // only slots whose last Roc reference already went; it cannot free
         // a live handle or conceal a force-reset with missing retirements.
-        while (observed.files_released() !== 0) {}
+        while (observed.handles_released(1) !== 0) {}
         const drained = stats();
         exports.drop();
         const secondDrop = stats();
-        const secondRelease = observed.files_released();
+        const secondRelease = observed.handles_released(1);
         return { count, loaded, removed, unrelated, rows, tokens, released: released.sort(), afterDrop, drained, secondDrop, secondRelease, drops, resets, runtimeFiles: runtime.files.size, rootChildren: root.childNodes.length, faults };
       }, count);
       for (const phase of ["loaded", "removed", "unrelated"]) assert.equal(result[phase].handles, count, `${phase}: retained handles`);

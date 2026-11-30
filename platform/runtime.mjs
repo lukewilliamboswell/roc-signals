@@ -93,9 +93,9 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 //
 // Files (design.md, "Files"): the runtime holds each file the app was given
 // as the browser's own `File`, under the token of the handle the host minted
-// for it (`files_stage`). The app's handles live on Roc's reference count;
+// for it (`handles_stage`). The app's handles live on Roc's reference count;
 // after every call whose batch the runtime applied and whose effects it
-// performed, `files_released` lists the handles Roc let go, and the runtime
+// performed, `handles_released` lists the handles Roc let go, and the runtime
 // lets go of their files. Poisoning or unmounting lets go of all of them.
 // A work request names the files its input holds (FX kind 8): the runtime
 // resolves them while the batch's released handles still name their files
@@ -129,7 +129,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // PBKDF2 to a non-extractable AES-256-GCM key, authenticated encryption with
 // a fresh 96-bit IV, authenticated decryption, or a SHA digest. Keys live in
 // a separate typed host heap and this runtime holds each CryptoKey under its
-// token until keys_released reports its last Roc reference. A request takes
+// token until handles_released reports its last Roc reference. A request takes
 // the object while applying its batch, before release draining; a result key
 // is staged only when its ordinary ingress turn runs. No raw key bytes enter
 // the page's Wasm memory. Browser failures are typed results, including
@@ -5297,14 +5297,14 @@ export class RocEngineRuntime {
   // the batch that named one has already taken its file.
   releaseFiles() {
     this.releaseKeys();
-    if (this.x.handles_released) {
-      const count = this.x.handles_released(4);
+    const count = this.x.handles_released(4);
+    if (count !== 0) {
       const targets = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
       for (let index = 0; index < count; index += 1) this.saveTargets.delete(targets.getBigUint64(8 * index, true));
     }
-    const n = this.x.files_released();
+    const n = this.x.handles_released(1);
     if (n === 0) return;
-    const tokens = new DataView(this.x.memory.buffer, this.x.files_tokens(), 8 * n);
+    const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * n);
     const released = [];
     for (let i = 0; i < n; i += 1) {
       const token = tokens.getBigUint64(8 * i, true);
@@ -5321,7 +5321,6 @@ export class RocEngineRuntime {
   }
 
   releaseKeys() {
-    if (!this.x.handles_released) return;
     const count = this.x.handles_released(2);
     if (count === 0) return;
     const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);

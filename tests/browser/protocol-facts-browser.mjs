@@ -78,7 +78,7 @@ try {
         },
         cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 65536,
         init() { initCalls++; new Uint8Array(memory.buffer)[0] = 0; length = 1; return 0; },
-        keys_released: () => 0, files_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
+        handles_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
       };
       const runtime = new RocEngineRuntime(x, root, { manualEffects: true });
       return { runtime, root, get initCalls() { return initCalls; }, raw(bytes) { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; runtime.apply(); }, end() { runtime.unmount(); root.remove(); } };

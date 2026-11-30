@@ -51,7 +51,7 @@ function fixture(options = {}) {
     handles_stage(kind, count) { assert.equal(kind, 2); memory.grow(1); minted += Math.min(count, room); if (count && room) { new DataView(memory.buffer).setBigUint64(32768, nextToken++, true); room -= 1; return 1; } return 0; },
     handles_tokens: () => 32768,
     handles_released(kind) { if (kind !== 2) return 0; const count = released.length; released.forEach((token, index) => new DataView(memory.buffer).setBigUint64(32768 + index * 8, token, true)); released = []; return count; },
-    files_released: () => 0, fault: () => 0, err_ptr: () => 0, err_len: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
+    fault: () => 0, err_ptr: () => 0, err_len: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
   };
   const root = { nodeType: 1, hasAttributeNS: () => false, addEventListener() {}, removeEventListener() {}, textContent: "" };
   const window = { crypto: webcrypto, addEventListener() {}, removeEventListener() {}, navigator: {} };

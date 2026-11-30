@@ -76,7 +76,7 @@ await page.evaluate(async () => {
   window.__pointerFixture = (manual = true) => {
     const root = document.createElement("div"); document.body.append(root);
     const memory = new WebAssembly.Memory({ initial: 1 }); let length = 0;
-    const x = { memory, cmd_ptr: () => 0, cmd_len: () => length, keys_released: () => 0, files_released: () => 0, metric: () => 0n, work_len: () => 0, drop: () => {} };
+    const x = { memory, cmd_ptr: () => 0, cmd_len: () => length, handles_released: () => 0, metric: () => 0n, work_len: () => 0, drop: () => {} };
     const frames = new Map(); let nextFrame = 0;
     const win = { requestAnimationFrame: (callback) => { frames.set(++nextFrame, callback); return nextFrame; }, cancelAnimationFrame: (id) => frames.delete(id) };
     const rt = new RocEngineRuntime(x, root, { manualEffects: manual, window: win, environment: { visible: () => true } });
@@ -319,7 +319,7 @@ const decoder = await page.evaluate(async () => {
     const element = root.querySelector('[data-testid="pointer-capture"]');
     const declaration = element.__h[index === cases.length - 2 ? "pointercancel" : "pointerdown"];
     rt.stage(new Uint8Array(bytes));
-    try { if (index === cases.length - 1) { x.files_stage(0); x.event_files(element.__rn, declaration.h); } else x.event(element.__rn, declaration.h); out.push(false); }
+    try { if (index === cases.length - 1) { x.handles_begin(0); x.event_handles(element.__rn, declaration.h); } else x.event(element.__rn, declaration.h); out.push(false); }
     catch (_) { const text = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.err_ptr(), x.err_len())); out.push(x.fault() === 1 && text.includes("site")); }
     rt.unmount(); root.remove();
   }
