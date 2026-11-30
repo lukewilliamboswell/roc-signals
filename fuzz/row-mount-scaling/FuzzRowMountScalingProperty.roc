@@ -1,22 +1,28 @@
 import star.Fuzz
 import star.Star
+import engine.Core
 import engine.Engine
 import engine.EngineHost
+import pf.Dom
 
-## Mounting n rows costs allocator traffic in proportion to n. A first
-## render of n rows and of 4n rows is measured for each kind of site: a
-## table view whose row template has a text hole, one whose template is
-## static, an `each` with a key hole, and, as controls, n static children
-## and n static children with a handler each. The 4n mount must request
-## less than six times the bytes of the n mount (a quadratic mount requests
-## about sixteen times), every allocation a mount makes must be released
-## when it returns, and the commands must grow exactly by the rows added:
-## every row of a site emits the same bytes.
+## Mounting n rows, and a turn that reaches every one of them, costs
+## allocator traffic in proportion to n. A first render of n rows and of 4n
+## rows is measured for each kind of site: a table view whose row template
+## has a text hole, one whose template is static, an `each` with a key hole,
+## and, as controls, n static children and n static children with a handler
+## each. Two turns are measured on a table view of n and 4n rows mounted
+## beforehand: one that rewrites every row (`update_all`), so every drawn
+## row is marked and settled, and one that leaves every other row of 2n. The 4n
+## case must request less than six times the bytes of the n case (a
+## quadratic one requests about sixteen times), a mount must release every
+## allocation it makes, a turn must leave no more live than it found, and
+## the commands must grow exactly by the rows added: every row of a site
+## emits the same bytes.
 ##
 ## The repository builds this target in the development, shipping and
 ## both speed lowerings (`Targets.lowered_suites`), since a lost hold on a
 ## column or the route list has shown in some of them only.
-Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren]
+Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
 
 Input : { site : Site, count : U64 }
 
@@ -52,6 +58,76 @@ table_view_program = |table, hole| Engine.program_store(
 	),
 )
 
+## A table view and a button whose click is the measured turn: a rewrite of
+## n rows, or a table of the odd rows of 2n, so that n rows leave the view.
+## The removal is a whole table, not n keyed removes: under `--opt=speed`
+## n keyed removes through a decision's write copy the rows each time
+## (roc-lang/roc#12957, recorded in design.md), which is not what this
+## gate holds to.
+turn_program = |n, remove| Engine.program_store(
+	{},
+	|| store.with_initial(cells.items, rows(if (remove) 2 * n else n)),
+	|| Engine.element(
+		"div",
+		[],
+		[
+			Engine.element(
+				"button",
+				[
+					Engine.test_id("turn"),
+					Engine.on(
+						"click",
+						Engine.does([
+							cells.items.update(
+								|t| if remove {
+									Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append({ key: 2 * k + 1, row: 0 }))) ?? crash "row-mount-scaling: distinct keys refused"
+								} else {
+									t.update_all(|_, row| row + 1)
+								},
+							),
+						]),
+					),
+				],
+				[],
+			),
+			Engine.element(
+				"ul",
+				[],
+				[
+					Engine.table_view(
+						cells.items,
+						{ query: cells.query.signal(), plan: plain, window: Engine.const(Engine.every_row) },
+						|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(U64.to_str))]),
+					),
+				],
+			),
+		],
+	),
+)
+
+## The length of the commands of one click of the button, on a page of
+## `count` rows mounted outside the measurement; the measurement holds
+## only the turn, and the page is dropped inside it.
+measured_turn! : Input, Str => { len : U64, stats : Star.Stats }
+measured_turn! = |input, label| {
+	program = turn_program(input.count, input.site == RemoveTurn)
+	(eng, cmds, _) = (Core.driver(program).init)([])
+	dom = Dom.apply(Dom.new({}), cmds)
+	button = Dom.by_attr(dom, "data-testid", "turn") ?? crash "row-mount-scaling: no button"
+	target = Dom.target(dom, button, "click", Bool.True) ?? crash "row-mount-scaling: no click handler"
+	{ value: len, stats } = Star.measure!(
+		label,
+		|| {
+			(_, turn_cmds) = Core.take_cmds(Core.event(eng, target.node, target.handler, ""), [])
+			turn_cmds.len()
+		},
+	)
+	if stats.exit_live_allocs > stats.entry_live_allocs or stats.exit_live_bytes > stats.entry_live_bytes {
+		crash "row-mount-scaling: ${Str.inspect(input.site)} turn over ${input.count.to_str()} rows left more live than it found: ${Str.inspect(stats)}"
+	}
+	{ len, stats }
+}
+
 ## Keys of one width, so every row's key hole emits the same bytes.
 key_text : U64 -> Str
 key_text = |k| (1000000 + k).to_str()
@@ -78,6 +154,7 @@ mount_len = |{ site, count }| match site {
 	Each => init_len(each_program(count))
 	Children => init_len(children_program(count, False))
 	HandlerChildren => init_len(children_program(count, True))
+	RewriteTurn | RemoveTurn => crash "row-mount-scaling: a turn is measured by measured_turn!"
 }
 
 init_len = |program| {
@@ -86,7 +163,9 @@ init_len = |program| {
 }
 
 measured! : Input, Str => { len : U64, stats : Star.Stats }
-measured! = |input, label| {
+measured! = |input, label| if input.site == RewriteTurn or input.site == RemoveTurn {
+	measured_turn!(input, label)
+} else {
 	{ value: len, stats } = Star.measure!(label, || mount_len(input))
 	if stats.entry_live_allocs != stats.exit_live_allocs or stats.entry_live_bytes != stats.exit_live_bytes {
 		crash "row-mount-scaling: ${Str.inspect(input.site)} mount of ${input.count.to_str()} rows kept allocations past its return: ${Str.inspect(stats)}"
@@ -94,26 +173,37 @@ measured! = |input, label| {
 	{ len, stats }
 }
 
-## The ratio the 4n mount's requested bytes must stay below.
+## The ratio the 4n case's requested bytes must stay below.
 bound : U64
 bound = 6
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	empty = measured!({ ..input, count: 0 }, "empty")
+	# A turn that changes anything adds a fixed few bytes to its batch, and
+	# one on no rows changes nothing, so a turn's commands are compared at
+	# n, 2n and 4n rows: the rows from 2n to 4n add twice those from n to 2n.
+	# A mount's batch at no rows is its fixed part.
+	turn = input.site == RewriteTurn or input.site == RemoveTurn
 	small = measured!(input, "small")
 	large = measured!({ ..input, count: input.count * 4 }, "large")
-	if large.len - empty.len != 4 * (small.len - empty.len) {
-		crash "row-mount-scaling: ${Str.inspect(input.site)} commands for ${(input.count * 4).to_str()} rows are not four times those for ${input.count.to_str()}"
+	linear = if turn {
+		middle = measured!({ ..input, count: input.count * 2 }, "middle")
+		large.len - middle.len == 2 * (middle.len - small.len)
+	} else {
+		empty = measured!({ ..input, count: 0 }, "empty")
+		large.len - empty.len == 4 * (small.len - empty.len)
+	}
+	if !linear {
+		crash "row-mount-scaling: ${Str.inspect(input.site)} commands for ${(input.count * 4).to_str()} rows (${large.len.to_str()} bytes) do not grow by the same bytes per row as those for ${input.count.to_str()} (${small.len.to_str()} bytes)"
 	}
 	if large.stats.requested_bytes >= small.stats.requested_bytes * bound {
-		crash "row-mount-scaling: ${Str.inspect(input.site)} mount of ${(input.count * 4).to_str()} rows requested ${large.stats.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.stats.requested_bytes.to_str()} of ${input.count.to_str()} rows"
+		crash "row-mount-scaling: ${Str.inspect(input.site)} over ${(input.count * 4).to_str()} rows requested ${large.stats.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.stats.requested_bytes.to_str()} of ${input.count.to_str()} rows"
 	}
 	Fuzz.keep
 }
 
 sites : List(Site)
-sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren]
+sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
 
 fuzz_target = Fuzz.target_with!({
 	name: "row-mount-scaling",
@@ -121,12 +211,14 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		site: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 5 {
+			|byte| match byte % 7 {
 				0 => TableViewHole
 				1 => TableViewStatic
 				2 => Each
 				3 => Children
-				_ => HandlerChildren
+				4 => HandlerChildren
+				5 => RewriteTurn
+				_ => RemoveTurn
 			},
 		),
 		count: Fuzz.u64_in(1, 2000),

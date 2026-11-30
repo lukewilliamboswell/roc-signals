@@ -312,7 +312,7 @@ window_changes = |old, new, is_changed| {
 	# Each new row's position, by a loop over the dictionary itself: a fold
 	# whose state was a record of the dictionary and the position read the
 	# state's fields before inserting, which under Boxy copied the
-	# dictionary for every row (roc-lang/roc#TBD-boxy-cross-module).
+	# dictionary for every row (roc-lang/roc#13624).
 	var $new_at = Dict.with_capacity(new.len())
 	var $next = 0.U64
 	for key in new {
