@@ -5273,7 +5273,6 @@ export class RocEngineRuntime {
     if (payload?.serviceResult) return this.callServiceResult(handler, payload.serviceResult);
     if (payload?.rootIngress) return this.callRootIngress(payload.rootIngress);
     if (payload?.opportunity) this.cancelOpportunity();
-    if (payload !== null && typeof payload === "object" && payload.parts !== undefined) return this.callPort(node, handler, payload);
     if (payload === null || typeof payload !== "object" || payload.files === undefined) {
       this.stage(payload);
       return this.callEvent(node, handler);
@@ -6948,50 +6947,6 @@ export class RocEngineRuntime {
         },
       });
     });
-  }
-
-  // A result turn staged from parts straight into linear memory (one copy
-  // of any bytes), with the files it carries minted as handles first: a
-  // port's answer (tag 14), a job's answer (tag 10) or a fetched body (tag
-  // 21). Each file's `size name type` follows `parts`, then `tail` (a
-  // job's output). When the heap has no slots for all of them the result
-  // is `overflow` (a port's TooLarge, a job lost to a resource limit, or
-  // FileFailed(TooLarge)), `overflowed` is told how many files there were
-  // and how many slots, so a lost job is reported like any other, and the
-  // handles minted for it are released at once. Ownership: the runtime
-  // holds each file under its new token from here, until the engine
-  // releases the handle; the staged bytes belong to the host until the
-  // call moves them into Roc.
-  callPort(node, handler, payload) {
-    const x = this.x;
-    try {
-      // Results of operations on files are staged from parts too, without
-      // files of their own.
-      const files = payload.files ?? [];
-      const tail = payload.tail ?? [];
-      if (files.length === 0) {
-        this.stageParts(payload.parts.concat(tail));
-        return this.callEvent(node, handler);
-      }
-      const minted = x.files_stage(files.length);
-      if (minted < files.length) {
-        x.files_stage(0);
-        if (payload.overflowed) payload.overflowed(files.length, minted);
-        this.stageParts([payload.overflow ?? new Uint8Array([RES_PORT_FAILED, 2])]);
-        return this.callEvent(node, handler);
-      }
-      const tokens = new DataView(x.memory.buffer, x.files_tokens(), 8 * minted);
-      const parts = payload.parts.slice();
-      for (let i = 0; i < minted; i += 1) {
-        const f = files[i];
-        this.files.set(tokens.getBigUint64(8 * i, true), f);
-        parts.push(u64le(f.size), encStr(f.name ?? ""), encStr(f.type ?? ""));
-      }
-      this.stageParts(parts.concat(tail));
-      return this.callEvent(node, handler, "event_files");
-    } finally {
-      if (payload.after) payload.after();
-    }
   }
 
   stageParts(parts) {

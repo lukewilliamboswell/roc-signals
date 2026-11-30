@@ -40,7 +40,6 @@ extern fn roc_engine_keys() callconv(.c) RocList;
 extern fn roc_engine_init(boot: RocList) callconv(.c) Step;
 extern fn roc_engine_event(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, payload: RocList) callconv(.c) Step;
 extern fn roc_engine_drop(state: *anyopaque, buf: RocList, wbuf: RocList) callconv(.c) void;
-extern fn roc_engine_files(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, blobs: RocList) callconv(.c) Step;
 extern fn roc_engine_handles(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, handles: RocList) callconv(.c) Step;
 extern fn roc_engine_ingress(state: *anyopaque, buf: RocList, wbuf: RocList, phase: u8, record: RocList, handles: RocList) callconv(.c) Step;
 extern fn roc_engine_work(payload: RocList, handles: RocList) callconv(.c) RocList;
@@ -267,7 +266,7 @@ fn outOfMemory(size: usize) noreturn {
 // one way it can say something that is not a command. The text of each `dbg`
 // a call ran is kept in `dbg.zig`'s buffer, in static storage, until the next
 // call into Roc, or the next staging of a payload (`payload_reserve`) or of
-// handles (`files_stage`), clears it: the runtime reads it after the call
+// handles (`handles_stage`), clears it: the runtime reads it after the call
 // returns, or after it trapped, since a trap leaves the buffer as it was.
 
 /// The `dbg` text of the last call into Roc: 4096 bytes of entries, one
@@ -283,7 +282,7 @@ export fn roc_dbg(bytes: [*]const u8, len: usize) callconv(.c) void {
 /// The address of the last call's `dbg` text: `dropped:u32`, then each entry
 /// as `len:u32 kept:u32 text:kept`. It stays readable after the call returns
 /// or traps, until the next call into Roc or the next `payload_reserve` or
-/// `files_stage` clears it, so the runtime reads it before staging anything
+/// `handles_stage` clears it, so the runtime reads it before staging anything
 /// for the next call. Static storage: it never allocates, and answers when
 /// the instance is poisoned.
 export fn dbg_ptr() callconv(.c) usize {
@@ -430,7 +429,7 @@ export fn event(node: u32, handler: u32) callconv(.c) u32 {
 }
 
 /// Run one worker job (design.md, "Workers" and Appendix B). The staged
-/// payload, `name:str input:rest`, and the handles `files_stage` minted for
+/// payload, `name:str input:rest`, and the handles `handles_stage` minted for
 /// the job's files, in the request's order, move into Roc, which runs the
 /// catalogue's task of that name; its answer, `n:u32 (token:u64)*
 /// output:rest`, takes the command buffer's slot and stays readable through
@@ -440,7 +439,7 @@ export fn event(node: u32, handler: u32) callconv(.c) u32 {
 /// answer belongs to the host until the next call; the handles the answer
 /// names are released by Roc when the call returns (retired, not freed), so
 /// their tokens still resolve until the worker script drains
-/// `files_released`. The task may call the hosted effects below for the
+/// `handles_released`. The task may call the hosted effects below for the
 /// length of the call. A mounted instance (the page's) never runs a job:
 /// calling it there is a contract fault, and so is a crash in the job (an
 /// unknown name or an undecodable payload is a `contract:` crash), which
@@ -519,7 +518,7 @@ fn forgetHeld() void {
 
 /// Prepare and keep a state (design.md, Appendix B): the state held before
 /// is released first, so an instance never holds two, then the staged
-/// payload, `prep:str init:rest`, and the handles `files_stage` minted for
+/// payload, `prep:str init:rest`, and the handles `handles_stage` minted for
 /// the preparation's files move into Roc, which runs that preparation and
 /// returns the state the host keeps. The previous job's answer is released
 /// too; a prepare has none. Refuses like `work` when an engine state is
@@ -585,7 +584,7 @@ export fn forget() callconv(.c) void {
 // heap, and Roc's reference count decides when the app is done with it. A
 // handle whose last reference went is retired, not freed: its token stays
 // valid until the runtime has performed the batch's effects (which may still
-// name it) and then drains the released list with `files_released`.
+// name it) and then drains the released list with `handles_released`.
 
 /// The bound applies independently to each heap. The list staged for a
 /// turn has room for at most the sum of those bounds.
@@ -691,7 +690,7 @@ fn releaseHandles(heap: anytype) u32 {
     return @intCast(len);
 }
 
-const HandleEvent = enum { files, generic, ingress };
+const HandleEvent = enum { generic, ingress };
 
 fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
     refuseIfPoisoned();
@@ -706,7 +705,6 @@ fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
     work = RocList.empty;
     pending_payload = RocList.empty;
     const step = switch (kind) {
-        .files => roc_engine_files(owned, buf, wbuf, address, handler, record, staged),
         .generic => roc_engine_handles(owned, buf, wbuf, address, handler, record, staged),
         .ingress => roc_engine_ingress(owned, buf, wbuf, @intCast(address), record, staged),
     };
@@ -739,29 +737,10 @@ export fn ingress(phase: u32) callconv(.c) u32 {
     return callHandles(.ingress, phase, 0);
 }
 
-/// Single-kind staging for the file and worker transfers.
-export fn files_stage(n: u32) callconv(.c) u32 {
-    const count = @min(n, max_files - blobs.live_count);
-    handles_begin(@intCast(count));
-    return handles_stage(@backingInt(resources.Kind.blob), @intCast(count));
-}
-
-export fn files_tokens() callconv(.c) usize {
-    return handles_tokens();
-}
-
-export fn files_released() callconv(.c) u32 {
-    return handles_released(@backingInt(resources.Kind.blob));
-}
-
-export fn event_files(node: u32, handler: u32) callconv(.c) u32 {
-    return callHandles(.files, node, handler);
-}
-
 // ---------------------------------------------------------------------------
 // Hosted effects (design.md, "Workers"). A worker instance runs a job with
 // `work()` (or `prepare()` and `ask()`): the job's files are handles the
-// worker script staged with `files_stage`, in the request's order, and the
+// worker script staged with `handles_stage`, in the request's order, and the
 // task calls the platform's hosted effects on them (`roc_task_*`, below).
 // Each hosted effect is performed by an import of the worker script, which
 // holds the browser objects behind the tokens; the host only checks that a
@@ -831,7 +810,7 @@ fn hostedSize(token: u64) callconv(.c) u64 {
 
 /// `Hosted.mint!`: a fresh handle in this instance's blob heap, refcount 1,
 /// owned by Roc. Its last release retires the slot; the worker script lets
-/// go of the object behind it when it drains `files_released` after the
+/// go of the object behind it when it drains `handles_released` after the
 /// job. A job that holds more handles than the heap has is a
 /// resource-limit fault.
 fn hostedMint() callconv(.c) *u64 {

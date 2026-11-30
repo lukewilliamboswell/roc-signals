@@ -1563,13 +1563,13 @@ because an error left to inference does not resolve.
   resolves the handle to the browser's `File` when it applies the batch (when
   the call returns for a marked transition's early effect) and
   posts the whole file with the job, by reference; the worker's host mints
-  a handle of its own for each (`files_stage`), in the request's order, and
+  a handle of its own for each (`handles_stage`), in the request's order, and
   the job's `File` values hold those local handles, with the names and
   ranges the payload gives them. On the way back the answer names the
   instance's tokens of the files it holds; the worker script posts their
   `Blob`s by reference, and the page's runtime mints fresh page handles for
   them through the result path port answers use (result tag 10, staged with
-  `files_stage` and delivered with `event_files`). Each instance holds its
+  `handles_stage` and delivered with `event_service`). Each instance holds its
   own reference to the browser object, so either side letting go cannot
   invalidate the other's.
 - **Effects are synchronous and act on handles.** `File.read!` reads a range
@@ -3423,7 +3423,7 @@ goes. `roc_dealloc` offers each address to the heap first (two compares, no
 scan); the heap retires a slot whose last reference went instead of freeing
 it, so its token stays valid until the runtime has performed the call's
 effects, which may still name it, and then drains the released tokens with
-`files_released` or `keys_released`. A drop inside a Roc call therefore never reaches
+`handles_released` for their kind. A drop inside a Roc call therefore never reaches
 JavaScript. Handles for an event are staged like its payload: at most one
 staged set, released by the host itself if no call takes it. The host lays
 the set out as Roc lays out a list of refcounted values, with the list's
@@ -3434,7 +3434,7 @@ incoherent instance and poisons it.
 
 A worker instance is the same module with the same host, used through the
 entries of a job. `work` moves the staged payload and the handles
-`files_stage` minted for the job's files into `roc_engine_work`, sets the
+`handles_stage` minted for the job's files into `roc_engine_work`, sets the
 in-job flag for the length of the call, and keeps the answer (`n:u32
 (token:u64)* output:rest`) in the command buffer's slot until the next call,
 releasing the previous answer first. It never mounts, so it holds no engine
@@ -3462,7 +3462,7 @@ live in the worker script under the instance's tokens. When a call returns,
 the worker script closes every builder the call opened, and the handles the
 call let go have been released by Roc (retired, not freed), so the worker
 script reads the answer's tokens, posts their objects, and then drains
-`files_released`, leaving the instance holding only what a kept state
+`handles_released`, leaving the instance holding only what a kept state
 holds.
 
 ## Error Containment
@@ -5403,10 +5403,6 @@ warm-up neither allocates.
 | `payload_reserve(len) -> ptr` | Allocate the next call's payload (`0` for `len = 0`); JS writes `len` bytes at `ptr` after refreshing its memory view |
 | `init() -> u32` | Mount with the staged boot bytes; mount commands become readable. Returns 1 when the call ran a `dbg`, otherwise 0 |
 | `event(node, handler) -> u32` | One turn with the staged payload; its commands become readable. Returns 1 when the call ran a `dbg`, otherwise 0 |
-| `files_stage(n) -> u32` | Mint handles for the next `event_files`, as many of `n` as the blob heap has free slots (64 at most live), and return how many; their tokens (`u64` each) are readable at `files_tokens()`. Releases an undelivered staged set first |
-| `event_files(node, handler) -> u32` | A files-kind event: staged payload and handles move into `roc_engine_files`. Returns 1 when the call ran a `dbg`, otherwise 0 |
-| `files_released() -> u32` | After a batch is applied and its effects performed: free the slots of the handles Roc released since the last drain and return how many; their tokens are readable at `files_tokens()`, and the runtime lets their files go. `0` when poisoned |
-| `files_tokens() -> ptr` | The tokens `files_stage` or `files_released` left |
 | `handles_begin(n)` | Discard previous staging and reserve one list of at most `n` typed boxes for the next call |
 | `handles_stage(kind, n) -> u32` | Append up to `n` boxes from one typed heap and publish their tokens |
 | `handles_tokens() -> ptr` | The full-width tokens from the last stage or release |
@@ -5414,7 +5410,7 @@ warm-up neither allocates.
 | `event_handles(node, handler) -> u32` | Move staged bytes and boxes to the platform's listener |
 | `event_service(handler) -> u32` | Move a staged service result and boxes to the request's route |
 | `ingress(phase) -> u32` | Move staged bytes and boxes to the root receiver. Phase 0 is Initial and phase 1 is Later |
-| `work()` | A worker instance's job: the staged payload and the handles staged with `files_stage` move into `roc_engine_work`, the hosted effects may act for the length of the call, and the answer stays readable through `cmd_ptr`/`cmd_len` until the next call, the previous one released first. Traps when the instance is poisoned; a `contract` fault when an engine state is mounted in this instance (the page's) |
+| `work()` | A worker instance's job: the staged payload and the handles staged with `handles_stage` move into `roc_engine_work`, the hosted effects may act for the length of the call, and the answer stays readable through `cmd_ptr`/`cmd_len` until the next call, the previous one released first. Traps when the instance is poisoned; a `contract` fault when an engine state is mounted in this instance (the page's) |
 | `prepare()` | In a worker instance: release the kept state, if any, and the previous answer, then prepare a new state from the staged payload and handles (`roc_engine_prepare`, effects allowed) and keep it. Refuses like `work()` |
 | `ask()` | In a worker instance: run the staged payload and handles, a job of a preparation's task, on the kept state (`roc_engine_ask`, effects allowed); the answer is readable as for `work()`. Traps when no state is kept, and refuses like `work()` |
 | `forget()` | In a worker instance: release the kept state, if any, and the previous answer. No-op when poisoned |
@@ -5738,10 +5734,10 @@ An event is `event(node, handler)` with the payload staged first:
   `change`, `drop` or `paste` receives the target's `files`, the drop's
   `dataTransfer.files` or the paste's `clipboardData.files`, captured while
   the event is dispatched; an event that carries none dispatches nothing.
-  The runtime stages handles with `files_stage`, then the file record
+  The runtime stages handles with `handles_stage`, then the file record
   `minted:u32 refused:u32 (size:u64 name:str type:str)*minted` (the files
   in event order, `refused` those the heap had no slot for), and calls
-  `event_files`.
+  `event_handles`.
 - **Effect results:** `node = 0xffffffff`, `handler` = request id. Payload:
 
 | Tag | Layout | Result |
@@ -5755,24 +5751,24 @@ An event is `event(node, handler)` with the payload staged first:
 | 7 | — | `Timeout` (an HTTP timeout, or a work timeout that stopped its worker) |
 | 8 | `online:u8` | `Online(Bool)` (connectivity change) |
 | 9 | `visible:u8` | `Visible(Bool)` (visibility change) |
-| 10 | `n:u32 (size:u64 name:str type:str)*n output:rest` | `Work({ output, files })`: a job's answer. With files (`n > 0`) it is delivered through `event_files` on the effect node, the files being the staged handles in order; otherwise through `event` with `n` `0`. `output` is as the `roc_engine_work` row gives it: the task's `Wire` payload and its `Ok`/`Err` byte (`0` or `1`), which refers to the files by their place, or with no files and no payload the one byte `2` (`TooDeep`), `3` (`TooManyFiles`) or `4` (`NanKeys`). Neither host nor runtime reads `output`; only `Worker.roc` interprets the byte |
+| 10 | `n:u32 (size:u64 name:str type:str)*n output:rest` | `Work({ output, files })`: a job's answer. With files (`n > 0`) it is delivered through `event_service`, the files being the staged handles in order; without files, `n` is `0`. `output` is as the `roc_engine_work` row gives it: the task's `Wire` payload and its `Ok`/`Err` byte (`0` or `1`), which refers to the files by their place, or with no files and no payload the one byte `2` (`TooDeep`), `3` (`TooManyFiles`) or `4` (`NanKeys`). Neither host nor runtime reads `output`; only `Worker.roc` interprets the byte |
 | 11 | `class:u8` | `WorkLost(fault)`: `1` contract, `2` resource_limit (the worker instance's, or the page had no slots for an answer's files), `3` out_of_memory, `4` app_crash, `5` expect_failed (the worker instance's fault class), `6` unavailable (no `Worker`, or an inline job reached a worker effect), `7` executor (the worker script failed) |
 | 12 | — | Reserved |
 | 13 | `reason:u8` | `FileFailed(reason)`, for an operation on a file on the page (never a job): `1` unreadable (a file the request named could not be read), `2` too_large (more bytes than the operation reads, or a 17th range given a URL), `3` unavailable (the browser cannot perform the operation) |
-| 14 | `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32 (size:u64 name:str type:str)*` | `PortAnswer(message)`: a call's answer or a subscription's message. With files it is delivered through `event_files` on the effect node, and the files are the staged handles in order; otherwise `nfiles` is `0` |
+| 14 | `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32 (size:u64 name:str type:str)*` | `PortAnswer(message)`: a call's answer or a subscription's message. With files it is delivered through `event_service`, and the files are the staged handles in order; otherwise `nfiles` is `0` |
 | 15 | `class:u8 [detail:rest]` | `PortFailed(failure)`: `1` threw (`detail` is the message), `2` too_large, `3` closed |
 | 16 | `bytes` (the rest, raw) | `FileBytes(List(U8))`: a file's range read into the page |
 | 17 | `bytes` (the rest, raw) | `FileText(Str)`, or `FileFailed(InvalidUtf8)` when the bytes are not UTF-8 |
 | 18 | `digest:32 bytes` | `Digest(List(U8))`: a SHA-256 digest |
 | 19 | `url:rest` | `FileUrl(Str)` |
 | 20 | — | Free |
-| 21 | `status:u16 n:u32 (name:str value:str)*n size:u64 name:str type:str` | `Fetched({ status, headers, body })`, delivered through `event_files` with exactly one staged handle, the body |
+| 21 | `status:u16 n:u32 (name:str value:str)*n size:u64 name:str type:str` | `Fetched({ status, headers, body })`, delivered through `event_service` with exactly one staged handle, the body |
 | 22 | `matches:u8` | `Matches(Bool)` for media query changes |
 | 23 | — | `Copied`; no trailing bytes |
 | 24 | `reason:u8` | `ClipboardFailed`: `1` NotAllowed, `2` Unavailable |
 | 25 | `store:u8 reason:u8 key:rest` | `StorageFailed`: store `1` Local, `2` Session; reason `1` Quota, `2` Unavailable |
 | 26 | `direction:u8 done:u64 known:u8 total:u64` | Transfer progress, not a `Result`: direction `1` Sending, `2` Receiving; known `0` Unknown (total must be zero), `1` Known. Exactly 19 bytes including the tag. Keeps the id live; a live request without a progress handler is a contract error |
-| 27 | Exactly the tag, no body | `CryptoKey`, through `event_key` with exactly one staged key handle; never through `event` or `event_files` |
+| 27 | Exactly the tag, no body | `CryptoKey`, through `event_service` with exactly one staged key handle |
 | 28 | `bytes:rest` (raw) | `CryptoBytes` (random, digest or authenticated plaintext) |
 | 29 | `iv:12 raw bytes ciphertext:rest` (at least 16 bytes) | `CryptoSealed`; ciphertext includes the 128-bit GCM tag |
 | 30 | `reason:u8` | `CryptoFailed`: 1 Unavailable, 2 TooLarge, 3 InvalidParameters, 4 NotAuthentic, 5 Refused, 6 Failed; exactly two bytes including tag |
@@ -6044,7 +6040,7 @@ site; an unknown kind number in commands is an `executor` fault.
 | Kind | Payload layout | Delivering export | Allowed event types |
 |---|---|---|---|
 | 1 Text | UTF-8, with the per-type meanings in Event records | `event` | Any bare type except `keydown` and `keyup`; a value that is not a string is empty, and a string that is not well-formed is not delivered |
-| 2 Files | `minted:u32 refused:u32 (size:u64 name:str type:str)*minted`, with staged handles in order | `event_files` | `change`, `drop`, `paste`; no files means no dispatch. `drop` prevents both its default and `dragover`'s default |
+| 2 Files | `minted:u32 refused:u32 (size:u64 name:str type:str)*minted`, with staged handles in order | `event_handles` | `change`, `drop`, `paste`; no files means no dispatch. `drop` prevents both its default and `dragover`'s default |
 | 3 Pointer | `id:u32 kind:u8 button:u8 buttons:u16 mods:u8 primary:u8 at:u8 [x:u16 y:u16 zone:str]` | `event` | `pointerdown`, `pointermove`, `pointerup`, `pointercancel` |
 | 4 Key | `flags:u8 key:str code:str heard:u8 heard_key:str` | `event` | `keydown`, `keyup`; pass over a local handler whose keymap hears nothing; a key or code that is not well-formed is heard by none |
 | 5 OpenState | One byte, strictly `0` or `1` | `event` | Helper-paired dialog `close`, popover `toggle`, or HTML checkbox/radio `change` |
