@@ -374,7 +374,10 @@ const JOB_BOUND_MS = 30000;
 const pageErrors = (page) => applicationErrors(page.errors);
 
 // Sum of the engine work counters `ks` (metric(16 + k)).
-const counters = (page) => page.evaluate(() => window.__rt.workRecord().counters.map((c) => c.toString()));
+const counters = (page) => page.evaluate(() => {
+  const rt = window.__rt;
+  return rt.workRecord().counters.map((value, index) => (index === 17 ? rt.titleWrites : value).toString());
+});
 const sumOf = (cs, ks) => ks.reduce((n, k) => n + BigInt(cs[k] ?? "0"), 0n);
 
 // The input types `fill` can type into, as Playwright's `fill` allows.

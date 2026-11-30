@@ -4304,7 +4304,8 @@ metric: soak plateaus assert it.
 | `rows_updated` | Rows kept whose content was written: a row of an `each` site whose item changed, and a row a view draws before and after the turn whose row in the table was written. With `rows_created`, `rows_removed` and `rows_moved` it says exactly what a turn did to the rows a view draws |
 | `rows_moved` | `MOVE` commands |
 | `view_transitions` | Host-call batches marked for transition, regardless of browser support or deployment choice; never mount |
-| `create_element`, `bind_event`, `set_metadata` | `ELEM`, `LISTEN` and `TITLE` commands |
+| `create_element`, `bind_event` | `ELEM` and `LISTEN` commands |
+| `set_metadata` | Title writes observed in the Web adapter |
 | `set_text` | `SETTEXT` and `TEXT` commands |
 | `set_value`, `set_checked` | Control state the engine set: `PROP` and `HPROP` for the `value` / `checked` rows, and `INST` property holes of those rows |
 | `patches_emitted` | DOM commands (opcodes 1–12 and `PROP`/`HPROP`, 21–22) |

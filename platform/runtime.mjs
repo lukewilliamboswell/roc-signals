@@ -3337,6 +3337,7 @@ export class RocEngineRuntime {
     if (this.viewTransitions !== "document" && this.viewTransitions !== "off") throw new TypeError('viewTransitions must be "document" or "off"');
     this.queue = new Ingress();
     this.reportsReplaced = 0;
+    this.titleWrites = 0n;
     this.reportDrain = null;
     this.reportDue = false;
     this.pointerLog = [];
@@ -4069,6 +4070,7 @@ export class RocEngineRuntime {
     this.revokeUrls();
     this.issued = [];
     this.reportsReplaced = 0;
+    this.titleWrites = 0n;
     this.pointerLog = [];
     this.captureRefused = 0;
     this.textRefused = 0;
@@ -5964,6 +5966,7 @@ export class RocEngineRuntime {
         return;
       case "title":
         w.document.title = fx.text;
+        this.titleWrites += 1n;
         return;
       case "shown": {
         const { element, property, value, intent } = fx;

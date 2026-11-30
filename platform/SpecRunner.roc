@@ -181,6 +181,7 @@ SpecRunner := [].{
 		back : List(Entry),
 		fwd : List(Entry),
 		title : Str,
+		title_writes : U64,
 		pending : List(Pending),
 		issued : List(U32),
 		gets : List([Read({ id : U32, key : Str, session : Bool }), EnvironmentRead(U32), Answer({ id : U32, payload : List(U8), scoped : Bool }), ServiceAnswer({ id : U32, tag : U16 }), Failures]),
@@ -1088,6 +1089,7 @@ SpecRunner := [].{
 		back: [],
 		fwd: [],
 		title: "",
+		title_writes: 0,
 		pending: [],
 		issued: [],
 		gets: [],
@@ -1232,7 +1234,7 @@ SpecRunner := [].{
 				# Writes to unavailable storage fail in the browser and persist nothing.
 				Set(key, value) => SpecRunner.storage_write(b, { capacity, session: False, key, value: Present(value) })
 				Remove(key) => SpecRunner.storage_write(b, { capacity, session: False, key, value: Absent })
-				Title(t) => { ..b, title: t }
+				Title(t) => { ..b, title: t, title_writes: b.title_writes + 1 }
 				Ref(_) | Shown(_) => b
 				FileRead(id, mode, file, max_bytes) => { ..b, pending: b.pending.append({ id, url: "read", body: "", kind: ReadRequest({ mode, file, max_bytes }) }), issued: b.issued.append(id) }
 				Upload(id, method, url, _, file, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
@@ -3144,11 +3146,17 @@ SpecRunner := [].{
 
 	# ----------------------------------------------------------------- steps
 
+	## Use the Web adapter’s observation for the title metric. The raw
+	## work record remains available for the per-opcode oracle.
+	measured_counters : S(state) -> List(U64)
+	measured_counters = |s| s.work.counters.set(17, s.browser.title_writes) ?? s.work.counters
+
 	## A work metric's value now: the sum of the counters it names.
 	metric_now : S(state), Str -> Try(I64, Str)
 	metric_now = |s, metric| {
 		counters = Scm.metric_counters(metric) ? |_| Scm.unknown_metric(metric)
-		Ok(counters.fold(0.I64, |acc, k| acc + (s.work.counters.get(k) ?? 0).to_i64_wrap()))
+		measured = SpecRunner.measured_counters(s)
+		Ok(counters.fold(0.I64, |acc, k| acc + (measured.get(k) ?? 0).to_i64_wrap()))
 	}
 
 	## A metric's change since the last `mark-metrics`, after checking that
@@ -3771,7 +3779,7 @@ SpecRunner := [].{
 					Ok(SpecRunner.broadcast(program, s1, |x| x.sub == VisibilitySub, [9, SpecRunner.flag_byte(vis)]))
 				}
 			}
-			MarkMetrics => Ok({ ..s, mark: s.work.counters })
+			MarkMetrics => Ok({ ..s, mark: SpecRunner.measured_counters(s) })
 			ExpectMetricDelta({ metric, delta }) => {
 				got = SpecRunner.metric_delta(s, metric)?
 				check(got == delta, "${metric} changed by ${got.to_str()}, expected ${delta.to_str()}")

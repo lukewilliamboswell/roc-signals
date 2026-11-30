@@ -215,10 +215,10 @@ Dist :: [].{
 		}
 		bytes = host.to_utf8()
 		end = bytes.find_first_index(|byte| byte == '>') ?? return "${link}${loader}${host}"
-		prefix = bytes.take_first(end + 1)
-		folded = Str.from_utf8_lossy(prefix.map(|byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte))
+		front = bytes.take_first(end + 1)
+		folded = Str.from_utf8_lossy(front.map(|byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte))
 		if folded.trim().starts_with("<!doctype ") {
-			doctype = Str.from_utf8_lossy(prefix)
+			doctype = Str.from_utf8_lossy(front)
 			page = Str.from_utf8_lossy(bytes.drop_first(end + 1))
 			"${doctype}${link}${loader}${page}"
 		} else {
