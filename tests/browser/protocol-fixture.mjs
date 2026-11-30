@@ -26,7 +26,7 @@ export const protocolFixtureSectionOf = facts => {
 };
 const codes = (values, first = 1) => values.map((name, i) => ({ code: i + first, name }));
 export const protocolFixtureFacts = {
-  ops: codes(["INST", "TEXT", "HATTR", "MOVE", "REMOVE", "CLEAR", "TEMPLATE", "ELEM", "ATTR", "TEXTNODE", "LISTEN", "SETTEXT", "FX", "CANCEL", "NAV", "STORAGE", "TITLE", "REF", "RESERVED_19", "SAVE", "PROP", "HPROP", "RELEASE", "TRANSITION", "GUARD", "COMMENT", "RESERVED_27", "STARTUP", "STARTUP_ACK", "STARTUP_COMPLETE", "OPPORTUNITY", "SERVICE_FX", "SERVICE_CMD"]),
+  ops: codes(["INST", "TEXT", "HATTR", "MOVE", "REMOVE", "CLEAR", "TEMPLATE", "ELEM", "ATTR", "TEXTNODE", "LISTEN", "SETTEXT", "RESERVED_13", "CANCEL", "RESERVED_15", "RESERVED_16", "RESERVED_17", "REF", "RESERVED_19", "RESERVED_20", "PROP", "HPROP", "RELEASE", "TRANSITION", "GUARD", "COMMENT", "RESERVED_27", "STARTUP", "STARTUP_ACK", "STARTUP_COMPLETE", "OPPORTUNITY", "SERVICE_FX", "SERVICE_CMD"]),
   kinds: [
     ["TEXT", []], ["FILES", ["change", "drop", "paste"]], ["POINTER", ["pointerdown", "pointermove", "pointerup", "pointercancel"]],
     ["KEY", ["keydown", "keyup"]], ["OPEN_STATE", ["close", "toggle", "change"]], ["SCROLL", ["scroll"]], ["SIZE", ["size"]], ["SEEN", ["seen"]], ["PASTE", ["paste"]], ["CLICK", ["click"]],

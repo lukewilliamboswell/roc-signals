@@ -5359,7 +5359,8 @@ roc-lang/roc#12953 workaround (see [Compiler Limitations](#compiler-limitations)
 | `roc_engine_keys` | `() -> List(U8)` | The program's declaration sections, described under Boot below. An invalid port catalogue is a `contract` crash |
 | `roc_engine_init` | `List(U8) -> { cmds, state, work }` | Mount with the boot bytes |
 | `roc_engine_event` | `Handle, List(U8), List(U8), u32, u32, List(U8) -> { cmds, state, work }` | One turn: state, recycled command buffer, recycled work buffer, node, handler, payload |
-| `roc_engine_files` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A files-kind event: as `roc_engine_event`, with the file record as the payload and the handles the host minted for it, in the record's order; a record that does not match them is a `contract` crash. On the effect node it is a result that carries files, whose files are those handles, in order: a job's answer (result tag 10), a port answer (14) or a fetched file (21) |
+| `roc_engine_handles` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A typed platform listener, or a service result on the effect node. Staged bytes and boxes move whole into Roc |
+| `roc_engine_ingress` | `Handle, List(U8), List(U8), u8, List(U8), List(Box(U64)) -> { cmds, state, work }` | One untargeted occurrence for the root decision after bootstrap |
 | `roc_engine_key` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A derived key result: the effect node, request id, exactly the byte 27 and exactly one staged key handle from the key heap; anything else is a contract error |
 | `roc_engine_drop` | `Handle, List(U8), List(U8) -> {}` | Teardown |
 | `roc_engine_work` | `List(U8), List(Box(U64)) => List(U8)` | A worker instance's job (effectful): payload `name:str input:rest` and the handles the instance's host minted for the files the request named, in its order; returns the answer, `n:u32 (token:u64)*n output:rest`: the instance's tokens of the files the answer holds (in the order its payload refers to them), then the answer's bytes, a list of its own. `name` is a `str` (a `u32` length), while `input` is one CBOR item (RFC 8949), so a harness meets both encodings in one buffer. `output` is one such item, the job's `Ok` value or `Err` error, followed by one byte, `0` or `1`, which the typed layer writes and reads; an answer nested past the payload bound is the one byte `2`, one holding more than 16 files the one byte `3` and one holding a dictionary with two NaN keys the one byte `4`, each with no files, which the typed layer reads as `TooDeep`, `TooManyFiles` and `NanKeys`. The item is what the task's type derives over the platform's payload format, written and read by the pinned roc-cbor release in its derived forms: integers in their shortest head (a bignum past 64 bits), floats in the shortest width that keeps the value (the zero sign kept, every NaN one NaN), `Dec` an integer when it is whole and fits 64 bits and otherwise a normalized decimal fraction, text, a non-empty `List(U8)` and every `Wire.Bytes` a byte string, other lists, sets and tuples arrays, a record a map with a text key per field present (an absent optional field, `name ?: a` or a `Try(a, [Missing])` field holding `Err(Missing)`, has no entry, its one encoding; the reader reads a missing entry as absent and refuses the field spelled as a tag), a `Dict` a map, and a tag its name, or a one-entry map from its name to its payload (an array when it has several). Every map's keys are in RFC 8949 section 4.2.1 bytewise encoded-key order. A file is the six-item array `[place, name, type, size, start, len]`, `place` its index in the list of handles passed beside the bytes, which the reader checks against that list and the file's range. The reader is strict, with no leniency: shortest heads, keys in that order and none repeated, no record field the type lacks, each `F32`, `F64` and `Dec` only in its writer's form, an empty byte string only as a `Wire.Bytes` and an empty array only as a list (so the two empty forms never read as each other; both ends always have the same type), a CBOR depth of at most 259, and nothing after the item. The writer bounds the value's own nesting at 128 levels, one for each list, set, dictionary, record, tuple, tag with a payload and file, and does not descend past it; 259 is the deepest CBOR structure such a value writes (a tag with several payloads is a map and an array, and the deepest leaf, a decimal fraction whose mantissa is past 64 bits, its tag, its array and a bignum's tag; `WorkerCodec.max_cbor_depth` gives the derivation), a backstop the reader applies before any typed callback, so the reader accepts everything the writer writes. A dictionary's key is a number, `Bool`, text or a tag without payloads; a key of any other type is refused when the app is checked. A dictionary whose keys are `F32` or `F64` and that holds both `0.0` and `-0.0`, which float equality makes one key, is refused at the second key (roc-lang/roc#13057). One NaN key crosses and is read back as a NaN key; a dictionary holding two, which every NaN being written as one NaN would make two equal keys, is not written: its input is not sent (`NanKeys`) and its answer is the flag byte `4`. Anything else is `InvalidCbor(position)` or `MissingRequiredField(name)`, which the receiving instance makes a `contract` crash naming the task; both instances are one compiled module, so that is a platform bug. A name the catalogue does not hold, a preparation's name or a preparation's task's name, a payload without a name, is a `contract` crash (it poisons that worker instance only) |
@@ -5459,6 +5460,7 @@ space. A dash means that section does not occur in that direction.
 | 14 | startup | `profile:u8`; profile `1` then `root:expanded-name n:u32 (path:str)*n fallback:u32` | `profile:u8`; profile `1` then `mode:u8 entry:u32 [pathname:str]` | Required for every program; profile `0` is the legacy entry, `1` a deterministic catalogue |
 | 15 | file-capabilities | — | `save_in_place:u8 max_save_bytes:u32` | Defaults to unavailable and 8 MiB |
 | 16 | handoffs | `instances:u8 n:u32 (form:u8 name:str entry:str body)*n` | — | Mandatory for Web modules, with zero kinds when no receiver is registered |
+| 17 | worker catalogue | `n:u32 (name:str)*n` | — | At most 64 distinct task and preparation names. Omitted for an empty catalogue |
 
 A fresh profile uses `entry = 0xffffffff` followed by a pathname when the
 host requests path selection. Binding supplies the concrete entry index.
@@ -5738,9 +5740,12 @@ An event is `event(node, handler)` with the payload staged first:
   `minted:u32 refused:u32 (size:u64 name:str type:str)*minted` (the files
   in event order, `refused` those the heap had no slot for), and calls
   `event_handles`.
-- **Effect results:** `node = 0xffffffff`, `handler` = request id. Payload:
+- **Effect results:** `node = 0xffffffff`, `handler` = request id. A service
+  answer uses the generic record below. This table gives the Web adapter's
+  answer tag and body inside that record. Progress and private startup
+  occurrences retain their own ingress records.
 
-| Tag | Layout | Result |
+| Tag | Layout | Web result |
 |---|---|---|
 | 1 | `status:u16 n:u32 (name:str value:str)* body:rest` | `Http` |
 | 2 | `message:rest` | `Network` |
@@ -5751,11 +5756,11 @@ An event is `event(node, handler)` with the payload staged first:
 | 7 | — | `Timeout` (an HTTP timeout, or a work timeout that stopped its worker) |
 | 8 | `online:u8` | `Online(Bool)` (connectivity change) |
 | 9 | `visible:u8` | `Visible(Bool)` (visibility change) |
-| 10 | `n:u32 (size:u64 name:str type:str)*n output:rest` | `Work({ output, files })`: a job's answer. With files (`n > 0`) it is delivered through `event_service`, the files being the staged handles in order; without files, `n` is `0`. `output` is as the `roc_engine_work` row gives it: the task's `Wire` payload and its `Ok`/`Err` byte (`0` or `1`), which refers to the files by their place, or with no files and no payload the one byte `2` (`TooDeep`), `3` (`TooManyFiles`) or `4` (`NanKeys`). Neither host nor runtime reads `output`; only `Worker.roc` interprets the byte |
+| 10 | `n:u32 (size:u64 name:str type:str)*n output:rest` | A worker answer. One Blob box per attachment follows record order. The task's Wire body ends in byte `0` for success or `1` for the task's error. A lone byte `2`, `3` or `4` reports TooDeep, TooManyFiles or NanKeys |
 | 11 | `class:u8` | `WorkLost(fault)`: `1` contract, `2` resource_limit (the worker instance's, or the page had no slots for an answer's files), `3` out_of_memory, `4` app_crash, `5` expect_failed (the worker instance's fault class), `6` unavailable (no `Worker`, or an inline job reached a worker effect), `7` executor (the worker script failed) |
 | 12 | — | Reserved |
 | 13 | `reason:u8` | `FileFailed(reason)`, for an operation on a file on the page (never a job): `1` unreadable (a file the request named could not be read), `2` too_large (more bytes than the operation reads, or a 17th range given a URL), `3` unavailable (the browser cannot perform the operation) |
-| 14 | `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32 (size:u64 name:str type:str)*` | `PortAnswer(message)`: a call's answer or a subscription's message. With files it is delivered through `event_service`, and the files are the staged handles in order; otherwise `nfiles` is `0` |
+| 14 | `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32 (size:u64 name:str type:str)*` | A port answer or message. Its Blob boxes follow record order |
 | 15 | `class:u8 [detail:rest]` | `PortFailed(failure)`: `1` threw (`detail` is the message), `2` too_large, `3` closed |
 | 16 | `bytes` (the rest, raw) | `FileBytes(List(U8))`: a file's range read into the page |
 | 17 | `bytes` (the rest, raw) | `FileText(Str)`, or `FileFailed(InvalidUtf8)` when the bytes are not UTF-8 |
@@ -5857,21 +5862,21 @@ command batches and have no header.
 | 10 | `TEXTNODE` | `node parent before text:str` |
 | 11 | `LISTEN` | `node handler:u32 type:str kind:u8 policies:u32` |
 | 12 | `SETTEXT` | `node text:str` |
-| 13 | `FX` | `id kind:u8 …` (below) |
+| 13 | `RESERVED_13` | Rejected |
 | 14 | `CANCEL` | `id` |
-| 15 | `NAV` | `mode:u8 url:str` (`1` push, `2` replace) |
-| 16 | `STORAGE` | `op:u8 key:str [value:str]` (`1` local set, `2` local remove, `3` session set, `4` session remove; set carries value) |
-| 17 | `TITLE` | `text:str` |
+| 15 | `RESERVED_15` | Rejected |
+| 16 | `RESERVED_16` | Rejected |
+| 17 | `RESERVED_17` | Rejected |
 | 18 | `REF` | `op:u8 node` then operands: `1` focus, `2` blur, `3` focus and select text, `4` apply rendered value, `5` focus without scrolling; `6` scroll into view with `block:u8 inline:u8 behavior:u8`; `7` scroll to with `top:edge left:edge behavior:u8` |
-| 19 | `PORT` | `port:str message` — a port command; `message` is `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32 (token:u64 start:u64 len:u64)*` |
-| 20 | `SAVE` | `token:u64 start:u64 len:u64 name:str` — save a file's range as a download named `name`; not counted by opcode (index 20 of the work record is `set_checked`) |
+| 19 | `RESERVED_19` | Rejected |
+| 20 | `RESERVED_20` | Rejected |
 | 21 | `PROP` | `node prop:u8 value:str` — set an element property from the closed table below |
 | 22 | `HPROP` | `node hole:u8 value:str` — set a row property hole |
 | 23 | `RELEASE` | `node` — release document-key and size/seen registrations owned by this node before removal; a row root owns observations on its template elements |
 | 24 | `TRANSITION` | `n:u32 (type:str)*n` — last command of a marked batch; types deduplicated in first-issue order |
 | 25 | `GUARD` | `on:u8`, strictly `0` or `1`; performed with effects, at most once per turn |
 | 26 | `COMMENT` | `node parent before data:str` — an authored static comment |
-| 27 | `UNSENT` | `port:str reason:u8` — a port command not sent, in its place; `reason` is strictly `1`, a message nested past the port format's 512 containers. Performed with effects as `PORT` is: the runtime calls no handler and reports it to the console and `onPortFault` (`kind` `"command"`) |
+| 27 | `RESERVED_27` | Rejected |
 | 28 | `STARTUP` | `mode:u8 entry:u32` — first command of an unmarked cold batch, fresh `0` or bind `1` |
 | 29 | `STARTUP_ACK` | No operands; last command of that cold batch |
 | 30 | `STARTUP_COMPLETE` | No operands; last command of the unmarked acknowledgement batch, including a quiet acknowledgement |
@@ -5892,16 +5897,13 @@ not run a body early when waiting work grows. The adapter supplies a cancellable
 MessageChannel task (setTimeout(0) fallback); manual runners hold it until an
 explicit `(run-opportunity)`.
 
-`before = 0` appends to `parent`'s explicitly selected child container;
-otherwise the node is inserted before
-`before` (and `parent` is that node's parent). Opcodes 13–18 are collected while
-the batch is applied and performed after it, as are 19, 20, 27 and 31 (a save's
-file is resolved when the batch is applied). For a marked batch starting a
-view transition, the first read instead performs 13–17, 19, 20, 25, 27 and 31 before
-DOM application; the second read applies DOM and then performs `REF` and
-queued shown-property work, each class in stream order. See
-[Applied in a view transition](#applied-in-a-view-transition) for the
-`viewTransitions` mount option, direct fallbacks and bounds.
+`before = 0` appends to the parent's selected child container. A nonzero
+`before` names a sibling. Service requests, service commands, cancel,
+guard and opportunity are collected during application and performed after
+it. A marked batch performs these effects when the call returns, before its
+deferred DOM update. Reference commands and shown-property work follow the
+DOM. Each class retains stream order. See
+[Applied in a view transition](#applied-in-a-view-transition).
 
 For REF, alignment is `0` Start, `1` Center, `2` End, `3` Nearest;
 behavior is `0` Auto, `1` Instant, `2` Smooth. An edge is tag `0` Keep,
@@ -5910,40 +5912,63 @@ values are executor faults. All REF modes are counted at work index 18.
 Collected commands capture element identity, so a recycled id never retargets
 an earlier command. Scroll end is resolved at perform time.
 
-**`FX` kinds:**
+**Web service request kinds**
 
-| Kind | Operands | Request |
+The payload follows the service envelope. Handles occupy the envelope in
+operand order. A range is `start:u64 len:u64` and follows its Blob's position
+in the operation. HTTP uses `method:str url:str n:u32 (name:str value:str)*n`
+followed by the operation's body and `timeout_ms:u32 cache:u8 credentials:u8`.
+The service envelope carries progress frequency, with zero or at least 16 ms.
+
+| Kind | Payload | Request |
 |---|---|---|
-| 1 | `method:str url:str n:u32 (name:str value:str)* body:str timeout_ms:u32 cache:u8 credentials:u8 progress_ms:u32` | HTTP |
-| 2 | `key:str` | Storage read (answered one task later) |
-| 3 | `ms:u32` | Timer, 0–2,147,483,647 ms; zero samples the time |
-| 4 | `ms:u32` | Interval (subscription), 1–2,147,483,647 ms |
-| 5 | — | Popstate (subscription) |
-| 6 | — | Connectivity (subscription; `online`/`offline` events) |
-| 7 | — | Visibility (subscription; `visibilitychange` events) |
-| 8 | `task:str input:u32+bytes n:u32 (token:u64 start:u64 len:u64)*n timeout_ms:u32 cancel:u8 prepared:u8 [prep:str input_len:u32 input_files:u32]` | Work: a job of the task `task`. `input` is a `u32` length and raw bytes, not necessarily UTF-8; then the files the input refers to, each a handle's token and a range of its file, which cross whole, as handles a worker mints, and are read by the job; `timeout_ms` 0 = none, capped at 600 000; `cancel` is the task's cancel policy (`1` stop, `2` finish). `prepared` is `0` for a task of its own and `1` for a preparation's task, which then names its preparation, how many bytes at the start of `input` are the preparation's input (`input_len`; the task's own input is the rest) and how many of the files are the preparation's (the first `input_files`). A disposal policy is the engine's and does not cross. Any other value, a name that is not UTF-8, a file token the runtime does not hold, or operands that do not lie within the request, are a `contract` fault |
-| 9 | `port:str message timeout_ms:u32` | Port call (`message` as for `PORT`); `timeout_ms` 0 = none, capped at 600 000 |
+| 1 | HTTP with `body:str` | HTTP text response |
+| 2 | `key:str` | Local storage read |
+| 3 | `ms:u32` | Timer, 0 to 2,147,483,647 ms |
+| 4 | `ms:u32` | Interval subscription, 1 to 2,147,483,647 ms |
+| 5–7 | Empty | History traversal, connectivity and visibility subscriptions |
+| 8 | `task:str input:bytes n:u32 (start:u64 len:u64)*n timeout_ms:u32 cancel:u8 prepared:u8 [prep:str init_len:u32 init_files:u32]` | Worker job. The prepared operand names the preparation and its prefix lengths in the input bytes and files. Cancel mode 1 stops and 2 finishes. The engine owns disposal policy |
+| 9 | `port:str message timeout_ms:u32` | Port call |
 | 10 | `port:str message` | Port subscription |
-| 11 | `mode:u8 token:u64 start:u64 len:u64 max_bytes:u64` | Read a file's range into the page: `mode` `1` bytes (answered tag 16), `2` text (tag 17); a range longer than `max_bytes`, or than the runtime's `maxFileBytes`, is answered tag 13 `TooLarge` unread |
-| 12 | `method:str url:str n:u32 (name:str value:str)* token:u64 start:u64 len:u64 timeout_ms:u32 cache:u8 credentials:u8 progress_ms:u32` | HTTP with a file's range as the body (answered as kind 1); the method is a `Web.UploadMethod`, never `GET` or `HEAD` |
-| 13 | `algorithm:u8 token:u64 start:u64 len:u64` | Digest of a file's range: `algorithm` `1` SHA-256 (tag 18) |
-| 14 | `token:u64 start:u64 len:u64` | A URL that shows a file's range (tag 19) |
-| 15 | `method:str url:str n:u32 (name:str value:str)* timeout_ms:u32 cache:u8 credentials:u8 progress_ms:u32` | HTTP whose response body becomes a file (tag 21; failures as kind 1, a body over `maxFileBytes` tag 13 reason 2) |
-| 16 | `query:str` | MediaChanges subscription; answered with tag 22 |
-| 17 | `key:str` | Session storage read, answered one task later |
-| 18 | `key:str` | StorageChanges report subscription; event values use tags 3 and 4 |
-| 19 | `text:str html:u8 [html:str]` | Clipboard write; flag `0` plain text, `1` text and HTML; answers tag 23 or 24 |
-| 20 | — | StorageWriteFailures occurrence subscription; answers tag 25 one task after a failed write |
-| 21 | `operation:u8 operands` | Crypto operations, below; scoped and awaited |
-| 22 | — | Declared environment snapshot sampled in its next-task read, answered with tag 31; scoped and awaited, with ordinary typed Refused at the in-flight bound |
+| 11 | `mode:u8 start:u64 len:u64 max_bytes:u64` | Read a file range into the page as bytes (1) or text (2) |
+| 12 | HTTP with a Blob range for its body | File upload |
+| 13 | `algorithm:u8 start:u64 len:u64` | File digest. Algorithm 1 is SHA-256 |
+| 14 | `start:u64 len:u64` | Object URL for a file range |
+| 15 | HTTP with no request body | HTTP response body as a file |
+| 16 | `query:str` | Declared media subscription |
+| 17 | `key:str` | Session storage read |
+| 18 | `key:str` | Another tab's local storage changes |
+| 19 | `text:str html:u8 [html:str]` | Clipboard write. Flag 1 includes HTML |
+| 20 | Empty | Storage write failures |
+| 21 | `operation:u8 operands` | Cryptography |
+| 22 | Empty | Declared environment snapshot |
+| 60–62 | Picker, replacement and Save As records below | File open, replace and save as |
+
+Port messages are `json:str nblobs:u32 (len:u32 bytes)*nblobs nfiles:u32
+(start:u64 len:u64)*nfiles`. Timeout 0 means unlimited in the request and
+positive timeouts are capped at ten minutes. Cancellation and retained
+subscriptions use the common engine route.
+
+**Web service command kinds**
+
+| Kind | Payload | Command |
+|---|---|---|
+| 63 | `start:u64 len:u64 name:str` | Download a Blob range |
+| 100 | `url:str` | Push history |
+| 101 | `url:str` | Replace history |
+| 102 | `title:str` | Set document title |
+| 103, 105 | `key:str value:str` | Set local or session storage respectively |
+| 104, 106 | `key:str` | Remove from local or session storage respectively |
+| 107 | `port:str message` | Port command |
+| 108 | `port:str` | Report a port command refused by its message encoder |
 
 Crypto operands use `bytes` as a u32 length followed by raw bytes. Operation
 1 is random bytes, `count:u64`; 2 is derive key, `hash:u8 iterations:u32
-password:bytes salt:bytes`; 3 is encrypt, `token:u64 plaintext:bytes
-associated:bytes`; 4 is decrypt, `token:u64 iv:bytes ciphertext:bytes
+password:bytes salt:bytes`; 3 is encrypt, `plaintext:bytes
+associated:bytes`; 4 is decrypt, `iv:bytes ciphertext:bytes
 associated:bytes`; 5 is digest, `hash:u8 input:bytes`. Hash codes are 1
 SHA-256, 2 SHA-384, 3 SHA-512; derivation accepts only 1 and 3. Password bytes
-are exact UTF-8. Tokens must resolve in the key heap, never the file heap.
+are exact UTF-8. Encrypt and decrypt each carry one box token from the key heap.
 Unknown operations/hashes, malformed framing and unknown tokens are protocol
 faults. Valid framing with invalid envelope parameters is a typed result.
 Result 27 owns the host-minted key reference; 28 owns its bytes; 29 owns its

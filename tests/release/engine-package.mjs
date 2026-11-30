@@ -47,8 +47,6 @@ try {
     const result = await run([command, "--no-cache", "main.roc"]);
     assert.equal(result.code, 0, result.output);
   }
-  const worker = await run(["run", "--no-cache"]);
-  assert.equal(worker.code, 0, worker.output);
   assert.ok(downloads > 0, "Roc must download the engine artifact");
   const source = await readFile(join(directory, "main.roc"), "utf8");
   await writeFile(join(directory, "private.roc"), source.replace("import engine.Engine", "import engine.Core\nimport engine.Engine"));

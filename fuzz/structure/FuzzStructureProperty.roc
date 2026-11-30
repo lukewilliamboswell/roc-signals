@@ -687,7 +687,7 @@ step = |s, op, b| {
 						} else {
 							(job_result(10, [0, 0, 0, 0].concat(tripled(input))), "run job")
 						}
-					Err(_) => (Fired(s.clicks.to_i64_wrap()), "fire timer")
+					Err(_) => (job_result(5, SpecRunner.put_u64([], s.clicks)), "fire timer")
 				}
 				(a, c) = Core.take_cmds(Core.result(s.eng, id, res), [])
 				named = "${what} ${id.to_str()}"

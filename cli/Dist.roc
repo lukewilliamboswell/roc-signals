@@ -211,7 +211,16 @@ Dist :: [].{
 		link = "<link rel=\"manifest\" href=\"${prefix}roc-handoffs.webmanifest\">"
 		loader = "<script type=\"module\">import { captureBrowserHandoffs } from \"./${prefix}${directory}/handoffs.mjs\"; captureBrowserHandoffs(window);</script>"
 		if host.contains("<head>") {
-			host.replace_first("<head>", "<head>${link}${loader}")
+			return host.replace_first("<head>", "<head>${link}${loader}")
+		}
+		bytes = host.to_utf8()
+		end = bytes.find_first_index(|byte| byte == '>') ?? return "${link}${loader}${host}"
+		prefix = bytes.take_first(end + 1)
+		folded = Str.from_utf8_lossy(prefix.map(|byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte))
+		if folded.trim().starts_with("<!doctype ") {
+			doctype = Str.from_utf8_lossy(prefix)
+			page = Str.from_utf8_lossy(bytes.drop_first(end + 1))
+			"${doctype}${link}${loader}${page}"
 		} else {
 			"${link}${loader}${host}"
 		}

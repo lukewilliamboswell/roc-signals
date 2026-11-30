@@ -208,11 +208,13 @@ try {
       if (key === 'sessionStorage') { throwingCounts.session++; return { getItem() { throwingCounts.sessionRead++; return 'session'; } }; }
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
+    const environmentAsk = [32, ...word(77), 22, 0, ...word(0), ...word(0), ...word(0)];
+    const service = (kind, body) => [33, kind, 0, ...word(0), ...word(body.length), ...body];
     const neutral = fixture();
     const neutralHost = { ...host, boot_keys() { write(neutralDeclarations); }, init() { write([...domOnly, 29]); return 0; } };
     const neutralRuntime = new RocEngineRuntime(neutralHost, neutral.root, { window: lazyWindow, environment: throwingEnvironment, startupBuildToken: 'build', manualEffects: true }); neutralRuntime.mount();
     check('deterministic bootstrap reads no live environment or storage service', !neutralRuntime.poisoned && Object.values(throwingCounts).every(count => count === 0));
-    write([0, 13, ...word(77), 22]); neutralRuntime.apply(); await new Promise(resolve => setTimeout(resolve, 0));
+    write([0, ...environmentAsk]); neutralRuntime.apply(); await new Promise(resolve => setTimeout(resolve, 0));
     check('only a later snapshot reaches throwing readers and classifies their fault', neutralRuntime.poisoned?.class === 'executor' && throwingCounts.now === 1 && throwingCounts.localRead === 1 && throwingCounts.sessionRead === 1);
     neutralRuntime.unmount(); neutral.root.remove(); calls.length = 0;
     const sampled = fixture(), reads = { now: 0, seed: 0, languages: 0, timeZone: 0, online: 0, visible: 0, matchMedia: 0 };
@@ -221,19 +223,18 @@ try {
     const counted = (key, value) => () => { reads[key]++; return value; };
     const environment = { now: counted('now', 42n), seed: counted('seed', new Uint8Array(16).fill(7)), languages: counted('languages', ['en-NZ']), timeZone: counted('timeZone', { name: 'UTC', from_ms: -(1n << 63n), until_ms: (1n << 63n) - 1n, offsets: [{ from_ms: -(1n << 63n), minutes: 0 }] }), online: counted('online', false), visible: counted('visible', true), matchMedia: counted('matchMedia', { matches: true, addEventListener() {}, removeEventListener() {} }) };
     const originalLocation = location.pathname + location.search + location.hash; let snapshotPayload = null, reserved = 0;
-    const sampledHost = { ...host, boot_keys() { write(neutralDeclarations); }, payload_reserve(length) { reserved = length; return 200000; }, init() { write([...domOnly, 13, ...word(77), 22, 16, 1, ...text('example'), ...text('cold'), 29]); return 0; }, event(_node, handler) {
-      if (handler === 0) write([0, 16, 1, ...text('example'), ...text('ack'), 15, 2, ...text('/after-ack?query#fragment'), 30]);
-      else { snapshotPayload = new Uint8Array(memory.buffer, 200000, reserved).slice(); write([]); }
-      return 0;
-    } };
+    const sampledHost = { ...host, boot_keys() { write(neutralDeclarations); }, payload_reserve(length) { reserved = length; return 200000; }, init() { write([...domOnly, ...environmentAsk, ...service(103, [...text('example'), ...text('cold')]), 29]); return 0; },
+      handles_begin() {},
+      event_service() { snapshotPayload = new Uint8Array(memory.buffer, 200000, reserved).slice(); write([]); return 0; },
+      event() { write([0, ...service(103, [...text('example'), ...text('ack')]), ...service(101, text('/after-ack?query#fragment')), 30]); return 0; } };
     const sampledRuntime = new RocEngineRuntime(sampledHost, sampled.root, { environment, storage: store(localValues), sessionStorage: store(sessionValues), startupBuildToken: 'build', manualEffects: true }); sampledRuntime.mount();
     check('snapshot stays unsampled through cold and acknowledgement batches', !sampledRuntime.poisoned && Object.values(reads).every(count => count === 0) && localValues.get('example') === 'ack');
     await new Promise(resolve => setTimeout(resolve, 0));
-    const sections = new Map(); let payloadAt = 1;
+    const sections = new Map(); let payloadAt = 12;
     while (payloadAt < snapshotPayload.length) { const tag = snapshotPayload[payloadAt], length = new DataView(snapshotPayload.buffer).getUint32(payloadAt + 1, true); sections.set(tag, snapshotPayload.slice(payloadAt + 5, payloadAt + 5 + length)); payloadAt += 5 + length; }
     const stringAt = (bytes, at) => { const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, true); return { text: new TextDecoder().decode(bytes.subarray(at + 4, at + 4 + length)), next: at + 4 + length }; };
     const localSection = sections.get(2), localKey = stringAt(localSection, 5), localValue = stringAt(localSection, localKey.next);
-    check('snapshot callback sees cold and acknowledgement writes and current history', snapshotPayload[0] === 31 && stringAt(sections.get(1), 0).text === '/after-ack?query#fragment' && localKey.text === 'example' && localValue.text === 'ack' && !sections.has(13) && !sections.has(14) && Object.values(reads).every(count => count === 1));
+    check('snapshot callback sees cold and acknowledgement writes and current history', snapshotPayload[0] === 32 && snapshotPayload[2] === 31 && stringAt(sections.get(1), 0).text === '/after-ack?query#fragment' && localKey.text === 'example' && localValue.text === 'ack' && !sections.has(13) && !sections.has(14) && Object.values(reads).every(count => count === 1));
     sampledRuntime.unmount(); sampled.root.remove(); history.replaceState(null, '', originalLocation);
     const legacyRoot = document.createElement('div'); document.body.append(legacyRoot);
     const legacyDeclarations = [...declarations.slice(0, declarations.length - 5 - startupDeclaration.length - handoffDeclaration.length), ...section(14, [0]), ...handoffDeclaration];
@@ -251,6 +252,7 @@ try {
       check('marked batches cancel opportunities before their deferred DOM update', legacyRuntime.opportunity === null && legacyRuntime.pendingTransition !== null && legacyRuntime.queue.length === 0);
       transitionUpdate();
       write([1, 8, ...word(99), ...word(0), ...word(0), ...htmlName('div'), 0, 31, 1, 2, 0, 0, 0, 0, 0, 0, 0, 24, ...word(0)]); legacyRuntime.busy = true; legacyRuntime.apply();
+      if (legacyRuntime.poisoned) throw new Error(legacyRuntime.poisoned.message);
       const beforeOpportunity = calls.length; legacyRuntime.runOpportunity();
       check('early transition opportunity callbacks wait behind the busy ingress barrier', legacyRuntime.opportunity?.generation === 2n && legacyRuntime.queue.length === 1 && calls.length === beforeOpportunity && legacyRoot.childNodes.length === 0);
       transitionUpdate();

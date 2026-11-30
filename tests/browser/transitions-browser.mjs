@@ -33,7 +33,8 @@ try {
     const str = s => { const b = enc.encode(s); return join(u32(b.length), b); };
     const elem = (id, tag = "div") => join([8], u32(id), u32(0), u32(0), [0], str(""), str(tag), [0]);
     const text = (id, value) => join([12], u32(id), str(value));
-    const title = value => join([17], str(value));
+    const service = (kind, payload, handles = []) => join([33, kind, 0], u32(handles.length / 8), handles, u32(payload.length), payload);
+    const title = value => service(102, str(value));
     const mark = (...types) => join([24], u32(types.length), ...types.map(str));
     // The browser's own transition, called past the fixture's stub.
     window.__startViewTransition = arg => Document.prototype.startViewTransition.call(document, arg);
@@ -73,7 +74,7 @@ try {
         rt.busy = true; try { rt.guard(() => rt.apply()); } finally { rt.busy = rt.pendingTransition !== null; } rt.drainQueue();
       };
       const end = () => { rt.unmount(); root.remove(); restore(); };
-      return { rt, root, x, starts, calls, effects, raw, end, elem, text, title, mark, join, u32, str, get releases() { return releases; } };
+      return { rt, root, x, starts, calls, effects, raw, end, elem, text, service, title, mark, join, u32, str, get releases() { return releases; } };
     };
   });
   const deferred = await page.evaluate(async () => {
@@ -117,9 +118,9 @@ try {
   check("ordinary and fallback batches read once; an animated batch reads twice", readings,
     [[["normal"], ["early", "update"], 1], ...Array(3).fill([["normal"], ["normal"], 1])]);
   const emptyRelease = await page.evaluate(() => {
-    const f = __transitionFixture(); f.rt.files.set(1n, new File(["x"], "released.txt"));
+    const f = __transitionFixture(); f.rt.files.set(0x10001n, new File(["x"], "released.txt"));
     f.x.cmd_len = () => 0; f.x.handles_released = kind => kind === 1 ? 1 : 0; f.x.handles_tokens = () => 100;
-    new DataView(f.x.memory.buffer).setBigUint64(100, 1n, true);
+    new DataView(f.x.memory.buffer).setBigUint64(100, 0x10001n, true);
     const bytes = f.rt.apply(), held = f.rt.files.size; f.end(); return [bytes, held];
   });
   check("an empty batch still drains handles released by the host call", emptyRelease, [0, 0]);
@@ -335,20 +336,20 @@ try {
   check("late ready and finished rejections are consumed silently after every lifecycle boundary", lateRejections,
     [[["applied"], true], [["applied"], true], [["applied", "applied"], false]]);
   const retainedFiles = await page.evaluate(() => {
-    const f = __transitionFixture(); const file = new File(["abc"], "source.txt"); f.rt.files.set(1n, file);
+    const f = __transitionFixture(); const file = new File(["abc"], "source.txt"); f.rt.files.set(0x10001n, file);
     const u64 = n => f.join(f.u32(n), f.u32(0));
-    const save = f.join([20], u64(1), u64(0), u64(3), f.str("answer.txt"));
+    const save = f.service(63, f.join(u64(0), u64(3), f.str("answer.txt")), u64(0x10001));
     f.raw(1, f.elem(1), save, f.mark());
-    const before = [f.rt.saveLog.map(record => record.name), f.releases, f.rt.files.get(1n) === file];
+    const before = [f.rt.saveLog.map(record => record.name), f.releases, f.rt.files.get(0x10001n) === file];
     f.starts[0].update(); const after = f.releases; f.starts[0].finish(); f.end(); return [before, after];
   });
   check("SAVE resolves files in the early pass and release draining waits for apply", retainedFiles, [[["answer.txt"], 0, true], 1]);
   await page.evaluate(() => {
     const f = __transitionFixture(); const button = document.createElement("button"); button.textContent = "save"; button.style.cssText = "position:fixed;left:10px;top:10px;width:100px;height:40px"; document.body.append(button);
-    f.rt.files.set(1n, new File(["abc"], "source.txt")); const u64 = n => f.join(f.u32(n), f.u32(0));
+    f.rt.files.set(0x10001n, new File(["abc"], "source.txt")); const u64 = n => f.join(f.u32(n), f.u32(0));
     let listener = false; const performed = [];
     const original = f.rt.perform.bind(f.rt); f.rt.perform = fx => { if (fx.op === "save") performed.push([listener, navigator.userActivation.isActive]); original(fx); };
-    button.addEventListener("click", () => { listener = true; f.raw(1, f.elem(1), f.join([20], u64(1), u64(0), u64(3), f.str("gesture.txt")), f.mark()); listener = false; });
+    button.addEventListener("click", () => { listener = true; f.raw(1, f.elem(1), f.service(63, f.join(u64(0), u64(3), f.str("gesture.txt")), u64(0x10001)), f.mark()); listener = false; });
     window.__gestureTransition = { f, button, performed };
   });
   await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 40, y: 25, button: "left", buttons: 1, clickCount: 1 });

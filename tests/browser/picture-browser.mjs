@@ -63,7 +63,7 @@ try {
     const word = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
     const text = value => { const bytes = [...new TextEncoder().encode(value)]; return [...word(bytes.length), ...bytes]; };
     const checks = [], check = (name, ok) => checks.push([name, !!ok]);
-    const fixture = ({ marked = true, batch = [0], version = 23, trap = false, authoredInert = null, ownedInert = false, invalidInert = false, namespacedInert = false, bootTrap = null, beforeInit = () => {} } = {}) => {
+    const fixture = ({ marked = true, batch = [0], version = 24, trap = false, authoredInert = null, ownedInert = false, invalidInert = false, namespacedInert = false, bootTrap = null, beforeInit = () => {} } = {}) => {
       const root = document.createElement("div");
       if (marked) root.setAttribute("data-roc-picture", "");
       if (authoredInert !== null) root.setAttribute("inert", authoredInert);
@@ -133,15 +133,19 @@ try {
     check("malformed first batch runs no custom constructor or connected callback", trace.length === 0 && malformedCE.root.firstChild === malformedCE.old && malformedCE.runtime.poisoned?.class === "executor"); malformedCE.cleanup();
     let slices = 0;
     const file = new File(["abcdef"], "source.txt"); const slice = file.slice.bind(file); file.slice = (...args) => { slices++; return slice(...args); };
-    const save = [20, ...word(1), ...word(0), ...word(1), ...word(0), ...word(2), ...word(0), ...text("saved.txt")];
-    const malformedFile = fixture({ batch: [0, ...save, 255] }); malformedFile.runtime.files.set(1n, file); malformedFile.runtime.mount();
+    const scalar = (low, high = 0) => [...word(low), ...word(high)];
+    const blob = scalar(0x10001);
+    const service = (kind, payload, handles = []) => [33, kind, 0, ...word(handles.length / 8), ...handles, ...word(payload.length), ...payload];
+    const request = (id, kind, payload) => [32, ...word(id), kind, 0, ...word(0), ...word(0), ...word(payload.length), ...payload];
+    const save = service(63, [...scalar(1), ...scalar(2), ...text("saved.txt")], blob);
+    const malformedFile = fixture({ batch: [0, ...save, 255] }); malformedFile.runtime.files.set(0x10001n, file); malformedFile.runtime.mount();
     check("pure preflight does not resolve file slices or stage effects", slices === 0 && malformedFile.runtime.fxOut.length === 0 && malformedFile.root.firstChild === malformedFile.old && malformedFile.runtime.poisoned?.class === "executor"); malformedFile.cleanup();
-    const portFile = [19, ...text("any"), ...text("null"), ...word(0), ...word(1), ...word(1), ...word(0), ...word(1), ...word(0), ...word(2), ...word(0)];
-    const malformedPort = fixture({ batch: [0, ...portFile, 255] }); malformedPort.runtime.files.set(1n, file); malformedPort.runtime.mount();
+    const portFile = service(107, [...text("any"), ...text("null"), ...word(0), ...word(1), ...scalar(1), ...scalar(2)], blob);
+    const malformedPort = fixture({ batch: [0, ...portFile, 255] }); malformedPort.runtime.files.set(0x10001n, file); malformedPort.runtime.mount();
     check("pure preflight does not materialize port files", slices === 0 && malformedPort.runtime.fxOut.length === 0 && malformedPort.root.firstChild === malformedPort.old && malformedPort.runtime.poisoned?.class === "executor"); malformedPort.cleanup();
     for (const [label, command] of [
-      ["port blob", [19, ...text("any"), ...text("null"), ...word(1), ...word(4), 1, 2, 3, 4, ...word(0)]],
-      ["prepared work input", [13, ...word(1), 8, ...text("job"), ...word(4), 1, 2, 3, 4, ...word(0), ...word(0), 1, 1, ...text("prepared"), ...word(2), ...word(0)]],
+      ["port blob", service(107, [...text("any"), ...text("null"), ...word(1), ...word(4), 1, 2, 3, 4, ...word(0)])],
+      ["prepared work input", request(1, 8, [...text("job"), ...word(4), 1, 2, 3, 4, ...word(0), ...word(0), 1, 1, ...text("prepared"), ...word(2), ...word(0)])],
     ]) {
       const f = fixture({ batch: [0, ...command, 255] }); let copies = 0;
       const original = Uint8Array.prototype.slice;
@@ -149,22 +153,20 @@ try {
       try { f.runtime.mount(); } finally { Uint8Array.prototype.slice = original; }
       check(`pure preflight bounds-checks ${label} without copying payload bytes`, copies === 0 && f.root.firstChild === f.old && f.runtime.poisoned?.class === "executor"); f.cleanup();
     }
-    const scalar = (low, high = 0) => [...word(low), ...word(high)];
     for (const [label, range] of [
-      ["token", [...scalar(0, 0x200000), ...scalar(0), ...scalar(1)]],
-      ["start", [...scalar(1), ...scalar(0, 0x200000), ...scalar(1)]],
-      ["length", [...scalar(1), ...scalar(0), ...scalar(0, 0x200000)]],
-      ["end", [...scalar(1), ...scalar(0xffffffff, 0x1fffff), ...scalar(1)]],
+      ["start", [...scalar(0, 0x200000), ...scalar(1)]],
+      ["length", [...scalar(0), ...scalar(0, 0x200000)]],
+      ["end", [...scalar(0xffffffff, 0x1fffff), ...scalar(1)]],
     ]) {
-      const f = fixture({ batch: [0, 20, ...range, ...text("invalid.txt")] }); let lookups = 0;
-      f.runtime.files.set(1n, file); const get = f.runtime.files.get.bind(f.runtime.files); f.runtime.files.get = key => { lookups++; return get(key); };
+      const f = fixture({ batch: [0, ...service(63, [...range, ...text("invalid.txt")], blob)] }); let lookups = 0;
+      f.runtime.files.set(0x10001n, file); const get = f.runtime.files.get.bind(f.runtime.files); f.runtime.files.get = key => { lookups++; return get(key); };
       f.runtime.mount();
       check(`unsafe file ${label} is refused before lookup and picture replacement`, lookups === 0 && slices === 0 && f.root.firstChild === f.old && f.runtime.poisoned?.message.includes("safe integer")); f.cleanup();
     }
     let titleAtFocus = null;
     const onFocus = () => { titleAtFocus = document.title; };
     document.addEventListener("focusin", onFocus);
-    const ordered = fixture({ batch: [0, ...elem, 17, ...text("before focus"), ...focus, 17, ...text("after focus")] }); ordered.runtime.mount();
+    const ordered = fixture({ batch: [0, ...elem, ...service(102, text("before focus")), ...focus, ...service(102, text("after focus"))] }); ordered.runtime.mount();
     document.removeEventListener("focusin", onFocus);
     check("preflight preserves service and reference effect order without duplicates", titleAtFocus === "before focus" && document.title === "after focus" && ordered.runtime.fxOut.length === 0 && !ordered.runtime.poisoned); ordered.cleanup();
     const empty = fixture({ batch: [] }); empty.runtime.mount();

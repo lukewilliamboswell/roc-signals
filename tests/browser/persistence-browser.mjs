@@ -59,10 +59,16 @@ async function fixture() {
       const root = document.createElement("div"); document.getElementById("app").append(root);
       const rt = new RocEngineRuntime(exports, root, { manualEffects: true, ...options, environment: { now: () => 0, seed: () => new Uint8Array(16), ...options.environment } });
       rt.mount();
-      const calls = []; rt.deliver = (node, handler, payload) => calls.push({ node, handler, payload: [...payload] });
+      const calls = []; rt.deliver = (node, handler, payload) => calls.push({ node, handler, payload: [...(payload.serviceAnswer?.original ?? payload)] });
       const raw = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; rt.busy = true; rt.guard(() => rt.apply()); rt.busy = rt.pendingTransition !== null; rt.drainQueue(); };
-      const fx = (id, kind, ...operands) => join(new Uint8Array([13]), u32(id), new Uint8Array([kind]), ...operands);
-      const store = (op, key, value) => join(new Uint8Array([16, op]), str(key), ...(value === undefined ? [] : [str(value)]));
+      const fx = (id, kind, ...operands) => {
+        const body = join(...operands);
+        return join(new Uint8Array([32]), u32(id), Uint8Array.of(kind, 0), u32(0), u32(0), u32(body.length), body);
+      };
+      const store = (op, key, value) => {
+        const body = join(str(key), ...(value === undefined ? [] : [str(value)]));
+        return join(Uint8Array.of(33, 102 + op, 0), u32(0), u32(body.length), body);
+      };
       return { rt, root, boot, calls, raw, fx, store, u32, str, join, MAX_QUEUED, end: () => { rt.unmount(); root.remove(); } };
     };
   });
@@ -193,7 +199,7 @@ try {
       const warn = console.warn; console.warn = () => {};
       try {
         f.rt.deliver = (node, handler, payload) => {
-          f.calls.push({ node, handler, payload: [...payload] });
+          f.calls.push({ node, handler, payload: [...(payload.serviceAnswer?.original ?? payload)] });
           if (f.calls.length === 1) f.rt.perform({ op: "set", key: "second", value: "v" });
         };
         f.rt.perform({ op: "set", key: "first", value: "v" });

@@ -586,6 +586,7 @@ Targets := [].{
 				.concat(Targets.browser!(o, "files-browser.mjs", ["--wasm", files])?)
 				.concat(Targets.browser!(o, "table-file-lifetime-browser.mjs", ["--wasm", files])?)
 				.concat(Targets.browser!(o, "file-effects-browser.mjs", ["--wasm", file_effects])?)
+				.concat(Targets.browser!(o, "handoffs-browser.mjs", ["--wasm", SpecSuite.wasm_of(o, "handoffs"), "--runner", SpecSuite.runner_of(o, "handoffs")])?)
 				.concat(Targets.browser!(o, "http-progress-browser.mjs", ["--wasm", file_effects])?)
 				.concat(Targets.browser!(o, "file-transfer-memory-browser.mjs", [])?)
 				.concat(Targets.browser!(o, "crypto-browser.mjs", [])?)

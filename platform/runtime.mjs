@@ -1026,127 +1026,11 @@ const COMMAND_APPLIERS = {
     at += 8 + n;
     return at;
   },
-  FX(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const id = dv.getUint32(at, true);
-    const kind = u8[at + 4];
-    at += 5;
-    const str = () => {
-      const n = dv.getUint32(at, true);
-      const v = readStr(u8, at + 4, n);
-      at += 4 + n;
-      return v;
-    };
-    const httpOptions = () => {
-      const cacheByte = u8[at++], credentialsByte = u8[at++];
-      const cache = this.protocol.HTTP_CACHE[cacheByte];
-      const credentials = this.protocol.HTTP_CREDENTIALS[credentialsByte];
-      if (!cache || !credentials || (kind === 12 && cacheByte !== 1)) throw new ContractFault("invalid HTTP cache or credentials");
-      const progressMs = dv.getUint32(at, true); at += 4;
-      if (progressMs !== 0 && progressMs < 16) throw new ContractFault("progress interval must be zero or at least 16 ms");
-      return { cache, credentials, progressMs };
-    };
-    if (kind === 1) {
-      const method = str();
-      const url = str();
-      const headers = [];
-      let n = dv.getUint32(at, true);
-      at += 4;
-      for (; n > 0; n -= 1) headers.push([str(), str()]);
-      const body = str();
-      const timeout = dv.getUint32(at, true);
-      at += 4;
-      queueEffect(this, reader, { op: "http", id, method, url, headers, body, timeout, ...httpOptions() });
-    } else if (kind === 2) {
-      queueEffect(this, reader, { op: "get", id, key: str() });
-    } else if (kind === 3 || kind === 4) {
-      queueEffect(this, reader, { op: kind === 3 ? "timer" : "interval", id, ms: dv.getUint32(at, true) });
-      at += 4;
-    } else if (kind === 5) {
-      queueEffect(this, reader, { op: "popstate", id });
-    } else if (kind === 6) {
-      queueEffect(this, reader, { op: "online", id });
-    } else if (kind === 7) {
-      queueEffect(this, reader, { op: "visibility", id });
-    } else if (kind === 11) {
-      const mode = u8[at];
-      if (mode !== 1 && mode !== 2) throw new Error(`unknown file read mode ${mode}`);
-      const maxBytes = sizeAt(dv, 0, at + 25);
-      queueEffect(this, reader, { op: "read", id, mode, maxBytes, ...this.fileRef(dv, at + 1, reader.mode === "preflight") });
-      at += 33;
-    } else if (kind === 12) {
-      const method = str();
-      const url = str();
-      const headers = [];
-      let n = dv.getUint32(at, true);
-      at += 4;
-      for (; n > 0; n -= 1) headers.push([str(), str()]);
-      const ref = this.fileRef(dv, at, reader.mode === "preflight");
-      const timeout = dv.getUint32(at + 24, true);
-      at += 28;
-      queueEffect(this, reader, { op: "upload", id, method, url, headers, ...ref, timeout, ...httpOptions() });
-    } else if (kind === 13) {
-      const algorithm = u8[at];
-      if (algorithm !== 1) throw new Error(`unknown digest algorithm ${algorithm}`);
-      queueEffect(this, reader, { op: "digest", id, algorithm, ...this.fileRef(dv, at + 1, reader.mode === "preflight") });
-      at += 25;
-    } else if (kind === 14) {
-      queueEffect(this, reader, { op: "url", id, ...this.fileRef(dv, at, reader.mode === "preflight") });
-      at += 24;
-    } else if (kind === 15) {
-      const method = str();
-      const url = str();
-      const headers = [];
-      let n = dv.getUint32(at, true);
-      at += 4;
-      for (; n > 0; n -= 1) headers.push([str(), str()]);
-      const timeout = dv.getUint32(at, true);
-      at += 4;
-      queueEffect(this, reader, { op: "fetch", id, method, url, headers, body: "", timeout, ...httpOptions() });
-    } else if (kind === 16) {
-      queueEffect(this, reader, { op: "media", id, query: str() });
-    } else if (kind === 17) {
-      queueEffect(this, reader, { op: "sessionget", id, key: str() });
-    } else if (kind === 18) {
-      queueEffect(this, reader, { op: "storagechanges", id, key: str() });
-    } else if (kind === 19) {
-      const text = str(), htmlFlag = u8[at++];
-      if (htmlFlag !== 0 && htmlFlag !== 1) throw new Error(`invalid clipboard HTML flag ${htmlFlag}`);
-      queueEffect(this, reader, { op: "clipboard", id, text, html: htmlFlag ? str() : null });
-    } else if (kind === 20) {
-      queueEffect(this, reader, { op: "storagefailures", id });
-    } else if (kind === 22) {
-      queueEffect(this, reader, { op: "environment", id });
-    } else throw new ContractFault(`contract: unknown effect kind ${kind}`);
-    return at;
-  },
-  SAVE(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    // Resolved now, while a handle the batch released still names its
-    // file; the download is made after the batch.
-    const ref = this.fileRef(dv, at, reader.mode === "preflight");
-    const n = dv.getUint32(at + 24, true);
-    const name = readStr(u8, at + 28, n);
-    at += 28 + n;
-    queueEffect(this, reader, { op: "save", name, blob: ref.blob, type: ref.file?.type });
-    return at;
-  },
   CANCEL(reader) {
     const { dv } = reader;
     let at = reader.at;
     queueEffect(this, reader, { op: "cancel", id: dv.getUint32(at, true) });
     at += 4;
-    return at;
-  },
-  NAV(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const mode = u8[at];
-    const n = dv.getUint32(at + 1, true);
-    queueEffect(this, reader, { op: mode === 1 ? "push" : "replace", url: readStr(u8, at + 5, n) });
-    at += 5 + n;
     return at;
   },
   GUARD(reader) {
@@ -1155,21 +1039,6 @@ const COMMAND_APPLIERS = {
     const on = u8[at++];
     if (on !== 0 && on !== 1) throw new Error(`invalid leave guard flag ${on}`);
     queueEffect(this, reader, { op: "guardleave", on: on === 1 });
-    return at;
-  },
-  STORAGE(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const mode = u8[at];
-    if (mode < 1 || mode > 4) throw new Error(`unknown storage operation ${mode}`);
-    const n = dv.getUint32(at + 1, true);
-    const key = readStr(u8, at + 5, n);
-    at += 5 + n;
-    if (mode === 1 || mode === 3) {
-      const m = dv.getUint32(at, true);
-      queueEffect(this, reader, { op: "set", session: mode === 3, key, value: readStr(u8, at + 4, m) });
-      at += 4 + m;
-    } else queueEffect(this, reader, { op: "remove", session: mode === 4, key });
     return at;
   },
   REF(reader) {
@@ -1200,14 +1069,11 @@ const COMMAND_APPLIERS = {
     queueEffect(this, reader, command);
     return at;
   },
-  TITLE(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const n = dv.getUint32(at, true);
-    queueEffect(this, reader, { op: "title", text: readStr(u8, at + 4, n) });
-    at += 4 + n;
-    return at;
-  },
+  RESERVED_13() { throw new ContractFault("contract: reserved opcode 13"); },
+  RESERVED_15() { throw new ContractFault("contract: reserved opcode 15"); },
+  RESERVED_16() { throw new ContractFault("contract: reserved opcode 16"); },
+  RESERVED_17() { throw new ContractFault("contract: reserved opcode 17"); },
+  RESERVED_20() { throw new ContractFault("contract: reserved opcode 20"); },
   RESERVED_19() { throw new ContractFault("contract: reserved opcode 19"); },
   RESERVED_27() { throw new ContractFault("contract: reserved opcode 27"); },
   STARTUP() {}, STARTUP_ACK() {}, STARTUP_COMPLETE() {}, OPPORTUNITY() {},
@@ -1422,7 +1288,7 @@ const POLICY_APPLIERS = {
 // Validate the closed declaration tables before retaining a listener. An
 // unknown number or bit is a producer/consumer mismatch, contained as executor
 // (design.md, Bounds: payload kinds, element properties and event policies).
-// A request operand the design names a contract fault (FX kind 8, HTTP
+// A request operand the design names a contract fault (worker requests, HTTP
 // policy bytes) throws ContractFault instead.
 function handlerEntry(h, kind, policies, type, protocol) {
   const row = protocol.PAYLOAD_KINDS[kind];
@@ -1782,23 +1648,6 @@ function u64le(v) {
   return b;
 }
 
-// Read sizes and byte offsets from a pair of little-endian words.
-function sizeAt(dv, i, at = 0) {
-  return dv.getUint32(at + 8 * i, true) + dv.getUint32(at + 8 * i + 4, true) * 0x100000000;
-}
-
-
-function fileRange(dv, at) {
-  const token = dv.getBigUint64(at, true), start = sizeAt(dv, 0, at + 8), len = sizeAt(dv, 0, at + 16);
-  if (![token, start, len, start + len].every(Number.isSafeInteger)) throw new Error("file range exceeds the safe integer boundary");
-  return { token, start, len };
-}
-
-// Storage holds UTF-16 strings that other tabs, other versions of the app
-// and other scripts on the origin write, so what it holds is external
-// input. A value Roc text cannot hold (a lone surrogate, or not a string
-// from an injected service) is unreadable: it is never repaired into
-// other text, and never a fault (design.md, "Storage availability").
 function readableStorage(value) {
   return typeof value === "string" && value.isWellFormed();
 }
@@ -3588,7 +3437,7 @@ export class RocEngineRuntime {
     // refused with TooLarge, which the job sees.
     this.maxOutputBytes = options.maxOutputBytes ?? 256 * 1024 * 1024;
     if (!Number.isInteger(this.maxOutputBytes) || this.maxOutputBytes < 0) throw new Error(`maxOutputBytes: ${this.maxOutputBytes} is not a whole number of bytes`);
-    // Manual mode: the files the app saved (`SAVE`), in order, as
+    // Manual mode: the files the app downloaded, in order, as
     // { name, blob }, for a spec to read.
     this.saveLog = [];
     this.scrollLog = this.manual ? new ScrollHistory() : null;
@@ -5035,11 +4884,11 @@ export class RocEngineRuntime {
     const ref = () => {
       checkedHandles([1]);
       const start = natural(), length = natural();
-      if (start > BigInt(Number.MAX_SAFE_INTEGER) || length > BigInt(Number.MAX_SAFE_INTEGER)) throw new ContractFault("contract: unrepresentable file range");
+      if (start + length > BigInt(Number.MAX_SAFE_INTEGER)) throw new ContractFault("contract: the file range exceeds safe integer offsets");
       const offset = Number(start), len = Number(length);
       const file = handles[0];
       if (file && (offset > file.size || len > file.size - offset)) throw new ContractFault("contract: file range is outside the held file");
-      return { file, start: offset, len, token: tokens[0], blob: file === undefined || offset === 0 && len === file.size ? file : file.slice(offset, offset + len) };
+      return { file, start: offset, len, token: tokens[0], blob: file === undefined || offset === 0 && len === file.size ? file : file.slice(offset, offset + len, file.type) };
     };
     const portMessage = () => {
       if (handleKinds.some(value => value !== 1)) throw new ContractFault("contract: a port message expects Blob handles");
@@ -5843,21 +5692,6 @@ export class RocEngineRuntime {
     return this.dispatch(FX_NODE, id, this.serviceAnswer(id, payload, true), undefined, id);
   }
 
-  // A request's file, `token:u64 start:u64 len:u64` at `at`, resolved while
-  // the batch's released handles still name their files (see "Files"): the
-  // browser's `File`, the range, and the range as a Blob of the file's type.
-  // The request holds them, so the file outlives its handle until the
-  // request is answered.
-  // Preflight checks the range's framing without resolving a browser file.
-  fileRef(dv, at, dry = false) {
-    const { token, start, len } = fileRange(dv, at);
-    if (dry) return {};
-    const file = this.files.get(token);
-    if (file === undefined) throw new Error(`a request names file handle ${token}, which this runtime does not hold`);
-    const blob = start === 0 && len === file.size ? file : file.slice(start, start + len, file.type);
-    return { token, file, start, len, blob };
-  }
-
   // Perform an operation on a file (`fx.op`: read, digest, url). Its one answer is a
   // turn of its own, delivered unless CANCEL forgets the request first;
   // `settled`, when given, is called once either way.
@@ -6429,7 +6263,7 @@ export class RocEngineRuntime {
   // ---------------------------------------------------------------------
   // Saving and fetching files (design.md, "Files").
 
-  // `SAVE`: a download of the file's range under `fx.name`, made with an
+  // A download of the file's range under `fx.name`, made with an
   // object URL and a link with a `download` attribute, clicked, then
   // revoked a moment later (the browser has taken the Blob by then). In
   // manual mode it is logged in `saveLog` instead, for a spec to read. A
