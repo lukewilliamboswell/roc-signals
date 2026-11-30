@@ -9,6 +9,7 @@ store = Engine.store(
 		status: Engine.cell("Waiting"),
 		taps: Engine.cell(0.U64),
 		launch_count: Engine.cell(0.U64),
+		launch_phase: Engine.cell("Waiting"),
 		files: Engine.cell([]),
 		refused: Engine.cell("0 capacity, 0 unreadable"),
 		modal: Engine.cell(False),
@@ -37,6 +38,7 @@ view = |route| Html.div(
 		Html.p_s(cells.status.signal(), [Engine.test_id("status")]),
 		Html.p_s(cells.taps.signal().map(U64.to_str), [Engine.test_id("taps")]),
 		Html.p_s(cells.launch_count.signal().map(U64.to_str), [Engine.test_id("launch-count")]),
+		Html.p_s(cells.launch_phase.signal(), [Engine.test_id("launch-phase")]),
 		Html.button("Tap", [], Engine.does([cells.taps.update(|n| n + 1)])),
 		Html.button("Close file", [], Engine.does([cells.files.set([])])),
 		Html.button("Save file", [], Engine.does([cells.saves.update(|box| box.post({}))])),
@@ -58,9 +60,9 @@ view = |route| Html.div(
 )
 
 accept = |payload| match payload {
-	AtStart([]) => [cells.status.set("No launch")]
-	AtStart([first, .. as rest]) => receive(first).append(cells.launch_count.update(|n| n + 1 + rest.len()))
-	Later(item) => receive(item).append(cells.launch_count.update(|n| n + 1))
+	AtStart([]) => [cells.status.set("No launch"), cells.launch_phase.set("AtStart")]
+	AtStart([first, .. as rest]) => receive(first).concat([cells.launch_count.update(|n| n + 1 + rest.len()), cells.launch_phase.set("AtStart")])
+	Later(item) => receive(item).concat([cells.launch_count.update(|n| n + 1), cells.launch_phase.set("Later")])
 }
 
 receive = |item| match item {

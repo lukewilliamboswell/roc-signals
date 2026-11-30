@@ -1,8 +1,10 @@
 import engine.Engine
 import engine.EngineHost
+import Base64
 import FileInternal
 import FileType
 import JsonOut
+import "handoff-icon.png" as default_icon : List(U8)
 
 ## Web launch declarations and the platform's root ingress decoder.
 Handoff := [].{
@@ -280,6 +282,11 @@ Handoff := [].{
 					JsonOut.field("display", Text("standalone")),
 					JsonOut.field("scope", Text("/")),
 					JsonOut.field("start_url", Text(start.entry.text())),
+					JsonOut.field("icons", Array([Object([
+						JsonOut.field("src", Text(icon_url)),
+						JsonOut.field("sizes", Text("512x512")),
+						JsonOut.field("type", Text("image/png")),
+					])])),
 					JsonOut.field("file_handlers", Array(files)),
 					JsonOut.field("protocol_handlers", Array(protocols)),
 					JsonOut.field("launch_handler", Object([JsonOut.field("client_mode", Text(if (instances == Single) "focus-existing" else "navigate-new"))])),
@@ -452,9 +459,14 @@ expect {
 	] == [True, True, True, True]
 }
 
+## The install icon is bundled with the declaration producer and travels
+## inside the generated manifest, independent of page and asset paths.
+icon_url : Str
+icon_url = "data:image/png;base64,${Base64.encode(default_icon)}"
+
 ## Build metadata and runtime delivery use the same declared URL and kind.
 expect {
 	data = put_str(put_str(put_str([1, 1, 0, 0, 0, 2], "deep"), "/open"), "example")
 	catalogue = Handoff.read_declaration(data)?
-	Handoff.manifest(catalogue) == Manifest("{\"name\":\"deep\",\"display\":\"standalone\",\"scope\":\"/\",\"start_url\":\"/open\",\"file_handlers\":[],\"protocol_handlers\":[{\"protocol\":\"web+example\",\"url\":\"/open?roc-link=deep&u=%s\"}],\"launch_handler\":{\"client_mode\":\"navigate-new\"}}")
+	Handoff.manifest(catalogue) == Manifest("{\"name\":\"deep\",\"display\":\"standalone\",\"scope\":\"/\",\"start_url\":\"/open\",\"icons\":[{\"src\":\"${icon_url}\",\"sizes\":\"512x512\",\"type\":\"image/png\"}],\"file_handlers\":[],\"protocol_handlers\":[{\"protocol\":\"web+example\",\"url\":\"/open?roc-link=deep&u=%s\"}],\"launch_handler\":{\"client_mode\":\"navigate-new\"}}")
 }

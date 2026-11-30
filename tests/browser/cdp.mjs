@@ -1,7 +1,7 @@
 // A minimal Chrome DevTools Protocol client for the browser tests.
 //
 // It launches the declared Chrome headless with a private profile, speaks CDP
-// over Node's built-in WebSocket, and offers the small part of the familiar
+// over Node's built-in WebSocket or a private pipe, and offers the small part of the familiar
 // puppeteer page API the tests use: browser contexts and pages, evaluate with
 // element handles as arguments, scripts on new documents, navigation, waiting,
 // real mouse clicks and real key events, and raw CDP sessions. There is no
@@ -14,7 +14,7 @@ import path from "node:path";
 
 // `args` adds command-line switches, such as `--js-flags=...` to pin the
 // engine's Wasm tiers for a test of stack depth.
-export async function launch({ executablePath, timeoutMs = 20000, args = [] }) {
+export async function launch({ executablePath, timeoutMs = 20000, args = [], pipe = false }) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "roc-signals-chrome-"));
   const child = spawn(
     executablePath,
@@ -30,12 +30,12 @@ export async function launch({ executablePath, timeoutMs = 20000, args = [] }) {
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-extensions",
-      "--remote-debugging-port=0",
+      pipe ? "--remote-debugging-pipe" : "--remote-debugging-port=0",
       `--user-data-dir=${profile}`,
       ...args,
       "about:blank",
     ],
-    { stdio: ["ignore", "ignore", "pipe"], detached: true },
+    { stdio: pipe ? ["ignore", "ignore", "pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"], detached: true },
   );
   // Chrome never outlives this process: whatever ends it (a normal exit, a
   // thrown error, a failed test's process.exit, or SIGINT/SIGTERM from a
@@ -68,6 +68,10 @@ export async function launch({ executablePath, timeoutMs = 20000, args = [] }) {
     cleanup();
     process.exit(1);
   });
+  if (pipe) {
+    child.stderr.resume();
+    return new Browser(child, Connection.overPipe(child.stdio[3], child.stdio[4]), profile);
+  }
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = "";
     const timer = setTimeout(() => reject(new Error(`chrome did not start within ${timeoutMs} ms: ${buf}`)), timeoutMs);
@@ -94,6 +98,26 @@ class Connection {
       ws.onerror = (e) => reject(new Error(`CDP connection failed: ${e.message ?? e}`));
     });
     return new Connection(ws);
+  }
+
+  // Chrome grants the installed-app test commands only to trusted clients.
+  // The DevTools pipe carries NUL-delimited JSON messages in each direction.
+  static overPipe(toChrome, fromChrome) {
+    const transport = { send: data => toChrome.write(`${data}\0`) };
+    let buffered = "";
+    fromChrome.setEncoding("utf8");
+    fromChrome.on("data", chunk => {
+      buffered += chunk;
+      let delimiter;
+      while ((delimiter = buffered.indexOf("\0")) >= 0) {
+        const data = buffered.slice(0, delimiter);
+        buffered = buffered.slice(delimiter + 1);
+        transport.onmessage({ data });
+      }
+    });
+    // If Chrome closes unexpectedly, outstanding requests reach their CDP deadline.
+    toChrome.on("error", () => {});
+    return new Connection(transport);
   }
 
   constructor(ws) {
@@ -172,7 +196,26 @@ class Browser {
   // The running browser reports its version through one portable protocol;
   // desktop Chrome's --version command does not exit on every system.
   async version() {
-    return this.conn.send("Browser.getVersion");
+    return this.send("Browser.getVersion");
+  }
+
+  send(method, params) {
+    return this.conn.send(method, params);
+  }
+
+  // Recent Chrome PWA commands can return a tab target instead of a page.
+  async attachPage(targetId) {
+    const { targetInfo } = await this.send("Target.getTargetInfo", { targetId });
+    if (targetInfo.type !== "tab") return attachPage(this.conn, targetId);
+    const { sessionId: tab } = await this.send("Target.attachToTarget", { targetId, flatten: true });
+    const attached = new Promise(resolve => this.conn.on(tab, "Target.attachedToTarget", resolve));
+    await this.conn.send("Target.setAutoAttach", {
+      autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: "page" }],
+    }, tab);
+    const { sessionId, targetInfo: pageInfo } = await withTimeout(attached, 10000, "tab has no page target");
+    const page = new Page(this.conn, sessionId, pageInfo.targetId);
+    await page.init();
+    return page;
   }
 
   // An isolated context: fresh storage, fresh pages.
@@ -207,13 +250,27 @@ class Browser {
     } catch (_) {
       this.child.kill("SIGKILL");
     }
-    await new Promise((r) => (this.child.exitCode !== null ? r() : this.child.on("exit", r)));
+    await new Promise((r) => (this.child.exitCode !== null || this.child.signalCode !== null ? r() : this.child.on("exit", r)));
     fs.rmSync(this.profile, { recursive: true, force: true });
+  }
+}
+
+async function withTimeout(promise, time, message) {
+  let timer;
+  try {
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), time); });
+    return await Promise.race([promise, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 async function openPage(conn, browserContextId) {
   const { targetId } = await conn.send("Target.createTarget", { url: "about:blank", browserContextId });
+  return attachPage(conn, targetId);
+}
+
+async function attachPage(conn, targetId) {
   const { sessionId } = await conn.send("Target.attachToTarget", { targetId, flatten: true });
   const page = new Page(conn, sessionId, targetId);
   await page.init();

@@ -293,6 +293,7 @@ limit. If loading depends on the handed-over data, use a readiness signal so
 the app works whichever arrives first.
 
 The shipping build generates the installation manifest and the browser launch
-consumer from the declarations. The app can receive launches where the
+consumer from the declarations. The manifest includes a default app icon.
+The app can receive launches where the
 browser supports the installed file and protocol handlers. An ordinary visit
 or reload still receives the empty startup list.

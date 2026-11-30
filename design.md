@@ -2750,7 +2750,8 @@ after removal of the registration’s `web+` prefix. Invalid URLs and URLs
 over 8,192 UTF-8 bytes reach the receiver as typed failures.
 
 The shipping build derives file and protocol handlers from declaration
-section 16. File actions use `?roc-handoff=<name>` on their entry path, and
+section 16. The manifest carries a bundled PNG for browser installation.
+File actions use `?roc-handoff=<name>` on their entry path, and
 protocol actions use `?roc-link=<name>&u=%s`. Single-instance launch focuses
 the existing app. Multiple-instance launch navigates a new one. The loader
 registers the browser’s launch consumer before mounting. It captures a cold
