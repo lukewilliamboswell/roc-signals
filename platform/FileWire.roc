@@ -1,5 +1,5 @@
 import engine.EngineHost
-import engine.WorkerCodec
+import engine.WireCodec
 import FileInternal
 import WorkerRuntime
 
@@ -10,19 +10,19 @@ FileWire := [].{
 
 	a.Sendable :
 		where [
-			a.encoder_for : WorkerCodec.Format -> (a, WorkerCodec.Enc(FileInternal.Scope) -> Try(WorkerCodec.Enc(FileInternal.Scope), [])),
-			a.parser_for : WorkerCodec.Format -> (WorkerCodec.State(FileInternal.Scope) -> Try({ value : a, rest : WorkerCodec.State(FileInternal.Scope) }, WorkerCodec.Error)),
+			a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc(FileInternal.Scope) -> Try(WireCodec.Enc(FileInternal.Scope), [])),
+			a.parser_for : WireCodec.Format -> (WireCodec.State(FileInternal.Scope) -> Try({ value : a, rest : WireCodec.State(FileInternal.Scope) }, WireCodec.Error)),
 		]
 
 	## Return the typed Web attachments used by the existing worker envelope.
 	encode_with_files : Str, a -> Try({ bytes : List(U8), files : List(FileInternal.File) }, [TooDeep, NanKeys])
 		where [a.Sendable]
-	encode_with_files = |name, value| WorkerCodec.encode_with_handles(name, value).map_ok(|{ bytes, handles }| { bytes, files: handles.map(FileInternal.attachment_file) })
+	encode_with_files = |name, value| WireCodec.encode_with_handles(name, value).map_ok(|{ bytes, handles }| { bytes, files: handles.map(FileInternal.attachment_file) })
 
 	## Decode the files of a worker job using the receiving instance's scopes.
-	decode_with_held : List(U8), List(FileInternal.File) -> Try(a, WorkerCodec.Error)
+	decode_with_held : List(U8), List(FileInternal.File) -> Try(a, WireCodec.Error)
 		where [a.Sendable]
-	decode_with_held = |bytes, files| WorkerCodec.decode_with_handles(bytes, files.map(FileInternal.wire_attachment))
+	decode_with_held = |bytes, files| WireCodec.decode_with_handles(bytes, files.map(FileInternal.wire_attachment))
 }
 
 ## A writable file crosses with its Blob only. Decoding it keeps the
@@ -93,9 +93,9 @@ expect {
 	a = file(1, { name: "a.bin", mime: "", size: 10, start: 4, len: 3 })
 	b = file(2, { name: "b.txt", mime: "text/plain", size: 0, start: 0, len: 0 })
 	sent = held({ note: "x", docs: [a, b] })
-	back : Try({ note : Str, docs : List(FileInternal.File) }, WorkerCodec.Error)
+	back : Try({ note : Str, docs : List(FileInternal.File) }, WireCodec.Error)
 	back = FileWire.decode_with_held(sent.bytes, sent.files)
-	missing : Try({ note : Str, docs : List(FileInternal.File) }, WorkerCodec.Error)
+	missing : Try({ note : Str, docs : List(FileInternal.File) }, WireCodec.Error)
 	missing = FileWire.decode_with_held(sent.bytes, sent.files.take_first(1))
 	outside = FileInternal.placed_file(FileInternal.held_file(Box.box(0x1010003.U64)), { name: "c", mime: "", size: 4, start: 2, len: 3 })
 	back == Ok({ note: "x", docs: [a, b] }) and missing.is_err() and outside.is_err()
@@ -124,7 +124,7 @@ expect {
 		value : List({ doc : FileInternal.File, note : Try(Str, [Missing]) })
 		value = docs(count)
 		sent = held(value)
-		back : Try(List({ doc : FileInternal.File, note : Try(Str, [Missing]) }), WorkerCodec.Error)
+		back : Try(List({ doc : FileInternal.File, note : Try(Str, [Missing]) }), WireCodec.Error)
 		back = FileWire.decode_with_held(sent.bytes, sent.files)
 		if (back == Ok(value)) sent.files else []
 	}
@@ -141,10 +141,10 @@ expect {
 		Err(_) => crash "a range outside its file"
 	}
 	filed_at = held(filed(126, file))
-	filed_back : Try(Filed, WorkerCodec.Error)
+	filed_back : Try(Filed, WireCodec.Error)
 	filed_back = FileWire.decode_with_held(filed_at.bytes, filed_at.files)
 	paired_at = held(paired(127, file))
-	paired_back : Try(Paired, WorkerCodec.Error)
+	paired_back : Try(Paired, WireCodec.Error)
 	paired_back = FileWire.decode_with_held(paired_at.bytes, paired_at.files)
 	actual =
 		\\filed: ${Str.inspect([filed_back == Ok(filed(126, file)), filed_at.files.len() == 1, FileWire.encode_with_files("wire unit", filed(127, file)) == Err(TooDeep)])}

@@ -32,9 +32,9 @@ PortWire := [].{
 		$bytes = WebServiceWire.put_u32($bytes, files.len().to_u32_wrap())
 		var $handles = []
 		for file in files {
-			{ handle, scope } = FileInternal.wire_attachment(file)
-			$handles = $handles.append(handle)
-			$bytes = put_u64(put_u64($bytes, scope.start), scope.len)
+			{ start, len, .. } = FileInternal.file_parts(file)
+			$handles = $handles.append(FileInternal.blob_handle(file))
+			$bytes = put_u64(put_u64($bytes, start), len)
 		}
 		{ payload: $bytes, handles: $handles }
 	}
@@ -73,7 +73,7 @@ PortWire := [].{
 			size = u64(bytes, $at)?
 			(name, after_name) = str(bytes, $at + 8)?
 			(mime, after_mime) = str(bytes, after_name)?
-			file = FileInternal.attachment_file({ handle, scope: { size, name, mime, start: 0, len: size, reach: OnPage } })
+			file = FileInternal.blob_snapshot(handle, { size, name, mime })
 			$files = $files.append(file)
 			$at = after_mime
 		}

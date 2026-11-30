@@ -1,6 +1,6 @@
 import engine.Engine
 import engine.EngineHost
-import engine.WorkerCodec
+import engine.WireCodec
 import FileCapabilities
 import FileType
 import Web
@@ -295,7 +295,7 @@ FileInternal := [].{
 		## Carry a file by its read handle. The wire metadata names the
 		## original file and the accepted range. Only its read handle crosses.
 		encoder_for : encoding -> (File, state -> Try(state, err))
-			where [encoding.encode_handle : encoding, { attachment : WorkerCodec.Attachment(Scope), metadata : List(WorkerCodec.Field) }, state -> Try(state, err)]
+			where [encoding.encode_handle : encoding, { attachment : WireCodec.Attachment(Scope), metadata : List(WireCodec.Field) }, state -> Try(state, err)]
 		encoder_for = |encoding| {
 			Encoding : encoding
 			|file, encoder_state| {
@@ -307,7 +307,7 @@ FileInternal := [].{
 		## Decode the original file's metadata and validate its exact range.
 		## A worker's host effects come from the receiving attachment scope.
 		parser_for : encoding -> (state -> Try({ value : File, rest : state }, err))
-			where [encoding.parse_handle : encoding, { fields : List(WorkerCodec.FieldKind), state : state } -> Try({ value : { attachment : WorkerCodec.Attachment(Scope), metadata : List(WorkerCodec.Field) }, rest : state }, err), encoding.invalid_value : encoding, state -> err]
+			where [encoding.parse_handle : encoding, { fields : List(WireCodec.FieldKind), state : state } -> Try({ value : { attachment : WireCodec.Attachment(Scope), metadata : List(WireCodec.Field) }, rest : state }, err), encoding.invalid_value : encoding, state -> err]
 		parser_for = |encoding| {
 			Encoding : encoding
 			|parser_state| {
@@ -540,21 +540,30 @@ FileInternal := [].{
 		finish! : U64, U64 => U8,
 	}
 
-	## The Web attachment scope retains the metadata and local job access
-	## associated with a Blob. It never carries a SaveTarget.
-	Scope : { name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }
+	## The Web attachment scope preserves the local authority and metadata
+	## supplied by a file's receiving instance.
+	Scope :: ScopeData
+
+	ScopeData : { name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }
 
 	## Only a read-only file is reconstructed from an attachment.
-	attachment_file : WorkerCodec.Attachment(Scope) -> File
-	attachment_file = |{ handle, scope: { name, mime, size, start, len, reach } }|
+	attachment_file : WireCodec.Attachment(Scope) -> File
+	attachment_file = |attachment| {
+		{ handle, scope: Scope.({ name, mime, size, start, len, reach }) } = WireCodec.attachment_data(attachment)
 		File.{ blob: handle, name, mime, size, start, len, reach, target: ReadOnly }
+	}
 
 	## Send the Blob handle and metadata without its write target.
-	wire_attachment : File -> WorkerCodec.Attachment(Scope)
-	wire_attachment = |file| {
+	wire_attachment : File -> WireCodec.Attachment(Scope)
+	wire_attachment = |file| WireCodec.hold_attachment({
 		handle: file.blob,
-		scope: { name: file.name, mime: file.mime, size: file.size, start: file.start, len: file.len, reach: file.reach },
-	}
+		scope: Scope.({ name: file.name, mime: file.mime, size: file.size, start: file.start, len: file.len, reach: file.reach }),
+	})
+
+	## Take a read-only Blob staged by the page host with checked metadata.
+	blob_snapshot : EngineHost.HostHandle, { name : Str, mime : Str, size : U64 } -> File
+	blob_snapshot = |blob, { name, mime, size }|
+		File.{ blob, name, mime, size, start: 0, len: size, reach: OnPage, target: ReadOnly }
 
 	## Attach the job's effects to boxes minted in the worker instance.
 	job_files : List(Box(U64)), JobEffects -> List(File)
@@ -937,7 +946,7 @@ decode_legacy_snapshot = |cursor, blob| {
 	name = get_text(size.rest)?
 	mime = get_text(name.rest)?
 	Ok({
-		file: { blob, name: name.value, mime: mime.value, size: size.value, start: 0, len: size.value, reach: OnPage, target: ReadOnly },
+		file: FileInternal.blob_snapshot(blob, { name: name.value, mime: mime.value, size: size.value }),
 		rest: mime.rest,
 	})
 }

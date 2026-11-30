@@ -1,4 +1,4 @@
-import WorkerCodec
+import WireCodec
 
 ## The derived payload types an app uses in worker task signatures.
 ## A task's types derive their codecs over the platform's payload format;
@@ -15,8 +15,8 @@ Wire := [].{
 	## codecs. Functions and absent codecs are compile errors.
 	a.Sendable :
 		where [
-			a.encoder_for : WorkerCodec.Format -> (a, WorkerCodec.Enc({}) -> Try(WorkerCodec.Enc({}), [])),
-			a.parser_for : WorkerCodec.Format -> (WorkerCodec.State({}) -> Try({ value : a, rest : WorkerCodec.State({}) }, WorkerCodec.Error)),
+			a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), [])),
+			a.parser_for : WireCodec.Format -> (WireCodec.State({}) -> Try({ value : a, rest : WireCodec.State({}) }, WireCodec.Error)),
 		]
 
 	## A bulk byte string, written and read as one block. Decoding may share
@@ -62,7 +62,7 @@ Wire := [].{
 ## Whether a value comes back from its own payload unchanged.
 round_trips : a -> Bool where [a.Wire.Sendable, a.is_eq : a, a -> Bool]
 round_trips = |value|
-	match WorkerCodec.decode(WorkerCodec.encode(value)) {
+	match WireCodec.decode(WireCodec.encode(value)) {
 		Ok(decoded) => decoded == value
 		Err(_) => False
 	}
@@ -71,11 +71,11 @@ round_trips = |value|
 ## Floats are compared this way, since a NaN is not equal to itself.
 same_bytes : a -> Bool where [a.Wire.Sendable]
 same_bytes = |value| {
-	payload = WorkerCodec.encode(value)
-	decoded : Try(a, WorkerCodec.Error)
-	decoded = WorkerCodec.decode(payload)
+	payload = WireCodec.encode(value)
+	decoded : Try(a, WireCodec.Error)
+	decoded = WireCodec.decode(payload)
 	match decoded {
-		Ok(back) => WorkerCodec.encode(back) == payload
+		Ok(back) => WireCodec.encode(back) == payload
 		Err(_) => False
 	}
 }
@@ -189,9 +189,9 @@ expect round_trips(Dec.lowest) and round_trips(Dec.highest) and round_trips(-1.5
 ## Floats retain zero signs and ordinary values; NaNs normalize to one canonical NaN.
 expect {
 	values = (F64.from_bits(0x8000000000000000), F64.infinity, -F64.infinity, F64.nan, F64.highest, F32.from_bits(0x80000000), F32.infinity, F32.nan)
-	payload = WorkerCodec.encode(values)
-	decoded : Try((F64, F64, F64, F64, F64, F32, F32, F32), WorkerCodec.Error)
-	decoded = WorkerCodec.decode(payload)
+	payload = WireCodec.encode(values)
+	decoded : Try((F64, F64, F64, F64, F64, F32, F32, F32), WireCodec.Error)
+	decoded = WireCodec.decode(payload)
 	match decoded {
 		Ok((a, b, c, d, e, f, g, h)) => {
 			doubles = [F64.to_bits(a), F64.to_bits(b), F64.to_bits(c), F64.to_bits(e)] == [F64.to_bits(values.0), F64.to_bits(values.1), F64.to_bits(values.2), F64.to_bits(values.4)]
@@ -264,7 +264,7 @@ expect {
 }
 
 ## Equal dictionaries encode alike, however they were built.
-expect WorkerCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])) == WorkerCodec.encode(Dict.from_list([("a", 1.U8), ("b", 2)]))
+expect WireCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])) == WireCodec.encode(Dict.from_list([("a", 1.U8), ("b", 2)]))
 
 ## Nominal types that opt in, recursive ones included.
 expect round_trips(Tree.Node(Tree.Leaf, 3, Tree.Node(Tree.Leaf, 4, Tree.Leaf))) and round_trips(Nested.{ children: [Nested.{ children: [] }, Nested.{ children: [Nested.{ children: [] }] }] })
@@ -272,9 +272,9 @@ expect round_trips(Tree.Node(Tree.Leaf, 3, Tree.Node(Tree.Leaf, 4, Tree.Leaf))) 
 ## `Bytes` round trips, and is laid out exactly as the `List(U8)` it wraps.
 expect {
 	bytes = Wire.Bytes.from_list([0, 1, 255])
-	decoded : Try(List(U8), WorkerCodec.Error)
-	decoded = WorkerCodec.decode(WorkerCodec.encode(bytes))
-	round_trips(bytes) and WorkerCodec.encode(bytes) == WorkerCodec.encode([0.U8, 1, 255]) and decoded == Ok([0, 1, 255])
+	decoded : Try(List(U8), WireCodec.Error)
+	decoded = WireCodec.decode(WireCodec.encode(bytes))
+	round_trips(bytes) and WireCodec.encode(bytes) == WireCodec.encode([0.U8, 1, 255]) and decoded == Ok([0, 1, 255])
 }
 
 ## Empty bulk bytes and an empty list have distinct encodings, and the
@@ -283,28 +283,28 @@ expect {
 ## ends of a payload always have the same type, so neither cross-read can
 ## happen between two instances; a non-empty one reads as either.
 expect {
-	empty_bytes = WorkerCodec.encode(Wire.Bytes.from_list([]))
+	empty_bytes = WireCodec.encode(Wire.Bytes.from_list([]))
 	no_bytes : List(U8)
 	no_bytes = []
-	empty_list = WorkerCodec.encode(no_bytes)
-	as_list : Try(List(U8), WorkerCodec.Error)
-	as_list = WorkerCodec.decode(empty_bytes)
-	as_bytes : Try(Wire.Bytes, WorkerCodec.Error)
-	as_bytes = WorkerCodec.decode(empty_list)
-	full : Try(Wire.Bytes, WorkerCodec.Error)
-	full = WorkerCodec.decode(WorkerCodec.encode([7.U8]))
+	empty_list = WireCodec.encode(no_bytes)
+	as_list : Try(List(U8), WireCodec.Error)
+	as_list = WireCodec.decode(empty_bytes)
+	as_bytes : Try(Wire.Bytes, WireCodec.Error)
+	as_bytes = WireCodec.decode(empty_list)
+	full : Try(Wire.Bytes, WireCodec.Error)
+	full = WireCodec.decode(WireCodec.encode([7.U8]))
 	empty_bytes == [0x40] and empty_list == [0x80] and as_list.is_err() and as_bytes.is_err() and full == Ok(Wire.Bytes.from_list([7]))
 }
 
 ## Exact bytes pin the layout of numbers, Bool and strings.
 expect {
 	actual =
-		\\u16: ${Str.inspect(WorkerCodec.encode(258.U16))}
-		\\i32: ${Str.inspect(WorkerCodec.encode(-2.I32))}
-		\\f64: ${Str.inspect(WorkerCodec.encode(1.0.F64))}
-		\\dec: ${Str.inspect(WorkerCodec.encode(0.000000000000000001.Dec))}
-		\\bool: ${Str.inspect(WorkerCodec.encode((Bool.True, Bool.False)))}
-		\\str: ${Str.inspect(WorkerCodec.encode("hé"))}
+		\\u16: ${Str.inspect(WireCodec.encode(258.U16))}
+		\\i32: ${Str.inspect(WireCodec.encode(-2.I32))}
+		\\f64: ${Str.inspect(WireCodec.encode(1.0.F64))}
+		\\dec: ${Str.inspect(WireCodec.encode(0.000000000000000001.Dec))}
+		\\bool: ${Str.inspect(WireCodec.encode((Bool.True, Bool.False)))}
+		\\str: ${Str.inspect(WireCodec.encode("hé"))}
 	expected =
 		\\u16: [25, 1, 2]
 		\\i32: [33]
@@ -322,13 +322,13 @@ expect {
 	some = { name: "n", age: 9 }
 	tag : [Small, Large(U8)]
 	tag = Large(7)
-	long = WorkerCodec.encode(List.repeat(0.U8, 300)).take_first(3)
+	long = WireCodec.encode(List.repeat(0.U8, 300)).take_first(3)
 	actual =
-		\\record: ${Str.inspect(WorkerCodec.encode({ b9: 1.U8, b10: 2.U8, a_b: 3.U8, a1: 4.U8, a: 5.U8 }))}
-		\\named: ${Str.inspect(WorkerCodec.encode(some))}
-		\\empty: ${Str.inspect(WorkerCodec.encode({}))}
-		\\tag: ${Str.inspect(WorkerCodec.encode(tag))}
-		\\dict: ${Str.inspect(WorkerCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])))}
+		\\record: ${Str.inspect(WireCodec.encode({ b9: 1.U8, b10: 2.U8, a_b: 3.U8, a1: 4.U8, a: 5.U8 }))}
+		\\named: ${Str.inspect(WireCodec.encode(some))}
+		\\empty: ${Str.inspect(WireCodec.encode({}))}
+		\\tag: ${Str.inspect(WireCodec.encode(tag))}
+		\\dict: ${Str.inspect(WireCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])))}
 		\\count: ${Str.inspect(long)}
 	expected =
 		\\record: [165, 97, 97, 5, 98, 97, 49, 4, 98, 98, 57, 1, 99, 97, 95, 98, 3, 99, 98, 49, 48, 2]
@@ -345,77 +345,77 @@ expect {
 	value : Sample
 	value = { shapes: [Rect({ w: 1, h: 2 }), Path([(3, 4)])], text: "some text", index: Dict.from_list([("k", [1])]), who: { name: "n", age: 2 } }
 	accepted = |bytes| {
-		decoded : Try(Sample, WorkerCodec.Error)
-		decoded = WorkerCodec.decode(bytes)
+		decoded : Try(Sample, WireCodec.Error)
+		decoded = WireCodec.decode(bytes)
 		decoded.is_ok()
 	}
-	prefixes_refused(WorkerCodec.encode(value), accepted)
+	prefixes_refused(WireCodec.encode(value), accepted)
 }
 
 ## Input left after the value is refused.
 expect {
-	decoded : Try({ a : U8 }, WorkerCodec.Error)
-	decoded = WorkerCodec.decode(WorkerCodec.encode({ a: 1.U8 }).append(0))
+	decoded : Try({ a : U8 }, WireCodec.Error)
+	decoded = WireCodec.decode(WireCodec.encode({ a: 1.U8 }).append(0))
 	decoded == Err(InvalidCbor(4))
 }
 
 ## A tag name the type does not have is refused.
 expect {
-	decoded : Try([Small, Large(U8)], WorkerCodec.Error)
-	decoded = WorkerCodec.decode([161, 100, 72, 117, 103, 101, 1])
+	decoded : Try([Small, Large(U8)], WireCodec.Error)
+	decoded = WireCodec.decode([161, 100, 72, 117, 103, 101, 1])
 	decoded.is_err()
 }
 
 ## A count larger than the rest of the input is refused before anything is
 ## allocated for it, however large it claims to be.
 expect {
-	text : Try(Str, WorkerCodec.Error)
-	text = WorkerCodec.decode([0x65, 97])
-	huge : Try(List(U64), WorkerCodec.Error)
-	huge = WorkerCodec.decode([0x9b, 255, 255, 255, 255, 255, 255, 255, 255])
-	units : Try(List({}), WorkerCodec.Error)
-	units = WorkerCodec.decode([0x83, 0xa0, 0xa0])
+	text : Try(Str, WireCodec.Error)
+	text = WireCodec.decode([0x65, 97])
+	huge : Try(List(U64), WireCodec.Error)
+	huge = WireCodec.decode([0x9b, 255, 255, 255, 255, 255, 255, 255, 255])
+	units : Try(List({}), WireCodec.Error)
+	units = WireCodec.decode([0x83, 0xa0, 0xa0])
 	text.is_err() and huge.is_err() and units.is_err()
 }
 
 ## Invalid UTF-8 in a string is refused.
 expect {
-	decoded : Try(Str, WorkerCodec.Error)
-	decoded = WorkerCodec.decode([0x62, 195, 40])
+	decoded : Try(Str, WireCodec.Error)
+	decoded = WireCodec.decode([0x62, 195, 40])
 	decoded.is_err()
 }
 
 ## Invalid scalar forms, padded CBOR heads and impossible container counts are refused.
 expect {
-	flag : Try(Bool, WorkerCodec.Error)
-	flag = WorkerCodec.decode([2])
-	padded : Try(Str, WorkerCodec.Error)
-	padded = WorkerCodec.decode([0x78, 0x00])
-	overflow : Try(List(U8), WorkerCodec.Error)
-	overflow = WorkerCodec.decode([255, 255, 255, 255, 255, 255, 255, 255, 255, 2])
+	flag : Try(Bool, WireCodec.Error)
+	flag = WireCodec.decode([2])
+	padded : Try(Str, WireCodec.Error)
+	padded = WireCodec.decode([0x78, 0x00])
+	overflow : Try(List(U8), WireCodec.Error)
+	overflow = WireCodec.decode([255, 255, 255, 255, 255, 255, 255, 255, 255, 2])
 	flag.is_err() and padded.is_err() and overflow.is_err()
 }
 
 ## A record count above the type's field count, a named field out of order,
 ## a named field the type lacks, and a missing required field are refused.
 expect {
-	wide : Try({ a : U8, b : U8 }, WorkerCodec.Error)
-	wide = WorkerCodec.decode([0xa3, 0x61, 97, 1, 0x61, 98, 2, 0x61, 99, 3])
-	unordered : Try(Profile, WorkerCodec.Error)
-	unordered = WorkerCodec.decode([0xa2, 0x64, 110, 97, 109, 101, 0x61, 110, 0x63, 97, 103, 101, 9])
-	unknown : Try(Profile, WorkerCodec.Error)
-	unknown = WorkerCodec.decode([0xa1, 0x63, 122, 122, 122, 9])
-	missing : Try(Profile, WorkerCodec.Error)
-	missing = WorkerCodec.decode([0xa1, 0x63, 97, 103, 101, 9])
+	wide : Try({ a : U8, b : U8 }, WireCodec.Error)
+	wide = WireCodec.decode([0xa3, 0x61, 97, 1, 0x61, 98, 2, 0x61, 99, 3])
+	unordered : Try(Profile, WireCodec.Error)
+	unordered = WireCodec.decode([0xa2, 0x64, 110, 97, 109, 101, 0x61, 110, 0x63, 97, 103, 101, 9])
+	unknown : Try(Profile, WireCodec.Error)
+	unknown = WireCodec.decode([0xa1, 0x63, 122, 122, 122, 9])
+	missing : Try(Profile, WireCodec.Error)
+	missing = WireCodec.decode([0xa1, 0x63, 97, 103, 101, 9])
 	wide.is_err() and unordered.is_err() and unknown.is_err() and missing == Err(MissingRequiredField("name"))
 }
 
 ## Dictionary keys out of order, or repeated, are refused.
 expect {
-	unordered : Try(Dict(Str, U8), WorkerCodec.Error)
-	unordered = WorkerCodec.decode([0xa2, 0x61, 98, 2, 0x61, 97, 1])
-	repeated : Try(Dict(Str, U8), WorkerCodec.Error)
-	repeated = WorkerCodec.decode([0xa2, 0x61, 97, 1, 0x61, 97, 2])
+	unordered : Try(Dict(Str, U8), WireCodec.Error)
+	unordered = WireCodec.decode([0xa2, 0x61, 98, 2, 0x61, 97, 1])
+	repeated : Try(Dict(Str, U8), WireCodec.Error)
+	repeated = WireCodec.decode([0xa2, 0x61, 97, 1, 0x61, 97, 2])
 	unordered.is_err() and repeated.is_err()
 }
 
@@ -425,16 +425,16 @@ expect {
 ## the bound round trips; one level more is refused with `TooDeep` before
 ## anything past the bound is visited.
 expect {
-	agrees = |value| WorkerCodec.decode(WorkerCodec.encode(value)) == Ok(value)
+	agrees = |value| WireCodec.decode(WireCodec.encode(value)) == Ok(value)
 	tree_at = left_spine(128)
 	wrapped_at = { inner: left_spine(127) }
 	keyed_at = Dict.from_list([("k", left_spine(127))])
 	nested_at = nest(64)
 	actual =
-		\\tree: ${Str.inspect([agrees(tree_at), WorkerCodec.try_encode(left_spine(129)) == Err(TooDeep)])}
-		\\wrapped: ${Str.inspect([agrees(wrapped_at), WorkerCodec.try_encode({ inner: left_spine(128) }) == Err(TooDeep)])}
-		\\keyed: ${Str.inspect([agrees(keyed_at), WorkerCodec.try_encode(Dict.from_list([("k", left_spine(128))])) == Err(TooDeep)])}
-		\\nested: ${Str.inspect([agrees(nested_at), WorkerCodec.try_encode(nest(65)) == Err(TooDeep)])}
+		\\tree: ${Str.inspect([agrees(tree_at), WireCodec.try_encode(left_spine(129)) == Err(TooDeep)])}
+		\\wrapped: ${Str.inspect([agrees(wrapped_at), WireCodec.try_encode({ inner: left_spine(128) }) == Err(TooDeep)])}
+		\\keyed: ${Str.inspect([agrees(keyed_at), WireCodec.try_encode(Dict.from_list([("k", left_spine(128))])) == Err(TooDeep)])}
+		\\nested: ${Str.inspect([agrees(nested_at), WireCodec.try_encode(nest(65)) == Err(TooDeep)])}
 	expected =
 		\\tree: [True, True]
 		\\wrapped: [True, True]
@@ -453,8 +453,8 @@ expect {
 	big_fraction = 100000000000.000000001
 	big_u128 = 340282366920938463463374607431768211455
 	actual =
-		\\deepest: ${Str.inspect([round_trips(down(128, 0.5)), round_trips(down(128, big_fraction)), round_trips(down(128, 100.0 / 3.0)), WorkerCodec.try_encode(down(129, big_fraction)) == Err(TooDeep)])}
-		\\wide: ${Str.inspect([round_trips(across(128, big_u128)), WorkerCodec.try_encode(across(129, big_u128)) == Err(TooDeep)])}
+		\\deepest: ${Str.inspect([round_trips(down(128, 0.5)), round_trips(down(128, big_fraction)), round_trips(down(128, 100.0 / 3.0)), WireCodec.try_encode(down(129, big_fraction)) == Err(TooDeep)])}
+		\\wide: ${Str.inspect([round_trips(across(128, big_u128)), WireCodec.try_encode(across(129, big_u128)) == Err(TooDeep)])}
 	expected =
 		\\deepest: [True, True, True, True]
 		\\wide: [True, True]
@@ -474,29 +474,29 @@ expect {
 		}
 		$out.concat(children).append(0x80)
 	}
-	at : Try(Nested, WorkerCodec.Error)
-	at = WorkerCodec.decode(bytes(129))
-	past : Try(Nested, WorkerCodec.Error)
-	past = WorkerCodec.decode(bytes(130))
+	at : Try(Nested, WireCodec.Error)
+	at = WireCodec.decode(bytes(129))
+	past : Try(Nested, WireCodec.Error)
+	past = WireCodec.decode(bytes(130))
 	at == Ok(nest(129)) and past.is_err()
 }
 
 ## A typed numeric dictionary must refuse physical zero keys that would otherwise overwrite one entry (https://github.com/roc-lang/roc/issues/13057).
 expect {
-	value : Try(Dict(F64, Str), WorkerCodec.Error)
-	value = WorkerCodec.decode([0xa2, 0xf9, 0, 0, 0x61, 0x61, 0xf9, 0x80, 0, 0x61, 0x62])
+	value : Try(Dict(F64, Str), WireCodec.Error)
+	value = WireCodec.decode([0xa2, 0xf9, 0, 0, 0x61, 0x61, 0xf9, 0x80, 0, 0x61, 0x62])
 	value.is_err()
 }
 
 ## Both zero signs are refused as `F32` keys too, and a zero of one sign
 ## alone is accepted as either width.
 expect {
-	both : Try(Dict(F32, Str), WorkerCodec.Error)
-	both = WorkerCodec.decode([0xa2, 0xf9, 0, 0, 0x61, 0x61, 0xf9, 0x80, 0, 0x61, 0x62])
-	negative : Try(Dict(F32, Str), WorkerCodec.Error)
-	negative = WorkerCodec.decode([0xa1, 0xf9, 0x80, 0, 0x61, 0x62])
-	positive : Try(Dict(F64, Str), WorkerCodec.Error)
-	positive = WorkerCodec.decode([0xa2, 0xf9, 0, 0, 0x61, 0x61, 0xf9, 0x3c, 0, 0x61, 0x62])
+	both : Try(Dict(F32, Str), WireCodec.Error)
+	both = WireCodec.decode([0xa2, 0xf9, 0, 0, 0x61, 0x61, 0xf9, 0x80, 0, 0x61, 0x62])
+	negative : Try(Dict(F32, Str), WireCodec.Error)
+	negative = WireCodec.decode([0xa1, 0xf9, 0x80, 0, 0x61, 0x62])
+	positive : Try(Dict(F64, Str), WireCodec.Error)
+	positive = WireCodec.decode([0xa2, 0xf9, 0, 0, 0x61, 0x61, 0xf9, 0x3c, 0, 0x61, 0x62])
 	actual =
 		\\both: ${Str.inspect(both.is_ok())}
 		\\negative: ${Str.inspect(negative.map_ok(|d| d.len()))}
@@ -517,10 +517,10 @@ expect {
 	negative = F64.from_bits(0x8000000000000000)
 	siblings = [Dict.from_list([(positive, "a")]), Dict.from_list([(negative, "b")])]
 	nested = Dict.from_list([(positive, Dict.from_list([(negative, "x")])), (1.0, Dict.empty())])
-	around : Try(Dict(F64, Dict(F64, Str)), WorkerCodec.Error)
-	around = WorkerCodec.decode([0xa2, 0xf9, 0, 0, 0xa1, 0xf9, 0x3c, 0, 0x61, 0x78, 0xf9, 0x80, 0, 0xa0])
-	tagged : Try(Dict(F64, [Pair(Dict(F64, Str))]), WorkerCodec.Error)
-	tagged = WorkerCodec.decode([0xa2, 0xf9, 0, 0, 0xa1, 0x64, 0x50, 0x61, 0x69, 0x72, 0xa0, 0xf9, 0x80, 0, 0xa1, 0x64, 0x50, 0x61, 0x69, 0x72, 0xa0])
+	around : Try(Dict(F64, Dict(F64, Str)), WireCodec.Error)
+	around = WireCodec.decode([0xa2, 0xf9, 0, 0, 0xa1, 0xf9, 0x3c, 0, 0x61, 0x78, 0xf9, 0x80, 0, 0xa0])
+	tagged : Try(Dict(F64, [Pair(Dict(F64, Str))]), WireCodec.Error)
+	tagged = WireCodec.decode([0xa2, 0xf9, 0, 0, 0xa1, 0x64, 0x50, 0x61, 0x69, 0x72, 0xa0, 0xf9, 0x80, 0, 0xa1, 0x64, 0x50, 0x61, 0x69, 0x72, 0xa0])
 	actual =
 		\\siblings: ${Str.inspect(same_bytes(siblings))}
 		\\nested: ${Str.inspect(same_bytes(nested))}
@@ -549,29 +549,29 @@ expect {
 	two_f32 = Dict.empty().insert(F32.nan, "a").insert(F32.nan, "b")
 	one : Dict(F64, Str)
 	one = Dict.empty().insert(F64.nan, "a").insert(1.0, "b")
-	one_back : Try(Dict(F64, Str), WorkerCodec.Error)
-	one_back = WorkerCodec.decode(WorkerCodec.encode(one))
+	one_back : Try(Dict(F64, Str), WireCodec.Error)
+	one_back = WireCodec.decode(WireCodec.encode(one))
 	siblings = [Dict.empty().insert(F64.nan, "a"), Dict.empty().insert(F64.nan, "b")]
-	siblings_back : Try(List(Dict(F64, Str)), WorkerCodec.Error)
-	siblings_back = WorkerCodec.decode(WorkerCodec.encode(siblings))
+	siblings_back : Try(List(Dict(F64, Str)), WireCodec.Error)
+	siblings_back = WireCodec.decode(WireCodec.encode(siblings))
 	nested : Dict(F64, Dict(F64, Str))
 	nested = Dict.empty().insert(F64.nan, Dict.empty().insert(F64.nan, "x"))
-	nested_back : Try(Dict(F64, Dict(F64, Str)), WorkerCodec.Error)
-	nested_back = WorkerCodec.decode(WorkerCodec.encode(nested))
+	nested_back : Try(Dict(F64, Dict(F64, Str)), WireCodec.Error)
+	nested_back = WireCodec.decode(WireCodec.encode(nested))
 	around : Dict(F64, Dict(F64, Str))
 	around = Dict.empty().insert(F64.nan, Dict.empty().insert(F64.nan, "x")).insert(F64.nan, Dict.empty())
 	set : Set(F64)
 	set = Set.empty().insert(F64.nan).insert(F64.nan)
-	set_back : Try(Set(F64), WorkerCodec.Error)
-	set_back = WorkerCodec.decode(WorkerCodec.encode(set))
+	set_back : Try(Set(F64), WireCodec.Error)
+	set_back = WireCodec.decode(WireCodec.encode(set))
 	nan_keys = |d| d.to_list().keep_if(|(k, _)| k.is_nan()).len()
 	actual =
-		\\two: ${Str.inspect((two_f64.len(), WorkerCodec.try_encode(two_f64) == Err(NanKeys)))}
-		\\two_f32: ${Str.inspect((two_f32.len(), WorkerCodec.try_encode(two_f32) == Err(NanKeys)))}
+		\\two: ${Str.inspect((two_f64.len(), WireCodec.try_encode(two_f64) == Err(NanKeys)))}
+		\\two_f32: ${Str.inspect((two_f32.len(), WireCodec.try_encode(two_f32) == Err(NanKeys)))}
 		\\one: ${Str.inspect(one_back.map_ok(|d| (d.len(), nan_keys(d), d.get(1.0))))}
 		\\siblings: ${Str.inspect(siblings_back.map_ok(|ds| ds.map(nan_keys)))}
 		\\nested: ${Str.inspect(nested_back.map_ok(|d| (nan_keys(d), d.to_list().map(|(_, inner)| nan_keys(inner)))))}
-		\\around: ${Str.inspect((around.len(), WorkerCodec.try_encode(around) == Err(NanKeys)))}
+		\\around: ${Str.inspect((around.len(), WireCodec.try_encode(around) == Err(NanKeys)))}
 		\\set: ${Str.inspect((set.len(), set_back.map_ok(|s| s.len())))}
 	expected =
 		\\two: (2, True)

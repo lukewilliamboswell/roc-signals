@@ -1,4 +1,4 @@
-import engine.WorkerCodec
+import Wire
 import FileInternal
 import PortJsonBody
 import Wire
@@ -57,7 +57,7 @@ import Wire
 ## - `Wire.Bytes` is the marker `{"$bytes":N}`. A plain `List(U8)` is an
 ##   array of numbers like any other list, so send bulk bytes as
 ##   `Wire.Bytes`.
-## - A file (`FileInternal.File`) is the marker `{"$file":N}`, where `N` is its
+## - A file (`Engine.File`) is the marker `{"$file":N}`, where `N` is its
 ##   index in the message's file list; the runtime hands JavaScript the
 ##   browser's own `File` (sliced to the range the value holds) where the
 ##   marker stood, and turns a `File` or `Blob` in an answer back into a
@@ -160,7 +160,7 @@ PortJson := [].{
 	## can only pass it on through the format's hooks: it cannot write text
 	## the hooks did not, or reset the nesting count that makes `encode`
 	## refuse a value nested past `max_depth`. It wraps a transparent body
-	## from the unexposed `PortJsonBody`, as `WorkerCodec.Enc` wraps one,
+	## from the unexposed `PortJsonBody`, as `WireCodec.Enc` wraps one,
 	## because an opaque record holding a file loses its unique hold on its
 	## lists (https://github.com/roc-lang/roc/issues/13081).
 	Out :: PortJsonBody.Out
@@ -765,7 +765,7 @@ PortJson := [].{
 
 		## A file: a marker naming its place in the message's file list,
 		## which travels beside the text.
-		encode_handle : Format, { attachment : WorkerCodec.Attachment(FileInternal.Scope), metadata : List(WorkerCodec.Field) }, Out -> Try(Out, [])
+		encode_handle : Format, { attachment : Wire.Attachment(Wire.Scope), metadata : List(Wire.Field) }, Out -> Try(Out, [])
 		encode_handle = |_, { attachment, .. }, Out.(out)| {
 			file = FileInternal.attachment_file(attachment)
 			index = out.files.len()
@@ -774,7 +774,7 @@ PortJson := [].{
 		}
 
 		## A file: the one a marker names.
-		parse_handle : Format, { fields : List(WorkerCodec.FieldKind), state : State } -> Try({ value : { attachment : WorkerCodec.Attachment(FileInternal.Scope), metadata : List(WorkerCodec.Field) }, rest : State }, Error)
+		parse_handle : Format, { fields : List(Wire.FieldKind), state : State } -> Try({ value : { attachment : Wire.Attachment(Wire.Scope), metadata : List(Wire.Field) }, rest : State }, Error)
 		parse_handle = |_, { state, .. }| {
 			s = skip_ws(state)
 			if byte_at(s) != open_curly {
@@ -788,8 +788,9 @@ PortJson := [].{
 			index = parse_int(index_at, Narrow, U64.from_str)?
 			end = expect_byte(index.rest, close_curly)?
 			file = (body_of(s)).files.get(index.value) ? |_| NoSuchFile(index.value)
+			{ name, mime, size, start, len } = FileInternal.file_parts(file)
 			attachment = FileInternal.wire_attachment(file)
-			Ok({ value: { attachment, metadata: [Text(attachment.scope.name), Text(attachment.scope.mime), Number(attachment.scope.size), Number(attachment.scope.start), Number(attachment.scope.len)] }, rest: end })
+			Ok({ value: { attachment, metadata: [Text(name), Text(mime), Number(size), Number(start), Number(len)] }, rest: end })
 		}
 	}
 

@@ -363,7 +363,7 @@ Port := [].{
 		name,
 		timeout_ms: match timeout {
 			Unlimited => 0
-			Ms(0) => crash "contract: Ms(0) is not a port timeout; use Unlimited"
+			Ms(0) => crash "contract: a timeout of Ms(0) would be read as no timeout; write Unlimited for none"
 			Ms(value) => value.min(600000)
 		},
 		encode: |value| PortJson.encode(value),

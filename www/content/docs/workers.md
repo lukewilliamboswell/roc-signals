@@ -678,9 +678,10 @@ two is not sent. Its job's result is `NanKeys`, as `TooDeep` below.
 A handwritten codec is generic over its format and names only the hooks it
 calls: an `encoder_for` of type `format -> (T, enc -> Try(enc, []))` whose
 `where` clause lists, say, `format.encode_list` and `format.encode_str`, and
-which calls them through a local alias of `format`. It never names the
-platform's format or its states, which are not public: pass each supplied
-state through the hooks, as a derived codec does. A list, tuple or tag's
+which calls them through a local alias of `format`. Use `Wire.Format`,
+`Wire.Enc` and `Wire.State` to name the opaque types of a Web codec.
+Pass each supplied state through the hooks, as a derived codec does.
+A list, tuple or tag's
 accumulator is distinct from the writer its add callback supplies for each
 item. A handwritten parser that opens a dictionary with `parse_dict_start`
 calls `parse_dict_after_key` after each key, as a derived one does.

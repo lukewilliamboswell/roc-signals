@@ -5,11 +5,26 @@ import cbor.Cbor
 ## CBOR owns item grammar, preferred numeric forms, container checks and map
 ## ordering. Attachments travel as opaque handles with platform-typed scope.
 ## The CBOR item names their position and carries platform metadata.
-WorkerCodec := [].{
+WireCodec := [].{
 
 	## A platform handle with the typed context the platform assigned.
 	## A receiving instance supplies its own handle and context for each slot.
-	Attachment(scope) : { handle : Services.HostHandle, scope : scope }
+	Attachment(scope) :: AttachmentData(scope).{
+		is_eq : _
+	}
+
+	## The platform supplies both the held handle and its receiving context.
+	AttachmentData(scope) : { handle : Services.HostHandle, scope : scope }
+
+	## Own the attachment for a payload slot in the originating or receiving
+	## instance. Only platform adapters construct the handle and scope.
+	hold_attachment : AttachmentData(scope) -> Attachment(scope)
+	hold_attachment = |data| Attachment.(data)
+
+	## Resolve a slot for the receiving platform. Its app-facing codec
+	## forwards only the opaque attachment.
+	attachment_data : Attachment(scope) -> AttachmentData(scope)
+	attachment_data = |Attachment.(data)| data
 
 	## Inline fields a platform attaches to a resource reference. A
 	## platform chooses the field count and kinds when it declares a codec.
@@ -43,7 +58,7 @@ WorkerCodec := [].{
 	## was met at the nesting bound (`max_nesting`), whether the innermost
 	## open dictionary already has a NaN key (`nan_key`), and whether one was
 	## met with a second (`nan_keys`, see `encode_key_f64`).
-	Held(scope) : { handles : List(WorkerCodec.Attachment(scope)), depth : U64, over : Bool, nan_key : Bool, nan_keys : Bool }
+	Held(scope) : { handles : List(WireCodec.Attachment(scope)), depth : U64, over : Bool, nan_key : Bool, nan_keys : Bool }
 
 	## An open list, tuple or tag's accumulator. Its add callback creates an
 	## Enc for each value. These are different states: a container cannot be
@@ -66,7 +81,7 @@ WorkerCodec := [].{
 
 	## The reader's configuration, cursor, the handles handed to it and the
 	## open dictionaries, behind `State`.
-	StateBody(scope) := { cbor : Cbor, reader : Cbor.Reader, handles : List(WorkerCodec.Attachment(scope)), dicts : Dicts }
+	StateBody(scope) := { cbor : Cbor, reader : Cbor.Reader, handles : List(WireCodec.Attachment(scope)), dicts : Dicts }
 
 	## A dictionary a parse has opened: the keys it still has to read, and
 	## the sign of a float zero key it has read. Builtin float equality makes
@@ -692,7 +707,7 @@ WorkerCodec := [].{
 	## Encode an ordinary no-file value for platform tests of the derived format.
 	encode : a -> List(U8) where [a.encoder_for : Format -> (a, Enc({}) -> Try(Enc({}), []))]
 	encode = |value| {
-		match WorkerCodec.try_encode(value) {
+		match WireCodec.try_encode(value) {
 			Ok(bytes) => bytes
 			Err(TooDeep) => crash "internal: a platform test encoded a value nested past the bound with encode; use try_encode"
 			Err(NanKeys) => crash "internal: a platform test encoded a dictionary with two NaN keys with encode; use try_encode"
@@ -702,7 +717,7 @@ WorkerCodec := [].{
 	## Expose the writer's refusals to platform tests of own-encoded values.
 	try_encode : a -> Try(List(U8), [TooDeep, NanKeys]) where [a.encoder_for : Format -> (a, Enc({}) -> Try(Enc({}), []))]
 	try_encode = |value| {
-		encoded = WorkerCodec.encode_with_handles("payload", value)?
+		encoded = WireCodec.encode_with_handles("payload", value)?
 		if !encoded.handles.is_empty() {
 			crash "internal: a platform test encoded an attachment with try_encode; an attachment crosses only in a worker task's input or answer"
 		}
@@ -724,11 +739,11 @@ WorkerCodec := [].{
 ## A value past the nesting bound or with two NaN keys in one dictionary
 ## is refused before the writer is finished, so its placeholder and its
 ## equal keys are never checked or sent.
-encode_payload : a -> Try([Sent({ bytes : List(U8), handles : List(WorkerCodec.Attachment(scope)) }), TooDeep, NanKeys], [CountMismatch, DuplicateMapKey]) where [a.encoder_for : WorkerCodec.Format -> (a, WorkerCodec.Enc(scope) -> Try(WorkerCodec.Enc(scope), []))]
+encode_payload : a -> Try([Sent({ bytes : List(U8), handles : List(WireCodec.Attachment(scope)) }), TooDeep, NanKeys], [CountMismatch, DuplicateMapKey]) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), []))]
 encode_payload = |value| {
 	Shape : a
-	encoding = WorkerCodec.Format.{}
-	WorkerCodec.Enc.(WorkerCodec.EncBody.({ writer, held })) = Shape.encoder_for(encoding)(value, WorkerCodec.Enc.(WorkerCodec.EncBody.{ writer: Cbor.Writer.new({ key_order: Sorted }), held: { handles: [], depth: 0, over: Bool.False, nan_key: Bool.False, nan_keys: Bool.False } }))?
+	encoding = WireCodec.Format.{}
+	WireCodec.Enc.(WireCodec.EncBody.({ writer, held })) = Shape.encoder_for(encoding)(value, WireCodec.Enc.(WireCodec.EncBody.{ writer: Cbor.Writer.new({ key_order: Sorted }), held: { handles: [], depth: 0, over: Bool.False, nan_key: Bool.False, nan_keys: Bool.False } }))?
 	if held.over {
 		Ok(TooDeep)
 	} else if held.nan_keys {
@@ -741,12 +756,12 @@ encode_payload = |value| {
 
 ## Package-local checked reader entrypoint. The complete CBOR walk happens
 ## before typed callbacks, which carry the actual owned handles unchanged.
-decode_payload : List(U8), List(WorkerCodec.Attachment(scope)) -> Try(a, WorkerCodec.Error) where [a.parser_for : WorkerCodec.Format -> (WorkerCodec.State(scope) -> Try({ value : a, rest : WorkerCodec.State(scope) }, WorkerCodec.Error))]
+decode_payload : List(U8), List(WireCodec.Attachment(scope)) -> Try(a, WireCodec.Error) where [a.parser_for : WireCodec.Format -> (WireCodec.State(scope) -> Try({ value : a, rest : WireCodec.State(scope) }, WireCodec.Error))]
 decode_payload = |bytes, handles| {
 	Shape : a
 	opened = Cbor.Reader.new(bytes, { key_order: Sorted, unknown_fields: Reject, max_depth: max_cbor_depth, forms: Encoder })?
-	encoding = WorkerCodec.Format.{}
-	{ value, rest } = Shape.parser_for(encoding)(WorkerCodec.State.(WorkerCodec.StateBody.{ cbor: opened.cbor, reader: opened.reader, handles, dicts: no_dicts }))?
+	encoding = WireCodec.Format.{}
+	{ value, rest } = Shape.parser_for(encoding)(WireCodec.State.(WireCodec.StateBody.{ cbor: opened.cbor, reader: opened.reader, handles, dicts: no_dicts }))?
 	Cbor.Reader.finish(reader_of(rest))?
 	Ok(value)
 }
@@ -805,12 +820,12 @@ deepest_leaf = 3
 ## A container met at the nesting bound: one placeholder item keeps the
 ## enclosing container's count whole, its contents are not visited, and the
 ## encode is marked to be refused.
-too_deep : Cbor.Writer, WorkerCodec.Held(scope) -> Try(WorkerCodec.Enc(scope), err)
-too_deep = |output, held| Cbor.encode_null(output).map_ok(|writer| WorkerCodec.Enc.(WorkerCodec.EncBody.{ writer, held: { ..held, over: Bool.True } }))
+too_deep : Cbor.Writer, WireCodec.Held(scope) -> Try(WireCodec.Enc(scope), err)
+too_deep = |output, held| Cbor.encode_null(output).map_ok(|writer| WireCodec.Enc.(WireCodec.EncBody.{ writer, held: { ..held, over: Bool.True } }))
 
 ## Note a dictionary key that is or is not NaN: the second NaN key of one
 ## dictionary marks the encode to be refused (`NanKeys`).
-nan_noted : WorkerCodec.Held(scope), Bool -> WorkerCodec.Held(scope)
+nan_noted : WireCodec.Held(scope), Bool -> WireCodec.Held(scope)
 nan_noted = |held, nan| if !nan {
 	held
 } else if held.nan_key {
@@ -821,30 +836,30 @@ nan_noted = |held, nan| if !nan {
 
 ## The reader's configuration in a parser state, which every `Cbor.parse_*`
 ## step takes.
-config_of : WorkerCodec.State(scope) -> Cbor
-config_of = |WorkerCodec.State.(WorkerCodec.StateBody.({ cbor, .. }))| cbor
+config_of : WireCodec.State(scope) -> Cbor
+config_of = |WireCodec.State.(WireCodec.StateBody.({ cbor, .. }))| cbor
 
 ## The cursor of a parser state, for a diagnostic position or the end check.
-reader_of : WorkerCodec.State(scope) -> Cbor.Reader
-reader_of = |WorkerCodec.State.(WorkerCodec.StateBody.({ reader, .. }))| reader
+reader_of : WireCodec.State(scope) -> Cbor.Reader
+reader_of = |WireCodec.State.(WireCodec.StateBody.({ reader, .. }))| reader
 
 ## The handles a parser state was handed, which an attachment's place indexes.
-handles_of : WorkerCodec.State(scope) -> List(WorkerCodec.Attachment(scope))
-handles_of = |WorkerCodec.State.(WorkerCodec.StateBody.({ handles, .. }))| handles
+handles_of : WireCodec.State(scope) -> List(WireCodec.Attachment(scope))
+handles_of = |WireCodec.State.(WireCodec.StateBody.({ handles, .. }))| handles
 
 ## The same parser state at another cursor, for a tag's map read directly.
-with_reader : WorkerCodec.State(scope), Cbor.Reader -> WorkerCodec.State(scope)
-with_reader = |WorkerCodec.State.(WorkerCodec.StateBody.({ cbor, handles, dicts, .. })), reader| WorkerCodec.State.(WorkerCodec.StateBody.{ cbor, reader, handles, dicts })
+with_reader : WireCodec.State(scope), Cbor.Reader -> WireCodec.State(scope)
+with_reader = |WireCodec.State.(WireCodec.StateBody.({ cbor, handles, dicts, .. })), reader| WireCodec.State.(WireCodec.StateBody.{ cbor, reader, handles, dicts })
 
 ## No dictionary open: the innermost place counts no keys.
-no_dicts : WorkerCodec.Dicts
+no_dicts : WireCodec.Dicts
 no_dicts = { inner: { keys: Left(0), zero: Unseen }, outer: [] }
 
 ## The open dictionaries without the counted ones whose keys have all been
 ## read. The innermost one left is the dictionary whose key is being read:
 ## a dictionary nested in a key or a value is opened, and finishes its keys,
 ## between two keys of the dictionary around it.
-unfinished : WorkerCodec.Dicts -> WorkerCodec.Dicts
+unfinished : WireCodec.Dicts -> WireCodec.Dicts
 unfinished = |dicts| match (dicts.inner.keys, dicts.outer.last()) {
 	(Left(0), Ok(around)) => unfinished({ inner: around, outer: dicts.outer.drop_last(1) })
 	_ => dicts
@@ -853,7 +868,7 @@ unfinished = |dicts| match (dicts.inner.keys, dicts.outer.last()) {
 ## Note a dictionary the parse opens. One with no entries has no keys to
 ## check. The finished ones are dropped first, so the list stays within the
 ## reader's nesting bound.
-opened_dict : WorkerCodec.Dicts, [Left(U64), UntilDone] -> WorkerCodec.Dicts
+opened_dict : WireCodec.Dicts, [Left(U64), UntilDone] -> WireCodec.Dicts
 opened_dict = |dicts, keys| match keys {
 	Left(0) => dicts
 	_ => {
@@ -864,7 +879,7 @@ opened_dict = |dicts, keys| match keys {
 }
 
 ## Count one key read against the innermost unfinished dictionary.
-read_key : WorkerCodec.Dicts -> WorkerCodec.Dicts
+read_key : WireCodec.Dicts -> WireCodec.Dicts
 read_key = |dicts| {
 	open = unfinished(dicts)
 	match open.inner.keys {
@@ -874,7 +889,7 @@ read_key = |dicts| {
 }
 
 ## Drop an uncounted dictionary its reader has found the end of.
-closed_dict : WorkerCodec.Dicts -> WorkerCodec.Dicts
+closed_dict : WireCodec.Dicts -> WireCodec.Dicts
 closed_dict = |dicts| {
 	open = unfinished(dicts)
 	match (open.inner.keys, open.outer.last()) {
@@ -891,7 +906,7 @@ closed_dict = |dicts| {
 ## format admits (a number, `Bool`, `Str` or a tag without payloads) has the
 ## builtin equality, so this is the only collision a key can have under the
 ## strict reader.
-float_key : WorkerCodec.Dicts, [NotZero, Positive, Negative] -> Try(WorkerCodec.Dicts, [BothZeros])
+float_key : WireCodec.Dicts, [NotZero, Positive, Negative] -> Try(WireCodec.Dicts, [BothZeros])
 float_key = |dicts, key| {
 	open = unfinished(dicts)
 	match (key, open.inner) {

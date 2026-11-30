@@ -3,7 +3,7 @@ import star.Star
 import Saved
 import cbor.Cbor
 import engine.EngineHost
-import engine.WorkerCodec
+import engine.WireCodec
 import engine.Wire
 
 ## The worker wire format is total and canonical over arbitrary bytes.
@@ -101,10 +101,10 @@ gen_of = |input| {
 written_problem : List(U8) -> Try({}, Str)
 written_problem = |input| {
 	value = gen_of(input)
-	match WorkerCodec.try_encode(value) {
+	match WireCodec.try_encode(value) {
 		Ok(bytes) => {
-			back : Try(Gen, WorkerCodec.Error)
-			back = WorkerCodec.decode(bytes)
+			back : Try(Gen, WireCodec.Error)
+			back = WireCodec.decode(bytes)
 			match back {
 				Ok(again) if again == value => Ok({})
 				Ok(_) => Err("a written Gen is read back as another value")
@@ -127,26 +127,26 @@ written! = |input| match written_problem(input) {
 ## CBOR references exercise the canonical tuple without a Web type.
 Scope : [First, Second]
 
-Slot : WorkerCodec.Attachment(Scope)
+Slot : WireCodec.Attachment(Scope)
 
 Facts : { name : Str, mime : Str, size : U64, start : U64, len : U64 }
 
 Ref := { slot : Slot, facts : Facts }.{
 	is_eq : _
 
-	encoder_for : WorkerCodec.Format -> (Ref, WorkerCodec.Enc(Scope) -> Try(WorkerCodec.Enc(Scope), []))
+	encoder_for : WireCodec.Format -> (Ref, WireCodec.Enc(Scope) -> Try(WireCodec.Enc(Scope), []))
 	encoder_for = |format| |ref, state| {
 		{ name, mime, size, start, len } = ref.facts
-		WorkerCodec.Format.encode_handle(format, { attachment: ref.slot, metadata: [Text(name), Text(mime), Number(size), Number(start), Number(len)] }, state)
+		WireCodec.Format.encode_handle(format, { attachment: ref.slot, metadata: [Text(name), Text(mime), Number(size), Number(start), Number(len)] }, state)
 	}
 
-	parser_for : WorkerCodec.Format -> (WorkerCodec.State(Scope) -> Try({ value : Ref, rest : WorkerCodec.State(Scope) }, WorkerCodec.Error))
+	parser_for : WireCodec.Format -> (WireCodec.State(Scope) -> Try({ value : Ref, rest : WireCodec.State(Scope) }, WireCodec.Error))
 	parser_for = |format| |state| {
-		{ value: { attachment, metadata }, rest } = WorkerCodec.Format.parse_handle(format, { fields: [Text, Text, Number, Number, Number], state })?
+		{ value: { attachment, metadata }, rest } = WireCodec.Format.parse_handle(format, { fields: [Text, Text, Number, Number, Number], state })?
 		match metadata {
 			[Text(name), Text(mime), Number(size), Number(start), Number(len)] if start <= size and len <= size - start =>
 				Ok({ value: Ref.{ slot: attachment, facts: { name, mime, size, start, len } }, rest })
-			_ => Err(WorkerCodec.Format.invalid_value(format, rest))
+			_ => Err(WireCodec.Format.invalid_value(format, rest))
 		}
 	}
 }
@@ -156,12 +156,12 @@ Filed : { title : Str, docs : List(Ref), extra : Try(Ref, [Missing]) }
 
 table_of : {} -> List(Slot)
 table_of = |_| [
-	{ handle: EngineHost.handle_from_box(Box.box(1)), scope: First },
-	{ handle: EngineHost.handle_from_box(Box.box(2)), scope: Second },
+	WireCodec.hold_attachment({ handle: EngineHost.handle_from_box(Box.box(1)), scope: First }),
+	WireCodec.hold_attachment({ handle: EngineHost.handle_from_box(Box.box(2)), scope: Second }),
 ]
 
-decode_filed : List(U8), List(Slot) -> Try(Filed, WorkerCodec.Error)
-decode_filed = |input, table| WorkerCodec.decode_with_handles(input, table)
+decode_filed : List(U8), List(Slot) -> Try(Filed, WireCodec.Error)
+decode_filed = |input, table| WireCodec.decode_with_handles(input, table)
 
 Canon : {
 	id : U64,
@@ -188,33 +188,33 @@ bytes_per_input_byte = 64
 fixed_bytes : U64
 fixed_bytes = 65536
 
-decode_rich : List(U8) -> Try(Rich, WorkerCodec.Error)
-decode_rich = |bytes| WorkerCodec.decode(bytes)
+decode_rich : List(U8) -> Try(Rich, WireCodec.Error)
+decode_rich = |bytes| WireCodec.decode(bytes)
 
-decode_canon : List(U8) -> Try(Canon, WorkerCodec.Error)
-decode_canon = |bytes| WorkerCodec.decode(bytes)
+decode_canon : List(U8) -> Try(Canon, WireCodec.Error)
+decode_canon = |bytes| WireCodec.decode(bytes)
 
-decode_strs : List(U8) -> Try(List(Str), WorkerCodec.Error)
-decode_strs = |bytes| WorkerCodec.decode(bytes)
+decode_strs : List(U8) -> Try(List(Str), WireCodec.Error)
+decode_strs = |bytes| WireCodec.decode(bytes)
 
-decode_words : List(U8) -> Try(Dict(Str, U8), WorkerCodec.Error)
-decode_words = |bytes| WorkerCodec.decode(bytes)
+decode_words : List(U8) -> Try(Dict(Str, U8), WireCodec.Error)
+decode_words = |bytes| WireCodec.decode(bytes)
 
-decode_profiles : List(U8) -> Try(List(Profile), WorkerCodec.Error)
-decode_profiles = |bytes| WorkerCodec.decode(bytes)
+decode_profiles : List(U8) -> Try(List(Profile), WireCodec.Error)
+decode_profiles = |bytes| WireCodec.decode(bytes)
 
-decode_kinds : List(U8) -> Try(List(Kind), WorkerCodec.Error)
-decode_kinds = |bytes| WorkerCodec.decode(bytes)
+decode_kinds : List(U8) -> Try(List(Kind), WireCodec.Error)
+decode_kinds = |bytes| WireCodec.decode(bytes)
 
-decode_node : List(U8) -> Try(Node, WorkerCodec.Error)
-decode_node = |bytes| WorkerCodec.decode(bytes)
+decode_node : List(U8) -> Try(Node, WireCodec.Error)
+decode_node = |bytes| WireCodec.decode(bytes)
 
-decode_colors : List(U8) -> Try(Dict([Red, Green, Blue], List(I16)), WorkerCodec.Error)
-decode_colors = |bytes| WorkerCodec.decode(bytes)
+decode_colors : List(U8) -> Try(Dict([Red, Green, Blue], List(I16)), WireCodec.Error)
+decode_colors = |bytes| WireCodec.decode(bytes)
 
 ## Preferred scalar forms still must not let numeric float-key aliases overwrite entries.
-decode_float_keys : List(U8) -> Try(Dict(F64, Str), WorkerCodec.Error)
-decode_float_keys = |bytes| WorkerCodec.decode(bytes)
+decode_float_keys : List(U8) -> Try(Dict(F64, Str), WireCodec.Error)
+decode_float_keys = |bytes| WireCodec.decode(bytes)
 
 ## Crash unless a decode's peak memory is within the bound for `input`.
 check_bound! : Str, List(U8), Star.Stats => {}
@@ -229,7 +229,7 @@ check_bound! = |label, input, stats| {
 
 ## Decode `input` as the canonical type `a`, within the memory bound. An
 ## accepted input must be exactly the encoding of the value it decodes to.
-canonical! : Str, List(U8), (List(U8) -> Try(a, WorkerCodec.Error)) => {} where [a.Wire.Sendable]
+canonical! : Str, List(U8), (List(U8) -> Try(a, WireCodec.Error)) => {} where [a.Wire.Sendable]
 canonical! = |label, input, decode| {
 	measured = Star.measure!(label, || decode(input))
 	check_bound!(label, input, measured.stats)
@@ -240,7 +240,7 @@ canonical! = |label, input, decode| {
 		# refuses two equal keys in one map, and every NaN is read from the
 		# one canonical form, so an accepted input never holds two NaN keys
 		# in one dictionary.
-		Ok(value) => match WorkerCodec.try_encode(value) {
+		Ok(value) => match WireCodec.try_encode(value) {
 			Ok(bytes) if bytes != input => crash "an accepted ${label} input is not the encoding of the value it decodes to"
 			Ok(_) => {}
 			Err(TooDeep) => {}
@@ -255,7 +255,7 @@ test! = |input| {
 	rich = Star.measure!("Rich", || decode_rich(input))
 	check_bound!("Rich", input, rich.stats)
 	match rich.value {
-		Ok(value) => match WorkerCodec.try_encode(value) {
+		Ok(value) => match WireCodec.try_encode(value) {
 			Ok(payload) => {
 				# TODO(https://github.com/roc-lang/roc/issues/13217): remove this
 				# workaround note once the compiler fix is available. Raw checks the
@@ -266,7 +266,7 @@ test! = |input| {
 					crash "an encoded Rich is not a CBOR item"
 				}
 				match decode_rich(payload) {
-					Ok(again) if WorkerCodec.try_encode(again) == Ok(payload) => {}
+					Ok(again) if WireCodec.try_encode(again) == Ok(payload) => {}
 					Ok(_) => crash "a re-encoded Rich decodes to a value with a different encoding"
 					Err(problem) => crash "a re-encoded Rich is refused: ${Str.inspect(problem)}"
 				}
@@ -292,7 +292,7 @@ test! = |input| {
 			if !all.all(|f| within(f.facts)) {
 				crash "a decoded file's range lies outside its size"
 			}
-			again = match WorkerCodec.encode_with_handles("wire fuzz", value) {
+			again = match WireCodec.encode_with_handles("wire fuzz", value) {
 				Ok(encoded) => encoded
 				Err(TooDeep) => crash "a decoded Filed, which cannot nest, is refused as too deep"
 				Err(NanKeys) => crash "a decoded Filed, which has no dictionary, holds two NaN keys"
@@ -373,7 +373,7 @@ sample_filed = {
 	# not the `Try` the derivation omits as an absent optional field.
 	seed : Filed
 	seed = { title: "t", docs: [empty], extra: Err(Missing) }
-	match WorkerCodec.encode_with_handles("wire fuzz", seed) {
+	match WireCodec.encode_with_handles("wire fuzz", seed) {
 		Ok(encoded) => encoded.bytes
 		Err(TooDeep) => crash "a seed Filed, which cannot nest, is refused as too deep"
 		Err(NanKeys) => crash "a seed Filed, which has no dictionary, holds two NaN keys"
@@ -410,7 +410,7 @@ expect decode_canon(Saved.canon_money_float).is_err()
 expect decode_rich(Saved.rich) == Ok(sample_rich)
 
 ## Independent complete Canon seed is accepted and re-encodes byte-for-byte.
-expect decode_canon(Saved.canon) == Ok(sample_canon) and WorkerCodec.encode(sample_canon) == Saved.canon
+expect decode_canon(Saved.canon) == Ok(sample_canon) and WireCodec.encode(sample_canon) == Saved.canon
 
 ## A `Try(a, [Missing])` field holding `Err(Missing)` has one encoding: no
 ## entry. The Canon seed without its `note` entry decodes to that value and
@@ -418,9 +418,9 @@ expect decode_canon(Saved.canon) == Ok(sample_canon) and WorkerCodec.encode(samp
 ## holding `Missing` is refused.
 expect {
 	absent = { ..sample_canon, note: Err(Missing) }
-	spelled : Try({ note : Try(Str, [Missing]) }, WorkerCodec.Error)
-	spelled = WorkerCodec.decode([0xa1, 0x64, 0x6e, 0x6f, 0x74, 0x65, 0xa1, 0x63, 0x45, 0x72, 0x72, 0x67, 0x4d, 0x69, 0x73, 0x73, 0x69, 0x6e, 0x67])
-	decode_canon(Saved.canon_absent_note) == Ok(absent) and WorkerCodec.encode(absent) == Saved.canon_absent_note and spelled.is_err()
+	spelled : Try({ note : Try(Str, [Missing]) }, WireCodec.Error)
+	spelled = WireCodec.decode([0xa1, 0x64, 0x6e, 0x6f, 0x74, 0x65, 0xa1, 0x63, 0x45, 0x72, 0x72, 0x67, 0x4d, 0x69, 0x73, 0x73, 0x69, 0x6e, 0x67])
+	decode_canon(Saved.canon_absent_note) == Ok(absent) and WireCodec.encode(absent) == Saved.canon_absent_note and spelled.is_err()
 }
 
 ## The six-item file metadata array agrees with the owned-handle encoder.
@@ -430,7 +430,7 @@ expect sample_filed == Saved.filed
 ## bignum and a `U128` past 64 bits at the bound, are read back equal, and
 ## one level past it is refused.
 expect [[128, 5], [128, 11], [129, 5], [127, 5]].all(|input| written_problem(input) == Ok({}))
-expect WorkerCodec.try_encode(gen_of([129, 5])) == Err(TooDeep)
+expect WireCodec.try_encode(gen_of([129, 5])) == Err(TooDeep)
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzWireProperty := [].{

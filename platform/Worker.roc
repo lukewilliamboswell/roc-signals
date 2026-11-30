@@ -3,7 +3,7 @@ import WorkerRuntime
 import FileInternal
 import engine.Engine exposing [Elem, In, Signal]
 import FileWire as Wire
-import engine.WorkerCodec
+import engine.WireCodec
 
 ## Worker tasks: registered Roc functions an app runs off the page's thread.
 ##
@@ -81,12 +81,12 @@ Worker := [].{
 		is_eq : _
 
 		## Never called: there is no value to encode.
-		encoder_for : WorkerCodec.Format -> (Never, WorkerCodec.Enc(scope) -> Try(WorkerCodec.Enc(scope), []))
+		encoder_for : WireCodec.Format -> (Never, WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), []))
 		encoder_for = |_| |_, _| crash "internal: a Never value was encoded, and Never has no values"
 
 		## Any bytes are not a `Never`: there is no value to decode.
-		parser_for : WorkerCodec.Format -> (WorkerCodec.State(scope) -> Try({ value : Never, rest : WorkerCodec.State(scope) }, WorkerCodec.Error))
-		parser_for = |format| |state| Err(WorkerCodec.Format.invalid_value(format, state))
+		parser_for : WireCodec.Format -> (WireCodec.State(scope) -> Try({ value : Never, rest : WireCodec.State(scope) }, WireCodec.Error))
+		parser_for = |format| |state| Err(WireCodec.Format.invalid_value(format, state))
 	}
 
 	## What `task` is told about a task.
@@ -453,7 +453,7 @@ WorkerPreparation(init, state, error) :: {
 ## A job's input, decoded with the files its worker's host minted handles
 ## for, in the request's order, which carry the job's effects. The page
 ## wrote it with the same compiled module, and the reader accepts every
-## value the writer writes (`WorkerCodec.max_cbor_depth`), so a refusal is
+## value the writer writes (`WireCodec.max_cbor_depth`), so a refusal is
 ## a platform bug, or a handwritten codec whose parser does not read what
 ## its encoder writes: the app's contract error.
 held_input : Str, List(U8), List(FileInternal.File) -> input where [input.Wire.Sendable]
@@ -494,7 +494,7 @@ Answer(output, error) : [Value(output), TaskError(error), TooDeep, NanKeys, TooM
 ## A job's answer as the page reads it, with the files the page now holds
 ## for it. The decode failures are platform bugs: both instances are one
 ## compiled module, and the reader accepts every value the writer writes
-## (`WorkerCodec.max_cbor_depth`). The one exception is a handwritten codec
+## (`WireCodec.max_cbor_depth`). The one exception is a handwritten codec
 ## whose parser does not read what its encoder writes, the app's contract
 ## error.
 received : Str, List(U8), List(FileInternal.File) -> Answer(output, error) where [output.Wire.Sendable, error.Wire.Sendable]
@@ -605,7 +605,7 @@ expect {
 expect {
 	receive : List(U8), List(FileInternal.File) -> Answer(U64, Worker.Never)
 	receive = |bytes, files| received("test/double", bytes, files)
-	outcome = Reply({ output: WorkerCodec.encode(42.U64).append(0), files: [] })
+	outcome = Reply({ output: WireCodec.encode(42.U64).append(0), files: [] })
 	shown = match answer_from(outcome, receive) {
 		Ok(n) => n.to_str()
 		Err(Timeout) => "late"
