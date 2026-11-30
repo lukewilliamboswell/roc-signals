@@ -34,6 +34,7 @@ Targets := [].{
 		{ name: "table-view", main: "fuzz/table-view/main.roc", property: "fuzz/table-view/FuzzTableViewProperty.roc", suite: "FuzzLifecycle.roc" },
 		{ name: "masks", main: "fuzz/masks/main.roc", property: "fuzz/masks/FuzzMasksProperty.roc", suite: "FuzzSyntax.roc" },
 		{ name: "result-readers", main: "fuzz/result-readers/main.roc", property: "fuzz/result-readers/FuzzResultReadersProperty.roc", suite: "FuzzCodecs.roc" },
+		{ name: "handoff-wire", main: "fuzz/handoff-wire/main.roc", property: "fuzz/handoff-wire/FuzzHandoffWireProperty.roc", suite: "fuzz/handoff-wire/main.roc" },
 		{ name: "port-json", main: "fuzz/port-json/main.roc", property: "fuzz/port-json/FuzzPortJsonProperty.roc", suite: "FuzzCodecs.roc" },
 		{ name: "url", main: "fuzz/url/main.roc", property: "fuzz/url/FuzzUrlProperty.roc", suite: "FuzzSyntax.roc" },
 		{ name: "names", main: "fuzz/names/main.roc", property: "fuzz/names/FuzzNamesProperty.roc", suite: "FuzzSyntax.roc" },

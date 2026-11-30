@@ -39,7 +39,7 @@ Handoff := [].{
 	## on a cold launch. The handler can check each File for a SaveTarget.
 	open_files : { kind : kind, name : Str, types : List(FileType), entry : Engine.EntryPath } -> Kind(kind)
 	open_files = |{ kind, name, types, entry }| {
-		check_name(name)
+		check_name(name) ?? crash "contract: invalid handoff name ${Str.inspect(name)}"
 		if types.is_empty() or types.len() > 16 {
 			crash "contract: file handoff ${Str.inspect(name)} needs 1 to 16 file types"
 		}
@@ -50,11 +50,8 @@ Handoff := [].{
 	## the application URL with the registration prefix removed.
 	open_links : { kind : kind, name : Str, scheme : Str, entry : Engine.EntryPath } -> Kind(kind)
 	open_links = |{ kind, name, scheme, entry }| {
-		check_name(name)
-		letters = scheme.to_utf8()
-		if letters.is_empty() or letters.len() > 32 or !letters.all(is_letter) or scheme.starts_with("web") or scheme.starts_with("ms") or ["http", "https", "file", "data", "javascript", "blob"].contains(scheme) {
-			crash "contract: link handoff ${Str.inspect(name)} needs a permitted lowercase ASCII scheme"
-		}
+		check_name(name) ?? crash "contract: invalid handoff name ${Str.inspect(name)}"
+		check_scheme(scheme) ?? crash "contract: link handoff ${Str.inspect(name)} needs a permitted lowercase ASCII scheme"
 		Kind.({ kind, name, entry, form: Link(scheme) })
 	}
 
@@ -62,9 +59,17 @@ Handoff := [].{
 	## unique. An extension may appear in several types belonging to one kind.
 	catalogue : Props, List(Kind(kind)) -> Catalogue(kind)
 		where [kind.is_eq : kind, kind -> Bool, kind.to_hash : kind, Hasher -> Hasher]
-	catalogue = |Props.({ instances }), kinds| {
+	catalogue = |props, kinds| match Handoff.check_catalogue(props, kinds) {
+		Ok(value) => value
+		Err(reason) => crash "contract: ${reason}"
+	}
+
+	## Validate the authored values before the declaration can be attached.
+	check_catalogue : Props, List(Kind(kind)) -> Try(Catalogue(kind), Str)
+		where [kind.is_eq : kind, kind -> Bool, kind.to_hash : kind, Hasher -> Hasher]
+	check_catalogue = |Props.({ instances }), kinds| {
 		if kinds.is_empty() or kinds.len() > 16 {
-			crash "contract: a handoff catalogue needs 1 to 16 kinds"
+			return Err("a handoff catalogue needs 1 to 16 kinds")
 		}
 		var $values = Dict.empty()
 		var $names = Dict.empty()
@@ -73,30 +78,26 @@ Handoff := [].{
 		var $bytes = put_u32([if (instances == Single) 0 else 1], kinds.len().to_u32_wrap())
 		for Kind.({ kind, name, entry, form }) in kinds {
 			if $values.contains(kind) or $names.contains(name) {
-				crash "contract: duplicate kind value or name at handoff ${Str.inspect(name)}"
+				return Err("duplicate kind value or name at handoff ${Str.inspect(name)}")
 			}
 			$values = $values.insert(kind, {})
 			$names = $names.insert(name, {})
 			path = entry.text()
 			match form {
 				Files(types) => {
+					$suffixes = remember_extensions($suffixes, { name, types })?
 					$bytes = put_u32(put_str(put_str($bytes.append(1), name), path), types.len().to_u32_wrap())
 					for file_type in types {
 						extensions = file_type.extensions()
 						$bytes = put_u32(put_str(put_str($bytes, file_type.label()), file_type.mime()), extensions.len().to_u32_wrap())
 						for suffix in extensions {
-							match $suffixes.get(suffix) {
-								Ok(owner) if owner != name => crash "contract: file extension ${Str.inspect(suffix)} belongs to handoffs ${Str.inspect(owner)} and ${Str.inspect(name)}"
-								_ => {}
-							}
-							$suffixes = $suffixes.insert(suffix, name)
 							$bytes = put_str($bytes, suffix)
 						}
 					}
 				}
 				Link(scheme) => {
 					if $schemes.contains(scheme) {
-						crash "contract: duplicate link scheme ${Str.inspect(scheme)} at handoff ${Str.inspect(name)}"
+						return Err("duplicate link scheme ${Str.inspect(scheme)} at handoff ${Str.inspect(name)}")
 					}
 					$schemes = $schemes.insert(scheme, {})
 					$bytes = put_str(put_str(put_str($bytes.append(2), name), path), scheme)
@@ -104,9 +105,9 @@ Handoff := [].{
 			}
 		}
 		if $bytes.len() > 65536 {
-			crash "contract: handoff catalogue exceeds 65536 bytes"
+			return Err("handoff catalogue exceeds 65536 bytes")
 		}
-		Catalogue.({ kinds, bytes: $bytes })
+		Ok(Catalogue.({ kinds, bytes: $bytes }))
 	}
 
 	## Attach the bounded section and the sole store-scoped ingress receiver.
@@ -115,7 +116,55 @@ Handoff := [].{
 	attach = |program, Catalogue.({ kinds, bytes }), handler| {
 		entries = kinds.map(|Kind.({ entry, .. })| entry)
 		declared = EngineHost.with_declaration(program, { section: 16, bytes, entries })
-		EngineHost.with_root_ingress(declared, { expect_initial: True, decode: |phase, record, handles| decode(kinds, phase, record, handles), handler })
+		EngineHost.with_root_ingress(declared, { expect_initial: True, decode: |phase, record, handles| Handoff.decode({ kinds, phase, record, handles }), handler })
+	}
+
+	## Decode exactly one platform ingress record and its staged handles.
+	decode : { kinds : List(Kind(kind)), phase : EngineHost.IngressPhase, record : List(U8), handles : List(EngineHost.HostHandle) } -> Try(Handed(kind), Str)
+	decode = |{ kinds, phase, record, handles }| {
+		count = read_u32(record)?.to_u64()
+		if count > 4096 or (phase == Later and count != 1) {
+			return Err("invalid number of handoffs for ingress phase")
+		}
+		var $bytes = record.drop_first(4)
+		var $handles = handles
+		var $values = []
+		while $values.len() < count {
+			index = read_u32($bytes)?.to_u64()
+			Kind.({ kind, form, .. }) = kinds.get(index) ? |_| "undeclared handoff kind"
+			tag = $bytes.get(4) ? |_| "missing handoff form"
+			tail = $bytes.drop_first(5)
+			match (tag, form) {
+				(1, Files(_)) => {
+					minted = read_u32(tail)?.to_u64()
+					handle_limit = read_u32(tail.drop_first(4))?.to_u64()
+					unreadable = read_u32(tail.drop_first(8))?.to_u64()
+					if minted > 64 or minted + handle_limit + unreadable == 0 {
+						return Err("invalid file handoff count")
+					}
+					decoded = FileInternal.take_snapshots({ count: minted, bytes: tail.drop_first(12), handles: $handles })?
+					$bytes = decoded.bytes
+					$handles = decoded.handles
+					$values = $values.append(Files({ kind, files: decoded.files, refused: { handle_limit, unreadable } }))
+				}
+				(2, Link(scheme)) => {
+					{ url, rest } = decode_link(scheme, tail)?
+					$bytes = rest
+					$values = $values.append(Link({ kind, url }))
+				}
+				_ => return Err("handoff form differs from its declaration")
+			}
+		}
+		if !$bytes.is_empty() or !$handles.is_empty() {
+			return Err("trailing handoff bytes or handles")
+		}
+		match phase {
+			Initial => Ok(AtStart($values))
+			Later => match $values {
+				[value] => Ok(Later(value))
+				_ => Err("later ingress needs one handoff")
+			}
+		}
 	}
 
 	## The empty required Web declaration for a module with no receiver.
@@ -142,23 +191,31 @@ Handoff := [].{
 			return Err("invalid handoff kind count")
 		}
 		var $kinds = []
+		var $schemes = Dict.empty()
+		var $suffixes = Dict.empty()
 		var $tail = body.drop_first(5)
 		while $kinds.len() < count {
 			tag = $tail.first() ? |_| "truncated handoff declaration"
 			called = read_str($tail.drop_first(1))?
 			path = read_str(called.rest)?
 			entry = Engine.EntryPath.from_str(path.text) ? |InvalidEntryPath(reason)| reason
-			check_name(called.text)
+			check_name(called.text)?
 			if $kinds.any(|kind| kind.name == called.text) {
 				return Err("duplicate name in handoff declaration")
 			}
 			decoded = match tag {
 				1 => {
 					types = read_types(path.rest)?
+					$suffixes = remember_extensions($suffixes, { name: called.text, types: types.types })?
 					{ form: Files(types.types), rest: types.rest }
 				}
 				2 => {
 					scheme = read_str(path.rest)?
+					check_scheme(scheme.text)?
+					if $schemes.contains(scheme.text) {
+						return Err("duplicate scheme in handoff declaration")
+					}
+					$schemes = $schemes.insert(scheme.text, {})
 					{ form: Link(scheme.text), rest: scheme.rest }
 				}
 				_ => return Err("unknown form in handoff declaration")
@@ -238,13 +295,41 @@ Form : [Files(List(FileType)), Link(Str)]
 is_letter : U8 -> Bool
 is_letter = |byte| byte >= 'a' and byte <= 'z'
 
-check_name : Str -> {}
+check_name : Str -> Try({}, Str)
 check_name = |name| {
 	bytes = name.to_utf8()
 	if bytes.is_empty() or bytes.len() > 32 or !bytes.all(|byte| is_letter(byte) or (byte >= '0' and byte <= '9') or byte == '-') {
-		crash "contract: a handoff name needs 1 to 32 lowercase ASCII letters, digits or hyphens, got ${Str.inspect(name)}"
+		Err("a handoff name needs 1 to 32 lowercase ASCII letters, digits or hyphens, got ${Str.inspect(name)}")
+	} else {
+		Ok({})
 	}
-	{}
+}
+
+check_scheme : Str -> Try({}, Str)
+check_scheme = |scheme| {
+	letters = scheme.to_utf8()
+	if letters.is_empty() or letters.len() > 32 or !letters.all(is_letter) or scheme.starts_with("web") or scheme.starts_with("ms") or ["http", "https", "file", "data", "javascript", "blob"].contains(scheme) {
+		Err("a handoff link needs a permitted lowercase ASCII scheme")
+	} else {
+		Ok({})
+	}
+}
+
+## An extension can appear in two file types of one kind, but cannot
+## belong to two kinds in one catalogue.
+remember_extensions : Dict(Str, Str), { name : Str, types : List(FileType) } -> Try(Dict(Str, Str), Str)
+remember_extensions = |held, { name, types }| {
+	var $suffixes = held
+	for file_type in types {
+		for suffix in file_type.extensions() {
+			match $suffixes.get(suffix) {
+				Ok(owner) if owner != name => return Err("file extension ${Str.inspect(suffix)} belongs to handoffs ${Str.inspect(owner)} and ${Str.inspect(name)}")
+				_ => {}
+			}
+			$suffixes = $suffixes.insert(suffix, name)
+		}
+	}
+	Ok($suffixes)
 }
 
 put_u32 : List(U8), U32 -> List(U8)
@@ -304,53 +389,6 @@ read_types = |bytes| {
 	Ok({ types: $types, rest: $tail })
 }
 
-decode : List(Handoff.Kind(kind)), EngineHost.IngressPhase, List(U8), List(EngineHost.HostHandle) -> Try(Handoff.Handed(kind), Str)
-decode = |kinds, phase, record, handles| {
-	count = read_u32(record)?.to_u64()
-	if count > 4096 or (phase == Later and count != 1) {
-		return Err("invalid number of handoffs for ingress phase")
-	}
-	var $bytes = record.drop_first(4)
-	var $handles = handles
-	var $values = []
-	while $values.len() < count {
-		index = read_u32($bytes)?.to_u64()
-		Handoff.Kind.({ kind, form, .. }) = kinds.get(index) ? |_| "undeclared handoff kind"
-		tag = $bytes.get(4) ? |_| "missing handoff form"
-		tail = $bytes.drop_first(5)
-		match (tag, form) {
-			(1, Files(_)) => {
-				minted = read_u32(tail)?.to_u64()
-				handle_limit = read_u32(tail.drop_first(4))?.to_u64()
-				unreadable = read_u32(tail.drop_first(8))?.to_u64()
-				if minted > 64 or minted + handle_limit + unreadable == 0 {
-					return Err("invalid file handoff count")
-				}
-				decoded = FileInternal.take_snapshots({ count: minted, bytes: tail.drop_first(12), handles: $handles })?
-				$bytes = decoded.bytes
-				$handles = decoded.handles
-				$values = $values.append(Files({ kind, files: decoded.files, refused: { handle_limit, unreadable } }))
-			}
-			(2, Link(scheme)) => {
-				{ url, rest } = decode_link(scheme, tail)?
-				$bytes = rest
-				$values = $values.append(Link({ kind, url }))
-			}
-			_ => return Err("handoff form differs from its declaration")
-		}
-	}
-	if !$bytes.is_empty() or !$handles.is_empty() {
-		return Err("trailing handoff bytes or handles")
-	}
-	match phase {
-		Initial => Ok(AtStart($values))
-		Later => match $values {
-			[value] => Ok(Later(value))
-			_ => Err("later ingress needs one handoff")
-		}
-	}
-}
-
 decode_link : Str, List(U8) -> Try({ url : Try(Str, Handoff.LinkError), rest : List(U8) }, Str)
 decode_link = |scheme, record| match record {
 	[0, .. as tail] => {
@@ -398,8 +436,8 @@ expect {
 	kind = Handoff.open_links({ kind: Link, name: "deep", scheme: "example", entry: "/open" })
 	empty = [0, 0, 0, 0]
 	link = put_str([1, 0, 0, 0, 0, 0, 0, 0, 2, 0], "example:open")
-	first = decode([kind], Initial, empty, [])?
-	later = decode([kind], Later, link, [])?
+	first = Handoff.decode({ kinds: [kind], phase: Initial, record: empty, handles: [] })?
+	later = Handoff.decode({ kinds: [kind], phase: Later, record: link, handles: [] })?
 	[
 		match first {
 			AtStart([]) => True
@@ -409,8 +447,8 @@ expect {
 			Later(Link({ kind: Link, url: Ok("example:open") })) => True
 			_ => False
 		},
-		decode([kind], Later, empty, []).is_err(),
-		decode([kind], Initial, empty.append(0), []).is_err(),
+		Handoff.decode({ kinds: [kind], phase: Later, record: empty, handles: [] }).is_err(),
+		Handoff.decode({ kinds: [kind], phase: Initial, record: empty.append(0), handles: [] }).is_err(),
 	] == [True, True, True, True]
 }
 
