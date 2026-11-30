@@ -243,4 +243,21 @@ test("file request decoding refuses truncated, trailing and wrong-count records"
   const request = decodeFileRequest(FILE_SAVE_AS, save, 0);
   assert.equal(request.name, "x");
   assert.equal(read(request.contents.bytes), "y");
+  assert.deepEqual(decodeFileRequest(FILE_SAVE_AS, save, 0, { preflight: true }).contents, { bytes: null });
+  assert.deepEqual(decodeFileRequest(FILE_SAVE_AS, save, 0, { maxSaveBytes: 0 }).contents, { tooLarge: { count: 1, limit: 0 } });
+  save.fill(0);
+  assert.equal(read(request.contents.bytes), "y");
+});
+
+test("file request descriptors use the complete checked grammar", () => {
+  const word = (n) => [n, 0, 0, 0];
+  const text = (value) => [...word(encode(value).length), ...encode(value)];
+  const record = (label, mime, extensions) => Uint8Array.of(1, 1, ...word(1), ...text(label), ...text(mime), ...word(extensions.length), ...extensions.flatMap(text));
+  const valid = [".ext_1", `.${"a".repeat(31)}`];
+  assert.deepEqual(decodeFileRequest(FILE_OPEN, record("Données", "application/vnd.example+x", valid), 0).accept[0].extensions, valid);
+  assert.throws(() => decodeFileRequest(FILE_OPEN, record("bad\nlabel", "text/plain", valid), 0), /descriptor/);
+  assert.throws(() => decodeFileRequest(FILE_OPEN, record("a", "text/*", valid), 0), /descriptor/);
+  assert.throws(() => decodeFileRequest(FILE_OPEN, record("a", "text/plain\n", valid), 0), /descriptor/);
+  assert.throws(() => decodeFileRequest(FILE_OPEN, record("a", "text/plain", [".bad\n"]), 0), /extension/);
+  assert.throws(() => decodeFileRequest(FILE_OPEN, record("a", "text/plain", [".same", ".same"]), 0), /extension/);
 });

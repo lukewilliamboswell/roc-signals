@@ -4912,12 +4912,14 @@ export class RocEngineRuntime {
     const request = (op, fields = {}) => ({ op, id, serviceKind: kind, ...fields });
     let effect;
     if (id !== undefined) {
+      if (progressMs !== 0 && ![1, 12, 15].includes(kind)) throw new ContractFault("contract: service has no transfer progress");
       if (kind === FILE_OPEN || kind === FILE_REPLACE || kind === FILE_SAVE_AS) {
         try {
-          const decoded = decodeFileRequest(kind, payload, handles.length);
+          const decoded = decodeFileRequest(kind, payload, handles.length, { preflight, maxSaveBytes: this.fileService.maxSaveBytes });
           const expected = kind === FILE_REPLACE ? [4] : [];
-          if (decoded.contents && !Object.hasOwn(decoded.contents, "bytes")) expected.push(1);
+          if (decoded.contents && Object.hasOwn(decoded.contents, "start")) expected.push(1);
           checkedHandles(expected);
+          if (!preflight && kind === FILE_REPLACE && handles[0].entry !== decoded.entry) throw new Error("replace names the wrong entry");
           return { op: "fileService", id, request: decoded, handles };
         } catch (error) {
           throw new ContractFault(`contract: malformed file service request: ${error.message}`);
@@ -4931,7 +4933,6 @@ export class RocEngineRuntime {
         return request("crypto", crypto.request);
       }
       if (![8, 9, 10, 11, 12, 13, 14].includes(kind)) checkedHandles([]);
-      if (progressMs !== 0 && ![1, 12, 15].includes(kind)) throw new ContractFault("contract: service has no transfer progress");
       switch (kind) {
         case 1: effect = request("http", network()); break;
         case 2: effect = request("get", { key: text() }); break;

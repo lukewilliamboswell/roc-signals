@@ -4,5 +4,5 @@ platform/runtime.mjs	78557
 platform/worker.mjs	5038
 platform/environment.mjs	2042
 platform/startup.mjs	4709
-platform/file-service.mjs	4765
+platform/file-service.mjs	5087
 platform/handoffs.mjs	2188

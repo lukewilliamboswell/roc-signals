@@ -72,7 +72,9 @@ export function encodeSnapshots(snapshots, overflow = () => result("snapshotUnav
   return { tag: tags.snapshots, parts, resources, overflow };
 }
 
-export function decodeFileRequest(kind, payload, handleCount) {
+// Preflight validates framing without retaining any Wasm memory. Actual
+// requests own the inline bytes that an async picker or writer will use.
+export function decodeFileRequest(kind, payload, handleCount, { preflight = false, maxSaveBytes = LIMIT } = {}) {
   const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   let at = 0;
   let expected = 0;
@@ -99,17 +101,31 @@ export function decodeFileRequest(kind, payload, handleCount) {
     for (let index = 0; index < count; index += 1) {
       const label = text(), mime = text();
       const size = view.getUint32(take(4), true);
-      if (size < 1 || size > 32) throw new Error("invalid file service descriptor");
+      const tokens = mime.length <= 128 ? mime.split("/") : [];
+      if (!label || label.length > 128 || /[\x00-\x1f]/.test(label) || encoder.encode(label).length > 128 ||
+          tokens.length !== 2 || tokens.some(token => !token || token === "*" || /[^a-z0-9!#$%&'*+.^_`|~-]/.test(token)) ||
+          size < 1 || size > 32) throw new Error("invalid file service descriptor");
       const extensions = [];
-      for (let suffix = 0; suffix < size; suffix += 1) extensions.push(text());
+      for (let suffix = 0; suffix < size; suffix += 1) {
+        const extension = text();
+        if (extension[0] !== "." || extension.length < 2 || extension.length > 32 || /[^a-z0-9_-]/.test(extension.slice(1)) || extensions.includes(extension)) {
+          throw new Error("invalid file service extension");
+        }
+        extensions.push(extension);
+      }
       accepted.push({ label, mime, extensions });
     }
     return accepted;
   };
   const contents = () => {
-    if (!flag()) return { bytes: payload.subarray(take(payload.length - at)) };
-    expected += 1;
-    return { start: natural(), length: natural() };
+    if (flag()) {
+      expected += 1;
+      return { start: natural(), length: natural() };
+    }
+    const length = payload.length - at;
+    const start = take(length);
+    if (length > maxSaveBytes) return { tooLarge: { count: length, limit: maxSaveBytes } };
+    return { bytes: preflight ? null : new Uint8Array(payload.subarray(start)) };
   };
   let request;
   switch (kind) {
@@ -462,7 +478,8 @@ export class FileService {
       throw new Error("replace names the wrong target entry");
     }
     if (request.kind !== FILE_OPEN) {
-      const { bytes, start, length } = request.contents;
+      const { bytes, start, length, tooLarge: overflow } = request.contents;
+      if (overflow !== undefined) return tooLarge(overflow);
       if (bytes !== undefined) {
         const limit = this.maxSaveBytes;
         if (bytes.length > limit) return tooLarge({ count: bytes.length, limit });
