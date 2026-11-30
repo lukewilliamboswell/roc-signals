@@ -515,7 +515,10 @@ received = |name, bytes, files| {
 
 ## A worker request's result as a task's: its answer, or why there is none.
 answered : Engine.Result, (List(U8), List(FileInternal.File) -> Answer(output, error)) -> Try(output, [Failed(error), Timeout, Refused, TooDeep, NanKeys, TooManyFiles, Lost(WorkerRuntime.WorkFault)])
-answered = |res, receive| match WorkerRuntime.outcome(res) {
+answered = |res, receive| answer_from(WorkerRuntime.outcome(res), receive)
+
+answer_from : WorkerRuntime.Outcome, (List(U8), List(FileInternal.File) -> Answer(output, error)) -> Try(output, [Failed(error), Timeout, Refused, TooDeep, NanKeys, TooManyFiles, Lost(WorkerRuntime.WorkFault)])
+answer_from = |outcome, receive| match outcome {
 	Reply({ output, files }) =>
 		match receive(output, files) {
 			Value(value) => Ok(value)
@@ -550,4 +553,64 @@ timeout_ms_of = |timeout| match timeout {
 	Unlimited => 0
 	Ms(0) => crash "contract: a timeout of Ms(0) would be read as no timeout; write Unlimited for none"
 	Ms(ms) => ms
+}
+
+## The two request forms expose the same engine request through ask and request.
+expect {
+	task : Worker.Task(U64, U64, Worker.Never)
+	task = Worker.task({ name: "test/ask", run!: |n| Ok(n + 1) })
+	preparation : Worker.Preparation(Str, U64, Worker.Never)
+	preparation = Worker.preparation({ name: "test/prepare", prepare!: |text| Ok(text.count_utf8_bytes()) })
+	prepared = preparation.task({ name: "test/prepare/add", run!: |length, n| Ok(length + n) })
+	question = { init: "input", input: 7.U64 }
+	{ task: task.ask(7).sent(), prepared: prepared.ask(question).sent() } == { task: task.request(7), prepared: prepared.request(question) }
+}
+
+Chain := [Link(Chain), End].{
+	parser_for : _
+	encoder_for : _
+	is_eq : _
+}
+
+chain : U64 -> Chain
+chain = |levels| {
+	var $value = Chain.End
+	for _ in (0.U64).until(levels) {
+		$value = Chain.Link($value)
+	}
+	$value
+}
+
+## The task writer bounds depth and file attachments and rejects ambiguous NaN keys.
+expect {
+	deep : Try(Chain, Worker.Never)
+	deep = Ok(chain(129))
+	files : Try(List(FileInternal.File), Worker.Never)
+	files = Ok((0.U64).until(17).fold([], |held, i| held.append(FileInternal.held_file(Box.box(0x1010001 + i)))))
+	keys : Try(Dict(F64, U8), Worker.Never)
+	keys = Ok(Dict.empty().insert(F64.nan, 1).insert(F64.nan, 2))
+	{ at_bound: sent("chain", chain(128)).is_ok(), past_bound: sent("chain", chain(129)).is_err(), deep: answer_of("chain", deep), many: answer_of("files", files), nan: answer_of("keys", keys) } == {
+		at_bound: True,
+		past_bound: True,
+		deep: [0, 0, 0, 0, 2],
+		many: [0, 0, 0, 0, 3],
+		nan: [0, 0, 0, 0, 4],
+	}
+}
+
+## A task that cannot fail matches its result without a Failed arm.
+expect {
+	receive : List(U8), List(FileInternal.File) -> Answer(U64, Worker.Never)
+	receive = |bytes, files| received("test/double", bytes, files)
+	outcome = Reply({ output: WorkerCodec.encode(42.U64).append(0), files: [] })
+	shown = match answer_from(outcome, receive) {
+		Ok(n) => n.to_str()
+		Err(Timeout) => "late"
+		Err(Refused) => "refused"
+		Err(TooDeep) => "too deep"
+		Err(NanKeys) => "NaN keys"
+		Err(TooManyFiles) => "too many files"
+		Err(Lost(_)) => "lost"
+	}
+	shown == "42"
 }

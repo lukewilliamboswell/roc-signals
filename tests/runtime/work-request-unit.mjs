@@ -1,4 +1,4 @@
-// A work request (FX kind 8) with a value or an operand outside the request
+// A work request (SERVICE_FX kind 8) with a value or an operand outside the request
 // is a `contract` fault (design.md, Appendix B, FX kinds), not an executor
 // failure. Each case is a raw command batch, encoded here independently of
 // the engine's encoder, applied by a runtime bound to the test fixture's
@@ -14,8 +14,10 @@ const check = (name, test) => {
 const word = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
 const part = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
 const text = value => { const bytes = [...new TextEncoder().encode(value)]; return [...word(bytes.length), ...bytes]; };
-const FX = protocolFixtureFacts.ops.find(row => row.name === "FX").code;
-const declarations = Uint8Array.from([...part(2, word(0)), ...part(5, word(0)), ...part(6, word(0)), ...part(10, [110, 1]), ...part(11, word(0)), ...protocolFixtureSection, ...part(14, [0]), ...part(16, [0, ...word(0)])]);
+const FX = protocolFixtureFacts.ops.find(row => row.name === "SERVICE_FX").code;
+const legacyFx = protocolFixtureFacts.ops.find(row => row.name === "FX").code;
+const natural = n => [...word(n), ...word(0)];
+const declarations = Uint8Array.from([...part(2, word(0)), ...part(5, word(0)), ...part(6, word(0)), ...part(10, [110, 1]), ...part(11, word(0)), ...protocolFixtureSection, ...part(14, [0]), ...part(16, [0, ...word(0)]), ...part(17, [...word(2), ...text("sum"), ...text("index")])]);
 
 const runtimeWith = batch => {
   const memory = new WebAssembly.Memory({ initial: 2 });
@@ -30,22 +32,26 @@ const runtimeWith = batch => {
   const runtime = new RocEngineRuntime(x, root, { manualEffects: true, module: {} });
   // The fixture's bindings, read through the ordinary declaration reader;
   // the batch is then applied as a mounted runtime applies one.
-  runtime.protocol = readDeclarations(x).bindings;
+  const declared = readDeclarations(x);
+  runtime.protocol = declared.bindings;
+  runtime.workerNames = declared.workerNames;
   new Uint8Array(memory.buffer).set(batch); length = batch.length;
   const error = console.error; console.error = () => {};
   try { runtime.guard(() => runtime.apply()); } finally { console.error = error; }
   return runtime;
 };
 
-// One work request: `task`, its input bytes, its files, then timeout,
-// cancel policy and prepared flag, and the preparation's operands if any.
-const work = ({ input = [1, 2, 3], files = [], cancel = 1, flag = 0, prep = [] } = {}) =>
-  [0, FX, ...word(1), 8, ...text("sum"), ...word(input.length), ...input, ...word(files.length), ...files.flat(), ...word(0), cancel, flag, ...prep];
+// Keep ordered handles in the generic envelope; the worker body carries ranges.
+const frame = (payload, tokens = []) => [0, FX, ...word(1), 8, 0, ...word(0), ...word(tokens.length), ...tokens.flatMap(natural), ...word(payload.length), ...payload];
+const work = ({ input = [1, 2, 3], files = [], tokens = [], cancel = 1, flag = 0, prep = [], task = text("sum") } = {}) =>
+  frame([...task, ...word(input.length), ...input, ...word(files.length), ...files.flat(), ...word(0), cancel, flag, ...prep], tokens);
 
-check("a well-formed work request is accepted", () => {
+check("a well-formed work request retains the input independently of linear memory", () => {
   const runtime = runtimeWith(work());
   assert.equal(runtime.poisoned, null);
   assert.equal(runtime.pendingEffects().length, 1);
+  new Uint8Array(runtime.x.memory.buffer).fill(0);
+  assert.deepEqual([...runtime.live.get(1).req.input], [1, 2, 3]);
 });
 check("a well-formed preparation's task is accepted", () => {
   const runtime = runtimeWith(work({ flag: 1, prep: [...text("index"), ...word(2), ...word(0)] }));
@@ -57,24 +63,23 @@ const contract = (name, batch, detail) => check(name, () => {
   assert.equal(runtime.poisoned?.class, "contract", `class ${runtime.poisoned?.class}: ${runtime.poisoned?.message}`);
   if (detail) assert.match(runtime.poisoned.message, detail);
 });
-const full = work();
-contract("input longer than the request is a contract fault", [0, FX, ...word(1), 8, ...text("sum"), ...word(1000), 1, 2, 3], /work request/);
-contract("a truncated task name is a contract fault", [0, FX, ...word(1), 8, ...word(1000), 115], /work request/);
-contract("file ranges beyond the request are a contract fault", [0, FX, ...word(1), 8, ...text("sum"), ...word(0), ...word(1000)], /work request/);
-contract("a request cut before its policy bytes is a contract fault", full.slice(0, -3), /work request/);
-contract("cancel policy 0 is a contract fault", work({ cancel: 0 }), /cancel policy 0/);
-contract("cancel policy 3 is a contract fault", work({ cancel: 3 }), /cancel policy 3/);
-contract("prepared flag 2 is a contract fault", work({ flag: 2 }), /flag 2/);
+contract("input longer than the request is a contract fault", frame([...text("sum"), ...word(1000), 1, 2, 3]), /short Web service operand/);
+contract("a truncated task name is a contract fault", frame([...word(1000), 115]), /short Web service operand/);
+contract("a task outside the compiled catalogue is a contract fault", work({ task: text("missing") }), /compiled catalogue/);
+contract("file ranges beyond the request are a contract fault", frame([...text("sum"), ...word(0), ...word(1)]), /ordered Blob handles/);
+contract("a request cut before its policy bytes is a contract fault", work().slice(0, -3), /short service command/);
+contract("cancel policy 0 is a contract fault", work({ cancel: 0 }), /worker timeout or policy/);
+contract("cancel policy 3 is a contract fault", work({ cancel: 3 }), /worker timeout or policy/);
+contract("prepared flag 2 is a contract fault", work({ flag: 2 }), /worker timeout or policy/);
 contract("a preparation's input longer than the input is a contract fault", work({ flag: 1, prep: [...text("index"), ...word(4), ...word(0)] }), /preparation operands/);
 contract("a preparation's files beyond the request's files are a contract fault", work({ flag: 1, prep: [...text("index"), ...word(0), ...word(1)] }), /preparation operands/);
-contract("a preparation cut before its operands is a contract fault", work({ flag: 1, prep: [...text("index"), ...word(0)] }), /work request/);
-contract("a truncated preparation name is a contract fault", work({ flag: 1, prep: [...word(1000)] }), /work request/);
-// A file the runtime does not hold, or a name that is not UTF-8, can only
-// come from an engine and runtime that disagree: a contract fault too.
+contract("a preparation cut before its operands is a contract fault", work({ flag: 1, prep: [...text("index"), ...word(0)] }), /short Web service operand/);
+contract("a truncated preparation name is a contract fault", work({ flag: 1, prep: [...word(1000)] }), /short Web service operand/);
 const invalidName = [...word(2), 0xc3, 0x28];
-contract("a file handle the runtime does not hold is a contract fault", work({ files: [[...word(77), ...word(0), ...word(0), ...word(0), ...word(0), ...word(0)]] }), /file handle 77/);
-contract("a task name that is not UTF-8 is a contract fault", [0, FX, ...word(1), 8, ...invalidName, ...word(0), ...word(0), ...word(0), 1, 0], /task name is not UTF-8/);
-contract("a preparation name that is not UTF-8 is a contract fault", work({ flag: 1, prep: [...invalidName, ...word(0), ...word(0)] }), /preparation name is not UTF-8/);
+contract("an unheld Blob handle is a contract fault", work({ tokens: [0x1010001], files: [[...natural(0), ...natural(0)]] }), /unheld handle/);
+contract("a task name that is not UTF-8 is a contract fault", work({ task: invalidName }), /invalid Web service text/);
+contract("a preparation name that is not UTF-8 is a contract fault", work({ flag: 1, prep: [...invalidName, ...word(0), ...word(0)] }), /invalid Web service text/);
+contract("the retired worker FX layout is rejected", [0, legacyFx, ...word(1), 8, ...text("sum"), ...word(0), ...word(0), ...word(0), 1, 0]);
 
 // onWorkerFault is the page's own observer, called just before a lost
 // job's WorkLost result is delivered: one that throws must not keep that

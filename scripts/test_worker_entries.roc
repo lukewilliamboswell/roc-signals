@@ -21,7 +21,7 @@ main! = |_args| {
 	empty = SpecRunner.put_u64(SpecRunner.put_u32([10], 0), output.len()).concat(output)
 	metadata = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64(SpecRunner.put_u32([10], 1), 3), "answer.txt"), "text/plain")
 	with_file = SpecRunner.put_u64(metadata, output.len()).concat(output).concat([97, 98, 99])
-	mint! = |count| List.repeat(Box.box(41.U64), count)
+	mint! = |count| List.repeat(Box.box(0x1010001.U64), count)
 	plain = SpecRunner.deliver_work!(program, base, 7, empty, mint!) ? WorkerAnswerDeliveryFailed
 	files = SpecRunner.deliver_work!(program, base, 7, with_file, mint!) ? WorkerAnswerDeliveryFailed
 	refused = SpecRunner.deliver_work!(program, base, 7, with_file, |_count| []) ? WorkerAnswerDeliveryFailed
@@ -32,9 +32,9 @@ main! = |_args| {
 		file_bytes: files.browser.files.map(|file| file.bytes),
 	}
 	expected = {
-		plain: [{ entry: "event", target: InFlight(0), payload: SpecRunner.put_u32([10], 0).concat(output), handles: [] }],
-		files: [{ entry: "files", target: InFlight(0), payload: metadata.concat(output), handles: [41] }],
-		refused: [{ entry: "event", target: InFlight(0), payload: [11, 2], handles: [] }],
+		plain: [{ entry: "handles", target: InFlight(0), payload: answer(SpecRunner.put_u32([10], 0).concat(output), 0), kinds: [] }],
+		files: [{ entry: "handles", target: InFlight(0), payload: answer(metadata.concat(output), 1), kinds: [1] }],
+		refused: [{ entry: "handles", target: InFlight(0), payload: answer([11, 2], 0), kinds: [] }],
 		file_bytes: [[97, 98, 99]],
 	}
 	if actual == expected {
@@ -49,31 +49,34 @@ main! = |_args| {
 probe : {} -> SpecRunner.Program({})
 probe = |_props| {
 	version: Dom.protocol_version,
-	tasks: [],
 	keys: || [],
 	init: |_boot| ({}, [], List.repeat(0, 8)),
-	event: |inst, _buf, _work, _node, _handler, _payload| (inst, [], List.repeat(0, 8)),
-	files: |inst, _buf, _work, _node, _handler, _payload, _handles| (inst, [], List.repeat(0, 8)),
-	key: |_inst, _buf, _work, _node, _handler, _payload, _keys| crash "worker answer entered the crypto key result entry",
+	event: |_, _, _, _, _, _| crash "worker answer entered an event without its service envelope",
+	files: |_, _, _, _, _, _, _| crash "worker answer entered the legacy file result entry",
+	handles: |inst, _buf, _work, _node, _handler, _payload, _handles| (inst, [], List.repeat(0, 8)),
+	ingress: |_, _, _, _, _, _| crash "worker answer entered the root ingress",
 	settled: |_inst| Ok({}),
 	live: |_inst| [7],
 }
 
-## Report observable call fields without retaining handles in the assertion.
-describe : List(SpecRunner.Call) -> List({ entry : Str, target : SpecRunner.Target, payload : List(U8), handles : List(U64) })
+## Build the independently expected service envelope.
+answer : List(U8), U32 -> List(U8)
+answer = |payload, count| {
+	head = SpecRunner.put_u32([32, 1, payload.first() ?? 0, 0], count)
+	body = payload.drop_first(1)
+	SpecRunner.put_u32(head, body.len().to_u32_wrap()).concat(body)
+}
+
+## Observe the selected entry and staged handle kinds without retaining boxes.
+describe : List(SpecRunner.Call) -> List({ entry : Str, target : SpecRunner.Target, payload : List(U8), kinds : List(U8) })
 describe = |calls| calls.map(
 	|call| {
-		entry: match call.files {
-			Event => "event"
-			Files(_) => "files"
-			Keys(_) => "key"
-		},
-		target: call.target,
-		payload: call.payload,
-		handles: match call.files {
-			Event => []
-			Files(handles) => handles.map(Box.unbox)
-			Keys(_) => []
-		},
+		(entry, kinds) = match call.files {
+			Event => ("event", [])
+			Files(_) => ("files", [])
+			ServiceHandles(held) => ("handles", held)
+			ServiceKey(_) => ("key", [])
+		}
+		{ entry, kinds, target: call.target, payload: call.payload }
 	},
 )

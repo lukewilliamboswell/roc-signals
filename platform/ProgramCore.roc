@@ -12,7 +12,7 @@ import WorkerRuntime
 ## handing it to the pure engine. It stores no mounted application data.
 ProgramCore := [].{
 
-	Program(st) :: { shared : Shared.Program(st), snapshot_declarations : List(U8), has_handoffs : Bool, ports : PortRegistry.Registry, workers : List(WorkerRuntime.Registration) }.{
+	Program(st) :: { shared : Shared.Program(st), snapshot_declarations : List(U8), has_handoffs : Bool, ports : PortRegistry.Registry, workers : List(WorkerRuntime.Registration), worker_names : List(Str) }.{
 
 		## Declare the named services that mount's JavaScript supplies. They are
 		## checked as the program is built, and again when a site issues a request.
@@ -23,12 +23,12 @@ ProgramCore := [].{
 		## the page both read the same compiled catalogue.
 		with_workers : Program(st), List(WorkerRuntime.Registration) -> Program(st)
 		with_workers = |held, registrations| {
-			catalogue = match WorkerRuntime.catalogue(registrations) {
+			combined = held.workers.concat(registrations)
+			catalogue = match WorkerRuntime.catalogue(combined) {
 				Ok(task_names) => task_names
 				Err(reason) => crash reason
 			}
-			shared = EngineHost.with_declaration(held.shared, { section: 17, bytes: names(catalogue), entries: [] })
-			{ ..held, shared, workers: registrations }
+			{ ..held, workers: combined, worker_names: catalogue }
 		}
 
 		## Receive opened files and links for the instance's lifetime. Initial
@@ -96,21 +96,21 @@ ProgramCore := [].{
 
 	## The same driver underlies the browser and native spec turn adapters.
 	driver : Program(st) -> EngineHost.Driver(st)
-	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports, workers: registrations })| {
+	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports, worker_names, .. })| {
 		handoffs = if (has_handoffs) shared else EngineHost.with_declaration(shared, { section: 16, bytes: Handoff.empty_declaration, entries: [] })
-		declared = EngineHost.with_declaration(handoffs, { section: 5, bytes: ports.bytes, entries: [] })
-		catalogue = match WorkerRuntime.catalogue(registrations) {
-			Ok(task_names) => task_names
-			Err(reason) => crash reason
+		ports_declared = EngineHost.with_declaration(handoffs, { section: 5, bytes: ports.bytes, entries: [] })
+		declared = if worker_names.is_empty() {
+			ports_declared
+		} else {
+			EngineHost.with_declaration(ports_declared, { section: 17, bytes: names(worker_names), entries: [] })
 		}
 		checked = EngineHost.with_service_check(declared, |kind, payload| PortRegistry.check(ports, { kind, payload }))
-		plain = EngineHost.driver(EngineHost.with_service_check(checked, |kind, bytes| WorkerRuntime.check(catalogue, kind, bytes)))
+		plain = EngineHost.driver(EngineHost.with_service_check(checked, |kind, bytes| WorkerRuntime.check(worker_names, kind, bytes)))
 		do_init = plain.init
 		do_event = plain.event
 		do_handles = plain.handles
 		{
 			..plain,
-			tasks: catalogue,
 			init: |boot| {
 				if boot.first() == Ok(13) {
 					crash "contract: boot section 1 (location) missing section"
@@ -188,7 +188,7 @@ wrap = |props, shared| {
 			|request| FileInternal.inline_budget(cap, request)
 		},
 	)
-	ProgramCore.Program.({ shared: budgeted, snapshot_declarations: WebEnvironment.snapshot_declarations(props), has_handoffs: False, ports: checked_ports([]), workers: [] })
+	ProgramCore.Program.({ shared: budgeted, snapshot_declarations: WebEnvironment.snapshot_declarations(props), has_handoffs: False, ports: checked_ports([]), workers: [], worker_names: [] })
 }
 
 names : List(Str) -> List(U8)

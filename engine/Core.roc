@@ -1614,21 +1614,6 @@ Core := [].{
 	## result is `Now`, so a site can write state in response to its value changing.
 	## `Http`'s `timeout_ms` of 0 means no timeout; it is capped at 10 minutes.
 	##
-	## `Work` runs a job of the task registered under `task` (see
-	## `with_workers`) on `input` in a worker, which may read the `files` the
-	## input refers to through effects and answer with files of its own; it
-	## delivers one `Work` answer or `WorkLost(fault)`. `timeout_ms` 0 means
-	## no timeout; it is capped at 10 minutes and delivers `Timeout` when it
-	## expires. `on_dispose` says whether disposing its site stops the job
-	## (`Stop`, like a timer) or keeps it and delivers its answer to the
-	## nearest surviving ancestor (`Keep`, like `Http`); `on_cancel` whether a
-	## running job that is cancelled ends its worker (`Stop`) or completes
-	## with its answer dropped (`Finish`). A task of a preparation is
-	## `Prepared`: `input` then starts with the preparation's input
-	## (`input_len` bytes, referring to the first `input_files` files), which
-	## a worker that already prepared it may skip. Issuing work for a task
-	## that is not registered is a contract error. `Worker` builds it.
-	##
 	## `ReadBytes` and `ReadUtf8` read a file into the page (`File.read_bytes`,
 	## `File.read_utf8`) and deliver one `FileBytes`, `FileText` or
 	## `FileFailed`. `Sha256` digests a file and `ObjectUrl` makes a URL that
@@ -1649,7 +1634,6 @@ Core := [].{
 		ServiceRequest(ServiceRequest),
 		ServiceCommand(ServiceCommand),
 
-		Work({ task : Str, input : List(U8), files : List(File), timeout_ms : U32, on_dispose : [Stop, Keep], on_cancel : [Stop, Finish], prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })], refusal : [None, TooDeep, NanKeys] }),
 
 		Self,
 
@@ -1748,13 +1732,11 @@ Core := [].{
 	## timer or interval tick (`Fired`), the URL after `Popstate` (`Location`), a
 	## connectivity or visibility change (`Online`, `Visible`), a `Self` follow-up
 	## (`Now`), `Refused` when the in-flight bound turned the request away, or a
-	## task job's answer with the files it holds (`Work`) or the reason it
-	## produced none (`WorkLost`), a file's bytes or text read into the page
-	## (`FileBytes`, `FileText`), a file's digest (`Digest`) or a URL that
+	## a file's bytes or text (`FileBytes`, `FileText`), a file's digest (`Digest`) or a URL that
 	## shows it (`FileUrl`), or why an operation on a file produced nothing
 	## (`FileFailed`), or a response whose body is a file
 	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
+	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
 
 	## Why an operation on a file produced nothing: a file could not be read
 	## (`Unreadable`: the user's file changed or went away since it was
@@ -1805,14 +1787,6 @@ Core := [].{
 		Refused => Err(Refused)
 		_ => crash "contract: file_url was given a result that is not from File.object_url"
 	}
-
-	## Why a `Work` request produced no output: the worker's instance faulted
-	## running the job (`Contract`, `ResourceLimit`, `OutOfMemory`,
-	## `AppCrash` and `ExpectFailed`, the fault classes of an instance), the
-	## browser has no workers (`Unavailable`), or the worker itself failed
-	## (`Executor`). The diagnostic goes to the page's console, never into the
-	## result.
-	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
 
 	## An HTTP answer at any status; classification of statuses belongs to the app.
 	Response : { status : U16, headers : List((Str, Str)), body : Str }
@@ -2806,7 +2780,7 @@ Core := [].{
 	## What a program declares beside its view, kept beside the engine root
 	## (never in the turn, whose every field costs code at each site
 	## that rebuilds it).
-	Catalogue : { workers : List(Str), check_service : (U16, List(U8) -> Try({}, Str)) }
+	Catalogue : { check_service : (U16, List(U8) -> Try({}, Str)) }
 
 	## For test platforms and harnesses: mount an app under host node 0 with the
 	## default in-flight bound of 32. The mount's commands wait in the instance
@@ -2817,13 +2791,13 @@ Core := [].{
 	## For test platforms and harnesses: mount with an explicit in-flight effect
 	## bound, running any follow-up turns the mount queued.
 	mount_with : U64, Elem(Root({})) -> App({})
-	mount_with = |max, elem| mount_in(max, { workers: [], check_service: |_, _| Ok({}) }, {}, elem)
+	mount_with = |max, elem| mount_in(max, { check_service: |_, _| Ok({}) }, {}, elem)
 
 	## For test platforms and harnesses: mount an app whose instance holds
 	## the store that starts as `start` (`Store.initial`), with an explicit
 	## in-flight bound.
 	mount_store : U64, Start(st), Elem(Root(st)) -> App(st)
-	mount_store = |max, start, elem| mount_start(max, { workers: [], check_service: |_, _| Ok({}) }, start, elem)
+	mount_store = |max, start, elem| mount_start(max, { check_service: |_, _| Ok({}) }, start, elem)
 
 	## For test platforms and harnesses: deliver a DOM event to `node` and its
 	## handler number with the event's payload, as one turn (plus any
@@ -3001,67 +2975,12 @@ Core := [].{
 	protocol_version : U32
 	protocol_version = 24
 
-	## A worker task as the catalogue holds it (design.md, "Workers"): a
-	## namespaced name (`"example.org/search/filter"`) and its effectful
-	## entry `run!`, from input bytes and the handles the worker's host minted
-	## for the job's files to its answer, `n:u32 (token:u64)* output:rest`.
-	## `Worker` makes one from a typed task; apps list it in `with_workers`.
-	##
-	## A preparation registers under its own name with the names of the
-	## tasks that read its state (`tasks`), and `prepare!` builds the
-	## [Prepared] value those tasks read; a task that is not a preparation's has no
-	## `tasks`. A preparation's `run!`, and a task's `prepare!`, are contract
-	## errors.
-	Registration :: { name : Str, tasks : List(Str), run! : (List(U8), List(File) => List(U8)), prepare! : (List(U8), List(File) => Prepared) }
-
-	## For the worker layer: the task `name`, whose effectful entry `run!`
-	## turns a request's input bytes and the handles of its files into its
-	## answer, `n:u32 (token:u64)* output:rest`. It runs in a worker
-	## instance, where it may call the platform's hosted effects on those
-	## handles and on builders it opens.
-	registration : Str, (List(U8), List(File) => List(U8)) -> Registration
-	registration = |name, run!| { name, tasks: [], run!, prepare!: not_prepared }
-
-	## For the worker layer: the preparation `name`, whose state the tasks
-	## `tasks` read. `prepare!` turns the preparation's input bytes and its
-	## files into the [Prepared] value a worker instance may keep between
-	## jobs; every answer must be what preparing afresh and asking would give.
-	registration_prepared : Str, List(Str), (List(U8), List(File) => Prepared) -> Registration
-	registration_prepared = |name, tasks, prepare!| { name, tasks, run!: |_, _| crash "contract: worker task \"${name}\" is a preparation; ask one of its tasks", prepare! }
-
-	## A preparation's state as the worker layer builds it: the
-	## preparation's name and `ask!`, a closure over the typed state that
-	## runs one of its tasks, `ask!(task, input_bytes, files)`, and answers as
-	## a task's entry does. `work_prepare!` turns it into the [Kept] value
-	## the worker's host holds.
-	Prepared :: { prep : Str, ask! : (Str, List(U8), List(File) => List(U8)) }
-
-	## For the worker layer: the prepared state of the preparation `prep`.
-	kept : Str, (Str, List(U8), List(File) => List(U8)) -> Prepared
-	kept = |prep, ask!| { prep, ask! }
-
-	## A preparation's state as a worker instance holds it between jobs
-	## (design.md, "Prepared state"): the preparation's name and `ask!`,
-	## which runs one of its tasks on the job's handles, `ask!(task,
-	## input_bytes, handles)`. It takes handles, not files, and captures the
-	## job effects `work_prepare!` was handed, so no function value appears
-	## in its type but the one the host boundary requires boxed. The state
-	## never crosses a boundary; the worker's host keeps one `Box(Kept)` as
-	## the page's host keeps one opaque instance handle, and every answer is what preparing
-	## afresh would give. Compiler workaround
-	## (https://github.com/roc-lang/roc/issues/12953): the host boundary
-	## rejects `Box(Kept)` while `ask!` is a bare function, so `ask!` is boxed
-	## on its own (`work_prepare!` boxes it, `work_ask!` unboxes it) until
-	## the plain box is accepted again.
-	Kept :: { prep : Str, ask! : Box((Str, List(U8), List(Box(U64)) => List(U8))) }
-
 	## What the host drives: the protocol version, the declaration sections (read
 	## before mount), mount once with the boot bytes, then one turn per
 	## event or effect result. Each call returns the state, the command batch and
 	## the work record, and the host lends both buffers back on the next call so
-	## they are reused in place. A worker instance of the same module never
-	## mounts; it only runs the catalogue's tasks. Apps build one with
-	## `program` or `program_boot` and bind it as `main`.
+	## they are reused in place.
+
 	## Classify a host call before it moves the instance into a turn.
 	bootstrap_gate : { pending : Bool, acknowledgement : Bool } -> [Proceed, Commit, NeedAcknowledgement, DuplicateAcknowledgement]
 	bootstrap_gate = |{ pending, acknowledgement }| match (pending, acknowledgement) {
@@ -3177,27 +3096,7 @@ Core := [].{
 		service_budget : List(U8) -> Services.Budget,
 		init : Catalogue, RootIngress(st), (List(U8) -> Services.Budget), List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
-		workers : List(Registration),
-		# Validated once when the static catalogue is authored. This immutable
-		# list contains names only, never a second reference to instance state.
-		worker_names : List(Str),
 		check_service : (U16, List(U8) -> Try({}, Str)),
-	}.{
-
-		## Add worker tasks to the program's catalogue, so its effect sites can
-		## issue `Work` requests for them. The page's instance and every worker
-		## instance evaluate the same `main`, so both see the same catalogue. At
-		## most 64 names may be registered (a preparation's and its tasks' each
-		## count) and each name once; anything else is a contract error when the
-		## catalogue is built.
-		with_workers : Program(st), List(Registration) -> Program(st)
-		with_workers = |p, registrations| {
-			combined = p.workers.concat(registrations)
-			match Core.catalogue(combined) {
-				Ok(names) => { ..p, workers: combined, worker_names: names }
-				Err(message) => crash message
-			}
-		}
 	}
 
 	## The host gives a platform event or service result its staged boxes.
@@ -3216,26 +3115,17 @@ Core := [].{
 		}
 	}
 
-	## For the platform's hosts and test harnesses: the entry points of a
-	## [Program], as the page's host calls them. A worker instance's entries
-	## are `work!`, `work_prepare!` and `work_ask!`. `settled` is the settle
-	## check (`Core.settled`) and `live` the requests in flight
-	## (`Core.fx_live`), which only harnesses call.
-	## `tasks` contains registered worker catalogue names, including preparation
-	## owners. It is bounded immutable metadata, not executable-job evidence;
-	## reading it initializes no instance and retains no application state.
-	driver : Program(st) -> { version : U32, tasks : List(Str), keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
+	## The platform's turn entry points, plus settle and liveness checks for harnesses.
+	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
 	driver = |p| {
 		init = p.init
-		tasks = p.worker_names
 		check_service = p.check_service
 		sections = p.sections
 		startup = p.startup
 		{
 			version: p.version,
-			tasks,
 			keys: || encode_declarations(sections.append({ section: 14, bytes: startup_declaration(startup) })),
-			init: |boot| init({ workers: tasks, check_service }, p.ingress, p.service_budget, boot),
+			init: |boot| init({ check_service: check_service }, p.ingress, p.service_budget, boot),
 			event: p.event,
 			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
 				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
@@ -3264,67 +3154,6 @@ Core := [].{
 		}
 	}
 
-	## For the platform's hosts: a worker instance's job entry (design.md,
-	## "Workers"). It runs the task named in `name:str input:rest` with the
-	## handles the instance's host minted for the job's files, in the
-	## request's order, and returns its answer, `n:u32 (token:u64)*
-	## output:rest`: the instance's tokens of the files the answer holds,
-	## then the answer's bytes. A name that is not a task registered in this
-	## module, or the name of a preparation's task (those run through
-	## `work_prepare!` and `work_ask!`), is a contract error that poisons this
-	## worker instance only.
-	work! : Program(st), JobEffects, List(U8), List(Box(U64)) => List(U8)
-	work! = |p, effects, payload, handles| {
-		registrations = p.workers
-		_ = catalogue_names(registrations)
-		(name, at) = get_str(payload, 0, "job payload")
-		match registrations.find_first(|r| r.name == name) {
-			Ok(r) if r.tasks.is_empty() => {
-				run! = r.run!
-				owned_bytes(run!(payload.drop_first(at), job_files(handles, effects)))
-			}
-			Ok(_) => crash "contract: worker task \"${name}\" is a preparation; ask one of its tasks"
-			Err(_) =>
-				if registrations.any(|r| r.tasks.contains(name)) {
-					crash "contract: worker task \"${name}\" belongs to a preparation; its jobs run through the preparation"
-				} else {
-					crash "contract: worker task \"${name}\" is not registered in this module"
-				}
-		}
-	}
-
-	## For the platform's hosts: a worker instance's preparation entry
-	## (design.md, "Prepared state"). It runs the preparation named in
-	## `prep:str init:rest` on that input and the handles of the
-	## preparation's files and returns the state the instance keeps. A name
-	## that is not a preparation registered in this module is a contract
-	## error that poisons this worker instance only.
-	work_prepare! : Program(st), JobEffects, List(U8), List(Box(U64)) => Kept
-	work_prepare! = |p, effects, payload, handles| {
-		registrations = p.workers
-		_ = catalogue_names(registrations)
-		(prep, at) = get_str(payload, 0, "prepare payload")
-		match registrations.find_first(|r| r.name == prep and !r.tasks.is_empty()) {
-			Ok(r) => {
-				prepare! = r.prepare!
-				prepared = prepare!(payload.drop_first(at), job_files(handles, effects))
-				ask! = prepared.ask!
-				{ prep: prepared.prep, ask!: Box.box(|task, bytes, task_handles| ask!(task, bytes, job_files(task_handles, effects))) }
-			}
-			Err(_) => crash "contract: worker task \"${prep}\" is not a preparation registered in this module"
-		}
-	}
-
-	## For the platform's hosts: a job of a preparation's task on the state an
-	## instance keeps, `task:str input:rest` with the handles of the task's
-	## own files, answering as `work!` does.
-	work_ask! : Kept, List(U8), List(Box(U64)) => List(U8)
-	work_ask! = |held, payload, handles| {
-		(task, at) = get_str(payload, 0, "job payload")
-		ask! = Box.unbox(held.ask!)
-		owned_bytes(ask!(task, payload.drop_first(at), handles))
-	}
-
 	## For the worker layer: a job's answer as its entry returns it,
 	## `n:u32 (token:u64)* output:rest`, from the answer's bytes and the
 	## files it holds, in the order the bytes refer to them. Each must be a
@@ -3346,26 +3175,6 @@ Core := [].{
 	## For the worker layer: how many files one job's answer may hold (16).
 	answer_file_limit : U64
 	answer_file_limit = max_answer_files
-
-	## For test platforms and harnesses: the catalogue rule `with_workers`
-	## enforces, as a value: the registered names in order, or the contract
-	## diagnostic for a duplicate name or more than 64 registrations.
-	catalogue : List(Registration) -> Try(List(Str), Str)
-	catalogue = |registrations| {
-		var $names = []
-		for r in registrations {
-			for name in [r.name].concat(r.tasks) {
-				if $names.len() >= max_tasks {
-					return Err("contract: with_workers registers more than ${max_tasks.to_str()} worker tasks (task \"${name}\" is over the bound)")
-				}
-				if $names.contains(name) {
-					return Err("contract: worker task \"${name}\" is registered twice in with_workers")
-				}
-				$names = $names.append(name)
-			}
-		}
-		Ok($names)
-	}
 
 	## A first-frame builder without platform input.
 	program : (() -> Elem(Root({}))) -> Program({})
@@ -3462,8 +3271,6 @@ mount_program = |{ max_inflight, profile, select_entry, build }| {
 				}
 			},
 			event: result_event,
-			workers: [],
-			worker_names: [],
 			check_service: |_, _| Ok({}),
 		},
 	)
@@ -7845,14 +7652,10 @@ derive_settle = |input, block, depth, out, tx| {
 # design.md, Appendix B).
 
 ## A browser timer stores a signed 32-bit millisecond delay.
-## Largest per-request HTTP timeout or work timeout the host will arm (10
+## Largest per-request HTTP timeout the host will arm (10
 ## minutes).
 max_timeout_ms : U32
 max_timeout_ms = 600000
-
-## The most names one worker catalogue registers (design.md, "Boundedness").
-max_tasks : U64
-max_tasks = 64
 
 ## The most files a job's answer holds (design.md, "Boundedness").
 max_answer_files : U64
@@ -7951,13 +7754,6 @@ decode_files = |record, blobs, site| {
 	($files, refused)
 }
 
-## The catalogue's names, or the contract error that building it is.
-catalogue_names : List(Registration) -> List(Str)
-catalogue_names = |registrations| match Core.catalogue(registrations) {
-	Ok(names) => names
-	Err(message) => crash message
-}
-
 ## The contract error a builder effect answered with `status`: 2 when
 ## the builder was finished, 3 when the call that opened it has ended (a
 ## builder kept in a prepared state and used by a later job).
@@ -7967,42 +7763,6 @@ builder_refused = |b, what, status| {
 		crash "contract: Builder.${what} on \"${b.name}\", a builder that outlived the call that opened it; a builder never leaves its job, so keep the file it finishes instead"
 	}
 	crash "contract: Builder.${what} on \"${b.name}\" after it was finished"
-}
-
-## A placeholder `prepare!` for a registration that is not a preparation;
-## nothing calls it, because only a preparation's name is prepared.
-not_prepared : List(U8), List(File) => Prepared
-not_prepared = |_, _| crash "internal: a task that is not a preparation was prepared"
-
-## A `Work` request's `FX` (design.md, Appendix B): kind 8, `task:str
-## input:(u32 len, raw bytes) n:u32 (token start len)*n timeout_ms:u32
-## cancel:u8 prepared:u8`, then for a preparation's task `prep:str
-## input_len:u32 input_files:u32`, so the runtime knows which preparation
-## answers it, and where its input lies, without reading the input itself.
-## A preparation's input that does not lie within the request's is a
-## contract error naming the task.
-put_work : List(U8), Str, List(U8), List(File), U32, [Stop, Finish], [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })] -> List(U8)
-put_work = |head, task, input, files, timeout_ms, on_cancel, prepared| {
-	var $b = put_u32(put_u32(put_str(head.append(8), task), input.len().to_u32_wrap()).concat(input), files.len().to_u32_wrap())
-	for file in files {
-		{ token, start, len } = file_ref(file)
-		$b = put_u64(put_u64(put_u64($b, token), start), len)
-	}
-	cancel : U8
-	cancel = match on_cancel {
-		Stop => 1
-		Finish => 2
-	}
-	b = put_u32($b, min_u32(timeout_ms, max_timeout_ms)).append(cancel)
-	match prepared {
-		Unprepared => b.append(0)
-		Prepared({ name, input_len, input_files }) => {
-			if input_len > input.len() or input_files > files.len() {
-				crash "contract: the request for worker task \"${task}\" says its preparation's input is longer than the request's"
-			}
-			put_u32(put_u32(put_str(b.append(1), name), input_len.to_u32_wrap()), input_files.to_u32_wrap())
-		}
-	}
 }
 
 ## A file's handle and range, for a request or an effect that names it.
@@ -8044,31 +7804,6 @@ put_file : List(U8), File -> List(U8)
 put_file = |buf, f| {
 	{ token, start, len } = file_ref(f)
 	put_u64(put_u64(put_u64(buf, token), start), len)
-}
-
-## `out` as a list of its own. The host keeps the output between calls and
-## never holds a seamless slice, and a job may well answer with a slice of
-## its input. `concat` onto an empty list hands back its argument, slice and
-## all, so the first byte goes into a fresh list sized for the whole output
-## first: `concat` then copies the rest into that list's own allocation in
-## one move, since it is uniquely owned and already holds the capacity.
-owned_bytes : List(U8) -> List(U8)
-owned_bytes = |out| match out {
-	[] => []
-	[first, .. as rest] => List.with_capacity(out.len()).append(first).concat(rest)
-}
-
-## Result tag 11's fault class byte (design.md, Appendix B).
-work_fault : U8 -> WorkFault
-work_fault = |class| match class {
-	1 => Contract
-	2 => ResourceLimit
-	3 => OutOfMemory
-	4 => AppCrash
-	5 => ExpectFailed
-	6 => Unavailable
-	7 => Executor
-	_ => crash "contract: effect result tag 11 carries unknown fault class ${class.to_str()}"
 }
 
 # ------------------------------------------------------------------
@@ -8118,11 +7853,6 @@ decode_result = |b| {
 		bare(Timeout)
 	} else if tag == 2 {
 		Network(text(1))
-	} else if tag == 11 {
-		match b {
-			[_, class] => WorkLost(work_fault(class))
-			_ => crash "contract: effect result tag 11 needs one fault class byte"
-		}
 	} else if tag == 13 {
 		match b {
 			[_, 1] => FileFailed(Unreadable)
@@ -8146,7 +7876,7 @@ decode_result = |b| {
 		Digest(b.drop_first(1))
 	} else if tag == 19 {
 		FileUrl(text(1))
-	} else if tag == 10 or tag == 21 {
+	} else if tag == 21 {
 		decode_held_res(b, [])
 	} else {
 		crash "contract: unknown effect result tag ${tag.to_str()}"
@@ -8177,11 +7907,6 @@ decode_held_res = |b, handles| {
 		($files, $at)
 	}
 	match b {
-		[10, ..] => {
-			count = get_u32(b, 1, what).to_u64()
-			(files, at) = files_at(5, count)
-			Work({ output: b.drop_first(at), files })
-		}
 		[21, s0, s1, ..] => {
 			status = s0.to_u16() + s1.to_u16().shl_wrap(8)
 			n = get_u32(b, 3, what).to_u64()
@@ -8255,8 +7980,8 @@ Fx : {
 
 ## What the end of a turn settles, in issue order: a focus command on a named
 ## reference (op 1 focus, 2 blur, 3 select text), resolved then so a reference
-## mounted later in the turn is found; and the work requests the turn issued,
-## each checked against the worker catalogue with its task and site path.
+## mounted later in the turn is found; and platform services the turn issued,
+## checked against their declarations with each issuing site path.
 ##
 ## The catalogue lives in [App], not in `Fx`: every site rebuilds `Fx` as it
 ## threads the turn, and with the pinned compiler each inline field of
@@ -8269,7 +7994,7 @@ Fx : {
 ## settle check (`Core.settled`) when the view it holds is not the one its
 ## table gives from scratch; the check reports it, and the pass it ran in
 ## is discarded.
-TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckTask(Str, List(U32)), CheckService(U16, List(U8), List(U32)), Drift(Str)]
+TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckService(U16, List(U8), List(U32)), Drift(Str)]
 
 TransitionBatch : { mounting : Bool, asked : Bool, types : List(Str), seen : Dict(Str, {}) }
 
@@ -8538,9 +8263,8 @@ expect {
 
 ## Requests that survive their site's disposal (design.md: an admitted
 ## effect reparents). Subscriptions, intervals, timers and operations on
-## files on the page are scoped: disposal stops them. A job is kept or
-## scoped by its task's `on_dispose`, which the caller reads from the
-## request itself.
+## files on the page are scoped: disposal stops them. A platform service's
+## policy specifies its lifetime.
 is_kept : Request -> Bool
 is_kept = |req| match req {
 	ServiceRequest(sent) => Services.request_data(sent).policy.dispose == Keep
@@ -8590,7 +8314,6 @@ put_fx_progress : List(U8), U32, Request, U32 -> List(U8)
 put_fx_progress = |c, id, req, progress_ms| {
 	head = put_u32(c.append(13), id)
 	match req {
-		Work({ task, input, files, timeout_ms, on_cancel, prepared, .. }) => put_work(head, task, input, files, timeout_ms, on_cancel, prepared)
 		ReadBytes({ file, max_bytes }) => put_u64(put_file(head.append(11).append(1), file), max_bytes)
 		ReadUtf8({ file, max_bytes }) => put_u64(put_file(head.append(11).append(2), file), max_bytes)
 		Upload({ method, url, headers, body, timeout_ms, credentials }) => {
@@ -8663,10 +8386,7 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 
 ## Refuse a request without admitting it: it takes an id but no slot, sends
 ## nothing and is not in the in-flight table, and its result is queued for
-## the next turn as the in-flight bound's `Refused` is, counted with it. A
-## worker job whose input is nested past the payload bound, or holds two
-## NaN keys in one dictionary, is refused so (`WorkRefused(TooDeep)`,
-## `WorkRefused(NanKeys)`).
+## the next turn as the in-flight bound's `Refused` is, counted with it.
 fx_refuse : Tx, List(U32), Result -> (U32, Tx)
 fx_refuse = |tx, path, res| life_step(tx, |life| FxCore.refuse(life, path, res))
 
@@ -8723,16 +8443,6 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 				(id, t1) = fx_follow($tx, path, Now)
 				$tx = t1
 				$owned = $owned.append({ id, sub: False, keep: False, a, at })
-			}
-			Work({ task, on_dispose, refusal, .. }) => {
-				t0 = with_fx($tx, |fx| { ..fx, focus: fx.focus.append(CheckTask(task, path)) })
-				(id, t1) = match refusal {
-					None => fx_admit(t0, path, req)
-					TooDeep => fx_refuse(t0, path, WorkRefused(TooDeep))
-					NanKeys => fx_refuse(t0, path, WorkRefused(NanKeys))
-				}
-				$tx = t1
-				$owned = $owned.append({ id, sub: False, keep: on_dispose == Keep, a, at })
 			}
 			ServiceCommand(sent) => {
 				{ kind, payload, handles } = Services.command_data(sent)
@@ -9578,10 +9288,6 @@ flush_turn = |incoming, programs| {
 						$tx = fx_count($tx, Stale)
 					}
 				}
-				CheckTask(task, path) =>
-					if !programs.workers.contains(task) {
-						crash "contract: worker task \"${task}\" is not registered; add its registration to with_workers (site ${show_path(path)})"
-					}
 				CheckService(kind, payload, path) => match (programs.check_service)(kind, payload) {
 					Ok(_) => {}
 					Err(reason) => crash "contract: ${reason} (site ${show_path(path)})"
@@ -9746,41 +9452,6 @@ settle_note = |a, b| {
 	Str.join_with(drifts.concat(changed).concat(invalid).concat(if (a.startup.ready != b.startup.ready) ["placeholder ready owners changed"] else []).concat(if (b.batch.asked) ["view transition requested by settle check"] else []), ", ")
 }
 
-## The worker catalogue lists its names in order, and a duplicate name or a
-## 65th registration is the contract error that names the task.
-expect {
-	reg = |name| Core.registration(name, |b, _| b)
-	var $many = []
-	var $i = 0.U64
-	while $i < 65 {
-		$many = $many.append(reg("p${$i.to_str()}"))
-		$i = $i + 1
-	}
-	actual = [
-		Str.inspect(Core.catalogue([reg("a"), reg("b")])),
-		Str.inspect(Core.catalogue([reg("a"), reg("b"), reg("a")])),
-		Str.inspect(Core.catalogue($many.take_first(64)).is_ok()),
-		Str.inspect(Core.catalogue($many)),
-	]
-	expected = [
-		"Ok([\"a\", \"b\"])",
-		"Err(\"contract: worker task \\\"a\\\" is registered twice in with_workers\")",
-		"True",
-		"Err(\"contract: with_workers registers more than 64 worker tasks (task \\\"p64\\\" is over the bound)\")",
-	]
-	actual == expected
-}
-
-## Driver metadata lists the whole registered worker catalogue without
-## mounting, including preparation owners and a preparation with no tasks.
-expect {
-	plain = Core.registration("plain", |bytes, _| bytes)
-	prepared = Core.registration_prepared("owner", ["prepared-task"], |_, _| crash "catalogue metadata must not prepare")
-	empty = Core.registration_prepared("empty-owner", [], |_, _| crash "catalogue metadata must not prepare")
-	program = Core.program(|| crash "catalogue metadata must not initialize").with_workers([plain, prepared, empty])
-	Core.driver(program).tasks == ["plain", "owner", "prepared-task", "empty-owner"]
-}
-
 ## A file's spans cover it in order, the last one shorter, a range's
 ## spans are relative to the range, as `read!` reads them, a chunk of 0
 ## bytes is refused, and a range outside the file is refused where it is
@@ -9807,44 +9478,6 @@ expect {
 		\\zero: Err(ZeroChunk)
 		\\outside: Err(OutsideFile)
 	actual == expected
-}
-
-## A job's answer as the worker writes it holds no files when its output
-## holds none, and the page reads it back as result tag 10.
-expect {
-	answer = Core.task_answer("t/echo", [7, 8], [])
-	page = Core.decode_res([10].concat(answer))
-	(answer, page) == ([0, 0, 0, 0, 7, 8], Work({ output: [7, 8], files: [] }))
-}
-
-## A request for a preparation's task carries its cancel policy and where
-## the preparation's input lies; one for a task of its own carries neither
-## operand.
-expect {
-	alone = put_work([], "t/a", [1, 2], [], 0, Finish, Unprepared)
-	asked = put_work([], "t/b", [1, 2, 3], [], 5, Stop, Prepared({ name: "t/p", input_len: 2, input_files: 0 }))
-	actual = (alone.drop_first(1 + 4 + 3 + 4 + 2 + 4 + 4), asked.drop_first(1 + 4 + 3 + 4 + 3 + 4 + 4))
-	actual == ([2, 0], [1, 1, 3, 0, 0, 0, 116, 47, 112, 2, 0, 0, 0, 0, 0, 0, 0])
-}
-
-## Work is scoped: when the site that issued it is disposed it is cancelled
-## (CANCEL, counted `cancelled`) and leaves the in-flight table, like a timer.
-expect {
-	elem = Core.state(
-		Bool.True,
-		|st|
-			Core.element(
-				"div",
-				[],
-				[
-					Core.when(st.signal(), || Core.watch(Core.const({}), |_| [Work({ task: "t/echo", input: [1], files: [], timeout_ms: 0, on_dispose: Stop, on_cancel: Stop, prepared: Unprepared, refusal: None })].map(Core.raw), Core.ignore({})), || Core.text("")),
-					Core.watch(Core.const({}), |_| [Core.again({})], st.on_result(|_, _, _| Bool.False)),
-				],
-			),
-	)
-	mounted = mount_in(32, { workers: ["t/echo"], check_service: |_, _| Ok({}) }, {}, elem)
-	s = Core.fx_stats(mounted)
-	[s.issued, s.cancelled, s.live, s.reparented] == [1, 1, 0, 0]
 }
 
 ## The breadth bound does not count the follow-ups an external turn queued
@@ -9914,7 +9547,7 @@ expect {
 				],
 			),
 	)
-	(taken, cmds) = Core.take_cmds(mount_in(32, { workers: [], check_service: |_, _| Ok({}) }, {}, elem), [])
+	(taken, cmds) = Core.take_cmds(mount_in(32, { check_service: |_, _| Ok({}) }, {}, elem), [])
 	mounted = put_str(put_str(put_u32(put_u32(put_u32([8], 1), 0), 0).append(0), ""), "div").append(0).concat(put_str(put_u32(put_u32(put_u32([10], 2), 1), 0), ""))
 	cleaned = put_service_body(put_u16([33], 100), { handles: [], payload: [97] }).concat(put_service_body(put_u16([33], 101), { handles: [], payload: [1, 2] }))
 	replaced = put_str(put_u32(put_u32(put_u32([10], 3), 0), 2), "")

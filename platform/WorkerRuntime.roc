@@ -23,7 +23,7 @@ WorkerRuntime := [].{
 	## [Prepared] value those tasks read; a task that is not a preparation's has no
 	## `tasks`. A preparation's `run!`, and a task's `prepare!`, are contract
 	## errors.
-	Registration :: { name : Str, tasks : List(Str), run! : (List(U8), List(File) => List(U8)), prepare! : (List(U8), List(File) => Prepared) }
+	Registration :: { name : Str, is_preparation : Bool, tasks : List(Str), run! : (List(U8), List(File) => List(U8)), prepare! : (List(U8), List(File) => Prepared) }
 
 	## For the worker adapter: the task `name`, whose effectful entry `run!`
 	## turns a request's input bytes and the handles of its files into its
@@ -31,14 +31,14 @@ WorkerRuntime := [].{
 	## instance, where it may call the platform's hosted effects on those
 	## handles and on builders it opens.
 	registration : Str, (List(U8), List(File) => List(U8)) -> Registration
-	registration = |name, run!| { name, tasks: [], run!, prepare!: not_prepared }
+	registration = |name, run!| { name, is_preparation: False, tasks: [], run!, prepare!: not_prepared }
 
 	## For the worker adapter: the preparation `name`, whose state the tasks
 	## `tasks` read. `prepare!` turns the preparation's input bytes and its
 	## files into the [Prepared] value a worker instance may keep between
 	## jobs; every answer must be what preparing afresh and asking would give.
 	registration_prepared : Str, List(Str), (List(U8), List(File) => Prepared) -> Registration
-	registration_prepared = |name, tasks, prepare!| { name, tasks, run!: |_, _| crash "contract: worker task \"${name}\" is a preparation; ask one of its tasks", prepare! }
+	registration_prepared = |name, tasks, prepare!| { name, is_preparation: True, tasks, run!: |_, _| crash "contract: worker task \"${name}\" is a preparation; ask one of its tasks", prepare! }
 
 	## A preparation's state as the worker adapter builds it: the
 	## preparation's name and `ask!`, a closure over the typed state that
@@ -79,7 +79,7 @@ WorkerRuntime := [].{
 	work! = |registrations, effects, payload, handles| {
 		(name, at) = get_str(payload, 0, "job payload")
 		match registrations.find_first(|r| r.name == name) {
-			Ok(r) if r.tasks.is_empty() => {
+			Ok(r) if !r.is_preparation => {
 				run! = r.run!
 				owned_bytes(run!(payload.drop_first(at), FileInternal.job_files(handles, effects)))
 			}
@@ -102,7 +102,7 @@ WorkerRuntime := [].{
 	work_prepare! : List(Registration), JobEffects, List(U8), List(Box(U64)) => Kept
 	work_prepare! = |registrations, effects, payload, handles| {
 		(prep, at) = get_str(payload, 0, "prepare payload")
-		match registrations.find_first(|r| r.name == prep and !r.tasks.is_empty()) {
+		match registrations.find_first(|r| r.name == prep and r.is_preparation) {
 			Ok(r) => {
 				prepare! = r.prepare!
 				prepared = prepare!(payload.drop_first(at), FileInternal.job_files(handles, effects))
@@ -189,7 +189,7 @@ WorkerRuntime := [].{
 			TooDeep => Refused([1])
 			NanKeys => Refused([2])
 		}
-		payload = if (local_refusal == None) request_payload(props) else []
+		payload = if (local_refusal == None) request_payload(props) else WebServiceWire.put_str([], props.task)
 		policy : EngineHost.ServicePolicy
 		policy = { dispose: if (props.on_dispose == Keep) Keep else Cancel, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }
 		EngineHost.service_request({ kind: WorkerRuntime.service_kind, payload, handles: if (local_refusal == None) props.files.map(FileInternal.blob_handle) else [], policy, local_refusal })
@@ -200,7 +200,7 @@ WorkerRuntime := [].{
 	## the engine publishes an effect.
 	check : List(Str), U16, List(U8) -> Try({}, Str)
 	check = |names, kind, payload| {
-		if kind != WorkerRuntime.service_kind or payload.is_empty() {
+		if kind != WorkerRuntime.service_kind {
 			return Ok({})
 		}
 		(name, _) = read_text(payload, 0)?
@@ -296,4 +296,29 @@ work_fault = |class| match class {
 	6 => Unavailable
 	7 => Executor
 	_ => crash "contract: effect result tag 11 carries unknown fault class ${class.to_str()}"
+}
+
+## The worker catalogue lists its names in order, and a duplicate name or a
+## 65th registration is the contract error that names the task.
+expect {
+	reg = |name| WorkerRuntime.registration(name, |b, _| b)
+	var $many = []
+	var $i = 0.U64
+	while $i < 65 {
+		$many = $many.append(reg("p${$i.to_str()}"))
+		$i = $i + 1
+	}
+	actual = [
+		Str.inspect(WorkerRuntime.catalogue([reg("a"), reg("b")])),
+		Str.inspect(WorkerRuntime.catalogue([reg("a"), reg("b"), reg("a")])),
+		Str.inspect(WorkerRuntime.catalogue($many.take_first(64)).is_ok()),
+		Str.inspect(WorkerRuntime.catalogue($many)),
+	]
+	expected = [
+		"Ok([\"a\", \"b\"])",
+		"Err(\"contract: worker task \\\"a\\\" is registered twice in with_workers\")",
+		"True",
+		"Err(\"contract: with_workers registers more than 64 worker tasks (task \\\"p64\\\" is over the bound)\")",
+	]
+	actual == expected
 }

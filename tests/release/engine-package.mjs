@@ -39,7 +39,7 @@ try {
     server.listen(0, "127.0.0.1", resolve);
   });
   const url = `http://127.0.0.1:${server.address().port}${route}`;
-  for (const name of ["platform.roc", "main.roc", "Fixture.roc", "worker.roc"]) {
+  for (const name of ["platform.roc", "main.roc", "Fixture.roc"]) {
     const source = await readFile(new URL(`engine/${name}`, import.meta.url), "utf8");
     await writeFile(join(directory, name), source.replace("https://example.invalid/0.8.0-rc1/ENGINE.tar.zst", url));
   }
@@ -47,7 +47,7 @@ try {
     const result = await run([command, "--no-cache", "main.roc"]);
     assert.equal(result.code, 0, result.output);
   }
-  const worker = await run(["run", "--no-cache", "worker.roc"]);
+  const worker = await run(["run", "--no-cache"]);
   assert.equal(worker.code, 0, worker.output);
   assert.ok(downloads > 0, "Roc must download the engine artifact");
   const source = await readFile(join(directory, "main.roc"), "utf8");

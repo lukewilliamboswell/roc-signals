@@ -1773,40 +1773,6 @@ Dom := [].{
 					$fx = $fx.append(OnlineSub(id))
 				} else if kind == 7 {
 					$fx = $fx.append(VisibilitySub(id))
-				} else if kind == 8 {
-					(task, a1) = Dom.str(b, $at)
-					(input, a2) = Dom.raw(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $refs = []
-					var $r = a2 + 4
-					while $refs.len() < n {
-						$refs = $refs.append({ token: Dom.u64(b, $r), start: Dom.u64(b, $r + 8), len: Dom.u64(b, $r + 16) })
-						$r = $r + 24
-					}
-					timeout_ms = Dom.u32(b, $r)
-					cancel = b.get($r + 4) ?? crash "truncated work request"
-					flag = b.get($r + 5) ?? crash "truncated work request"
-					if cancel < 1 or cancel > 2 {
-						crash "work request cancel policy ${cancel.to_str()} is not 1 or 2"
-					}
-					$at = $r + 6
-					# A preparation's task names its preparation and where the
-					# preparation's input lies at the start of `input`.
-					prepared = if flag == 1 {
-						(name, a3) = Dom.str(b, $at)
-						input_len = Dom.u32(b, a3).to_u64()
-						input_files = Dom.u32(b, a3 + 4).to_u64()
-						if input_len > input.len() or input_files > n {
-							crash "malformed preparation operands for worker task \"${task}\""
-						}
-						$at = a3 + 8
-						Prepared({ name, input_len, input_files })
-					} else if flag == 0 {
-						Unprepared
-					} else {
-						crash "work request flag ${flag.to_str()} is not 0 or 1"
-					}
-					$fx = $fx.append(Work(id, { task, input, files: $refs, timeout_ms, cancel, prepared }))
 				} else if kind == 11 {
 					mode = Dom.byte(b, $at)
 					if mode != 1 and mode != 2 {

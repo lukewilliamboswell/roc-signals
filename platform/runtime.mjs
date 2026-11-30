@@ -1069,57 +1069,6 @@ const COMMAND_APPLIERS = {
       queueEffect(this, reader, { op: "online", id });
     } else if (kind === 7) {
       queueEffect(this, reader, { op: "visibility", id });
-    } else if (kind === 8) {
-      // Any other value, or an operand outside the request, is a contract
-      // fault (design.md, Appendix B, FX kinds), like the HTTP policy bytes.
-      const within = (n, what) => { if (n > u8.length - at) throw new ContractFault(`contract: work request ${what} does not lie within the request`); };
-      const name = what => {
-        within(4, what); within(4 + dv.getUint32(at, true), what);
-        try { return str(); } catch (error) { if (error instanceof TypeError) throw new ContractFault(`contract: work request ${what} is not UTF-8`); throw error; }
-      };
-      const task = name("task name");
-      within(4, "input length");
-      const n = dv.getUint32(at, true);
-      within(4 + n, "input");
-      // Copied out: linear memory may move before the job is posted.
-      const input = reader.mode === "preflight" ? null : u8.slice(at + 4, at + 4 + n);
-      at += 4 + n;
-      // The files the job names, resolved now, while the handles the
-      // batch released still name their files (see "Files").
-      // Its files cross whole, as handles the worker mints, and the job
-      // reads their ranges itself; nothing is read before it runs.
-      within(4, "file count");
-      const refs = dv.getUint32(at, true);
-      at += 4;
-      within(24 * refs, "files");
-      const files = [];
-      const ranges = [];
-      for (let i = 0; i < refs; i += 1) {
-        const { token, start, len } = fileRange(dv, at);
-        const file = reader.mode === "preflight" ? undefined : this.files.get(token);
-        if (reader.mode !== "preflight" && file === undefined) throw new ContractFault(`contract: a work request names file handle ${token}, which this runtime does not hold`);
-        if (reader.mode !== "preflight") { files.push(file); ranges.push(token, start, len); }
-        at += 24;
-      }
-      within(6, "timeout and policies");
-      const timeout = dv.getUint32(at, true);
-      const cancel = u8[at + 4];
-      const flag = u8[at + 5];
-      at += 6;
-      if (cancel !== 1 && cancel !== 2) throw new ContractFault(`contract: work request cancel policy ${cancel} is not 1 or 2`);
-      // A preparation's task (design.md, "Prepared state"): which
-      // preparation answers it, and where its input lies in `input`.
-      let prep = null;
-      if (flag === 1) {
-        const prepName = name("preparation name");
-        within(8, "preparation operands");
-        const initLen = dv.getUint32(at, true);
-        const initFiles = dv.getUint32(at + 4, true);
-        at += 8;
-        if (initLen > n || initFiles > refs) throw new ContractFault(`contract: malformed preparation operands for worker task ${task}`);
-        if (reader.mode !== "preflight") prep = { name: prepName, initLen, initFiles, ranges: ranges.slice(0, 3 * initFiles) };
-      } else if (flag !== 0) throw new ContractFault(`contract: work request flag ${flag} is not 0 or 1`);
-      queueEffect(this, reader, { op: "work", id, task, input, files, timeout, finish: cancel === 2, prep });
     } else if (kind === 11) {
       const mode = u8[at];
       if (mode !== 1 && mode !== 2) throw new Error(`unknown file read mode ${mode}`);
@@ -1169,7 +1118,7 @@ const COMMAND_APPLIERS = {
       queueEffect(this, reader, { op: "storagefailures", id });
     } else if (kind === 22) {
       queueEffect(this, reader, { op: "environment", id });
-    } else throw new Error(`unknown effect kind ${kind}`);
+    } else throw new ContractFault(`contract: unknown effect kind ${kind}`);
     return at;
   },
   SAVE(reader) {
@@ -5148,7 +5097,7 @@ export class RocEngineRuntime {
           const task = text();
           if (!this.workerNames.has(task)) throw new ContractFault("contract: worker task is outside the compiled catalogue");
           const length = word(), start = take(length);
-          const input = preflight ? null : payload.subarray(start, start + length);
+          const input = preflight ? null : payload.slice(start, start + length);
           const count = word();
           if (count !== handles.length || handleKinds.some(byte => byte !== 1)) {
             throw new ContractFault("contract: worker request's files need ordered Blob handles");

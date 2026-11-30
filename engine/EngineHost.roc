@@ -80,9 +80,6 @@ EngineHost := [].{
 	on_handles : { event : Engine.EventType, kind : U8, policy : Engine.Policy, decode : (List(U8), List(HostHandle) -> Try(p, Str)) }, Engine.HandlerOf(ctx, p) -> Engine.Attr(ctx)
 	on_handles = |{ event, kind, policy, decode }, handler| Core.on_handles({ event: event.text(), kind, policy, decode }, HandlerCore.unwrap(handler))
 
-	## A worker's prepared state, held by a worker instance between jobs.
-	Kept : Core.Kept
-
 	## The closed set of hosted operations for a worker job. Each operation
 	## must refuse outside its job. A platform supplies these as callbacks.
 	JobEffects : Core.JobEffects
@@ -104,7 +101,6 @@ EngineHost := [].{
 	## into the next turn for reuse. Teardown releases the state and buffers in Roc.
 	Driver(st) : {
 		version : U32,
-		tasks : List(Str),
 		keys : () -> List(U8),
 		init : List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
@@ -178,19 +174,6 @@ EngineHost := [].{
 	## Bind the host's ingress to the app's program without mounting it.
 	driver : Engine.Program(st) -> Driver(st)
 	driver = Core.driver
-
-	## Run a registered job with its payload and freshly minted file handles.
-	work! : Engine.Program(st), JobEffects, List(U8), List(Box(U64)) => List(U8)
-	work! = Core.work!
-
-	## Prepare a worker's state from its input and files.
-	work_prepare! : Engine.Program(st), JobEffects, List(U8), List(Box(U64)) => Kept
-	work_prepare! = Core.work_prepare!
-
-	## Run a task of the held preparation. The platform returns the same
-	## prepared state to the worker host with the answer.
-	work_ask! : Kept, List(U8), List(Box(U64)) => List(U8)
-	work_ask! = Core.work_ask!
 
 	## Open a builder in the current job using the platform's hosted operations.
 	open_builder! : JobEffects, BuildProps => Engine.Builder

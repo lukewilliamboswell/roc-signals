@@ -912,20 +912,6 @@ Engine := [].{
 	## result is `Now`, so a site can write state in response to its value changing.
 	## `Http`'s `timeout_ms` of 0 means no timeout; it is capped at 10 minutes.
 	##
-	## `Work` runs a job of the worker task registered under `task` (see
-	## `Program.with_workers`) on `input`, off the page's thread, where it may
-	## read the `files` its input holds through effects and answer with files
-	## of its own; it delivers one `Work` answer or `WorkLost(fault)`.
-	## `timeout_ms` 0 means no timeout; it is capped at 10 minutes and
-	## delivers `Timeout` when it expires. `on_dispose` says whether disposing
-	## its site stops the job (`Stop`, like a timer) or keeps it, delivering
-	## its answer to the nearest surviving ancestor (`Keep`); `on_cancel`
-	## whether a cancelled running job ends its worker (`Stop`) or completes
-	## with its answer dropped (`Finish`). A preparation's task is `Prepared`,
-	## its input led by the preparation's. Issuing work for a task that is not
-	## registered is a contract error. Apps use the typed API, `Worker`,
-	## which builds it.
-	##
 	## `ReadBytes` and `ReadUtf8` read a file into the page (`File.read_bytes`,
 	## `File.read_utf8`) and deliver one `FileBytes`, `FileText` or
 	## `FileFailed`. `Sha256` digests a file and `ObjectUrl` makes a URL that
@@ -947,7 +933,6 @@ Engine := [].{
 		ServiceRequest(ServiceRequest),
 		ServiceCommand(ServiceCommand),
 
-		Work({ task : Str, input : List(U8), files : List(File), timeout_ms : U32, on_dispose : [Stop, Keep], on_cancel : [Stop, Finish], prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })], refusal : [None, TooDeep, NanKeys] }),
 
 		## Subscribe to a query listed in ProgramProps.media.
 		Self,
@@ -1009,16 +994,11 @@ Engine := [].{
 	## timer or interval tick (`Fired` with its sampled wall time), the URL after `Popstate` (`Location`), a
 	## connectivity or visibility change (`Online`, `Visible`), a `Self` follow-up
 	## (`Now`), `Refused` when the in-flight bound turned the request away, or a
-	## worker job's answer with the files it holds, handles the page now owns
-	## (`Work`; `Worker` decodes it) or the reason it produced none
-	## (`WorkLost`), or `WorkRefused(TooDeep)` when its input was nested past
-	## the payload bound and nothing was sent (`WorkRefused(NanKeys)` when a
-	## dictionary in it held two NaN keys), a file's bytes or text read into the page (`FileBytes`,
-	## `FileText`), a file's SHA-256 digest (`Digest`) or a URL that shows it
+	## file's bytes or text (`FileBytes`, `FileText`), a file's SHA-256 digest (`Digest`) or a URL that shows it
 	## (`FileUrl`), or why an operation on a file produced nothing
 	## (`FileFailed`), or a response whose body is a file
 	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
+	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
 
 	## Why an operation on a file produced nothing. One closed type for every
 	## operation on a file, each of which says which arms it can produce:
@@ -1043,15 +1023,6 @@ Engine := [].{
 	## that passes it on answers `Worker.Error`'s `Failed`.
 	FileError : [Unreadable, TooLarge, InvalidUtf8, Unavailable, Refused, OutsideFile]
 
-	## Why a `Work` request produced no answer: the worker's instance faulted
-	## running the job (`Contract`, `ResourceLimit`, `OutOfMemory`, `AppCrash`
-	## and `ExpectFailed`, the fault classes of an instance; `ResourceLimit`
-	## also when the page has no room for the files of an answer), the
-	## browser has no workers or a job running on the page's thread reached a
-	## worker-only effect (`Unavailable`), or the worker itself failed
-	## (`Executor`). The diagnostic goes to the page's console, never into the
-	## result.
-	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
 
 	## A file a task's job is writing: make one with `Files.build!`, append
 	## to it with `append!` and `append_file!`, and `finish!` it into a
@@ -1559,10 +1530,6 @@ Engine := [].{
 		startup_store : Core.MountProps, Entries(route), { check : List(U8) -> {}, start : route -> Store(st, h), view : route -> Elem(StoreRoot(st)) } -> Program(st)
 		startup_store = |cfg, catalogue, { check, start, view }| Core.program_startup_raw(cfg, catalogue, { check, start: |route| start(route).s.initial(), view })
 	}
-
-	## A worker task or preparation for `Program.with_workers`. Make one with
-	## a typed task's or preparation's `registration` (see `Worker`).
-	Registration : Core.Registration
 
 	## A canonical root-relative initial-entry path. Literal and computed path
 	## constructors refuse query/fragment facts and spellings needing repair.

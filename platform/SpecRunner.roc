@@ -85,9 +85,7 @@ SpecRunner := [].{
 	Program(state) : {
 		version : U32,
 
-		## Registered worker catalogue names, including preparation owners.
-		## Static metadata only; reading it never initializes the app.
-		tasks : List(Str),
+		## Immutable declarations, read without initializing the app.
 		keys : () -> List(U8),
 		init : List(U8) -> (state, List(U8), List(U8)),
 		event : state, List(U8), List(U8), U32, U32, List(U8) -> (state, List(U8), List(U8)),
@@ -408,7 +406,7 @@ SpecRunner := [].{
 	DeclaredPort : { name : Str, kind : PortKind }
 
 	## Spec validation retains only the declaration facts its steps can name.
-	Declarations : { keys : List(Str), ports : List(DeclaredPort), latest_ports : List(Str), media : List(Str), zone_days : U16, session_keys : List(Str), startup : StartupProfile, handoffs : Handoff.Declared }
+	Declarations : { keys : List(Str), ports : List(DeclaredPort), latest_ports : List(Str), media : List(Str), zone_days : U16, session_keys : List(Str), startup : StartupProfile, handoffs : Handoff.Declared, worker_names : List(Str) }
 
 	## The native adapter reads fixed entry facts, never the app's route values.
 	StartupProfile : [Legacy, Deterministic({ root : Scm.MountRoot, entries : List(Str), fallback : U32 })]
@@ -572,10 +570,10 @@ SpecRunner := [].{
 			crash "contract: startup declaration length mismatch"
 		}
 		startup = SpecRunner.decode_startup(b.sublist({ start: startup_at + 5, len: startup_length }))
-		handoff_bytes = if handoff_at == b.len() {
+		(handoff_bytes, worker_names) = if handoff_at == b.len() {
 			# Internal drivers used in unit tests can supply the engine-only
 			# startup suffix without the Web program's empty declaration.
-			Handoff.empty_declaration
+			(Handoff.empty_declaration, [])
 		} else {
 			if b.get(handoff_at) != Ok(16) {
 				crash "contract: declaration section 16 (handoffs) is missing or out of order"
@@ -585,14 +583,13 @@ SpecRunner := [].{
 			if body_start + body_len > b.len() {
 				crash "contract: handoff declaration length mismatch"
 			}
-			_ = SpecRunner.worker_declarations(b.drop_first(body_start + body_len))
-			b.sublist({ start: body_start, len: body_len })
+			(b.sublist({ start: body_start, len: body_len }), SpecRunner.worker_declarations(b.drop_first(body_start + body_len)))
 		}
 		handoffs = match Handoff.read_declaration(handoff_bytes) {
 			Ok(decoded) => decoded
 			Err(reason) => crash "contract: malformed handoff declaration: ${reason}"
 		}
-		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup, handoffs }
+		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup, handoffs, worker_names }
 	}
 
 	## Section 17 is present only when with_workers contributed a catalogue.
@@ -693,7 +690,7 @@ SpecRunner := [].{
 		)
 		names = {
 			ports: declarations.ports.fold(Dict.empty(), |ports, port| ports.insert(port.name, port.kind)),
-			tasks: program.tasks.fold(Dict.empty(), |tasks, task| tasks.insert(task, {})),
+			tasks: declarations.worker_names.fold(Dict.empty(), |tasks, task| tasks.insert(task, {})),
 			media: declarations.media.fold(Dict.empty(), |queries, query| queries.insert(query, {})),
 			storage,
 		}
@@ -4970,8 +4967,8 @@ SpecRunner := [].{
 	## `mint!` gave) and kept as files the runner can read back, named `#N`
 	## beside the spec's own files, and the answer goes to the app through
 	## the effect node with those handles, as the runtime delivers it. An answer
-	## without files uses event; only a file-bearing answer uses files. Tag 11
-	## passes through. An empty record is a job that did not finish within
+	## uses the service envelope whether or not it holds files. Tag 11 also
+	## enters through the service channel. An empty record is a job that did not finish within
 	## the runner's bound, which fails the step: a spec's time is manual, and
 	## a job's timeout expires only when the spec says so. When the host had
 	## too few slots, the answer is `WorkLost(ResourceLimit)` and the handles
@@ -4998,10 +4995,10 @@ SpecRunner := [].{
 				$at = $at + 8 + out_len
 				handles = mint!(n)
 				if handles.len() < n {
-					return Ok(SpecRunner.deliver(program, rest, id, [11, 2]))
+					return Ok(SpecRunner.deliver_service(program, rest, id, [11, 2], []))
 				}
 				if n == 0 {
-					return Ok(SpecRunner.deliver(program, rest, id, SpecRunner.put_u32([10], 0).concat(output)))
+					return Ok(SpecRunner.deliver_service(program, rest, id, SpecRunner.put_u32([10], 0).concat(output), []))
 				}
 				var $payload = SpecRunner.put_u32([10], n.to_u32_wrap())
 				var $files = rest.browser.files
@@ -5019,13 +5016,9 @@ SpecRunner := [].{
 				}
 				rb = rest.browser
 				s1 = { ..rest, browser: { ..rb, files: $files, given: $given } }
-				if s1.browser.service_routes.contains(id) {
-					return Ok(SpecRunner.deliver_service(program, s1, id, $payload.concat(output), handles))
-				}
-				next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, SpecRunner.fx_node, id, $payload.concat(output), handles))
-				Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
+				Ok(SpecRunner.deliver_service(program, s1, id, $payload.concat(output), handles))
 			}
-			_ => Ok(SpecRunner.deliver(program, rest, id, record))
+			_ => Ok(SpecRunner.deliver_service(program, rest, id, record, []))
 		}
 	}
 
@@ -6076,7 +6069,6 @@ SpecRunner := [].{
 		live = program.live
 		{
 			version: program.version,
-			tasks: program.tasks,
 			keys: program.keys,
 			init: |boot| {
 				(inst, cmds, wbuf) = init(boot)
@@ -7115,7 +7107,6 @@ expect {
 	program : SpecRunner.Program(U64)
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |count, _buf, _work, node, _handler, _payload| {
@@ -7145,7 +7136,6 @@ expect {
 	program : SpecRunner.Program(List(U32))
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, node, _handler, _payload| (seen.append(node), if (node == 1) SpecRunner.put_u32([0, 18, 1], 3) else [], List.repeat(0, 8)),
@@ -7171,7 +7161,6 @@ expect {
 	program : SpecRunner.Program(U64)
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |count, _buf, _work, node, _handler, _payload| (count + 1, SpecRunner.put_u32([0, 18, 1], if (node == 1) 2 else 1), List.repeat(0, 8)),
@@ -7199,7 +7188,6 @@ expect {
 	program : SpecRunner.Program(List(U32))
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, id, _handler, _payload| {
@@ -7232,7 +7220,6 @@ expect {
 	program : SpecRunner.Program(U64)
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |seen, _buf, _work, _node, _handler, _payload| (seen + 1, [], List.repeat(0, 8)),
@@ -7566,7 +7553,6 @@ expect {
 	program : SpecRunner.Program(List(Str))
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, _node, _handler, payload| (seen.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8"), [], List.repeat(0, 8)),
@@ -7599,7 +7585,6 @@ expect {
 	program : SpecRunner.Program({ events : List(Str), files : U64 })
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ({ events: [], files: 0 }, [], []),
 		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8") }, [], List.repeat(0, 8)),
@@ -7638,7 +7623,6 @@ expect {
 report_probe : {} -> SpecRunner.Program(List({ id : U32, payload : List(U8) }))
 report_probe = |_| {
 	version: Dom.protocol_version,
-	tasks: [],
 	keys: || [2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 0, 10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0],
 	init: |_| ([], [0, 13, 1, 0, 0, 0, 6, 13, 2, 0, 0, 0, 7], List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), [], List.repeat(0, 8)),
@@ -7986,7 +7970,6 @@ expect {
 pointer_probe : {} -> SpecRunner.Program(List({ handler : U32, payload : List(U8) }))
 pointer_probe = |_props| {
 	version: Dom.protocol_version,
-	tasks: [],
 	keys: || [2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 0, 10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0],
 	init: |_| ([], [], List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, handler, payload| (seen.append({ handler, payload }), [], List.repeat(0, 8)),
@@ -8830,7 +8813,6 @@ declared_need = |requirement, names| match requirement {
 declaration_probe : {} -> SpecRunner.Program({})
 declaration_probe = |_| {
 	version: Dom.protocol_version,
-	tasks: ["task", "owner", "prepared-task", "empty-owner"],
 	keys: || {
 		ports = [
 			{ name: "command", kind: 1.U8, delivery: 0.U8, bound: 0.U32 },
@@ -8845,6 +8827,8 @@ declaration_probe = |_| {
 			{ tag: 10, body: [110, 1] },
 			{ tag: 11, body: SpecRunner.put_str(SpecRunner.put_u32([], 1), "session") },
 			{ tag: 14, body: [0] },
+			{ tag: 16, body: Handoff.empty_declaration },
+			{ tag: 17, body: ["task", "owner", "prepared-task", "empty-owner"].fold(SpecRunner.put_u32([], 4), SpecRunner.put_str) },
 		].fold([], SpecRunner.put_section)
 	},
 	init: |_| crash "declaration probe unexpectedly initialized",
@@ -8919,7 +8903,7 @@ expect {
 	known = SpecRunner.parse_declared(program, "(test \"media\" (setup (initial-media \"screen\" true)) (steps (mark-metrics)))")?
 	unknown = SpecRunner.parse_declared(program, "(test \"media\"\n  (setup\n    (initial-media \"missing\" true))\n  (steps (mark-metrics)))")
 	SpecRunner.declared(program, known)?
-	{ unknown: unknown.map_ok(|_| {}), recorded: SpecRunner.recording(program).tasks } == {
+	{ unknown: unknown.map_ok(|_| {}), recorded: SpecRunner.decode_declarations((SpecRunner.recording(program).keys)()).worker_names } == {
 		unknown: Err({ pos: { line: 3, column: 5 }, message: "setup names media query \"missing\", which the program does not declare" }),
 		recorded: ["task", "owner", "prepared-task", "empty-owner"],
 	}
