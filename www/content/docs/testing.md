@@ -1097,3 +1097,18 @@ constant or checking the default mount can print during compilation instead
 of a runner invocation. Declaration evaluation counts are not guaranteed.
 None changes a job answer or an assertion’s meaning.
 See [Debugging](@/docs/debugging.md) for faults, bounds and deployment settings.
+
+
+### Handoff fixtures
+
+Use `start-handoff KIND designated "FILE"` in setup to mount at a file
+handoff's declared entry and deliver a writable file when the fixture declares
+`:writable`. Use `data` to deliver a read-only snapshot or `unreadable` for
+a source the browser cannot snapshot. Supply an optional count after the name
+to repeat that fixture within one occurrence. `handoff` uses the same
+operands for a later occurrence. `handoff-link KIND "URL"` delivers a
+later link.
+
+When a spec needs to inspect the cold frame or run a click or opportunity
+first, add `run-handoff-start` at the point the initial list should arrive.
+Otherwise both runners deliver it before the first step.

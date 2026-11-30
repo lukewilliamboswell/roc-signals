@@ -2,11 +2,11 @@
 
 ## Follow the architectural authority
 
-- Read `design.md` completely before proposing or changing public APIs, site
+- Read `engine/design.md` and `design.md` completely before proposing or changing public APIs, site
   semantics, state (the store, its tables and their table views), identity, scopes,
   propagation, effects, rendering, the host boundary, the wire protocol, the
   spec language, or lifecycle behavior.
-- Treat `design.md` as the authoritative target architecture. The implementation
+- Treat `engine/design.md` and `design.md` as the authoritative target architecture. The implementation
   may lag behind it; move the implementation toward the design rather than
   treating conflicting current code as precedent. Paragraphs marked **Target**
   are design that has not landed, not permission for a different interim
@@ -24,7 +24,7 @@
 - If requested work conflicts with the design, identify the conflict explicitly.
   Do not conceal it in compatibility glue, a special case, logic in the host or
   runtime, or an undocumented boundary convention.
-- Change `design.md` only for a deliberate change to the intended architecture,
+- Change either design document only for a deliberate change to the intended architecture,
   not to rationalize an implementation shortcut or record the current state of
   unfinished work.
 

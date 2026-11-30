@@ -271,3 +271,26 @@ checks which file and range an upload sends, and a digest is computed for
 real in both runners, so a spec asserts the digest itself:
 
 {{ sample(file="file-tools/specs/tools.scm", syntax="scheme") }}
+
+
+## Opening files and links at launch
+
+An app with a store can use `Program.with_handoffs` to receive files or links
+from the user's system. Give `Engine.handoffs` a list of `Engine.open_files`
+and `Engine.open_links` declarations, then attach a store handler. Each
+declaration names an entry path. Include it in a fixed-entry program's
+catalogue. Use the same checked `FileType` values for pickers and file handoffs.
+
+The decision receives `AtStart(items)` once after the first frame commits,
+even when the list is empty. Later launches arrive one at a time as
+`Later(item)`. A file handoff lists its readable snapshots and includes
+counts for unreadable files and exhausted handle slots. Use
+`File.save_target` on each snapshot to see whether it can be saved in place.
+A link's `url` is a result that can report an invalid URL or the 8,192-byte
+limit. If loading depends on the handed-over data, use a readiness signal so
+the app works whichever arrives first.
+
+The shipping build generates the installation manifest and the browser launch
+consumer from the declarations. The app can receive launches where the
+browser supports the installed file and protocol handlers. An ordinary visit
+or reload still receives the empty startup list.
