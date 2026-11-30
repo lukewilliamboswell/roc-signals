@@ -11,6 +11,8 @@ Handoff := [].{
 	## deliver to an existing client. Multiple permits opening new clients.
 	Props := { instances : [Single, Multiple] ?? Single }
 
+	Path : Engine.EntryPath
+
 	## The app's declared file and link handoffs, checked once at construction.
 	Catalogue(kind) :: { kinds : List(Kind(kind)), bytes : List(U8) }
 

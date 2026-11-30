@@ -284,6 +284,9 @@ Scm := [].{
 	## the classes.
 	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
 
+	## A named file handoff through the program's installed catalogue.
+	FileHandoff : { kind : Str, file : Str, access : [Designated, Data] }
+
 	## Declarative state applied before the app mounts.
 	Setup : [
 		InitialLocation(Str),
@@ -317,6 +320,7 @@ Scm := [].{
 
 		## Manual file picker support and the inline save deployment limit.
 		SaveInPlace(Bool),
+		StartHandoff(FileHandoff),
 		MaxSaveBytes(U64),
 
 		## The most bytes a task's job may append to its builders, the
@@ -412,7 +416,7 @@ Scm := [].{
 					}
 					{ ..env, session_available: False }
 				}
-				MountRoot(_) | File(_) | SaveInPlace(_) | MaxSaveBytes(_) | MaxOutputBytes(_) | SessionStorageFull | LocalStorageFull | ClipboardDenied | MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => env
+				MountRoot(_) | File(_) | StartHandoff(_) | SaveInPlace(_) | MaxSaveBytes(_) | MaxOutputBytes(_) | SessionStorageFull | LocalStorageFull | ClipboardDenied | MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => env
 			}
 		}
 		Ok($env)
@@ -699,6 +703,9 @@ Scm := [].{
 	## A metric step names one of `metric_names` (design.md's work-assertion
 	## table); any other name is a parse error.
 	Op : [
+		RunHandoffStart,
+		HandoffFile(FileHandoff),
+		HandoffLink({ kind : Str, url : Str }),
 		Click(Loc),
 		RealClick(Loc),
 		PointerDown(PointerPress),
@@ -1020,7 +1027,7 @@ Scm := [].{
 		ExpectUpdates(loc, _) => { shows: [Locator(loc)], needs: [] }
 		StubHttp(_) => { shows: [], needs: [] }
 		RunEffect(_) => { shows: [], needs: [] }
-		RunOpportunity => { shows: [], needs: [] }
+		RunOpportunity | RunHandoffStart | HandoffFile(_) | HandoffLink(_) => { shows: [], needs: [] }
 		ExpectRequest(_) => { shows: [], needs: [] }
 		ProgressEffect(_) => { shows: [], needs: [] }
 		ExpectPortSubscriptionArg({ port, .. }) => { shows: [], needs: [Port({ name: port, kind: Subscription })] }
@@ -1096,7 +1103,7 @@ Scm := [].{
 		ClipboardDenied => { shows: [], needs: [] }
 		MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => { shows: [], needs: [] }
 		MountRoot(_) => { shows: [], needs: [] }
-		File(_) | SaveInPlace(_) | MaxSaveBytes(_) => { shows: [], needs: [] }
+		File(_) | StartHandoff(_) | SaveInPlace(_) | MaxSaveBytes(_) => { shows: [], needs: [] }
 		MaxOutputBytes(_) => { shows: [], needs: [] }
 	}
 
@@ -1696,6 +1703,7 @@ Scm := [].{
 				Ok(File({ name, mime, text: Scm.string(Scm.arg(args, 2), "the contents")?, repeat, writable }))
 			},
 		},
+		{ name: "start-handoff", parse: |form, args| Ok(StartHandoff(Scm.file_handoff(form, args)?)) },
 		{ name: "save-in-place", parse: |form, args| Ok(SaveInPlace(Scm.boolean(Scm.arg(Scm.arity(form, args, 1)?, 0), "whether in-place saving is available")?)) },
 		{
 			name: "max-save-bytes",
@@ -2340,6 +2348,21 @@ Scm := [].{
 				Ok(ExpectPortSubscriptions({ port: Scm.port_name(Scm.arg(a, 0))?, count: Scm.unsigned(Scm.arg(a, 1), "the count")? }))
 			},
 		},
+		{
+			name: "run-handoff-start",
+			parse: |form, args| {
+				_ = Scm.arity(form, args, 0)?
+				Ok(RunHandoffStart)
+			},
+		},
+		{ name: "handoff", parse: |form, args| Ok(HandoffFile(Scm.file_handoff(form, args)?)) },
+		{
+			name: "handoff-link",
+			parse: |form, args| {
+				a = Scm.arity(form, args, 2)?
+				Ok(HandoffLink({ kind: Scm.handoff_kind(Scm.arg(a, 0))?, url: Scm.string(Scm.arg(a, 1), "the handed-over URL")? }))
+			},
+		},
 		{ name: "answer-open", parse: Scm.open_answer },
 		{ name: "answer-save-as", parse: Scm.save_as_answer },
 		{ name: "change-file", parse: |form, args| Ok(ChangeFile(Scm.named_contents(form, args)?)) },
@@ -2351,6 +2374,26 @@ Scm := [].{
 		{ name: "expect-download", parse: |form, args| Ok(ExpectDownload(Scm.file_log_at(form, args)?)) },
 		{ name: "expect-downloads", parse: |form, args| Ok(ExpectDownloads(Scm.unsigned(Scm.arg(Scm.arity(form, args, 1)?, 0), "the save count")?)) },
 	]
+
+	file_handoff : Sx, List(Sx) -> Try(FileHandoff, Problem)
+	file_handoff = |form, args| {
+		a = Scm.arity(form, args, 3)?
+		kind = Scm.handoff_kind(Scm.arg(a, 0))?
+		access_sx = Scm.arg(a, 1)
+		access = match access_sx {
+			Sym("designated", _) => Designated
+			Sym("data", _) => Data
+			_ => return Err(Scm.bad(access_sx, "handoff access is designated or data"))
+		}
+		file = Scm.string(Scm.arg(a, 2), "the setup file name")?
+		Ok({ kind, file, access })
+	}
+
+	handoff_kind : Sx -> Try(Str, Problem)
+	handoff_kind = |operand| match operand {
+		Sym(kind, _) => Ok(kind)
+		_ => Err(Scm.bad(operand, "a handoff kind is a declared bare symbol"))
+	}
 
 	## `(answer-open N "a.txt" ...)` or `(answer-open N cancel)`.
 	open_answer : Sx, List(Sx) -> Try(Op, Problem)
@@ -2735,6 +2778,9 @@ Scm := [].{
 		{ op: "close-port", grant: Never },
 		{ op: "fail-port", grant: Never },
 		{ op: "expect-port-subscriptions", grant: Never },
+		{ op: "run-handoff-start", grant: Never },
+		{ op: "handoff", grant: Never },
+		{ op: "handoff-link", grant: Never },
 		{ op: "answer-open", grant: Never },
 		{ op: "answer-save-as", grant: Never },
 		{ op: "change-file", grant: Never },
@@ -2867,6 +2913,9 @@ Scm := [].{
 			ClosePort(_) => "close-port"
 			FailPort(_) => "fail-port"
 			ExpectPortSubscriptions(_) => "expect-port-subscriptions"
+			RunHandoffStart => "run-handoff-start"
+			HandoffFile(_) => "handoff"
+			HandoffLink(_) => "handoff-link"
 			AnswerOpen(_) => "answer-open"
 			AnswerSaveAs(_) => "answer-save-as"
 			ChangeFile(_) => "change-file"
@@ -3007,6 +3056,13 @@ Scm := [].{
 	pos_fields : Pos -> List({ key : Str, value : JsonOut.Value })
 	pos_fields = |pos| [JsonOut.field("line", Nat(pos.line)), JsonOut.field("column", Nat(pos.column))]
 
+	handoff_file_json : FileHandoff -> List({ key : Str, value : JsonOut.Value })
+	handoff_file_json = |{ kind, file, access }| [
+		JsonOut.field("kind", Text(kind)),
+		JsonOut.field("file", Text(file)),
+		JsonOut.field("designated", Bool(access == Designated)),
+	]
+
 	## Retain typed setup forms and their origins for fixtures and diagnostics.
 	## Environment facts have already been resolved separately; this emission does
 	## not give replay another set of defaulting or conflict rules.
@@ -3033,6 +3089,7 @@ Scm := [].{
 			MaxCryptoBytes(n) => ("max-crypto-bytes", [JsonOut.field("count", Nat(n))])
 			MaxCryptoIterations(n) => ("max-crypto-iterations", [JsonOut.field("count", Nat(n.to_u64()))])
 			File({ name, mime, text, repeat, writable }) => ("file", [JsonOut.field("name", Text(name)), JsonOut.field("type", Text(mime)), JsonOut.field("text", Text(text)), JsonOut.field("count", Nat(repeat)), JsonOut.field("writable", Bool(writable))])
+			StartHandoff(file) => ("start-handoff", Scm.handoff_file_json(file))
 			SaveInPlace(enabled) => ("save-in-place", [JsonOut.field("value", Bool(enabled))])
 			MaxSaveBytes(count) => ("max-save-bytes", [JsonOut.field("count", Nat(count))])
 			MaxOutputBytes(n) => ("max-output-bytes", [JsonOut.field("count", Nat(n))])
@@ -3166,7 +3223,9 @@ Scm := [].{
 			Navigate(url) => [text(url)]
 			SetVisibility(v) => [text(Scm.visibility_name(v))]
 			SetOnline(o) => [text(Scm.online_name(o))]
-			HoldReports | ReleaseReports | RunOpportunity => []
+			HoldReports | ReleaseReports | RunOpportunity | RunHandoffStart => []
+			HandoffFile(file) => Scm.handoff_file_json(file)
+			HandoffLink({ kind, url }) => [JsonOut.field("kind", Text(kind)), JsonOut.field("url", Text(url))]
 			ExpectReportsReplaced(n) => [JsonOut.field("count", Nat(n))]
 			HistoryBack => []
 			HistoryForward => []
@@ -4031,6 +4090,9 @@ expect {
 		"close-port",
 		"fail-port",
 		"expect-port-subscriptions",
+		"run-handoff-start",
+		"handoff",
+		"handoff-link",
 		"answer-open",
 		"answer-save-as",
 		"change-file",

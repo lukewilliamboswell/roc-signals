@@ -1270,6 +1270,22 @@ Dom := [].{
 				Dom.service_end(payload, 16)
 				FileUrl(id, Dom.service_file(tokens, payload, 0))
 			}
+			21 => {
+				action = Dom.byte(payload, 0)
+				if action == 3 or action == 4 {
+					match tokens {
+						[key] if key.shr_wrap(16).to_u8_wrap() == 2 => return Crypto(id, Dom.append_service_token([action], key).concat(payload.drop_first(1)))
+						_ => crash "contract: crypto encryption and decryption need one key handle"
+					}
+				}
+				if !tokens.is_empty() {
+					crash "contract: this crypto operation takes no key handle"
+				}
+				if action != 1 and action != 2 and action != 5 {
+					crash "contract: unknown crypto operation"
+				}
+				Crypto(id, payload)
+			}
 			19 => {
 				(text, flag_at) = Dom.str(payload, 0)
 				tag = Dom.byte(payload, flag_at)
@@ -1290,6 +1306,16 @@ Dom := [].{
 			crash "contract: this Web service takes no handles"
 		}
 		typed
+	}
+
+	## The native crypto host's operand record names the captured key token.
+	append_service_token : List(U8), U64 -> List(U8)
+	append_service_token = |head, token| {
+		var $encoded = head
+		for index in (0.U64).until(8) {
+			$encoded = $encoded.append(token.shr_wrap((index * 8).to_u8_wrap()).to_u8_wrap())
+		}
+		$encoded
 	}
 
 	## Decode fire-and-forget Web commands without changing batch ordering.

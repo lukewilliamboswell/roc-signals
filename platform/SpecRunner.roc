@@ -247,6 +247,8 @@ SpecRunner := [].{
 		## never searches the full subscription set.
 		report_sources : Dict(U32, {}),
 		service_routes : Dict(U32, U16),
+		handoffs : Handoff.Declared,
+		initial_handoff : [Delivered, Pending([Empty, Files(Scm.FileHandoff)])],
 
 		## Policy metadata for pending network requests only; removed by final
 		## delivery or cancel, so the engine’s in-flight cap bounds this map.
@@ -406,7 +408,7 @@ SpecRunner := [].{
 	DeclaredPort : { name : Str, kind : PortKind }
 
 	## Spec validation retains only the declaration facts its steps can name.
-	Declarations : { keys : List(Str), ports : List(DeclaredPort), latest_ports : List(Str), media : List(Str), zone_days : U16, session_keys : List(Str), startup : StartupProfile }
+	Declarations : { keys : List(Str), ports : List(DeclaredPort), latest_ports : List(Str), media : List(Str), zone_days : U16, session_keys : List(Str), startup : StartupProfile, handoffs : Handoff.Declared }
 
 	## The native adapter reads fixed entry facts, never the app's route values.
 	StartupProfile : [Legacy, Deterministic({ root : Scm.MountRoot, entries : List(Str), fallback : U32 })]
@@ -565,11 +567,29 @@ SpecRunner := [].{
 			crash "contract: declaration section 14 (startup) is missing or out of order"
 		}
 		startup_length = (SpecRunner.get_u32(b, startup_at + 1) ?? crash "contract: startup declaration short length").to_u64()
-		if startup_at + 5 + startup_length != b.len() {
+		handoff_at = startup_at + 5 + startup_length
+		if handoff_at > b.len() {
 			crash "contract: startup declaration length mismatch"
 		}
 		startup = SpecRunner.decode_startup(b.sublist({ start: startup_at + 5, len: startup_length }))
-		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup }
+		handoffs = SpecRunner.read_handoffs(b.drop_first(handoff_at))
+		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup, handoffs }
+	}
+
+	read_handoffs : List(U8) -> Handoff.Declared
+	read_handoffs = |section| {
+		if section.is_empty() {
+			return { instances: Single, kinds: [] }
+		}
+		if section.first() != Ok(16) {
+			crash "contract: missing handoff declaration section"
+		}
+		length = (SpecRunner.get_u32(section, 1) ?? crash "contract: short handoff declaration header").to_u64()
+		body = section.drop_first(5)
+		if body.len() != length {
+			crash "contract: handoff declaration length mismatch"
+		}
+		Handoff.read_declaration(body) ?? crash "contract: malformed Web handoff declaration"
 	}
 
 	## Validate bounded declaration transport before constructing lists or selecting
@@ -657,7 +677,61 @@ SpecRunner := [].{
 	parse_declared = |program, text| {
 		spec = Scm.parse(text)?
 		SpecRunner.declared(program, spec)?
-		Ok(spec)
+		handoffs = SpecRunner.decode_declarations((program.keys)()).handoffs
+		files = spec.setup.keep_oks(
+			|item| match item.item {
+				File(file) => Ok(file)
+				_ => Err(NotAFile)
+			},
+		)
+		var $start_entry = ""
+		for entry in spec.setup {
+			match entry.item {
+				StartHandoff(input) => {
+					if !$start_entry.is_empty() {
+						return Err({ pos: entry.pos, message: "start-handoff may occur only once" })
+					}
+					kind = SpecRunner.file_handoff_entry(handoffs, files, input) ? |message| { pos: entry.pos, message }
+					$start_entry = kind.text()
+				}
+				_ => {}
+			}
+		}
+		for step in spec.steps {
+			match step.op {
+				HandoffFile(input) => {
+					_ = SpecRunner.file_handoff_entry(handoffs, files, input) ? |message| { pos: step.pos, message }
+				}
+				HandoffLink({ kind, .. }) => {
+					has_kind = handoffs.kinds.any(
+						|row| row.name == kind and match row.form {
+							Link(_) => True
+							Files(_) => False
+						},
+					)
+					if !has_kind {
+						return Err({ pos: step.pos, message: "${Str.inspect(kind)} is not a declared link handoff" })
+					}
+				}
+				_ => {}
+			}
+		}
+		environment = spec.environment
+		Ok(if ($start_entry.is_empty()) spec else { ..spec, environment: { ..environment, url: $start_entry } })
+	}
+
+	file_handoff_entry : Handoff.Declared, List({ name : Str, mime : Str, text : Str, repeat : U64, writable : Bool }), Scm.FileHandoff -> Try(Handoff.Path, Str)
+	file_handoff_entry = |catalogue, files, { kind, file, access }| {
+		row = catalogue.kinds.find_first(|item| item.name == kind) ? |_| "no declared file handoff ${Str.inspect(kind)}"
+		match row.form {
+			Link(_) => return Err("${Str.inspect(kind)} is a link handoff")
+			Files(_) => {}
+		}
+		fixture = files.find_first(|item| item.name == file) ? |_| "no setup file named ${Str.inspect(file)}"
+		if access == Designated and !fixture.writable {
+			return Err("designated handoff file ${Str.inspect(file)} must be declared :writable")
+		}
+		Ok(row.entry)
 	}
 
 	## Encode a resolved boolean using the wire’s exact zero/one vocabulary.
@@ -997,6 +1071,8 @@ SpecRunner := [].{
 		scroll_error: "",
 		report_sources: Dict.empty(),
 		service_routes: Dict.empty(),
+		handoffs: { instances: Single, kinds: [] },
+		initial_handoff: Delivered,
 		network: Dict.empty(),
 		reports: { held: Bool.False, releasing: Bool.False, replaced: 0, epoch: 0, head: 0, index: Dict.empty(), bound: 4096, period: 0, periods: 0, raised: 0, stop: None },
 	}
@@ -1285,6 +1361,7 @@ SpecRunner := [].{
 			return Err("the program speaks protocol ${program.version.to_str()}; this runner decodes ${Dom.protocol_version.to_str()}")
 		}
 		var $files = []
+		var $incoming = Empty
 		var $model = SpecFiles.empty
 		var $max_output = SpecRunner.max_output_bytes
 		var $settings = { ..(SpecRunner.fresh_browser({})).settings, mount_root: spec.mount_root }
@@ -1294,6 +1371,9 @@ SpecRunner := [].{
 					bytes = List.repeat(text.to_utf8(), repeat).join()
 					$model = SpecFiles.add($model, { name, mime, bytes, writable })?
 					$files = $files.append({ name, mime, bytes })
+				}
+				StartHandoff(input) => {
+					$incoming = Files(input)
 				}
 				SaveInPlace(save_in_place) => {
 					$settings = { ..$settings, save_in_place }
@@ -1333,7 +1413,8 @@ SpecRunner := [].{
 		}
 		s0 = SpecRunner.mount_config(program, spec.environment, $settings)
 		b0 = s0.browser
-		Ok({ ..s0, browser: { ..b0, files: $files, file_model: $model, max_output: $max_output } })
+		initial_handoff = if (b0.handoffs.kinds.is_empty()) Delivered else Pending($incoming)
+		Ok({ ..s0, browser: { ..b0, files: $files, file_model: $model, max_output: $max_output, initial_handoff } })
 	}
 
 	## Mount the app at `url` with `storage` as local storage; the app's
@@ -1371,7 +1452,7 @@ SpecRunner := [].{
 			Deterministic(_) => { media: declarations.media.map(|query| (query, False)) }
 		}
 		(inst, cmds, wbuf) = (program.init)(SpecRunner.encode_startup_mount(boot_env, settings.mount_root, startup))
-		browser = { ..SpecRunner.fresh_browser({ ..env, media }), latest_ports: declarations.latest_ports, settings, environment_keys: { local: declarations.keys, session: declarations.session_keys } }
+		browser = { ..SpecRunner.fresh_browser({ ..env, media }), latest_ports: declarations.latest_ports, handoffs: declarations.handoffs, settings, environment_keys: { local: declarations.keys, session: declarations.session_keys } }
 		initial = SpecRunner.fresh(inst, browser)
 		root = settings.mount_root
 		s0 = { ..initial, dom: Dom.modify(initial.dom, initial.dom.root, |element| { ..element, namespace: root.namespace, prefix: root.prefix, tag: root.local, svg: root.namespace == Dom.svg_namespace }) }
@@ -3185,7 +3266,7 @@ SpecRunner := [].{
 			}
 			_ => True
 		}
-		RunOpportunity | Dismiss | Press(_) | Click(_) | RealClick(_) | Focus(_) | Blur(_) | Change(_, _) | SelectOption(_, _) | Submit(_) | Fill(_, _) | Check(_) | Uncheck(_) | ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) | LeavePage(_) | LoseWork(_) | TimeOutWork(_) | Navigate(_) | HistoryBack | HistoryForward | TickInterval(_) | TickIntervalIfActive(_) | AnswerPort(_) | AnswerOpen(_) | AnswerSaveAs(_) | ClosePort(_) | FailPort(_) => Bool.True
+		RunOpportunity | RunHandoffStart | HandoffFile(_) | HandoffLink(_) | Dismiss | Press(_) | Click(_) | RealClick(_) | Focus(_) | Blur(_) | Change(_, _) | SelectOption(_, _) | Submit(_) | Fill(_, _) | Check(_) | Uncheck(_) | ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) | LeavePage(_) | LoseWork(_) | TimeOutWork(_) | Navigate(_) | HistoryBack | HistoryForward | TickInterval(_) | TickIntervalIfActive(_) | AnswerPort(_) | AnswerOpen(_) | AnswerSaveAs(_) | ClosePort(_) | FailPort(_) => Bool.True
 		PasteText(loc, _) => match SpecRunner.find(s.dom, loc) {
 			Err(_) => False
 			Ok(node) => match Dom.target(s.dom, node, "paste", True) {
@@ -3249,6 +3330,7 @@ SpecRunner := [].{
 		b = s.browser
 		check = |ok, msg| if (ok) Ok(s) else Err(msg)
 		match op {
+			RunHandoffStart | HandoffFile(_) | HandoffLink(_) => Err("handoffs require the native fixture host")
 			Dismiss => SpecRunner.press_key(program, s, { target: Focused, key: { key: "Escape", code: "Escape", ctrl: False, alt: False, shift: False, meta: False } })
 			ExpectElement({ target, namespace, name }) => {
 				i = SpecRunner.need(dom, target)?
@@ -4999,6 +5081,9 @@ SpecRunner := [].{
 		if answer.keys.is_empty() {
 			return Ok(SpecRunner.deliver(program, ready, id, answer.payload))
 		}
+		if browser.service_routes.contains(id) {
+			return Ok(SpecRunner.deliver_service(program, ready, id, answer.payload, answer.keys))
+		}
 		next = SpecRunner.engine_call({ ..ready, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.key)(inst, buf, wbuf, SpecRunner.fx_node, id, answer.payload, answer.keys))
 		Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
 	}
@@ -5042,6 +5127,9 @@ SpecRunner := [].{
 		var $s = match SpecRunner.start(program, spec) {
 			Ok(s) => s
 			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })
+		}
+		if !spec.steps.any(|step| step.op == RunHandoffStart) and $s.browser.initial_handoff != Delivered {
+			$s = SpecRunner.initial_handoff!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
 		}
 		$s = SpecRunner.capture_crypto!(program, host, $s)
 		$s = SpecRunner.pump_ui!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
@@ -5201,6 +5289,75 @@ SpecRunner := [].{
 		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: False }
 	}
 
+	initial_handoff! : Program(state), Host, S(state) => Try(S(state), Str)
+	initial_handoff! = |program, host, s| match s.browser.initial_handoff {
+		Delivered => Err("no initial handoff is waiting")
+		Pending(incoming) => {
+			browser = s.browser
+			ready = { ..s, browser: { ..browser, initial_handoff: Delivered } }
+			match incoming {
+				Empty => Ok(SpecRunner.send_handoff(program, ready, 0, [0, 0, 0, 0], []))
+				Files(input) => SpecRunner.file_handoff!(program, host, ready, 0, input)
+			}
+		}
+	}
+
+	file_handoff! : Program(state), Host, S(state), U8, Scm.FileHandoff => Try(S(state), Str)
+	file_handoff! = |program, host, s, phase, { kind, file: name, access }| {
+		browser = s.browser
+		index = browser.handoffs.kinds.find_first_index(|row| row.name == kind) ? |_| "unknown file handoff"
+		entry = SpecFiles.find_entry(browser.file_model, name)?
+		head = SpecRunner.put_u32([1, 0, 0, 0], index.to_u32_wrap()).append(1)
+		blobs = (host.mint_files!)(1)
+		target_boxes = if (access == Designated and !blobs.is_empty()) (host.mint_targets!)(1) else []
+		if blobs.is_empty() or (access == Designated and target_boxes.is_empty()) {
+			refused = SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(head, 0), 1), 0)
+			return Ok(SpecRunner.send_handoff(program, s, phase, refused, []))
+		}
+		blob = blobs.first() ?? crash "internal: a handoff minted no Blob"
+		file_head = SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(head, 1), 0), 0)
+		file_record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64(file_head, entry.bytes.len()), entry.name), entry.mime)
+		model = browser.file_model
+		target_names = match target_boxes {
+			[target] => model.target_names.insert(Box.unbox(target), name)
+			_ => model.target_names
+		}
+		record = if target_boxes.is_empty() {
+			file_record.append(0)
+		} else {
+			SpecRunner.put_u64(SpecRunner.put_u64(file_record.append(1), entry.id), entry.modified.to_u64_wrap())
+		}
+		ready = { ..s, browser: { ..browser, file_model: { ..model, blobs: model.blobs.insert(Box.unbox(blob), entry), target_names } } }
+		Ok(SpecRunner.send_handoff(program, ready, phase, record, blobs.concat(target_boxes)))
+	}
+
+	link_handoff : Program(state), S(state), { kind : Str, url : Str } -> Try(S(state), Str)
+	link_handoff = |program, s, { kind, url }| {
+		catalogue = s.browser.handoffs.kinds
+		index = catalogue.find_first_index(|row| row.name == kind) ? |_| "unknown link handoff"
+		row = catalogue.get(index) ? |_| "unknown link handoff"
+		scheme = match row.form {
+			Link(value) => value
+			Files(_) => return Err("the named handoff carries files")
+		}
+		head = SpecRunner.put_u32([1, 0, 0, 0], index.to_u32_wrap()).append(2)
+		length = url.count_utf8_bytes()
+		record = if !url.starts_with("${scheme}:") {
+			head.append(2)
+		} else if length > 8192 {
+			SpecRunner.put_u64(SpecRunner.put_u64(head.append(1), length), 8192)
+		} else {
+			SpecRunner.put_str(head.append(0), url)
+		}
+		Ok(SpecRunner.send_handoff(program, s, 1, record, []))
+	}
+
+	send_handoff : Program(state), S(state), U8, List(U8), List(Box(U64)) -> S(state)
+	send_handoff = |program, state, phase, record, handles| {
+		next = SpecRunner.engine_call({ ..state, draining: True, turns: 0 }, |inst, buf, work| (program.ingress)(inst, buf, work, phase, record, handles))
+		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: False }
+	}
+
 	## Take one step as the `spec` command takes it: the steps its host
 	## serves (a worker job run in a child process, a fetched body or a
 	## file given through handles it mints, a digest it computes, the live
@@ -5214,6 +5371,9 @@ SpecRunner := [].{
 		# primitive whose ordinary release drain may reuse the retired slot.
 		s = SpecRunner.capture_crypto!(program, host, released)
 		result = match op {
+			RunHandoffStart => SpecRunner.initial_handoff!(program, host, s)
+			HandoffFile(input) => SpecRunner.file_handoff!(program, host, s, 1, input)
+			HandoffLink(input) => SpecRunner.link_handoff(program, s, input)
 			ExpectTargets(count) => {
 				live = (host.live_targets!)()
 				if (live == count) Ok(s) else Err("expected ${count.to_str()} live save targets, found ${live.to_str()}")
@@ -5763,7 +5923,7 @@ SpecRunner := [].{
 	## went to (`Target`), the payload, the handles an event carrying files
 	## held, and the work it did (`SpecRunner.round_trip_work`), which each
 	## replay of it must repeat.
-	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), ServiceHandles(List(U8)), Keys(List(U8))], work : List(U64) }
+	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), ServiceHandles(List(U8)), ServiceKey(List(U8)), Keys(List(U8))], work : List(U64) }
 
 	## What a recorded call went to, named so that a later cycle finds the
 	## same thing under the ids that cycle gave it. An event goes to the
@@ -5868,7 +6028,10 @@ SpecRunner := [].{
 				target = SpecRunner.target_of(recorded.dom, live(recorded.inst), node, handler)
 				(inst, cmds, w) = (program.handles)(recorded.inst, buf, wbuf, node, handler, payload, handles)
 				after = SpecRunner.round_trip_work(w)
-				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap())), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
+				staged = if payload.get(2) == Ok(27) and !handles.is_empty() {
+					ServiceKey(recorded.crypto_recipes.get(handler) ?? crash "SpecRunner.recording: service key result has no derivation recipe")
+				} else ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap()))
+				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: staged, work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: recorded.crypto_recipes.remove(handler) }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
 			ingress: |recorded, buf, wbuf, phase, payload, handles| {
@@ -5891,7 +6054,12 @@ SpecRunner := [].{
 		decoded = Dom.apply_full(recorded.dom, commands)
 		recipes = decoded.fx.fold(
 			recorded.crypto_recipes,
-			|prior, effect| match effect {
+			|prior, effect| match (
+				match effect {
+					ServiceAsk(request) => Dom.web_service_ask(request)
+					_ => effect
+				}
+			) {
 				Crypto(id, request) if Dom.byte(request, 0) == 2 => prior.insert(id, request)
 				Cancel(id) => prior.remove(id)
 				_ => prior
@@ -6047,7 +6215,7 @@ SpecRunner := [].{
 					$opportunity = None
 				}
 				key_handles = match call.files {
-					Keys(recipe) => SpecRunner.recreate_key!(host, recipe)?
+					Keys(recipe) | ServiceKey(recipe) => SpecRunner.recreate_key!(host, recipe)?
 					_ => []
 				}
 				var $service_handles = []
@@ -6068,6 +6236,7 @@ SpecRunner := [].{
 				(next, cmds, w) = match call.files {
 					Event => (program.event)($inst, $buf, $wbuf, node, handler, payload)
 					Keys(_) => (program.key)($inst, $buf, $wbuf, node, handler, call.payload, key_handles)
+					ServiceKey(_) => (program.handles)($inst, $buf, $wbuf, node, handler, payload, key_handles)
 					ServiceHandles(_) => match call.target {
 						ProgramIngress(phase) => (program.ingress)($inst, $buf, $wbuf, phase, payload, $service_handles)
 						_ => (program.handles)($inst, $buf, $wbuf, node, handler, payload, $service_handles)

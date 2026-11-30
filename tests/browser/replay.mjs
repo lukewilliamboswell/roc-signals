@@ -1374,6 +1374,21 @@ const STEPS = {
   },
   "expect-metric-delta": (page, s, state) => metricDelta(page, state, s, false),
   "expect-metric-delta-at-most": (page, s, state) => metricDelta(page, state, s, true),
+  "run-handoff-start": async (page) => {
+    await page.evaluate(() => window.__specHandoffStart());
+    await page.waitForFunction("window.__rt.handoffs?.open || window.__rt.poisoned");
+    return settle(page);
+  },
+  handoff: async (page, step) => {
+    await page.evaluate(step => window.__specHandoffLater(step), step);
+    await page.waitForFunction("window.__rt.poisoned || (window.__rt.handoffs?.open && !window.__rt.handoffs.running)");
+    return settle(page);
+  },
+  "handoff-link": async (page, step) => {
+    await page.evaluate(step => window.__specHandoffLater(step), step);
+    await page.waitForFunction("window.__rt.poisoned || (window.__rt.handoffs?.open && !window.__rt.handoffs.running)");
+    return settle(page);
+  },
   "answer-open": (page, step, state) => answerPicker(page, step, state, 60),
   "answer-save-as": (page, step, state) => answerPicker(page, step, state, 62),
   "change-file": async (page, step, state) => {
@@ -1481,6 +1496,7 @@ async function fileActivation(page, step, state) {
 // target and pending request must be resolved only after earlier reports
 // have reached the app, since a report may change either of them.
 async function isOccurrence(page, step, state) {
+  if (["run-handoff-start", "handoff", "handoff-link"].includes(step.op)) return true;
   // Timeout discards this request's queued progress before its occurrence
   // drains the remaining ingress. Pre-releasing reports would deliver the
   // very sample the timeout must remove.
@@ -1536,6 +1552,7 @@ const SETUP = {
   "max-paste-bytes": (out, step) => { out.mount.maxPasteBytes = step.count; },
   "max-crypto-bytes": (out, step) => { out.mount.maxCryptoBytes = step.count; },
   "max-crypto-iterations": (out, step) => { out.mount.maxCryptoIterations = step.count; },
+  "start-handoff": (out, step) => { out.initialHandoff = step; },
   "save-in-place": (out, step) => { out.mount.manualSaveInPlace = step.value; },
   "max-save-bytes": (out, step) => { out.mount.maxSaveBytes = step.count; },
   "initial-online": () => {},
@@ -1642,13 +1659,45 @@ const ENVIRONMENT_SECTIONS = {
 
 async function installEnvironment(page, state, seed = false) {
   if (state.environmentScript !== null) await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: state.environmentScript });
-  const install = (environment, mount, seed, appliers, mountRoot, files, installFiles) => {
+  const install = (environment, mount, seed, appliers, mountRoot, files, installFiles, handoffFixture) => {
     if (window !== window.top) return;
     window.__env = environment;
     window.__mountOptions = { ...mount, environment: {} };
     window.__mountRoot = mountRoot;
     window.__manualFx = true;
     if (files !== null) eval(`(${installFiles})`)(files);
+    if (handoffFixture !== null) {
+      let notify;
+      const asHandoff = async step => {
+        if (step.op === "handoff-link") return { form: 2, name: step.kind, url: `web+${step.url}` };
+        const filepath = window.__specFiles.open([step.file])[0];
+        return { form: 1, name: step.kind, handles: [step.designated ? filepath : await filepath.getFile()] };
+      };
+      let releaseInitial;
+      const waited = seed && handoffFixture.manual;
+      const initial = seed ? handoffFixture.initial : null;
+      const gate = waited ? new Promise(resolve => { releaseInitial = resolve; }) : Promise.resolve();
+      window.__mountOptions.handoffs = {
+        async start() {
+          await gate;
+          return initial === null ? [] : [await asHandoff(initial)];
+        },
+        subscribe(listener) {
+          notify = listener;
+          return () => { notify = null; };
+        },
+      };
+      window.__specHandoffStart = () => {
+        if (!releaseInitial) throw new Error("no initial handoff is waiting");
+        releaseInitial();
+        releaseInitial = null;
+      };
+      window.__specHandoffLater = async step => {
+        if (!notify) throw new Error("no handoff receiver");
+        if (!window.__rt.handoffs?.open) throw new Error("a later handoff must follow the initial delivery");
+        notify(await asHandoff(step));
+      };
+    }
     for (const source of appliers) eval(`(${source})`)(environment, seed);
     for (const [name, full] of [["localStorage", mount.manualLocalStorageFull], ["sessionStorage", mount.manualSessionStorageFull]]) {
       if (!full) continue;
@@ -1661,7 +1710,7 @@ async function installEnvironment(page, state, seed = false) {
   // current document unchanged; an exhausted future seed fails its reader
   // at mount rather than falling back to real entropy or wrapping to zero.
   const environment = { ...state.environment, seed: seed ? state.environment.seed : (BigInt(state.environment.seed) + 1n).toString() };
-  const args = [environment, state.mount, seed, Object.values(ENVIRONMENT_SECTIONS).map(String), state.mountRoot, state.fileEntries === null ? null : [...state.fileEntries], String(installSpecFiles)];
+  const args = [environment, state.mount, seed, Object.values(ENVIRONMENT_SECTIONS).map(String), state.mountRoot, state.fileEntries === null ? null : [...state.fileEntries], String(installSpecFiles), state.handoffFixture];
   const result = await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${install})(...${JSON.stringify(args)})` });
   state.environmentScript = result.identifier;
 }
@@ -1829,7 +1878,11 @@ for (const spec of specs) {
     await page.evaluateOnNewDocument(fs.readFileSync(files["locate.js"], "utf8"));
     const state = { context, stub: null, mark: null, doc: null, loads: 0, files: setup.files, environment: setup.environment, mountRoot: setup.mountRoot, mount: setup.mount, environmentScript: null, holdingReports: false, pointers: new Map(), activationTable: spec.activation_table, keyTable: spec.key_table, keyDefaults: spec.unmodelled_key_defaults, keyControlTypes: spec.key_control_types };
     const fileSteps = new Set(["answer-open", "answer-save-as", "change-file", "revoke-file", "prompt-file", "expect-saved", "expect-file", "expect-targets"]);
-    state.fileEntries = spec.steps.some(step => fileSteps.has(step.op)) ? new Map(setup.files) : null;
+    const handoffSteps = new Set(["run-handoff-start", "handoff", "handoff-link"]);
+    state.handoffFixture = setup.initialHandoff || spec.steps.some(step => handoffSteps.has(step.op))
+      ? { initial: setup.initialHandoff ?? null, manual: spec.steps.some(step => step.op === "run-handoff-start") }
+      : null;
+    state.fileEntries = state.handoffFixture !== null || spec.steps.some(step => fileSteps.has(step.op)) ? new Map(setup.files) : null;
     if (!Array.isArray(state.activationTable) || state.activationTable.length !== Object.keys(STEPS).length ||
       new Set(state.activationTable.map((row) => row.op)).size !== state.activationTable.length ||
       state.activationTable.some((row) => !Object.hasOwn(STEPS, row.op))) throw new Error("parser activation table does not name every replay step exactly once");
@@ -1854,6 +1907,9 @@ for (const spec of specs) {
       state.loads += 1;
     });
     await mounted(page);
+    if (state.handoffFixture !== null && !state.handoffFixture.manual) {
+      await page.waitForFunction("window.__rt.handoffs?.open || window.__rt.poisoned");
+    }
     await installEnvironment(page, state);
     state.doc = await docToken(page);
     for (; i < spec.steps.length; i += 1) {

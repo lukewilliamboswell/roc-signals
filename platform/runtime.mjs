@@ -744,6 +744,76 @@ function queueEffect(runtime, reader, effect) {
   if (reader.mode !== "preflight") runtime.fxOut.push(effect);
 }
 
+function readCryptoRequest(runtime, { u8, dv, at, dry, held }) {
+  // Crypto operands are raw bytes, never text repaired by a decoder.
+  // Bound all blocks before copying any out of linear memory.
+  const within = count => {
+    if (count > u8.length - at) throw new ContractFault("contract: crypto request operand does not lie within the request");
+  };
+  within(1);
+  const action = u8[at++];
+  let total = 0;
+  const bytes = () => {
+    within(4);
+    const length = dv.getUint32(at, true); at += 4;
+    within(length);
+    const range = { at, length };
+    total += length; at += length;
+    return range;
+  };
+  const hash = derivation => {
+    within(1);
+    const algorithm = u8[at++];
+    if (algorithm !== 1 && algorithm !== 3 && (derivation || algorithm !== 2)) throw new ContractFault(`contract: invalid crypto hash ${algorithm}`);
+    return algorithm;
+  };
+  const key = () => {
+    if (held !== null) return held[0];
+    within(8);
+    const token = dv.getBigUint64(at, true); at += 8;
+    if (dry) return null;
+    const object = runtime.keys.get(token);
+    if (object === undefined) throw new ContractFault(`contract: a crypto request names key handle ${token}, which this runtime does not hold`);
+    return object;
+  };
+  let request;
+  if (action === 1) {
+    within(8);
+    const count = dv.getBigUint64(at, true); at += 8;
+    request = { action: "random", count };
+  } else if (action === 2) {
+    const algorithm = hash(true);
+    within(4); const iterations = dv.getUint32(at, true); at += 4;
+    const password = bytes();
+    // A password is Roc text. Validate even refused/preflight requests,
+    // with bounded temporary text and without changing its original bytes.
+    try {
+      const validator = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+      const end = password.at + password.length;
+      for (let offset = password.at; offset < end; offset += 65536) validator.decode(u8.subarray(offset, Math.min(offset + 65536, end)), { stream: true });
+      validator.decode();
+    } catch (error) {
+      if (error instanceof TypeError) throw new ContractFault("contract: crypto password is not valid UTF-8");
+      throw error;
+    }
+    request = { action: "derive", hash: algorithm, iterations, password, salt: bytes() };
+  } else if (action === 3) request = { action: "encrypt", key: key(), plaintext: bytes(), associated: bytes() };
+  else if (action === 4) request = { action: "decrypt", key: key(), iv: bytes(), ciphertext: bytes(), associated: bytes() };
+  else if (action === 5) request = { action: "digest", hash: hash(false), bytes: bytes() };
+  else throw new ContractFault(`contract: invalid crypto operation ${action}`);
+  // IVs have a fixed, separately checked 12-byte shape. Charge bulk
+  // inputs together and encryption's extra authentication tag.
+  const charged = total - (action === 4 ? request.iv.length : 0) + (action === 3 ? 16 : 0);
+  const tooLarge = charged > runtime.maxCryptoBytes;
+  if (!dry) {
+    for (const field of ["password", "salt", "plaintext", "associated", "iv", "ciphertext", "bytes"]) {
+      const range = request[field];
+      if (range !== undefined) request[field] = tooLarge ? null : u8.slice(range.at, range.at + range.length);
+    }
+  }
+  return { request: { ...request, tooLarge }, at };
+}
+
 function readServiceCommand(runtime, reader, requested) {
   const { dv, u8 } = reader;
   let at = reader.at;
@@ -774,8 +844,8 @@ function readServiceCommand(runtime, reader, requested) {
   const length = dv.getUint32(at, true); at += 4;
   need(length);
   // A queued effect can outlive the command buffer. Preflight never retains it.
-  const payload = preflight ? u8.subarray(at, at + length) : u8.slice(at, at + length);
-  const effect = runtime.decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens });
+  const payload = u8.subarray(at, at + length);
+  const effect = runtime.decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens, preflight });
   queueEffect(runtime, reader, effect);
   return at + length;
 }
@@ -1121,72 +1191,9 @@ const COMMAND_APPLIERS = {
     } else if (kind === 22) {
       queueEffect(this, reader, { op: "environment", id });
     } else if (kind === 21) {
-      // Crypto operands are raw bytes, never text repaired by a decoder.
-      // Bound all blocks before copying any out of linear memory.
-      const within = count => {
-        if (count > u8.length - at) throw new ContractFault("contract: crypto request operand does not lie within the request");
-      };
-      within(1);
-      const action = u8[at++];
-      let total = 0;
-      const bytes = () => {
-        within(4);
-        const length = dv.getUint32(at, true); at += 4;
-        within(length);
-        const range = { at, length };
-        total += length; at += length;
-        return range;
-      };
-      const hash = derivation => {
-        within(1);
-        const algorithm = u8[at++];
-        if (algorithm !== 1 && algorithm !== 3 && (derivation || algorithm !== 2)) throw new ContractFault(`contract: invalid crypto hash ${algorithm}`);
-        return algorithm;
-      };
-      const key = () => {
-        within(8);
-        const token = dv.getBigUint64(at, true); at += 8;
-        if (reader.mode === "preflight") return null;
-        const object = this.keys.get(token);
-        if (object === undefined) throw new ContractFault(`contract: a crypto request names key handle ${token}, which this runtime does not hold`);
-        return object;
-      };
-      let request;
-      if (action === 1) {
-        within(8);
-        const count = dv.getBigUint64(at, true); at += 8;
-        request = { action: "random", count };
-      } else if (action === 2) {
-        const algorithm = hash(true);
-        within(4); const iterations = dv.getUint32(at, true); at += 4;
-        const password = bytes();
-        // A password is Roc text. Validate even refused/preflight requests,
-        // with bounded temporary text and without changing its original bytes.
-        try {
-          const validator = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-          const end = password.at + password.length;
-          for (let offset = password.at; offset < end; offset += 65536) validator.decode(u8.subarray(offset, Math.min(offset + 65536, end)), { stream: true });
-          validator.decode();
-        } catch (error) {
-          if (error instanceof TypeError) throw new ContractFault("contract: crypto password is not valid UTF-8");
-          throw error;
-        }
-        request = { action: "derive", hash: algorithm, iterations, password, salt: bytes() };
-      } else if (action === 3) request = { action: "encrypt", key: key(), plaintext: bytes(), associated: bytes() };
-      else if (action === 4) request = { action: "decrypt", key: key(), iv: bytes(), ciphertext: bytes(), associated: bytes() };
-      else if (action === 5) request = { action: "digest", hash: hash(false), bytes: bytes() };
-      else throw new ContractFault(`contract: invalid crypto operation ${action}`);
-      // IVs have a fixed, separately checked 12-byte shape. Charge bulk
-      // inputs together and encryption's extra authentication tag.
-      const charged = total - (action === 4 ? request.iv.length : 0) + (action === 3 ? 16 : 0);
-      const tooLarge = charged > this.maxCryptoBytes;
-      if (reader.mode !== "preflight") {
-        for (const field of ["password", "salt", "plaintext", "associated", "iv", "ciphertext", "bytes"]) {
-          const range = request[field];
-          if (range !== undefined) request[field] = tooLarge ? null : u8.slice(range.at, range.at + range.length);
-        }
-      }
-      queueEffect(this, reader, { op: "crypto", id, ...request, tooLarge });
+      const crypto = readCryptoRequest(this, { u8, dv, at, dry: reader.mode === "preflight", held: null });
+      at = crypto.at;
+      queueEffect(this, reader, { op: "crypto", id, ...crypto.request });
     } else throw new Error(`unknown effect kind ${kind}`);
     return at;
   },
@@ -5090,7 +5097,7 @@ export class RocEngineRuntime {
     return { files: 64 - Number(this.x.metric(6)), targets: 64 - Number(this.x.metric(9)) };
   }
 
-  decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens }) {
+  decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens, preflight }) {
     const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
     let at = 0;
     const take = size => {
@@ -5149,6 +5156,13 @@ export class RocEngineRuntime {
         } catch (error) {
           throw new ContractFault(`contract: malformed file service request: ${error.message}`);
         }
+      }
+      if (kind === 21) {
+        checkedHandles(payload[0] === 3 || payload[0] === 4 ? [2] : []);
+        const crypto = readCryptoRequest(this, { u8: payload, dv: view, at: 0, dry: preflight, held: handles });
+        at = crypto.at;
+        checkedEnd();
+        return request("crypto", crypto.request);
       }
       if (![11, 12, 13, 14].includes(kind)) checkedHandles([]);
       if (progressMs !== 0 && ![1, 12, 15].includes(kind)) throw new ContractFault("contract: service has no transfer progress");
@@ -5247,6 +5261,12 @@ export class RocEngineRuntime {
       if (!head?.length) throw new ContractFault("contract: Web service answer has no tag");
       return { tag: head[0], parts: [head.subarray(1), ...parts], resources: [], ends };
     };
+    if (original.cryptoKey !== undefined) {
+      return this.callServiceResult(id, {
+        tag: RES_CRYPTO_KEY, parts: [], resources: [{ kind: 2, object: original.cryptoKey }], ends,
+        overflow: () => ({ tag: RES_CRYPTO_FAILED, parts: [Uint8Array.of(CRYPTO_REFUSED)], resources: [], ends }),
+      });
+    }
     try {
       const answer = encode(original);
       for (const file of original.files ?? []) {

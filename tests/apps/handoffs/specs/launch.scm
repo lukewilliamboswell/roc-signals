@@ -1,0 +1,20 @@
+(test "A designated launch follows the cold frame and later occurrences"
+  (setup
+    (file "plan.example" "application/example" "original" :writable)
+    (file "other.example" "application/example" "other")
+    (start-handoff project designated "plan.example"))
+  (steps
+    (expect-text (test-id "entry") "Opening project…")
+    (expect-text (test-id "status") "Waiting")
+    (click (role button "Tap"))
+    (expect-text (test-id "taps") "1")
+    (run-handoff-start)
+    (expect-text (test-id "status") "plan.example writable")
+    (expect-targets 1)
+    (handoff project data "other.example")
+    (expect-text (test-id "status") "other.example read only")
+    (expect-targets 0)
+    (handoff-link deep "example:open?id=7")
+    (expect-text (test-id "status") "example:open?id=7")
+    (click (role button "Close file"))
+    (expect-files 0)))
