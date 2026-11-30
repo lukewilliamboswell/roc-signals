@@ -226,99 +226,102 @@ rebuilt = |view, table| {
 
 absorb : OrderedView(k, v), OrderedTable(k, v), Dict(k, [Absent, Was(v)]), List(k), (k -> Bool) -> { view : OrderedView(k, v), reached : Bool, touched : List(k), placed : U64 }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-absorb = |view, table, record, placed_keys, drawn| {
-	{ site, filter, window, shown, .. } = view
-	window_end = window.start + window.count.min(U64.highest - window.start)
-	now_version = OrderedTableCore.version(table)
-	written = record.fold([], |acc, key, _| acc.append(key))
-	match filter {
-		Every => {
-			reached =
-				if placed_keys.is_empty() {
-					False
-				} else {
-					total = table.len()
-					now_len = window.count.min(total - window.start.min(total))
-					now_first = OrderedTableCore.slice_keys(table, { start: window.start, count: 1 }).first()
-					placed_keys.any(
-						|key|
-							drawn(key)
-								or (
-									match table.index_of(key) {
-										Ok(at_index) => at_index >= window.start and at_index < window_end
-										Err(Missing) => False
-									}
-								),
-					)
-						or now_len != shown.len()
-						or now_first != shown.first()
-				}
-			{
-				view: { site, filter: Every, window, shown, count: table.len(), version: now_version },
-				reached,
-				touched: if (reached) [] else written.keep_if(drawn),
-				placed: 0,
-			}
-		}
-		Kept({ keep, seq }) => {
-			moving = Set.from_list(placed_keys)
-			reaches = |seq_now, key| match seq_now.index_of(key) {
-				Ok(at_index) => at_index < window_end
-				Err(Missing) => False
-			}
-			# The keys the turn placed leave first, so the keys left are in
-			# the table's order and a search against it finds each place.
-			var $seq = seq
-			var $reached = False
-			for key in moving.to_list() {
-				if $seq.contains(key) {
-					$reached = $reached or reaches($seq, key)
-					$seq = $seq.remove(key)
-				}
-			}
-			precedes = |key| |other| OrderedTableCore.compare_order(table, other, key) == Before
-			var $placed = 0
-			var $touched = []
-			for key in written {
-				if !moving.contains(key) {
-					now = match table.get(key) {
-						Ok(row) => {
-							$placed = $placed + 1
-							keep(key, row)
-						}
-						Err(Missing) => False
+absorb = |view, table, record, placed_keys, drawn| match view {
+	# Taken apart by `match`, so the kept keys stay uniquely held and change
+	# in place (destructure-sharing; see design.md's compiler limitations).
+	{ site, filter, window, shown, .. } => {
+		window_end = window.start + window.count.min(U64.highest - window.start)
+		now_version = OrderedTableCore.version(table)
+		written = record.fold([], |acc, key, _| acc.append(key))
+		match filter {
+			Every => {
+				reached =
+					if placed_keys.is_empty() {
+						False
+					} else {
+						total = table.len()
+						now_len = window.count.min(total - window.start.min(total))
+						now_first = OrderedTableCore.slice_keys(table, { start: window.start, count: 1 }).first()
+						placed_keys.any(
+							|key|
+								drawn(key)
+									or (
+										match table.index_of(key) {
+											Ok(at_index) => at_index >= window.start and at_index < window_end
+											Err(Missing) => False
+										}
+									),
+						)
+							or now_len != shown.len()
+							or now_first != shown.first()
 					}
-					was = $seq.contains(key)
-					if was and now {
-						if drawn(key) {
-							$touched = $touched.append(key)
-						}
-					} else if was {
+				{
+					view: { site, filter: Every, window, shown, count: table.len(), version: now_version },
+					reached,
+					touched: if (reached) [] else written.keep_if(drawn),
+					placed: 0,
+				}
+			}
+			Kept({ keep, seq }) => {
+				moving = Set.from_list(placed_keys)
+				reaches = |seq_now, key| match seq_now.index_of(key) {
+					Ok(at_index) => at_index < window_end
+					Err(Missing) => False
+				}
+				# The keys the turn placed leave first, so the keys left are in
+				# the table's order and a search against it finds each place.
+				var $seq = seq
+				var $reached = False
+				for key in moving.to_list() {
+					if $seq.contains(key) {
 						$reached = $reached or reaches($seq, key)
 						$seq = $seq.remove(key)
-					} else if now {
-						$seq = $seq.insert_by(key, precedes(key))
-						$reached = $reached or reaches($seq, key)
 					}
 				}
-			}
-			for key in moving.to_list() {
-				match table.get(key) {
-					Ok(row) => {
-						$placed = $placed + 1
-						if keep(key, row) {
+				precedes = |key| |other| OrderedTableCore.compare_order(table, other, key) == Before
+				var $placed = 0
+				var $touched = []
+				for key in written {
+					if !moving.contains(key) {
+						now = match table.get(key) {
+							Ok(row) => {
+								$placed = $placed + 1
+								keep(key, row)
+							}
+							Err(Missing) => False
+						}
+						was = $seq.contains(key)
+						if was and now {
+							if drawn(key) {
+								$touched = $touched.append(key)
+							}
+						} else if was {
+							$reached = $reached or reaches($seq, key)
+							$seq = $seq.remove(key)
+						} else if now {
 							$seq = $seq.insert_by(key, precedes(key))
 							$reached = $reached or reaches($seq, key)
 						}
 					}
-					Err(Missing) => {}
 				}
-			}
-			{
-				view: { site, filter: Kept({ keep, seq: $seq }), window, shown, count: $seq.len(), version: now_version },
-				reached: $reached,
-				touched: if ($reached) [] else $touched,
-				placed: $placed,
+				for key in moving.to_list() {
+					match table.get(key) {
+						Ok(row) => {
+							$placed = $placed + 1
+							if keep(key, row) {
+								$seq = $seq.insert_by(key, precedes(key))
+								$reached = $reached or reaches($seq, key)
+							}
+						}
+						Err(Missing) => {}
+					}
+				}
+				{
+					view: { site, filter: Kept({ keep, seq: $seq }), window, shown, count: $seq.len(), version: now_version },
+					reached: $reached,
+					touched: if ($reached) [] else $touched,
+					placed: $placed,
+				}
 			}
 		}
 	}
