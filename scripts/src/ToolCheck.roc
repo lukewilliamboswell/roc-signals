@@ -303,11 +303,11 @@ ToolCheck := [].{
 		}
 		before = dist_snapshot!("${dir}/dist")?
 		# Inject a local edit at the compiler boundary without another expensive
-		# code-generation pass. Reusing the just-built module tests only the
-		# publication guard; the real native/Wasm pair was checked above.
+		# Wasm code-generation pass. Keep the native handoff-manifest scan real.
+		# The just-built module lets this test reach the publication guard.
 		unstable = "${dir}/.signals/build/unstable-compiler"
 		Path.create_all!(Path.utf8(unstable))?
-		Path.write_utf8!(Path.utf8("${unstable}/roc"), "#!/bin/sh\nif [ \"$1\" = build ]; then\n  cp .signals/build/app.wasm .signals/build/app.next.wasm || exit 1\n  touch StartupBuild.roc\n  exit 0\nfi\nexec '${tool.roc}' \"$@\"\n")?
+		Path.write_utf8!(Path.utf8("${unstable}/roc"), "#!/bin/sh\nif [ \"$1\" = build ] && [ \"$2\" = --target=wasm32 ]; then\n  cp .signals/build/app.wasm .signals/build/app.next.wasm || exit 1\n  touch StartupBuild.roc\n  exit 0\nfi\nexec '${tool.roc}' \"$@\"\n")?
 		Proc.run!({ program: "chmod", args: ["+x", "${unstable}/roc"], cwd: o.root })?
 		$problems = $problems.concat(ToolCheck.judge(run_tool!({ ..tool, path: Prepend(unstable) }, dir, ["build", "--no-prerender"])?, { code: 1, says: ["Build inputs changed while compiling", "StartupBuild.roc", "existing dist/ was preserved"] }))
 		if dist_snapshot!("${dir}/dist")? != before {
