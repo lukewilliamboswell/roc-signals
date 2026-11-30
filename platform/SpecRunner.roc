@@ -3192,7 +3192,7 @@ SpecRunner := [].{
 		# Every issued request is one FX command and every cancelled one a
 		# CANCEL (design.md, "Counters"), so the effect counters must agree
 		# with the commands too.
-		for (counter, op, what) in [(32.U64, 13.U64, "issued"), (36, 14, "cancelled"), (40, 19, "port commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
+		for (counter, op, what) in [(32.U64, 13.U64, "issued"), (36, 14, "cancelled"), (40, 33, "service commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
 			engine = s.work.counters.get(counter) ?? 0
 			oracle = (s.ops.get(op) ?? 0) + (if (op == 13) s.ops.get(32) ?? 0 else 0)
 			if engine != oracle {

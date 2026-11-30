@@ -29,6 +29,12 @@ import pf.Wire
 ## - "Undeclared" sends on a port the program does not declare, and "Wrong"
 ##   subscribes to the call port `get`: both are contract errors.
 PortsApp := [].{
+	undeclared : Port.Command({})
+	undeclared = Port.command({ name: "test.roc-signals/undeclared" })
+
+	wrong_kind : Port.Subscription({}, {})
+	wrong_kind = Port.subscription({ name: "test.roc-signals/get", delivery: Latest })
+
 	S : {
 		sends : U64,
 		gets : U64,
@@ -214,9 +220,9 @@ PortsApp := [].{
 				Html.button("Log nest", [], st.update(|s| { ..s, nest_logs: { n: s.nest_logs.n + 1, size: s.depth } })),
 				Engine.watch_changes(v.map(|s| s.nest_logs), |p| [Engine.command(PortsApp.ports.nest_log.send(PortsApp.nest(U64.from_str(p.size) ?? 0)))], Engine.ignore({})),
 				Html.button("Undeclared", [], st.update(|s| { ..s, undeclared: s.undeclared + 1 })),
-				Engine.watch_changes(v.map(|s| s.undeclared), |_| [Engine.command(PortCommand({ port: "test.roc-signals/undeclared", message: { json: "null", blobs: [], files: [] }, refusal: None }))], Engine.ignore({})),
+				Engine.watch_changes(v.map(|s| s.undeclared), |_| [Engine.command(PortsApp.undeclared.send({}))], Engine.ignore({})),
 				Html.button("Wrong", [], st.update(|s| { ..s, wrong: s.wrong + 1 })),
-				Engine.watch_changes(v.map(|s| s.wrong), |_| [Engine.raw(PortSubscribe({ port: "test.roc-signals/get", message: { json: "{}", blobs: [], files: [] }, refusal: None }))], Engine.ignore({})),
+				Engine.watch_changes(v.map(|s| s.wrong), |_| [PortsApp.wrong_kind.ask({})], Engine.ignore({})),
 				Html.button("Clear log", [], st.update(|s| { ..s, log: [] })),
 				Html.p_s(v.map(|s| Str.join_with(s.log, "|")), [Engine.test_id("log")]),
 			],

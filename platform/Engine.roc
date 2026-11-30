@@ -747,6 +747,17 @@ Engine := [].{
 	##
 	Request : SharedEngine.Request
 
+	## The opaque operands of a platform service. Use its typed ask to build
+	## the request and retain the reader for its answer.
+	ServiceRequest : SharedEngine.ServiceRequest
+
+	## A service command constructed by a typed platform operation, such as
+	## a port's send. Include it in an effect plan or a scope's cleanup.
+	ServiceCommand : SharedEngine.ServiceCommand
+
+	## An answer to a platform service. Its typed operation reads it.
+	ServiceResult : SharedEngine.ServiceResult
+
 	## A request that is emitted and forgotten: the commands of [Request],
 	## and nothing that awaits a result. It is what the plan of an
 	## `on_cleanup` returns, where a request that awaits a result would
@@ -770,10 +781,7 @@ Engine := [].{
 	## dictionary in it held two NaN keys), a file's bytes or text read into the page (`FileBytes`,
 	## `FileText`), a file's SHA-256 digest (`Digest`) or a URL that shows it
 	## (`FileUrl`), or why an operation on a file produced nothing
-	## (`FileFailed`), or a port's answer or message (`PortAnswer`) or why
-	## there is none (`PortFailed`), or `PortRefused(TooDeep)` when its
-	## message was nested past the port format's bound and nothing was
-	## sent, or a response whose body is a file
+	## (`FileFailed`), or a response whose body is a file
 	## (`Fetched`).
 	Result : SharedEngine.Result
 
@@ -787,7 +795,7 @@ Engine := [].{
 	## with the message), its answer was larger than the runtime takes
 	## (`TooLarge`), or it ended a subscription (`Closed`). `Threw` and `Closed` end a subscription;
 	## `TooLarge` reports one message and the subscription goes on.
-	PortFailure : SharedEngine.PortFailure
+	PortFailure : [Threw(Str), TooLarge, Closed]
 
 	## How a subscription's undelivered messages wait: `Latest` keeps only
 	## the newest; `Every(n)` keeps up to `n` (1 to 1024) in order and refuses

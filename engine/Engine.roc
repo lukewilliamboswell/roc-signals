@@ -902,7 +902,7 @@ Engine := [].{
 	## `StorageSet` and `StorageRemove` (local storage), and `Focus`, `Blur` and
 	## `SelectText` on a reference named with `ref` (resolved at the end of the
 	## turn; a reference that is not mounted then is counted stale). With
-	## `PortCommand` and `Save` they are the tags of [Command].
+	## `Save` they are the tags of [Command].
 	##
 	## In an [Ask], awaited requests deliver typed results to the site's
 	## [Reaction]. The underlying request kinds `Http`,
@@ -969,20 +969,6 @@ Engine := [].{
 		Sha256(File),
 		ObjectUrl(File),
 
-		## Ports: a message to the page's JavaScript for a declared port (see
-		## `PortRegistration`; apps use the typed API, `Port`). `PortCommand` is
-		## emitted and forgotten; `PortCall` awaits one `PortAnswer` or
-		## `PortFailed` and, like `Http`, survives its site's disposal
-		## (`timeout_ms` 0 = none, capped at 10 minutes); `PortSubscribe`
-		## delivers any number of messages until its site is disposed or the
-		## JavaScript ends it. `refusal: TooDeep` marks a message nested past
-		## the port format's bound, which is not sent: a command is reported
-		## to the page's console and `onPortFault`, and a call or a
-		## subscription is answered `PortRefused(TooDeep)` without being
-		## admitted. `Port` sets it; a raw request says `refusal: None`.
-		PortCommand({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
-		PortCall({ port : Str, message : PortMessage, timeout_ms : U32, refusal : [None, TooDeep] }),
-		PortSubscribe({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
 
 		## A command that saves a file's range as a download (`File.save`).
 		Save({ file : File, name : Str }),
@@ -1015,7 +1001,6 @@ Engine := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		PortCommand({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
 		Save({ file : File, name : Str }),
 	]
 
@@ -1031,33 +1016,9 @@ Engine := [].{
 	## dictionary in it held two NaN keys), a file's bytes or text read into the page (`FileBytes`,
 	## `FileText`), a file's SHA-256 digest (`Digest`) or a URL that shows it
 	## (`FileUrl`), or why an operation on a file produced nothing
-	## (`FileFailed`), or a port's answer or message (`PortAnswer`) or why
-	## there is none (`PortFailed`), or `PortRefused(TooDeep)` when its
-	## message was nested past the port format's bound and nothing was
-	## sent, or a response whose body is a file
+	## (`FileFailed`), or a response whose body is a file
 	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
-
-	## A port message as it crosses: JSON text, the byte blocks its
-	## `{"$bytes":N}` markers name and the files its `{"$file":N}` markers
-	## name. `Port` writes and reads it for an app's own types.
-	PortMessage : Core.PortMessage
-
-	## Why a port request has no answer: the page's JavaScript threw or
-	## rejected, or answered with something that is not JSON data (`Threw`,
-	## with the message), its answer was larger than the runtime takes
-	## (`TooLarge`), or it ended a subscription (`Closed`). `Threw` and `Closed` end a subscription;
-	## `TooLarge` reports one message and the subscription goes on.
-	PortFailure : Core.PortFailure
-
-	## How a subscription's undelivered messages wait: `Latest` keeps only
-	## the newest; `Every(n)` keeps up to `n` (1 to 1024) in order and refuses
-	## the JavaScript's `emit` beyond them.
-	PortDelivery : Core.PortDelivery
-
-	## A port the program registers with `Program.with_ports`: its name and
-	## shape. Each typed port makes its own (`registration`).
-	PortRegistration : Core.PortDecl
+	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
 
 	## Why an operation on a file produced nothing. One closed type for every
 	## operation on a file, each of which says which arms it can produce:
@@ -1568,7 +1529,7 @@ Engine := [].{
 	## turn per DOM event or effect result. `with_workers` adds the worker
 	## tasks its `Work` requests may name:
 	## `Engine.program(view).with_workers([count.registration()])` for a
-	## `Worker.task`, and `with_ports` the ports the page's JavaScript supplies.
+	## `Worker.task` provides registered tasks.
 	## The parameter is the type of the plain store the instance holds beside
 	## its sites. The platform infers it from `main`; no separate app-level
 	## `Store` declaration is required.

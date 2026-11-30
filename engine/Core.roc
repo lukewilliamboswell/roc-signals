@@ -1605,7 +1605,7 @@ Core := [].{
 	## `StorageSet` and `StorageRemove` (local-storage), and `Focus`, `Blur` and
 	## `SelectText` on a reference named with `ref` (resolved at the end of the
 	## turn; a reference that is not mounted then is counted stale). With
-	## `PortCommand` and `Save` they are the tags of [Command].
+	## `Save` they are the tags of [Command].
 	##
 	## Awaited requests deliver results to the site's [Reaction]: `Http`,
 	## `StorageGet` and `Timer` deliver one; `Interval`, `Popstate`,
@@ -1670,18 +1670,6 @@ Core := [].{
 		Sha256(File),
 		ObjectUrl(File),
 
-		## Ports (see [Engine.PortRegistration]) send a message to the page's
-		## JavaScript for the port named `port`. `PortCommand` is emitted and forgotten;
-		## `PortCall` awaits one `PortAnswer` or `PortFailed` and, like `Http`,
-		## survives its site's disposal (`timeout_ms` 0 = none, capped at 10
-		## minutes); `PortSubscribe` delivers any number of messages until its
-		## site is disposed or the JavaScript ends it. A message nested past
-		## `PortJson`'s bound is not sent (`refusal: TooDeep`): a command is
-		## reported to the page (`UNSENT`), and a call or a subscription is
-		## refused without being admitted and answered `PortRefused(TooDeep)`.
-		PortCommand({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
-		PortCall({ port : Str, message : PortMessage, timeout_ms : U32, refusal : [None, TooDeep] }),
-		PortSubscribe({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
 
 		## A command that saves `file` (its range) as a download named `name`
 		## (`File.save`).
@@ -1713,7 +1701,6 @@ Core := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		PortCommand({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
 		Save({ file : File, name : Str }),
 	]
 
@@ -1765,71 +1752,9 @@ Core := [].{
 	## produced none (`WorkLost`), a file's bytes or text read into the page
 	## (`FileBytes`, `FileText`), a file's digest (`Digest`) or a URL that
 	## shows it (`FileUrl`), or why an operation on a file produced nothing
-	## (`FileFailed`), or a port's answer or message (`PortAnswer`) or why
-	## there is none (`PortFailed`), or a response whose body is a file
+	## (`FileFailed`), or a response whose body is a file
 	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
-
-	## A port message as it crosses: JSON text, the byte blocks its
-	## `{"$bytes":N}` markers name, and the files its `{"$file":N}` markers
-	## name, each by its place in the list (design.md, Appendix B). The typed
-	## layer, `Port`, writes and reads it with `PortJson`.
-	PortMessage : { json : Str, blobs : List(List(U8)), files : List(File) }
-
-	## Why a port request has no answer: the page's JavaScript threw or
-	## rejected, or answered with something that is not JSON data (`Threw`,
-	## with the message), its answer was more than the runtime takes
-	## (`TooLarge`), or it ended a subscription (`Closed`). `Threw` and `Closed` end a
-	## subscription; `TooLarge` reports one message and the subscription goes
-	## on.
-	PortFailure : [Threw(Str), TooLarge, Closed]
-
-	## How a subscription's messages wait for their turns while the app is
-	## busy: `Latest` keeps only the newest undelivered message, for a value
-	## whose newest state is all that matters; `Every(n)` keeps up to `n`
-	## (1 to 1024) in order, and the JavaScript's `emit` is refused beyond them.
-	PortDelivery : [Latest, Every(U32)]
-
-	## A port the program declares (`Program.with_ports`): its name and its
-	## shape. The runtime checks the page's handlers against these before it
-	## mounts, and the engine checks every request against them.
-	PortDecl :: { name : Str, kind : U8, delivery : U8, bound : U32 }
-
-	## The declaration of the port `name` as a command, a call or a
-	## subscription with its delivery policy.
-	port_declaration : Str, [Command, Call, Subscription(PortDelivery)] -> PortDecl
-	port_declaration = |name, shape| match shape {
-		Command => { name, kind: 1, delivery: 0, bound: 0 }
-		Call => { name, kind: 2, delivery: 0, bound: 0 }
-		Subscription(Every(n)) => { name, kind: 3, delivery: 1, bound: n }
-		Subscription(Latest) => { name, kind: 3, delivery: 2, bound: 1 }
-	}
-
-	## For test platforms and harnesses: the rules `with_ports` enforces, as
-	## a value: the declarations, or the contract diagnostic for more than 64
-	## ports, a name declared twice, a name that is empty or longer than 128
-	## bytes, or an `Every` bound outside 1 to 1024.
-	port_catalogue : List(PortDecl) -> Try(List(PortDecl), Str)
-	port_catalogue = |decls| {
-		var $seen = []
-		for d in decls {
-			name = d.name
-			if $seen.len() >= max_ports {
-				return Err("contract: a program declares more than ${max_ports.to_str()} ports (port \"${name}\" is over the bound)")
-			}
-			if name.is_empty() or name.count_utf8_bytes() > max_port_name {
-				return Err("contract: a program declares a port named \"${name}\"; a port name is 1 to ${max_port_name.to_str()} bytes")
-			}
-			if $seen.contains(name) {
-				return Err("contract: port \"${name}\" is declared twice")
-			}
-			if d.delivery == 1 and (d.bound < 1 or d.bound > max_port_every) {
-				return Err("contract: port \"${name}\" delivers Every(${d.bound.to_str()}); a subscription keeps 1 to ${max_port_every.to_str()} undelivered messages")
-			}
-			$seen = $seen.append(name)
-		}
-		Ok(decls)
-	}
+	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
 
 	## Why an operation on a file produced nothing: a file could not be read
 	## (`Unreadable`: the user's file changed or went away since it was
@@ -2297,7 +2222,7 @@ Core := [].{
 	## encoding (unknown tag, truncated, trailing bytes, text that is not UTF-8) is
 	## a contract error: the host broke the protocol, and nothing is guessed.
 	decode_res : List(U8) -> Result
-	decode_res = |b| decode_res_with(b, decode_port_res)
+	decode_res = decode_result
 
 	## The measured mount element, retained separately from platform bytes.
 	## Namespace enum aliases retain framing here but resolve by URI identity.
@@ -2851,7 +2776,7 @@ Core := [].{
 	## tree and turn state. No site captures the store. The host
 	## holds it between calls through [Program]; test platforms and harnesses drive
 	## it directly with `mount`, `event`, `result` and `take_cmds`. `programs`
-	## is the program's catalogue: its worker tasks' names and its ports.
+	## is the program's immutable declaration catalogue.
 	##
 	## It is opaque, so an application cannot build or open it, and it wraps a
 	## transparent body that only this module names ([AppBody]) rather than
@@ -2880,29 +2805,8 @@ Core := [].{
 
 	## What a program declares beside its view, kept beside the engine root
 	## (never in the turn, whose every field costs code at each site
-	## that rebuilds it): the worker catalogue's names and the port
-	## declarations with the port code that serves them.
-	Catalogue : { workers : List(Str), ports : Ports, check_service : (U16, List(U8) -> Try({}, Str)) }
-
-	## A program's ports: the declarations, and every piece of port code the
-	## engine runs outside the typed layer, reached only through these
-	## closures. `with_ports` installs the real ones; a program that never
-	## calls it holds stubs that write an empty port table and treat any port
-	## request or port result as the contract error it is, so its module
-	## carries no port codec (design.md, "Ports").
-	##
-	## - `check` is the end-of-turn use check of one request;
-	## - `write` puts a turn's port requests (the `Port` entries of its
-	##   [TurnEnd] list) into its batch, each where it was issued;
-	## - `decode` reads result tags 14 and 15 (and an answer's file handles);
-	## - `ends` says whether a result ends a subscription.
-	Ports : {
-		decls : List(PortDecl),
-		check : List(PortDecl), PortAt -> {},
-		write : Tx, List(TurnEnd) -> Tx,
-		decode : List(U8), List(Blob) -> Result,
-		ends : Result -> Bool,
-	}
+	## that rebuilds it).
+	Catalogue : { workers : List(Str), check_service : (U16, List(U8) -> Try({}, Str)) }
 
 	## For test platforms and harnesses: mount an app under host node 0 with the
 	## default in-flight bound of 32. The mount's commands wait in the instance
@@ -2913,13 +2817,13 @@ Core := [].{
 	## For test platforms and harnesses: mount with an explicit in-flight effect
 	## bound, running any follow-up turns the mount queued.
 	mount_with : U64, Elem(Root({})) -> App({})
-	mount_with = |max, elem| mount_in(max, { workers: [], ports: no_ports, check_service: |_, _| Ok({}) }, {}, elem)
+	mount_with = |max, elem| mount_in(max, { workers: [], check_service: |_, _| Ok({}) }, {}, elem)
 
 	## For test platforms and harnesses: mount an app whose instance holds
 	## the store that starts as `start` (`Store.initial`), with an explicit
 	## in-flight bound.
 	mount_store : U64, Start(st), Elem(Root(st)) -> App(st)
-	mount_store = |max, start, elem| mount_start(max, { workers: [], ports: no_ports, check_service: |_, _| Ok({}) }, start, elem)
+	mount_store = |max, start, elem| mount_start(max, { workers: [], check_service: |_, _| Ok({}) }, start, elem)
 
 	## For test platforms and harnesses: deliver a DOM event to `node` and its
 	## handler number with the event's payload, as one turn (plus any
@@ -2985,10 +2889,7 @@ Core := [].{
 	## dropped and counted `stale`.
 	result : App(st), U32, Result -> App(st)
 	result = |App.(AppBody.({ store, root, tx, programs })), id, res| {
-		# A subscription stays live until it is cancelled, unless its
-		# JavaScript ended it (a port's `Closed` or `Threw`).
-		ended = (programs.ports.ends)(res)
-		final_result(App.(AppBody.{ store, root, tx, programs }), { id, res, ended })
+		final_result(App.(AppBody.{ store, root, tx, programs }), { id, res, ended: False })
 	}
 
 	## Deliver platform bytes with no attachments to a mounted fixture.
@@ -3045,7 +2946,7 @@ Core := [].{
 			$out = $out.append(work_get(tx.work, $i))
 			$i = $i + 1
 		}
-		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_port_sends), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.observed.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56)])
+		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.observed.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56)])
 	}
 
 	# ------------------------------------------------------------------
@@ -3280,23 +3181,8 @@ Core := [].{
 		# Validated once when the static catalogue is authored. This immutable
 		# list contains names only, never a second reference to instance state.
 		worker_names : List(Str),
-		ports : Ports,
 		check_service : (U16, List(U8) -> Try({}, Str)),
 	}.{
-
-		## Declare the ports the program's effect sites use (see
-		## [Engine.PortRegistration]): the services the page's JavaScript supplies
-		## at mount. At most 64,
-		## each name once and 1 to 128 bytes long; anything else is a contract
-		## error when these declarations and the program are built, at compile
-		## time for a top-level program constant. A request for a port not declared
-		## here, or for a declared port as another shape, is a contract error
-		## naming the port and the site.
-		with_ports : Program(st), List(PortDecl) -> Program(st)
-		with_ports = |p, decls| {
-			checked = ports_checked(p.ports.decls.concat(decls))
-			{ ..p, ports: ports_of(checked), sections: p.sections.map(|section| if (section.section == 5) { section: 5, bytes: port_table(checked) } else section) }
-		}
 
 		## Add worker tasks to the program's catalogue, so its effect sites can
 		## issue `Work` requests for them. The page's instance and every worker
@@ -3342,7 +3228,6 @@ Core := [].{
 	driver = |p| {
 		init = p.init
 		tasks = p.worker_names
-		ports = p.ports
 		check_service = p.check_service
 		sections = p.sections
 		startup = p.startup
@@ -3350,7 +3235,7 @@ Core := [].{
 			version: p.version,
 			tasks,
 			keys: || encode_declarations(sections.append({ section: 14, bytes: startup_declaration(startup) })),
-			init: |boot| init({ workers: tasks, ports, check_service }, p.ingress, p.service_budget, boot),
+			init: |boot| init({ workers: tasks, check_service }, p.ingress, p.service_budget, boot),
 			event: p.event,
 			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
 				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
@@ -3368,13 +3253,7 @@ Core := [].{
 				fresh = App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx }, programs })
 				handles = blobs.map(|b| Blob.(b))
 				if node == fx_node {
-					# A result that carries files: a port's answer (result
-					# tag 14), a job's answer (10) or a fetched body (21).
-					res = match record {
-						[10, ..] | [21, ..] => decode_held_res(record, handles)
-						_ => (programs.ports.decode)(record, handles)
-					}
-					finish(Core.result(fresh, handler, res), [], wbuf)
+					finish(Core.result(fresh, handler, decode_held_res(record, handles)), [], wbuf)
 				} else {
 					finish(Core.event_files(fresh, node, handler, record, handles), [], wbuf)
 				}
@@ -3582,48 +3461,45 @@ mount_program = |{ max_inflight, profile, select_entry, build }| {
 					}
 				}
 			},
-			event: result_event(|programs, payload| decode_res_with(payload, programs.ports.decode)),
+			event: result_event,
 			workers: [],
 			worker_names: [],
-			ports: no_ports,
 			check_service: |_, _| Ok({}),
 		},
 	)
 }
 
-result_event : (Catalogue, List(U8) -> Core.Result) -> (Core.App(st), List(U8), List(U8), U32, U32, List(U8) -> (Core.App(st), List(U8), List(U8)))
-result_event = |decode| {
-	|inst, buf, wbuf, node, handler, payload| {
-		Core.App.(AppBody.({ store, root, tx, programs })) = inst
-		acknowledgement = node == fx_node and handler == 0 and payload == [254]
-		match Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement }) {
-			Commit => {
-				pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
-				return finish(complete_startup(pending), [], wbuf)
-			}
-			DuplicateAcknowledgement => crash "contract: bootstrap acknowledgement is not pending"
-			NeedAcknowledgement => crash "contract: bootstrap acknowledgement required before ordinary ingress"
-			Proceed => {}
+result_event : Core.App(st), List(U8), List(U8), U32, U32, List(U8) -> (Core.App(st), List(U8), List(U8))
+result_event = |inst, buf, wbuf, node, handler, payload| {
+	Core.App.(AppBody.({ store, root, tx, programs })) = inst
+	acknowledgement = node == fx_node and handler == 0 and payload == [254]
+	match Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement }) {
+		Commit => {
+			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
+			return finish(complete_startup(pending), [], wbuf)
 		}
-		{ cmds: _, next, free, routes, work, paths, site_free, observations, fx } = tx
-		fresh = Core.App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx }, programs })
-		if node == fx_node and handler == 0 and payload.first() == Ok(255) {
-			if payload.len() != 9 {
-				crash "contract: placeholder opportunity needs exactly one generation"
-			}
-			return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), [], wbuf)
+		DuplicateAcknowledgement => crash "contract: bootstrap acknowledgement is not pending"
+		NeedAcknowledgement => crash "contract: bootstrap acknowledgement required before ordinary ingress"
+		Proceed => {}
+	}
+	{ cmds: _, next, free, routes, work, paths, site_free, observations, fx } = tx
+	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx }, programs })
+	if node == fx_node and handler == 0 and payload.first() == Ok(255) {
+		if payload.len() != 9 {
+			crash "contract: placeholder opportunity needs exactly one generation"
 		}
-		if node == fx_node {
-			if payload.first() == Ok(26) {
-				finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
-			} else if payload.first() == Ok(32) {
-				finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
-			} else {
-				finish(Core.result(fresh, handler, decode(programs, payload)), [], wbuf)
-			}
+		return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), [], wbuf)
+	}
+	if node == fx_node {
+		if payload.first() == Ok(26) {
+			finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
+		} else if payload.first() == Ok(32) {
+			finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
 		} else {
-			finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
+			finish(Core.result(fresh, handler, decode_result(payload)), [], wbuf)
 		}
+	} else {
+		finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
 	}
 }
 
@@ -4191,13 +4067,12 @@ fx_counters = |Core.App.(AppBody.({ tx, .. }))| {
 	[counts.issued, counts.delivered, counts.stale, counts.refused, counts.cancelled, counts.reparented, counts.skipped, live.len()]
 }
 
-## Port commands sent (`PORT`, opcode 19). Counted here, at index 40 of the
-## work record, never by opcode: index 19 is `set_value`.
-w_port_sends : U64
-w_port_sends = 40
+## Fire-and-forget platform service commands (opcode 33).
+w_service_commands : U64
+w_service_commands = 40
 
 ## The number of counters in the work record: the work counters, the eight
-## effect counters, port commands (40), property commands (41–42), and
+## effect counters, platform service commands (40), property commands (41–42), and
 ## released registrations (43), live observations (44), marked batches (45),
 ## guard commands (46) and accepted transfer progress turns (47).
 w_record_count : U64
@@ -7957,7 +7832,6 @@ derive_settle = |input, block, depth, out, tx| {
 #  16 STORAGE   op:u8 (1 set: key:str value:str, 2 remove: key:str)
 #  17 TITLE   text:str
 #  18 FOCUS   op:u8 (1 focus, 2 blur, 3 select text) node   (end of turn)
-#  19 PORT    port:str message (a port command; design.md, Appendix B)
 #  20 SAVE    token:u64 start:u64 len:u64 name:str (save a file's range)
 # Results come back as an event on node `fx_node` with handler = id and
 # payload bytes: 1 status:u16 n:u32 (name:str value:str)* body (HTTP
@@ -8198,49 +8072,6 @@ work_fault = |class| match class {
 }
 
 # ------------------------------------------------------------------
-# Ports (design.md, "Ports"): the catalogue's rules, the `PORT` command and
-# the message layout of FX kinds 9 and 10 and result tag 14.
-
-## The most ports one program declares (design.md, "Boundedness").
-max_ports : U64
-max_ports = 64
-
-## The longest port name, in UTF-8 bytes.
-max_port_name : U64
-max_port_name = 128
-
-## The largest `Every(n)` bound a subscription declares.
-max_port_every : U32
-max_port_every = 1024
-
-## The declarations, or the contract error that building them is.
-ports_checked : List(PortDecl) -> List(PortDecl)
-ports_checked = |decls| match Core.port_catalogue(decls) {
-	Ok(ok) => ok
-	Err(message) => crash message
-}
-
-## Body of declaration section 5 (Web wire protocol, Appendix B).
-port_table : List(PortDecl) -> List(U8)
-port_table = |decls| {
-	var $b = put_u32([], decls.len().to_u32_wrap())
-	for d in decls {
-		$b = put_u32(put_str($b, d.name).append(d.kind).append(d.delivery), d.bound)
-	}
-	$b
-}
-
-## A port's shape as its declaration numbers it.
-port_kind_name : U8 -> Str
-port_kind_name = |kind| match kind {
-	1 => "a command"
-	2 => "a call"
-	_ => "a subscription"
-}
-
-## `decode_res` with result tags 14 and 15 read by `port_res`, which is
-## the program's own (see [Ports]): an app that declares no ports
-## carries no port decoder.
 decode_progress : List(U8) -> Core.Transfer
 decode_progress = |bytes| {
 	if bytes.len() != 19 {
@@ -8261,8 +8092,8 @@ decode_progress = |bytes| {
 	{ direction, done, total }
 }
 
-decode_res_with : List(U8), (List(U8), List(Blob) -> Result) -> Result
-decode_res_with = |b, port_res| {
+decode_result : List(U8) -> Result
+decode_result = |b| {
 	tag = b.first() ?? crash "contract: empty effect result"
 	text = |n| Str.from_utf8(b.drop_first(n)) ?? crash "contract: effect result text is not UTF-8"
 	bare = |r| if (b.len() == 1) r else crash "contract: effect result tag ${tag.to_str()} carries unexpected bytes"
@@ -8315,8 +8146,6 @@ decode_res_with = |b, port_res| {
 		Digest(b.drop_first(1))
 	} else if tag == 19 {
 		FileUrl(text(1))
-	} else if tag == 14 or tag == 15 {
-		port_res(b, [])
 	} else if tag == 10 or tag == 21 {
 		decode_held_res(b, [])
 	} else {
@@ -8375,185 +8204,6 @@ decode_held_res = |b, handles| {
 		}
 		_ => crash "contract: an ${what} carries file handles it cannot hold"
 	}
-}
-
-## The ports of a program that declares `decls`, with the real port code
-## (see [Ports]). Only `with_ports` and tests reach it.
-ports_of : List(PortDecl) -> Ports
-ports_of = |decls| {
-	decls,
-	check: check_port,
-	write: write_ports,
-	decode: decode_port_res,
-	ends: ends_subscription,
-}
-
-## The ports of a program that declares none (see [Ports]): an empty port
-## table, and a contract error for any port request or port result. Each
-## stub is small and names the rule, so the codec is never linked in.
-no_ports : Ports
-no_ports = {
-	decls: [],
-	check: |_, { req, path, .. }| crash "contract: port \"${port_name(req)}\" is not declared; add it to its module's record of ports (site ${show_path(path)})",
-	write: |tx, _| tx,
-	decode: |_, _| crash "contract: a port result (effect result tag 14 or 15) reached an app that declares no ports",
-	ends: |_| Bool.False,
-}
-
-## The port a port request names.
-port_name : PortRequest -> Str
-port_name = |req| match req {
-	Command(port, _) => port
-	Call(port, _, _) => port
-	Subscribe(port, _) => port
-	Unsent(port) => port
-}
-
-## A port request names a declared port of its own shape, or it is the
-## contract error that names the port and the site.
-check_port : List(PortDecl), PortAt -> {}
-check_port = |decls, { req, path, .. }| {
-	port = port_name(req)
-	kind = match req {
-		Command(_, _) => 1
-		Unsent(_) => 1
-		Call(_, _, _) => 2
-		Subscribe(_, _) => 3
-	}
-	match decls.find_first(|d| d.name == port) {
-		Ok(d) =>
-			if d.kind != kind {
-				crash "contract: port \"${port}\" is declared as ${port_kind_name(d.kind)} but used as ${port_kind_name(kind)} (site ${show_path(path)})"
-			} else {
-				{}
-			}
-		Err(_) => crash "contract: port \"${port}\" is not declared; add it to its module's record of ports (site ${show_path(path)})"
-	}
-}
-
-## Put a turn's port requests (its `Port` entries) into its batch (see
-## [PortAt]), each at the
-## place in the stream where it was issued, so the batch is exactly what
-## writing it in place would have given: `PORT` (opcode 19) for a command,
-## `FX` kind 9 for a call and kind 10 for a subscription, and `UNSENT`
-## (opcode 27, reason 1) for a command whose message was nested past the
-## port format's bound. A refused request writes nothing. Commands are
-## counted at work-record index 40, never by
-## opcode (index 19 is `set_value`).
-##
-## When every request was issued after the turn's last other command, the
-## bytes are appended to the batch in place; otherwise the batch is rebuilt
-## once around them, O(batch + messages).
-write_ports : Tx, List(TurnEnd) -> Tx
-write_ports = |tx, entries| {
-	reqs = entries.keep_oks(
-		|e| match e {
-			Port({ req, slot: At(at, id), .. }) => Ok((req, at, id))
-			_ => Err(NotWritten)
-		},
-	)
-	{ cmds, next, free, routes, work, paths, site_free, observations, fx } = tx
-	first = match reqs.first() {
-		Ok((_, at, _)) => at
-		Err(_) => cmds.len()
-	}
-	in_place = first == cmds.len()
-	var $out = if (in_place) cmds else List.with_capacity(cmds.len() + 64).concat(cmds.sublist({ start: 0, len: first }))
-	var $from = first
-	var $sends = 0.U64
-	for (req, at, id) in reqs {
-		if at > $from {
-			$out = $out.concat(cmds.sublist({ start: $from, len: at - $from }))
-			$from = at
-		}
-		$out = match req {
-			Command(port, message) => {
-				$sends = $sends + 1
-				put_port_message(put_str($out.append(19), port), message)
-			}
-			Call(port, message, timeout_ms) => put_u32(put_port_message(put_str(put_u32($out.append(13), id).append(9), port), message), min_u32(timeout_ms, max_timeout_ms))
-			Subscribe(port, message) => put_port_message(put_str(put_u32($out.append(13), id).append(10), port), message)
-			Unsent(port) => put_str($out.append(27), port).append(1)
-		}
-	}
-	out = if (in_place) $out else $out.concat(cmds.sublist({ start: $from, len: cmds.len() - $from }))
-	{ cmds: out, next, free, routes, work: add_work(work, w_port_sends, $sends), paths, site_free, observations, fx }
-}
-
-## A message as FX kinds 9 and 10 and `PORT` carry it: `json:str
-## nblobs:u32 (len:u32 bytes)* nfiles:u32 (token:u64 start:u64 len:u64)*`.
-put_port_message : List(U8), PortMessage -> List(U8)
-put_port_message = |buf, { json, blobs, files }| {
-	var $b = put_u32(put_str(buf, json), blobs.len().to_u32_wrap())
-	for blob in blobs {
-		$b = put_u32($b, blob.len().to_u32_wrap()).concat(blob)
-	}
-	$b = put_u32($b, files.len().to_u32_wrap())
-	for file in files {
-		{ token, start, len } = file_ref(file)
-		$b = put_u64(put_u64(put_u64($b, token), start), len)
-	}
-	$b
-}
-
-## A port answer's message from result tag 14, `json:str nblobs:u32
-## (len:u32 bytes)* nfiles:u32 (size:u64 name:str type:str)*`, its files
-## paired in order with the handles the host minted for them. Anything else
-## is a contract error.
-decode_port_message : List(U8), List(Blob) -> PortMessage
-decode_port_message = |b, handles| {
-	(json, a1) = get_str(b, 1, "port answer")
-	nblobs = get_u32(b, a1, "port answer").to_u64()
-	var $at = a1 + 4
-	var $blobs = []
-	var $i = 0.U64
-	while $i < nblobs {
-		len = get_u32(b, $at, "port answer").to_u64()
-		if $at + 4 + len > b.len() {
-			crash "contract: truncated port answer"
-		}
-		$blobs = $blobs.append(b.sublist({ start: $at + 4, len }))
-		$at = $at + 4 + len
-		$i = $i + 1
-	}
-	nfiles = get_u32(b, $at, "port answer").to_u64()
-	if nfiles != handles.len() {
-		crash "contract: a port answer lists ${nfiles.to_str()} files but the host minted ${handles.len().to_str()} handles"
-	}
-	$at = $at + 4
-	var $files = List.with_capacity(nfiles)
-	for blob in handles {
-		size = get_u64(b, $at, "port answer")
-		(name, f1) = get_str(b, $at + 8, "port answer")
-		(mime, f2) = get_str(b, f1, "port answer")
-		$files = $files.append({ blob, name, mime, size, start: 0, len: size, reach: OnPage })
-		$at = f2
-	}
-	if $at != b.len() {
-		crash "contract: a port answer carries ${(b.len() - $at).to_str()} unexpected trailing bytes"
-	}
-	{ json, blobs: $blobs, files: $files }
-}
-
-## Result tags 14 and 15, and the file handles an answer carries (only an
-## answer carries any). Anything else is a contract error.
-decode_port_res : List(U8), List(Blob) -> Result
-decode_port_res = |b, handles| match b {
-	[14, ..] => PortAnswer(decode_port_message(b, handles))
-	[15, ..] if !handles.is_empty() => crash "contract: an effect result that is not a port answer carries file handles"
-	[15, 1, ..] => PortFailed(Threw(Str.from_utf8(b.drop_first(2)) ?? crash "contract: effect result text is not UTF-8"))
-	[15, 2] => PortFailed(TooLarge)
-	[15, 3] => PortFailed(Closed)
-	[15, ..] => crash "contract: effect result tag 15 needs a failure class, 1 with text, 2 or 3"
-	_ => crash "contract: an effect result that is not a port answer carries file handles"
-}
-
-## A result that ends a subscription: its JavaScript closed it or threw.
-ends_subscription : Result -> Bool
-ends_subscription = |res| match res {
-	PortFailed(Closed) => True
-	PortFailed(Threw(_)) => True
-	_ => False
 }
 
 RefMap : Dict(Str, List({ node : U32, path : List(U32), value_control : Bool }))
@@ -8619,21 +8269,7 @@ Fx : {
 ## settle check (`Core.settled`) when the view it holds is not the one its
 ## table gives from scratch; the check reports it, and the pass it ran in
 ## is discarded.
-TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckTask(Str, List(U32)), CheckService(U16, List(U8), List(U32)), Port(PortAt), Drift(Str)]
-
-## A port request waiting for the end of its turn (see [Ports]): the
-## request, the site that issued it, and where its bytes go: at offset `at`
-## of the batch with request id `id` (0 for a command), or nowhere when the
-## in-flight bound refused it. Its use is checked like a work request's,
-## and its bytes are written then, through the program's own port code, so
-## an app that declares no ports never links the port encoder.
-PortAt : { req : PortRequest, path : List(U32), slot : [At(U64, U32), Refused] }
-
-## A port request as it waits for the end of its turn: a command, a call
-## with its timeout, or a subscription, each with its port and message, or
-## a command whose message was nested past `PortJson`'s bound, which is not
-## sent but reported (`UNSENT`).
-PortRequest : [Command(Str, PortMessage), Call(Str, PortMessage, U32), Subscribe(Str, PortMessage), Unsent(Str)]
+TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckTask(Str, List(U32)), CheckService(U16, List(U8), List(U32)), Drift(Str)]
 
 TransitionBatch : { mounting : Bool, asked : Bool, types : List(Str), seen : Dict(Str, {}) }
 
@@ -8883,7 +8519,6 @@ fx_count = |tx, k| with_life(
 is_sub : Request -> Bool
 is_sub = |req| match req {
 	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == Subscription
-	PortSubscribe(_) => True
 	_ => False
 }
 
@@ -8910,7 +8545,6 @@ is_kept : Request -> Bool
 is_kept = |req| match req {
 	ServiceRequest(sent) => Services.request_data(sent).policy.dispose == Keep
 	Upload(_) => True
-	PortCall(_) => True
 	Fetch(_) => True
 	_ => False
 }
@@ -8938,8 +8572,7 @@ expect {
 	refused and accepted
 }
 
-## An admitted request's `FX` command (design.md, Appendix B). A port
-## request's is written at the end of its turn instead (see [PortAt]).
+## An admitted request's effect command (design.md, Appendix B).
 put_req : List(U8), U32, Request, U32 -> List(U8)
 put_req = |c, id, req, progress_ms| match req {
 	ServiceRequest(sent) => {
@@ -8947,7 +8580,6 @@ put_req = |c, id, req, progress_ms| match req {
 		header = put_u32(put_u16(put_u32(c.append(32), id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
 		put_service_body(header, { payload, handles })
 	}
-	PortCall(_) | PortSubscribe(_) => c
 	_ => put_fx_progress(c, id, req, progress_ms)
 }
 
@@ -9021,9 +8653,9 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 	# A port request's bytes are written at the end of the turn, at the
 	# offset its `FX` would take, or nowhere when it was refused.
 	match admission {
-		Refused(id) => (id, turn_end_later(t1, path, req, NoSlot))
+		Refused(id) => (id, turn_end_later(t1, path, req))
 		Admitted(id) => {
-			{ cmds, next, free, routes, work, paths, site_free, observations, fx } = turn_end_later(t1, path, req, Slot(id))
+			{ cmds, next, free, routes, work, paths, site_free, observations, fx } = turn_end_later(t1, path, req)
 			(id, { cmds: put_req(cmds, id, req, progress_ms), next, free, routes, work: add_work(work, 13, 1), paths, site_free, observations, fx })
 		}
 	}
@@ -9034,25 +8666,13 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 ## the next turn as the in-flight bound's `Refused` is, counted with it. A
 ## worker job whose input is nested past the payload bound, or holds two
 ## NaN keys in one dictionary, is refused so (`WorkRefused(TooDeep)`,
-## `WorkRefused(NanKeys)`), and so is a port call or subscription whose
-## message is nested past the port format's bound (`PortRefused(TooDeep)`).
+## `WorkRefused(NanKeys)`).
 fx_refuse : Tx, List(U32), Result -> (U32, Tx)
 fx_refuse = |tx, path, res| life_step(tx, |life| FxCore.refuse(life, path, res))
 
-## Queue what the end of the turn settles for a request (see [TurnEnd]) as
-## it is issued: a focus or scroll command on a named reference, or a port request
-## with the place its bytes go (see [PortAt]): where its `FX` would be
-## written, in the request id admission gave it (`taken`), or nowhere when
-## the in-flight bound refused it or its message was nested past the port
-## format's bound. Any other request needs nothing, and a command's `taken`
-## is not read.
-turn_end_later : Tx, List(U32), Request, [Slot(U32), NoSlot] -> Tx
-turn_end_later = |tx, path, req, taken| {
-	at = tx.cmds.len()
-	slot = match taken {
-		Slot(id) => At(at, id)
-		NoSlot => Refused
-	}
+## Queue reference resolution or a check against the platform's declarations.
+turn_end_later : Tx, List(U32), Request -> Tx
+turn_end_later = |tx, path, req| {
 	entry = match req {
 		Focus(n) => Focus(1, n)
 		Blur(n) => Focus(2, n)
@@ -9061,12 +8681,6 @@ turn_end_later = |tx, path, req, taken| {
 		FocusInPlace(n) => Focus(5, n)
 		ScrollIntoView(n, props) => ScrollIntoView(n, props)
 		ScrollTo(n, props) => ScrollTo(n, props)
-		PortCommand({ port, message, refusal: None }) => Port({ req: Command(port, message), path, slot: At(at, 0) })
-		PortCommand({ port, refusal: TooDeep, .. }) => Port({ req: Unsent(port), path, slot: At(at, 0) })
-		PortCall({ port, message, timeout_ms, refusal: None }) => Port({ req: Call(port, message, timeout_ms), path, slot })
-		PortCall({ port, message, timeout_ms, refusal: TooDeep }) => Port({ req: Call(port, message, timeout_ms), path, slot: Refused })
-		PortSubscribe({ port, message, refusal: None }) => Port({ req: Subscribe(port, message), path, slot })
-		PortSubscribe({ port, message, refusal: TooDeep }) => Port({ req: Subscribe(port, message), path, slot: Refused })
 		ServiceRequest(service) => CheckService(service.kind(), service.payload(), path)
 		_ => Skip
 	}
@@ -9075,7 +8689,6 @@ turn_end_later = |tx, path, req, taken| {
 		Focus(op, n) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Focus(op, n)) })
 		ScrollIntoView(n, props) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(ScrollIntoView(n, props)) })
 		ScrollTo(n, props) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(ScrollTo(n, props)) })
-		Port(p) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Port(p)) })
 		CheckService(kind, payload, site) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(CheckService(kind, payload, site)) })
 	}
 }
@@ -9102,22 +8715,14 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 			ViewTransition(types) => {
 				$tx = with_fx($tx, |fx| collect_transition(fx, types))
 			}
-			Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) | PortCommand(_) => {
+			Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) => {
 				# Settled at the end of the turn (see [TurnEnd]).
-				$tx = turn_end_later($tx, path, req, NoSlot)
+				$tx = turn_end_later($tx, path, req)
 			}
 			Self => {
 				(id, t1) = fx_follow($tx, path, Now)
 				$tx = t1
 				$owned = $owned.append({ id, sub: False, keep: False, a, at })
-			}
-			PortCall({ refusal: TooDeep, .. }) | PortSubscribe({ refusal: TooDeep, .. }) => {
-				# A message nested past the port format's bound: its port is
-				# still checked at the end of the turn, and the request is
-				# refused without being admitted, as a too-deep worker input is.
-				(id, t1) = fx_refuse(turn_end_later($tx, path, req, NoSlot), path, PortRefused(TooDeep))
-				$tx = t1
-				$owned = $owned.append({ id, sub: is_sub(req), keep: is_kept(req), a, at })
 			}
 			Work({ task, on_dispose, refusal, .. }) => {
 				t0 = with_fx($tx, |fx| { ..fx, focus: fx.focus.append(CheckTask(task, path)) })
@@ -9137,7 +8742,7 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 					next,
 					free,
 					routes,
-					work,
+					work: add_work(work, w_service_commands, 1),
 					paths,
 					site_free,
 					observations,
@@ -9420,7 +9025,6 @@ command_request = |command| match command {
 	FocusInPlace(name) => FocusInPlace(name)
 	ScrollIntoView(name, props) => ScrollIntoView(name, props)
 	ScrollTo(name, props) => ScrollTo(name, props)
-	PortCommand(sent) => PortCommand(sent)
 	Save(saved) => Save(saved)
 }
 
@@ -9924,9 +9528,7 @@ end_written_turn = |root, store, tx, { path, h, waiting, force }, programs| {
 }
 
 ## The end of a turn (see [TurnEnd]): command 18 REF for each focus or
-## scroll request, the catalogue check of each work and port request
-## against the instance's `programs`, in issue order, and then the bytes of
-## the turn's port requests, each where it was issued (see [PortAt]).
+## scroll request and checks against the instance's declarations, in issue order.
 flush_turn : Tx, Catalogue -> Tx
 flush_turn = |incoming, programs| {
 	guard = incoming.fx.guard
@@ -9984,12 +9586,10 @@ flush_turn = |incoming, programs| {
 					Ok(_) => {}
 					Err(reason) => crash "contract: ${reason} (site ${show_path(path)})"
 				}
-				Port(at) => (programs.ports.check)(programs.ports.decls, at)
 				Drift(_) | CheckRef(_) => {}
 			}
 		}
-		written = (programs.ports.write)($tx, reqs)
-		{ ..written, observations: { echo: False, shown: written.observations.shown.clear() } }
+		{ ..$tx, observations: { echo: False, shown: $tx.observations.shown.clear() } }
 	}
 }
 
@@ -10099,7 +9699,7 @@ work_bytes = |Core.App.(AppBody.({ tx, .. })), buf| {
 	{ counts, live, .. } = fx.life
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.issued), counts.delivered), counts.stale), counts.refused)
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.cancelled), counts.reparented), counts.skipped), live.len())
-	$b = put_u64(put_u64(put_u64($b, work_get(counters, w_port_sends)), work_get(counters, 41)), work_get(counters, 42))
+	$b = put_u64(put_u64(put_u64($b, work_get(counters, w_service_commands)), work_get(counters, 41)), work_get(counters, 42))
 	$b = put_u64(put_u64(put_u64($b, work_get(counters, 43)), fx.observed.live), work_get(counters, 45))
 	$b = put_u64($b, work_get(counters, 46))
 	$b = put_u64($b, work_get(counters, 47))
@@ -10242,7 +9842,7 @@ expect {
 				],
 			),
 	)
-	mounted = mount_in(32, { workers: ["t/echo"], ports: no_ports, check_service: |_, _| Ok({}) }, {}, elem)
+	mounted = mount_in(32, { workers: ["t/echo"], check_service: |_, _| Ok({}) }, {}, elem)
 	s = Core.fx_stats(mounted)
 	[s.issued, s.cancelled, s.live, s.reparented] == [1, 1, 0, 0]
 }
@@ -10286,63 +9886,15 @@ expect {
 	Core.file_digest(digest) == Ok(List.repeat(7, 32)) and Core.file_url(url) == Ok("blob:x") and Core.file_digest(unavailable) == Err(Unavailable)
 }
 
-## The port catalogue keeps its declarations in order and refuses a name
-## declared twice, a 65th port, an empty name and an `Every` bound outside 1
-## to 1024, each with the contract diagnostic that names the port.
-expect {
-	decl = |name| Core.port_declaration(name, Call)
-	var $many = []
-	var $i = 0.U64
-	while $i < 65 {
-		$many = $many.append(decl("p${$i.to_str()}"))
-		$i = $i + 1
-	}
-	names = |r| r.map_ok(|ds| ds.map(|d| d.name))
-	actual = [
-		Str.inspect(names(Core.port_catalogue([decl("a"), Core.port_declaration("b", Subscription(Latest))]))),
-		Str.inspect(names(Core.port_catalogue([decl("a"), Core.port_declaration("a", Command)]))),
-		Str.inspect(Core.port_catalogue($many.take_first(64)).is_ok()),
-		Str.inspect(names(Core.port_catalogue($many))),
-		Str.inspect(names(Core.port_catalogue([decl("")]))),
-		Str.inspect(names(Core.port_catalogue([Core.port_declaration("s", Subscription(Every(0)))]))),
-		Str.inspect(names(Core.port_catalogue([Core.port_declaration("s", Subscription(Every(1024)))]))),
-	]
-	expected = [
-		"Ok([\"a\", \"b\"])",
-		"Err(\"contract: port \\\"a\\\" is declared twice\")",
-		"True",
-		"Err(\"contract: a program declares more than 64 ports (port \\\"p64\\\" is over the bound)\")",
-		"Err(\"contract: a program declares a port named \\\"\\\"; a port name is 1 to 128 bytes\")",
-		"Err(\"contract: port \\\"s\\\" delivers Every(0); a subscription keeps 1 to 1024 undelivered messages\")",
-		"Ok([\"s\"])",
-	]
-	actual == expected
-}
-
-## A port command is `PORT` (opcode 19) with its message and is counted at
-## index 40, not by opcode; a call is `FX` kind 9 and a subscription kind 10.
-expect {
-	msg = { json: "{\"a\":1}", blobs: [[7, 8]], files: [] }
-	ports = [Core.port_declaration("t/c", Command), Core.port_declaration("t/k", Call), Core.port_declaration("t/s", Subscription(Every(4)))]
-	elem = Core.watch(Core.const({}), |_| [PortCommand({ port: "t/c", message: msg, refusal: None }), PortCall({ port: "t/k", message: msg, timeout_ms: 700000, refusal: None }), PortSubscribe({ port: "t/s", message: msg, refusal: None })].map(Core.raw), Core.ignore({}))
-	mounted = mount_in(32, { workers: [], ports: ports_of(ports), check_service: |_, _| Ok({}) }, {}, elem)
-	(taken, cmds) = Core.take_cmds(mounted, [])
-	body = put_u32(put_u32(put_u32(put_str([], "{\"a\":1}"), 1), 2).concat([7, 8]), 0)
-	want = put_str([19], "t/c").concat(body).concat(put_u32(put_str(put_u32([13], 1).append(9), "t/k").concat(body), 600000)).concat(put_str(put_u32([13], 2).append(10), "t/s").concat(body))
-	counters = Core.work_counters(taken)
-	cmds == [0].concat(want) and counters.get(19) == Ok(0) and counters.get(40) == Ok(1) and Core.fx_stats(taken).issued == 2
-}
-
 ## A cleanup's commands issue the requests of the same tags, carrying the
 ## same values, in the plan's order; `File.save` builds a command as well as
 ## a request.
 expect {
 	file = Core.placed_file(Core.held_file(Box.box(1)), { name: "log", mime: "", size: 10, start: 0, len: 10 }) ?? crash "command expect: the file lies within its size"
-	message = { json: "1", blobs: [], files: [] }
 	commands : List(Core.Command)
-	commands = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), PortCommand({ port: "t/c", message, refusal: None }), File.save(file, { name: Named("copy") })]
+	commands = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), File.save(file, { name: Named("copy") })]
 	requests : List(Core.Request)
-	requests = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), PortCommand({ port: "t/c", message, refusal: None }), Save({ file, name: "copy" })]
+	requests = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), Save({ file, name: "copy" })]
 	commands.map(command_request) == requests
 }
 
@@ -10362,38 +9914,11 @@ expect {
 				],
 			),
 	)
-	(taken, cmds) = Core.take_cmds(mount_in(32, { workers: [], ports: ports_of([]), check_service: |_, _| Ok({}) }, {}, elem), [])
+	(taken, cmds) = Core.take_cmds(mount_in(32, { workers: [], check_service: |_, _| Ok({}) }, {}, elem), [])
 	mounted = put_str(put_str(put_u32(put_u32(put_u32([8], 1), 0), 0).append(0), ""), "div").append(0).concat(put_str(put_u32(put_u32(put_u32([10], 2), 1), 0), ""))
 	cleaned = put_service_body(put_u16([33], 100), { handles: [], payload: [97] }).concat(put_service_body(put_u16([33], 101), { handles: [], payload: [1, 2] }))
 	replaced = put_str(put_u32(put_u32(put_u32([10], 3), 0), 2), "")
 	cmds == [0].concat(mounted).concat(cleaned).concat(replaced) and tx_of(taken).fx.cleanups == [("closing", 1)]
-}
-
-## A call is kept when its site is disposed (it reparents, like HTTP) and a
-## subscription is cancelled; a subscription its JavaScript closes leaves the
-## in-flight table, and a later message for it is stale.
-expect {
-	msg = { json: "null", blobs: [], files: [] }
-	ports = [Core.port_declaration("t/k", Call), Core.port_declaration("t/s", Subscription(Latest))]
-	elem = Core.state(
-		Bool.True,
-		|st|
-			Core.element(
-				"div",
-				[],
-				[
-					Core.when(st.signal(), || Core.watch(Core.const({}), |_| [PortCall({ port: "t/k", message: msg, timeout_ms: 0, refusal: None }), PortSubscribe({ port: "t/s", message: msg, refusal: None })].map(Core.raw), Core.ignore({})), || Core.text("")),
-					Core.watch(Core.const({}), |_| [Core.again({})], st.on_result(|_, _, _| Bool.False)),
-				],
-			),
-	)
-	disposed = Core.fx_stats(mount_in(32, { workers: [], ports: ports_of(ports), check_service: |_, _| Ok({}) }, {}, elem))
-	open = mount_in(32, { workers: [], ports: ports_of(ports), check_service: |_, _| Ok({}) }, {}, Core.watch(Core.const({}), |_| [PortSubscribe({ port: "t/s", message: msg, refusal: None })].map(Core.raw), Core.ignore({})))
-	id = Core.fx_live(open).first() ?? 0
-	kept = Core.fx_stats(Core.result(open, id, PortAnswer(msg)))
-	closed = Core.result(open, id, PortFailed(Closed))
-	late = Core.fx_stats(Core.result(closed, id, PortAnswer(msg)))
-	[disposed.issued, disposed.cancelled, disposed.reparented, disposed.live] == [2, 1, 1, 1] and kept.live == 1 and Core.fx_stats(closed).live == 0 and late.stale == 1
 }
 
 ## A file in a job carries the job's effects, and nothing else about it

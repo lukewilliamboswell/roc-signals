@@ -130,3 +130,12 @@ shape_name = |kind| match kind {
 	2 => "a call"
 	_ => "a subscription"
 }
+
+
+## The 64th port and the maximum Every bound are admitted. Adding a port
+## past the catalogue bound identifies the extra declaration.
+expect {
+	declared = (0.U64).until(64).fold([], |ports, index| ports.append(PortRegistry.declaration("p${index.to_str()}", Subscription(Every(1024)))))
+	PortRegistry.validate(declared).is_ok() and
+		PortRegistry.validate(declared.append(PortRegistry.declaration("extra", Call))).map_ok(|_| {}) == Err("contract: a program declares more than 64 ports (port \"extra\" is over the bound)")
+}

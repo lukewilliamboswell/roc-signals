@@ -1161,10 +1161,10 @@ Dom := [].{
 		## A URL that shows a file's range: id and the file.
 		FileUrl(U32, { token : U64, start : U64, len : U64 }),
 
-		## A port command (`PORT`): the port and its message.
+		## A port command (service kind 107): the port and its message.
 		PortSend(Str, PortMsg),
 
-		## A port command that was not sent (`UNSENT`): the port. Its one
+		## A port command that was not sent (service kind 108): the port. Its one
 		## reason is a message nested past the port format's bound.
 		PortUnsent(Str),
 
@@ -1225,7 +1225,7 @@ Dom := [].{
 			}
 			9 | 10 => {
 				(port, at) = Dom.str(payload, 0)
-				(msg, after_msg) = Dom.port_msg_at(payload, at, Held(tokens))
+				(msg, after_msg) = Dom.port_msg(payload, at, tokens)
 				if kind == 9 {
 					Dom.service_end(payload, after_msg + 4)
 					PortCall(id, port, msg, Dom.u32(payload, after_msg))
@@ -1379,7 +1379,7 @@ Dom := [].{
 		}
 		if kind == 107 {
 			(port, at) = Dom.str(payload, 0)
-			(msg, end) = Dom.port_msg_at(payload, at, Held(tokens))
+			(msg, end) = Dom.port_msg(payload, at, tokens)
 			Dom.service_end(payload, end)
 			return PortSend(port, msg)
 		}
@@ -1422,13 +1422,10 @@ Dom := [].{
 	## A worker job as `FX` kind 8 describes it (see [FxCmd]'s `Work`).
 	WorkJob : { task : Str, input : List(U8), files : List({ token : U64, start : U64, len : U64 }), timeout_ms : U32, cancel : U8, prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })] }
 
-	## A port message at `at`: `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32
-	## (token:u64 start:u64 len:u64)*`, and where it ends.
-	port_msg : List(U8), U64 -> (PortMsg, U64)
-	port_msg = |b, at| Dom.port_msg_at(b, at, Inline)
-
-	port_msg_at : List(U8), U64, [Inline, Held(List(U64))] -> (PortMsg, U64)
-	port_msg_at = |b, at, backing| {
+	## A port message at `at` and where it ends. The service envelope owns
+	## the Blob tokens, in the same order as the message's file ranges.
+	port_msg : List(U8), U64, List(U64) -> (PortMsg, U64)
+	port_msg = |b, at, tokens| {
 		(json, a1) = Dom.str(b, at)
 		nblobs = Dom.u32(b, a1).to_u64()
 		var $a = a1 + 4
@@ -1441,25 +1438,15 @@ Dom := [].{
 		nfiles = Dom.u32(b, $a).to_u64()
 		$a = $a + 4
 		var $files = []
-		match backing {
-			Inline => {
-				while $files.len() < nfiles {
-					$files = $files.append({ token: Dom.u64(b, $a), start: Dom.u64(b, $a + 8), len: Dom.u64(b, $a + 16) })
-					$a = $a + 24
-				}
+		if tokens.len() != nfiles {
+			crash "contract: port message file count differs from its handles"
+		}
+		for token in tokens {
+			if token.shr_wrap(16).to_u8_wrap() != 1 {
+				crash "contract: a port message expects Blob handles"
 			}
-			Held(tokens) => {
-				if tokens.len() != nfiles {
-					crash "contract: port message file count differs from its handles"
-				}
-				for token in tokens {
-					if token.shr_wrap(16).to_u8_wrap() != 1 {
-						crash "contract: a port message expects Blob handles"
-					}
-					$files = $files.append({ token, start: Dom.u64(b, $a), len: Dom.u64(b, $a + 8) })
-					$a = $a + 16
-				}
-			}
+			$files = $files.append({ token, start: Dom.u64(b, $a), len: Dom.u64(b, $a + 8) })
+			$a = $a + 16
 		}
 		({ json, blobs: $blobs, files: $files }, $a)
 	}
@@ -1851,16 +1838,6 @@ Dom := [].{
 				} else if kind == 14 {
 					$fx = $fx.append(FileUrl(id, Dom.file_ref(b, $at)))
 					$at = $at + 24
-				} else if kind == 9 {
-					(port, a1) = Dom.str(b, $at)
-					(msg, a2) = Dom.port_msg(b, a1)
-					$fx = $fx.append(PortCall(id, port, msg, Dom.u32(b, a2)))
-					$at = a2 + 4
-				} else if kind == 10 {
-					(port, a1) = Dom.str(b, $at)
-					(msg, a2) = Dom.port_msg(b, a1)
-					$fx = $fx.append(PortListen(id, port, msg))
-					$at = a2
 				} else if kind == 17 or kind == 18 {
 					(key, next) = Dom.str(b, $at)
 					$at = next
@@ -1991,18 +1968,6 @@ Dom := [].{
 				(t, a1) = Dom.str(b, $at)
 				$at = a1
 				$fx = $fx.append(Title(t))
-			} else if op == 19 {
-				(port, a1) = Dom.str(b, $at)
-				(msg, a2) = Dom.port_msg(b, a1)
-				$at = a2
-				$fx = $fx.append(PortSend(port, msg))
-			} else if op == 27 {
-				(port, a1) = Dom.str(b, $at)
-				if Dom.byte(b, a1) != 1 {
-					crash "executor: UNSENT needs reason 1"
-				}
-				$at = a1 + 1
-				$fx = $fx.append(PortUnsent(port))
 			} else if op == 20 {
 				file = Dom.file_ref(b, $at)
 				(name, a1) = Dom.str(b, $at + 24)

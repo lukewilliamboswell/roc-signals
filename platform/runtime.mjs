@@ -154,7 +154,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // runtime.emitPort(name, value). The engine lists the app's declarations
 // in declaration sections; the runtime refuses to mount (it throws) when a
 // declared port has no handler of its shape or a handler names a port the
-// app does not declare. A command (opcode 19 PORT) is performed after the
+// app does not declare. A command is performed after the
 // batch like NAV; a call (FX kind 9) is answered once (result tag 14 or
 // 15), aborted on CANCEL or at its timeout (Timeout); a subscription (FX
 // kind 10) declares its delivery: `Latest` reports the newest waiting value
@@ -172,7 +172,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // (TooLarge). A command handler's or an unsubscribe function's failure goes
 // to console.error and options.onPortFault, as does a command the engine
 // did not send because its message nests more than 512 deep (opcode 27
-// UNSENT, performed in the command's place; its handler is not called).
+// service command kind 108, performed in the command's place; its handler is not called).
 // A call or subscription refused for that reason never reaches the
 // runtime: the engine answers it TooDeep itself. Nothing a handler does poisons
 // the instance. Poisoning and unmounting abort every call's signal and
@@ -1145,18 +1145,6 @@ const COMMAND_APPLIERS = {
     } else if (kind === 14) {
       queueEffect(this, reader, { op: "url", id, ...this.fileRef(dv, at, reader.mode === "preflight") });
       at += 24;
-    } else if (kind === 9) {
-      const port = str();
-      const m = this.readPortMessage(u8, dv, at, reader.mode === "preflight");
-      at = m.at;
-      const timeout = dv.getUint32(at, true);
-      at += 4;
-      queueEffect(this, reader, { op: "portcall", id, port, msg: m.msg, timeout });
-    } else if (kind === 10) {
-      const port = str();
-      const m = this.readPortMessage(u8, dv, at, reader.mode === "preflight");
-      at = m.at;
-      queueEffect(this, reader, { op: "portsub", id, port, msg: m.msg });
     } else if (kind === 15) {
       const method = str();
       const url = str();
@@ -1271,25 +1259,8 @@ const COMMAND_APPLIERS = {
     at += 4 + n;
     return at;
   },
-  PORT(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const n = dv.getUint32(at, true);
-    const port = readStr(u8, at + 4, n);
-    const m = this.readPortMessage(u8, dv, at + 4 + n, reader.mode === "preflight");
-    at = m.at;
-    queueEffect(this, reader, { op: "port", port, msg: m.msg });
-    return at;
-  },
-  UNSENT(reader) {
-    const { dv, u8 } = reader;
-    const at = reader.at;
-    const n = dv.getUint32(at, true);
-    const port = readStr(u8, at + 4, n);
-    if (u8[at + 4 + n] !== 1) throw new Error(`UNSENT reason ${u8[at + 4 + n]} is not 1`);
-    queueEffect(this, reader, { op: "unsent", port });
-    return at + 4 + n + 1;
-  },
+  RESERVED_19() { throw new ContractFault("contract: reserved opcode 19"); },
+  RESERVED_27() { throw new ContractFault("contract: reserved opcode 27"); },
   STARTUP() {}, STARTUP_ACK() {}, STARTUP_COMPLETE() {}, OPPORTUNITY() {},
   TRANSITION(reader) {
     const { mode, len, flags, dv, u8, batch } = reader;
@@ -5122,7 +5093,7 @@ export class RocEngineRuntime {
     const portMessage = () => {
       if (handleKinds.some(value => value !== 1)) throw new ContractFault("contract: a port message expects Blob handles");
       const port = text();
-      const message = this.readPortMessage(payload, view, at, preflight, handles);
+      const message = this.readPortMessage(payload, view, at, handles, preflight);
       at = message.at;
       return { port, msg: message.msg };
     };
@@ -6713,7 +6684,7 @@ export class RocEngineRuntime {
 
   // Port messages carry JSON, byte blocks and ranges of the held Blobs in
   // order. Copy the blocks and resolve ranges before releasing the batch.
-  readPortMessage(u8, dv, at0, dry = false, held) {
+  readPortMessage(u8, dv, at0, held, dry) {
     let at = at0;
     const n = dv.getUint32(at, true);
     const json = readStr(u8, at + 4, n);
@@ -6730,20 +6701,17 @@ export class RocEngineRuntime {
     const files = [];
     const nfiles = dv.getUint32(at, true);
     at += 4;
-    if (held !== undefined && nfiles !== held.length) throw new ContractFault("contract: port message file count differs from its handles");
+    if (nfiles !== held.length) throw new ContractFault("contract: port message file count differs from its handles");
     for (let i = 0; i < nfiles; i += 1) {
-      const range = held === undefined
-        ? fileRange(dv, at)
-        : { start: tokenAt(dv, 0, at), len: tokenAt(dv, 0, at + 8) };
-      const { token, start, len } = range;
+      const start = tokenAt(dv, 0, at), len = tokenAt(dv, 0, at + 8);
       if (!Number.isSafeInteger(start + len)) throw new ContractFault("contract: unrepresentable port file range");
       if (!dry) {
-        const file = held === undefined ? this.files.get(token) : held[i];
+        const file = held[i];
         if (file === undefined) throw new ContractFault("contract: a port message names an unheld Blob");
         if (start > file.size || len > file.size - start) throw new ContractFault("contract: a port range is outside its held Blob");
         files.push(start === 0 && len === file.size ? file : new File([file.slice(start, start + len)], file.name ?? "", { type: file.type }));
       }
-      at += held === undefined ? 24 : 16;
+      at += 16;
     }
     return { msg: { json, blobs, files }, at };
   }
