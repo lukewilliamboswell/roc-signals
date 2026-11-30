@@ -1,3 +1,4 @@
+import FileCapabilities
 import Protocol
 import Dom
 import Scm
@@ -572,24 +573,26 @@ SpecRunner := [].{
 			crash "contract: startup declaration length mismatch"
 		}
 		startup = SpecRunner.decode_startup(b.sublist({ start: startup_at + 5, len: startup_length }))
-		handoffs = SpecRunner.read_handoffs(b.drop_first(handoff_at))
+		handoff_bytes = if handoff_at == b.len() {
+			# Internal drivers used in unit tests can supply the engine-only
+			# startup suffix without the Web program's empty declaration.
+			Handoff.empty_declaration
+		} else {
+			if b.get(handoff_at) != Ok(16) {
+				crash "contract: declaration section 16 (handoffs) is missing or out of order"
+			}
+			body_start = handoff_at + 5
+			body_len = (SpecRunner.get_u32(b, handoff_at + 1) ?? crash "contract: handoff declaration short length").to_u64()
+			if body_start + body_len != b.len() {
+				crash "contract: handoff declaration length mismatch"
+			}
+			b.sublist({ start: body_start, len: body_len })
+		}
+		handoffs = match Handoff.read_declaration(handoff_bytes) {
+			Ok(decoded) => decoded
+			Err(reason) => crash "contract: malformed handoff declaration: ${reason}"
+		}
 		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup, handoffs }
-	}
-
-	read_handoffs : List(U8) -> Handoff.Declared
-	read_handoffs = |section| {
-		if section.is_empty() {
-			return { instances: Single, kinds: [] }
-		}
-		if section.first() != Ok(16) {
-			crash "contract: missing handoff declaration section"
-		}
-		length = (SpecRunner.get_u32(section, 1) ?? crash "contract: short handoff declaration header").to_u64()
-		body = section.drop_first(5)
-		if body.len() != length {
-			crash "contract: handoff declaration length mismatch"
-		}
-		Handoff.read_declaration(body) ?? crash "contract: malformed Web handoff declaration"
 	}
 
 	## Validate bounded declaration transport before constructing lists or selecting
@@ -765,11 +768,26 @@ SpecRunner := [].{
 
 	## Keep private startup input separate from the environment snapshot payload.
 	encode_startup_mount : Scm.Environment, Scm.MountRoot, List(U8) -> List(U8)
-	encode_startup_mount = |env, mount_root, startup| SpecRunner.encode_environment(env).concat(SpecRunner.put_section([], { tag: 13, body: SpecRunner.root_bytes(mount_root) })).concat(SpecRunner.put_section([], { tag: 14, body: startup }))
+	encode_startup_mount = |env, mount_root, startup| SpecRunner.mount_with_file_limit(env, { root: mount_root, startup, maximum: FileCapabilities.defaults.max_save_bytes })
+
+	mount_with_file_limit : Scm.Environment, { root : Scm.MountRoot, startup : List(U8), maximum : U64 } -> List(U8)
+	mount_with_file_limit = |env, { root: mount_root, startup, maximum }| SpecRunner.encode_environment_prefix(env)
+		.concat(SpecRunner.put_section([], { tag: 13, body: SpecRunner.root_bytes(mount_root) }))
+		.concat(SpecRunner.put_section([], { tag: 14, body: startup }))
+		.concat(SpecRunner.file_capabilities(env, maximum))
 
 	## Independent environment/result encoding includes no mount or startup facts.
 	encode_environment : Scm.Environment -> List(U8)
-	encode_environment = |env| {
+	encode_environment = |env| SpecRunner.environment_with_file_limit(env, FileCapabilities.defaults.max_save_bytes)
+
+	environment_with_file_limit : Scm.Environment, U64 -> List(U8)
+	environment_with_file_limit = |env, maximum| SpecRunner.encode_environment_prefix(env).concat(SpecRunner.file_capabilities(env, maximum))
+
+	file_capabilities : Scm.Environment, U64 -> List(U8)
+	file_capabilities = |env, maximum| SpecRunner.put_section([], { tag: FileCapabilities.section, body: FileCapabilities.encode({ save_in_place: env.save_in_place, max_save_bytes: maximum }) })
+
+	encode_environment_prefix : Scm.Environment -> List(U8)
+	encode_environment_prefix = |env| {
 		var $storage = SpecRunner.put_u32([SpecRunner.flag_byte(env.storage_available)], env.storage.len().to_u32_wrap())
 		for (key, value) in env.storage {
 			$storage = SpecRunner.put_str(SpecRunner.put_str($storage, key), value)
@@ -1440,7 +1458,7 @@ SpecRunner := [].{
 	## Install fixture service behavior before mount emits any storage command.
 	mount_config : Program(state), Scm.Environment, { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, save_in_place : Bool, max_save_bytes : U64, mount_root : Scm.MountRoot } -> S(state)
 	mount_config = |program, initial_env, settings| {
-		env = { ..initial_env, url: SpecRunner.serialize_reference(initial_env.url) }
+		env = { ..initial_env, url: SpecRunner.serialize_reference(initial_env.url), save_in_place: settings.save_in_place }
 		declarations = SpecRunner.decode_declarations((program.keys)())
 		boot_kvs = declarations.keys.keep_oks(|key| env.storage.find_first(|(name, _)| name == key))
 		boot_session = declarations.session_keys.keep_oks(|key| env.session.find_first(|(name, _)| name == key))
@@ -1458,10 +1476,10 @@ SpecRunner := [].{
 		# route. Keep the actual browser facts for the later environment task.
 		boot_env : Scm.Environment
 		boot_env = match declarations.startup {
-			Legacy => { ..env, url: SpecRunner.serialize_location(env.url), media, storage: if (env.storage_available) boot_kvs else [], session: if (env.session_available) boot_session else [] }
-			Deterministic(_) => { media: declarations.media.map(|query| (query, False)) }
+			Legacy => { ..env, save_in_place: settings.save_in_place, url: SpecRunner.serialize_location(env.url), media, storage: if (env.storage_available) boot_kvs else [], session: if (env.session_available) boot_session else [] }
+			Deterministic(_) => { media: declarations.media.map(|query| (query, False)), save_in_place: settings.save_in_place }
 		}
-		(inst, cmds, wbuf) = (program.init)(SpecRunner.encode_startup_mount(boot_env, settings.mount_root, startup))
+		(inst, cmds, wbuf) = (program.init)(SpecRunner.mount_with_file_limit(boot_env, { root: settings.mount_root, startup, maximum: settings.max_save_bytes }))
 		browser = { ..SpecRunner.fresh_browser({ ..env, media }), latest_ports: declarations.latest_ports, handoffs: declarations.handoffs, settings, environment_keys: { local: declarations.keys, session: declarations.session_keys } }
 		initial = SpecRunner.fresh(inst, browser)
 		root = settings.mount_root
@@ -1911,7 +1929,7 @@ SpecRunner := [].{
 					EnvironmentRead(id) => {
 						env = b.env
 						facts = { ..env, url: SpecRunner.serialize_location(env.url), storage: if (env.storage_available) env.storage.keep_if(|(name, _)| b.environment_keys.local.contains(name)) else [], session: if (env.session_available) env.session.keep_if(|(name, _)| b.environment_keys.session.contains(name)) else [] }
-						SpecRunner.deliver_in_loop(program, next, id, [31].concat(SpecRunner.encode_environment(facts)))
+						SpecRunner.deliver_in_loop(program, next, id, [31].concat(SpecRunner.environment_with_file_limit(facts, b.settings.max_save_bytes)))
 					}
 					Read({ id, key, session }) => {
 						available = if (session) b.env.session_available else b.env.storage_available
@@ -7000,7 +7018,7 @@ SpecRunner := [].{
 
 ## Wire encoding: strings are length-prefixed, integers little-endian, and
 ## each boot section is tagged and length-bounded in ascending order.
-expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0]
+expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0, 15, 5, 0, 0, 0, 0, 0, 0, 128, 0]
 
 ## An HTTP result carries status, headers and the body as the rest.
 expect SpecRunner.encode_http(422, [{ name: "a", value: "b" }], "x") == [1, 0xA6, 0x01, 1, 0, 0, 0, 1, 0, 0, 0, 'a', 1, 0, 0, 0, 'b', 'x']
@@ -7635,13 +7653,13 @@ expect {
 	{
 		fixed: fixed.inst.first()?.payload,
 		legacy: legacy.inst.first()?.payload,
-		live: fixed.browser.env,
+		live: { ..fixed.browser.env, save_in_place: live.save_in_place },
 		snapshot: fixed.inst.get(1)?.payload,
 	} == {
-		fixed: SpecRunner.encode_startup_mount({}, Scm.default_mount_root, SpecRunner.put_str(SpecRunner.put_u32([1, 0], 0xffffffff), "/tasks/")),
-		legacy: SpecRunner.encode_mount({ ..live, storage: [] }, Scm.default_mount_root),
+		fixed: SpecRunner.encode_startup_mount({ save_in_place: True }, Scm.default_mount_root, SpecRunner.put_str(SpecRunner.put_u32([1, 0], 0xffffffff), "/tasks/")),
+		legacy: SpecRunner.encode_mount({ ..live, storage: [], save_in_place: True }, Scm.default_mount_root),
 		live,
-		snapshot: [31].concat(SpecRunner.encode_environment({ ..live, storage: [] })),
+		snapshot: [31].concat(SpecRunner.encode_environment({ ..live, storage: [], save_in_place: True })),
 	}
 }
 

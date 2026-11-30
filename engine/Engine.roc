@@ -692,14 +692,6 @@ Engine := [].{
 	http_body : HttpProps -> Ask(Str, HttpError)
 	http_body = Core.http_body
 
-	## Request current URL, connectivity, visibility, time, entropy, languages,
-	## time zone and declared storage/media values after construction. Use this
-	## to update deterministic initial UI from live facts. The normal in-flight
-	## bound applies; admission beyond it answers Err(Refused). Facts are sampled
-	## when the next browser-task read runs, after startup acknowledgement.
-	environment : {} -> Ask(Boot, [Refused])
-	environment = Core.environment
-
 	## Sample the wall clock once after the delay; Timer(0) is a legal sample.
 	timer : U32 -> Ask(I64, [Refused])
 	timer = Core.timer
@@ -711,10 +703,6 @@ Engine := [].{
 	## Queue a follow-up in this turn, answered with an empty value.
 	again : {} -> Ask({}, error)
 	again = Core.again
-
-	## Follow matching changes for a declared browser media query.
-	media_changes : Str -> Ask(Bool, [Refused])
-	media_changes = Core.media_changes
 
 	## Follow the current location after history traversal.
 	popstate : {} -> Ask(Str, [Refused])
@@ -1020,7 +1008,6 @@ Engine := [].{
 
 		## `timeout_ms` 0 = no timeout; capped at `max_timeout_ms`.
 		Http({ method : Method, url : Str, headers : List((Str, Str)), body : Str, timeout_ms : U32, cache : Cache, credentials : Credentials }),
-		EnvironmentSnapshot,
 		StorageGet(Str),
 		SessionStorageGet(Str),
 		StorageChanges(Str),
@@ -1034,12 +1021,11 @@ Engine := [].{
 
 		## Subscriptions to the browser's connectivity (`online`/`offline`)
 		## and page visibility (`visibilitychange`). Each change delivers
-		## `Online(Bool)` or `Visible(Bool)`; the value at mount is in `Boot`.
+		## `Online(Bool)` or `Visible(Bool)`; the adapter supplies current facts.
 		OnlineChanges,
 		VisibilityChanges,
 
 		## Subscribe to a query listed in ProgramProps.media.
-		MediaChanges(Str),
 		Self,
 
 		## Animate the complete host-call batch with unique types in first-issue order.
@@ -1127,7 +1113,7 @@ Engine := [].{
 	## sent, or a response whose body is a file
 	## (`Fetched`). Cryptography answers with a `CryptoKey`, `CryptoBytes`,
 	## `CryptoSealed` or typed `CryptoFailed`; use WebCrypto to read them.
-	Result : [ServiceResult(ServiceResult), Environment(Boot), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Matches(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
+	Result : [ServiceResult(ServiceResult), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
 
 	## A port message as it crosses: JSON text, the byte blocks its
 	## `{"$bytes":N}` markers name and the files its `{"$file":N}` markers
@@ -1397,37 +1383,6 @@ Engine := [].{
 	on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
 	on_post_by = |box, reading, plan, reaction| Core.on_post_by(core_signal(box), core_signal(reading), plan, reaction)
 
-	## Environment facts from a boot-based first render or an environment
-	## request: the URL, independently
-	## declared local and session storage keys' values (missing keys are absent),
-	## whether each storage service is available, and whether the browser is
-	## online and the page visible. An unavailable service has an empty list;
-	## writes to it do not persist and report through StorageWriteFailures.
-	## Read declared session keys with boot_session, and local keys with boot_storage.
-	## All fields have defaults: a URL of `/`, empty available local and session
-	## storage, online and visible, with no media queries, time and seed zero,
-	## en-US and full-range UTC. The wall time, entropy seed, languages and zone
-	## stay fixed within this returned value; request fresh facts or use a timer
-	## for another clock sample. boot_media reads a declared query or
-	## reports Undeclared.
-	Boot : Core.Boot
-
-	## The user's UTC offsets over an inclusive millisecond span, as boot
-	## measured them (`boot.zone`). Opaque: only checked boot/environment data,
-	## and `utc` make one. `zone.name()` is the browser's IANA name for it
-	## (`""` when unknown), and `zone.offset_at(at_ms)` the minutes east of
-	## UTC at a time, or `Err(OutsideZone)` beyond the span, where the
-	## platform does not guess an offset and the app decides what to show.
-	Zone : Core.Zone
-
-	## An offset of zero covering the entire I64 wall-clock range.
-	utc : Zone
-	utc = Core.utc
-
-	## A session draft read before mount, or Missing when no value was stored.
-	boot_session : Boot, Str -> Try(Str, [Missing])
-	boot_session = |boot, key| Core.boot_session(boot, key)
-
 	## Keep the browser's leave warning while any live guard reads True.
 	## This site renders nothing, takes no in-flight slot and settles once per turn.
 	guard_leave : Signal(ctx, Bool) -> Elem(ctx)
@@ -1443,15 +1398,6 @@ Engine := [].{
 	## Attach text paste through the typed payload codec, preventing its default.
 	on_paste_text : HandlerOf(ctx, Paste) -> Attr(ctx)
 	on_paste_text = |handler| Core.on_paste_text(HandlerCore.unwrap(handler))
-
-	## The boot value of a declared storage key, or `Missing` if it has none.
-	boot_storage : Boot, Str -> Try(Str, [Missing])
-	boot_storage = |boot, key| Core.boot_storage(boot, key)
-
-	## A declared media query's first-paint value, or Undeclared for a query
-	## absent from ProgramProps.media. Test that error in the app's pure logic.
-	boot_media : Boot, Str -> Try(Bool, [Undeclared])
-	boot_media = |boot, query| Core.boot_media(boot, query)
 
 	## A signal that never changes. It reads no state or cell, so it triggers no refresh.
 	const : a -> Signal(ctx, a)
@@ -1725,8 +1671,13 @@ Engine := [].{
 	## Internal lowering shared with the platform-facing EngineHost namespace.
 	ProgramBuilder := [].{
 
-		raw_store : Core.MountProps, { start : List(U8) -> Store(st, h), view : List(U8) -> Elem(StoreRoot(st)) } -> Program(st)
-		raw_store = |cfg, { start, view }| Core.program_raw(cfg, |bytes| { start: start(bytes).s.initial(), view: view(bytes) })
+		raw_store : Core.MountProps, (List(U8) -> { start : Store(st, h), view : Elem(StoreRoot(st)) }) -> Program(st)
+		raw_store = |cfg, build| Core.program_raw(
+			cfg,
+			|bytes| match build(bytes) {
+				{ start, view } => { start: start.s.initial(), view }
+			},
+		)
 
 		startup_store : Core.MountProps, Entries(route), { check : List(U8) -> {}, start : route -> Store(st, h), view : route -> Elem(StoreRoot(st)) } -> Program(st)
 		startup_store = |cfg, catalogue, { check, start, view }| Core.program_startup_raw(cfg, catalogue, { check, start: |route| start(route).s.initial(), view })
@@ -1757,14 +1708,14 @@ Engine := [].{
 	entries = EntryRoutes.make
 
 	## Build a deterministic first frame for every declared entry. The callback
-	## receives its fixed route, without live Boot. Later browser facts arrive
+	## receives its fixed route, without live platform facts. Later facts arrive
 	## through ordinary effects; generated pages bind the complete initial DOM.
 	program_startup : ProgramProps, Entries(route), (route -> Elem(Root)) -> Program({})
 	program_startup = |cfg, catalogue, view| Core.program_startup(cfg, catalogue, |_| Core.no_store, view)
 
 	## Start each deterministic route with its own fresh store and scopes. The
 	## fixed-route initializer may return an ordinary prepared Store description;
-	## it cannot sample the browser's live Boot or share mounted instance state.
+	## it cannot sample the adapter's live mount data or share mounted instance state.
 	program_startup_store : ProgramProps, Entries(route), (route -> Store(st, h)), (route -> Elem(StoreRoot(st))) -> Program(st)
 	program_startup_store = |cfg, catalogue, initial, view| Core.program_startup(cfg, catalogue, |route| initial(route).s.initial(), view)
 
@@ -1773,26 +1724,12 @@ Engine := [].{
 	program : (() -> Elem(Root)) -> Program({})
 	program = |view| Core.program(view)
 
-	## Declare values the app reads at boot. Every field has a default, so
-	## callers name only what differs. Request catalogues instead use
-	## `with_ports` and `with_workers` on the resulting program. zone_days asks
-	## for that many days of zone offsets on each side of mount (default 366,
-	## at most 7305); zero asks only for the offset at mount.
-	ProgramProps : Core.ProgramProps
+	## The maximum awaited requests the engine admits at once, default 32.
+	ProgramProps : Core.MountProps
 
-	## The [Program] for an app that reads boot data: the host reads
-	## `storage_keys` from local storage before mount, and `view` receives them in
-	## the [Boot] with the URL and connectivity. `max_inflight` bounds the awaited
-	## requests in flight at once.
-	program_boot : ProgramProps, (Boot -> Elem(Root)) -> Program({})
-	program_boot = |cfg, view| Core.program_boot(cfg, view)
-
-	## The [Program] for an app with a [Store]: as `program_boot`, with the
-	## store `start` gives for the boot data held beside the sites, where every
-	## context of `view` reaches its cells. `start` is usually the app's store
-	## with the cells that depend on the boot data set (`Store.with_initial`).
-	program_store : ProgramProps, (Boot -> Store(st, h)), (Boot -> Elem(StoreRoot(st))) -> Program(st)
-	program_store = |cfg, start, view| Core.program_store(cfg, |boot| start(boot).s.initial(), view)
+	## Start a store without platform initialization data.
+	program_store : ProgramProps, (() -> Store(st, h)), (() -> Elem(StoreRoot(st))) -> Program(st)
+	program_store = |props, start, view| Core.program_raw(props, |_| { start: start().s.initial(), view: view() })
 }
 
 ## The public cell aliases this opaque implementation. Keeping it outside

@@ -2,7 +2,7 @@ import FileCapabilities
 import Protocol
 import JsonOut
 import engine.Engine
-import engine.EngineHost
+import WebBoot
 import engine.Web
 import Base64
 
@@ -296,7 +296,7 @@ Scm := [].{
 		InitialTime(I64),
 		Seed(U128),
 		Languages(List(Str)),
-		TimeZone(Engine.Zone),
+		TimeZone(WebBoot.Zone),
 		LocalStorage({ key : Str, value : Str }),
 
 		## Local storage cannot be used at all: every access throws, as in a
@@ -370,16 +370,16 @@ Scm := [].{
 		_ => Err(Scm.bad(form, "namespace must be html, svg, mathml, none or a URI string"))
 	}
 
-	## The browser facts a spec starts from. Boot owns their fixed defaults, so
-	## empty boot bytes, a pure Boot literal and a spec agree on every value.
-	Environment : Engine.Boot
+	## The browser facts a spec starts from. The simulated file service supports
+	## choosing writable files; the setup can explicitly exercise fallback.
+	Environment : WebBoot.Boot
 
 	## Resolve the environment forms once, retaining the source position of a
 	## cross-form error. Fixtures and deployment limits do not set browser facts.
 	environment : List({ item : Setup, pos : Pos }) -> Try(Environment, Problem)
 	environment = |setup| {
 		initial : Environment
-		initial = {}
+		initial = { save_in_place: True }
 		var $env = initial
 		for { item, pos } in setup {
 			env = $env
@@ -391,6 +391,7 @@ Scm := [].{
 				InitialLocation(url) => { ..env, url }
 				InitialOnline(value) => { ..env, online: value == Online }
 				InitialVisibility(value) => { ..env, visible: value == Visible }
+				SaveInPlace(save_in_place) => { ..env, save_in_place }
 				InitialMedia({ query, matches }) => { ..env, media: env.media.keep_if(|(name, _)| name != query).append((query, matches)) }
 				LocalStorage({ key, value }) => {
 					if !env.storage_available {
@@ -416,7 +417,7 @@ Scm := [].{
 					}
 					{ ..env, session_available: False }
 				}
-				MountRoot(_) | File(_) | StartHandoff(_) | SaveInPlace(_) | MaxSaveBytes(_) | MaxOutputBytes(_) | SessionStorageFull | LocalStorageFull | ClipboardDenied | MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => env
+				MountRoot(_) | File(_) | StartHandoff(_) | MaxSaveBytes(_) | MaxOutputBytes(_) | SessionStorageFull | LocalStorageFull | ClipboardDenied | MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => env
 			}
 		}
 		Ok($env)
@@ -466,7 +467,7 @@ Scm := [].{
 
 	## Specs state an initial offset followed by exact UTC-millisecond
 	## transitions. Their table covers all I64 time, independently of a probe.
-	time_zone : Sx, List(Sx) -> Try(Engine.Zone, Problem)
+	time_zone : Sx, List(Sx) -> Try(WebBoot.Zone, Problem)
 	time_zone = |form, args| {
 		if args.len() < 2 or args.len() > 129 {
 			return Err(Scm.bad(form, "time-zone takes a name, an offset and at most 127 transitions"))
@@ -490,7 +491,7 @@ Scm := [].{
 			$offsets = $offsets.append({ from_ms, minutes: Scm.zone_minutes(Scm.arg(pair, 1))? })
 			$previous = from_ms
 		}
-		EngineHost.zone_from({ name, from_ms: -9223372036854775808, until_ms: 9223372036854775807, offsets: $offsets }).map_err(|why| Scm.bad(form, why))
+		WebBoot.zone_from({ name, from_ms: -9223372036854775808, until_ms: 9223372036854775807, offsets: $offsets }).map_err(|why| Scm.bad(form, why))
 	}
 
 	## Check that a declared offset fits the boot protocol's signed minute
@@ -527,9 +528,9 @@ Scm := [].{
 	## Emit the explicit zone table with millisecond boundaries as decimal
 	## text, preserving I64 precision in JavaScript. Offsets keep their checked
 	## I32 representation and their declared order.
-	zone_json : Engine.Zone -> JsonOut.Value
+	zone_json : WebBoot.Zone -> JsonOut.Value
 	zone_json = |held| {
-		zone = EngineHost.zone_table(held)
+		zone = WebBoot.zone_table(held)
 		Object([
 			JsonOut.field("name", Text(zone.name)),
 			JsonOut.field("from_ms", Text(zone.from_ms.to_str())),
@@ -540,8 +541,8 @@ Scm := [].{
 
 	## The table a spec's zone holds, for a runner that writes it into boot
 	## bytes.
-	zone_table : Engine.Zone -> EngineHost.ZoneTable
-	zone_table = |zone| EngineHost.zone_table(zone)
+	zone_table : WebBoot.Zone -> WebBoot.ZoneTable
+	zone_table = |zone| WebBoot.zone_table(zone)
 
 	## Pointer steps carry a zone-relative percentage or ask for the located
 	## element's centre. The runner rejects an ambiguous centre inside a zone.
@@ -1103,7 +1104,7 @@ Scm := [].{
 		ClipboardDenied => { shows: [], needs: [] }
 		MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => { shows: [], needs: [] }
 		MountRoot(_) => { shows: [], needs: [] }
-		File(_) | StartHandoff(_) | SaveInPlace(_) | MaxSaveBytes(_) => { shows: [], needs: [] }
+		File(_) | StartHandoff(_) | MaxSaveBytes(_) => { shows: [], needs: [] }
 		MaxOutputBytes(_) => { shows: [], needs: [] }
 	}
 
@@ -3644,11 +3645,11 @@ expect {
 	missing.is_err() and extra.is_err()
 }
 
-## Unset specs use Boot's defaults, with no independent runner default.
+## Unset specs simulate write-capable pickers with all other boot defaults.
 expect {
 	spec = Scm.parse("(test \"defaults\" (steps (mark-metrics)))")?
-	boot : Engine.Boot
-	boot = {}
+	boot : WebBoot.Boot
+	boot = { save_in_place: True }
 	spec.environment == boot
 }
 
@@ -3657,7 +3658,7 @@ expect {
 expect {
 	spec = Scm.parse("(test \"resolved\" (setup (initial-location \"/a\") (initial-online offline) (initial-visibility hidden) (local-storage \"a\" \"old\") (local-storage \"b\" \"b\") (local-storage \"a\" \"new\")) (steps (mark-metrics)))")?
 	expected : Scm.Environment
-	expected = { url: "/a", online: Bool.False, visible: Bool.False, storage: [("b", "b"), ("a", "new")] }
+	expected = { url: "/a", online: Bool.False, visible: Bool.False, storage: [("b", "b"), ("a", "new")], save_in_place: True }
 	{ resolved: spec.environment, next: Scm.next_document(spec.environment)? } == { resolved: expected, next: { ..expected, seed: 1 } }
 }
 
@@ -4145,7 +4146,7 @@ expect {
 ## not add a field to the app-visible environment or infer a prefix from local.
 expect {
 	spec = Scm.parse("(test \"root\" (setup (mount-root svg \"foreignObject\" :prefix \"s\")) (steps (mark-metrics)))")?
-	spec.mount_root == { namespace: "http://www.w3.org/2000/svg", prefix: "s", local: "foreignObject" } and spec.environment == {}
+	spec.mount_root == { namespace: "http://www.w3.org/2000/svg", prefix: "s", local: "foreignObject" } and spec.environment == { save_in_place: True }
 }
 
 ## Invalid roots and duplicate declarations fail before either runner mounts.

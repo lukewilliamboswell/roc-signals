@@ -1698,7 +1698,6 @@ Core := [].{
 
 		## `timeout_ms` 0 = no timeout; capped at `max_timeout_ms`.
 		Http({ method : Web.Method, url : Str, headers : List((Str, Str)), body : Str, timeout_ms : U32, cache : Cache, credentials : Credentials }),
-		EnvironmentSnapshot,
 		StorageGet(Str),
 		SessionStorageGet(Str),
 		StorageChanges(Str),
@@ -1712,12 +1711,10 @@ Core := [].{
 
 		## Subscriptions to the browser's connectivity (`online`/`offline`)
 		## and page visibility (`visibilitychange`). Each change delivers
-		## `Online(Bool)` or `Visible(Bool)`; the value at mount is in `Boot`.
+		## `Online(Bool)` or `Visible(Bool)`; the adapter supplies current facts.
 		OnlineChanges,
 		VisibilityChanges,
 
-		## Observe one declared media query; its first value is already in Boot.
-		MediaChanges(Str),
 		Self,
 
 		## Animate this call's batch with unique types in first-issue order. Mount
@@ -1835,7 +1832,7 @@ Core := [].{
 	## (`FileFailed`), or a port's answer or message (`PortAnswer`) or why
 	## there is none (`PortFailed`), or a response whose body is a file
 	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Environment(Boot), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Matches(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
+	Result : [ServiceResult(ServiceResult), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
 
 	## A port message as it crosses: JSON text, the byte blocks its
 	## `{"$bytes":N}` markers name, and the files its `{"$file":N}` markers
@@ -1977,19 +1974,6 @@ Core := [].{
 		},
 	)
 
-	## Read current browser facts through the ordinary effect channel. This
-	## cannot affect deterministic initial construction. Declared storage/media
-	## inputs bound the answer; refusing admission returns Refused.
-	environment : {} -> Ask(Boot, [Refused])
-	environment = |_| Core.make_ask(
-		EnvironmentSnapshot,
-		|answer| match answer {
-			Environment(facts) => Ok(facts)
-			Refused => Err(Refused)
-			_ => crash "contract: environment ask received a non-environment result"
-		},
-	)
-
 	## Sample the wall clock once after the given delay; zero is legal.
 	timer : U32 -> Ask(I64, [Refused])
 	timer = |ms| Core.make_ask(Timer(ms), read_fired)
@@ -2005,17 +1989,6 @@ Core := [].{
 		|raw_result| match raw_result {
 			Now => Ok({})
 			_ => crash "contract: again received a result other than Now"
-		},
-	)
-
-	## Follow matching changes for the declared media query.
-	media_changes : Str -> Ask(Bool, [Refused])
-	media_changes = |query| Core.make_ask(
-		MediaChanges(query),
-		|raw_result| match raw_result {
-			Matches(value) => Ok(value)
-			Refused => Err(Refused)
-			_ => crash "contract: media_changes received a non-media result"
 		},
 	)
 
@@ -2488,102 +2461,9 @@ Core := [].{
 	## encoding (unknown tag, truncated, trailing bytes, text that is not UTF-8) is
 	## a contract error: the host broke the protocol, and nothing is guessed.
 	decode_res : List(U8) -> Result
-	decode_res = |b| decode_res_with(b, decode_port_res, [])
+	decode_res = |b| decode_res_with(b, decode_port_res)
 
-	## An offset table over an inclusive UTC-millisecond span, as boot
-	## carries it: the first offset starts at `from_ms`; later offsets start
-	## strictly later, and every one lies within the span (`check_zone`).
-	ZoneTable : { name : Str, from_ms : I64, until_ms : I64, offsets : List({ from_ms : I64, minutes : I32 }) }
-
-	## The user's UTC offsets over an inclusive millisecond span. Opaque:
-	## only boot, which checks the table it reads (`check_zone`), and `utc`
-	## make one, so reading it never meets a malformed table and needs no
-	## check per call.
-	Zone :: ZoneTable.{
-
-		## The zone's IANA name as the browser reported it, or `""` when it
-		## did not know one.
-		name : Zone -> Str
-		name = |Zone.(zone)| zone.name
-
-		## Minutes east of UTC at `at_ms`, or `OutsideZone` beyond the span
-		## the table covers, where the platform does not guess an offset. A
-		## binary search over at most 128 offsets.
-		offset_at : Zone, I64 -> Try(I32, [OutsideZone])
-		offset_at = |Zone.(zone), at_ms| {
-			if at_ms < zone.from_ms or at_ms > zone.until_ms {
-				return Err(OutsideZone)
-			}
-			var $low = 0.U64
-			var $high = zone.offsets.len()
-			while $low + 1 < $high {
-				middle = $low + ($high - $low) // 2
-				offset = zone.offsets.get(middle) ?? crash "internal: Zone.offset_at: the middle of a nonempty range has an offset"
-				if offset.from_ms <= at_ms {
-					$low = middle
-				} else {
-					$high = middle
-				}
-			}
-			Ok((zone.offsets.get($low) ?? crash "internal: Zone.offset_at: a checked zone has a first offset").minutes)
-		}
-
-		## Two zones are equal when they have the same name and the same
-		## offsets over the same span: equal zones answer every
-		## `offset_at` alike.
-		is_eq : _
-	}
-
-	## For boot and its harnesses: the zone a checked table describes, or
-	## why the table is not one. The only way to make a zone from data.
-	zone_from : ZoneTable -> Try(Zone, Str)
-	zone_from = |held| check_zone(held).map_ok(|_| Zone.(held))
-
-	## For writers of boot bytes and their harnesses: the table a zone holds.
-	zone_table : Zone -> ZoneTable
-	zone_table = |Zone.(held)| held
-
-	## For tests of boot's refusals only: a zone from a table that is not
-	## checked, so a malformed one can be written and read back.
-	zone_unchecked : ZoneTable -> Zone
-	zone_unchecked = |held| Zone.(held)
-
-	## UTC has no transitions and is valid for every I64 wall-clock timestamp.
-	utc : Zone
-	utc = Zone.({ name: "UTC", from_ms: -9223372036854775808, until_ms: 9223372036854775807, offsets: [{ from_ms: -9223372036854775808, minutes: 0 }] })
-
-	## Facts decoded for a boot-based first render or an environment result:
-	## the URL, the declared storage
-	## keys' values (missing keys are absent), whether the browser is online and
-	## the page visible, and whether local storage is available at all. When it is
-	## not, the storage list is empty and `StorageSet`/`StorageRemove` do not
-	## persist, so an app that relies on reloads surviving can say so. All
-	## fields have defaults: a URL of `/`, empty available storage, online
-	## and visible, with no media queries, wall time and seed zero, en-US and
-	## full-range UTC. Each returned record is an immutable sample; another
-	## environment request samples again, and timers supply time through Fired. Pure tests may name only the facts
-	## they need; a program supplies declared queries in their declaration order.
-	Boot := {
-		url : Str ?? "/",
-		storage : List((Str, Str)) ?? [],
-		online : Bool ?? True,
-		visible : Bool ?? True,
-		storage_available : Bool ?? True,
-		session : List((Str, Str)) ?? [],
-		session_available : Bool ?? True,
-		media : List((Str, Bool)) ?? [],
-		now_ms : I64 ?? 0,
-		seed : U128 ?? 0,
-		languages : List(Str) ?? ["en-US"],
-		zone : Zone ?? utc,
-	}.{
-
-		## Compare all boot facts, including the initial storage and browser
-		## environment, when a test needs to assert an exact starting context.
-		is_eq : _
-	}
-
-	## The measured mount element, retained separately from app-visible Boot.
+	## The measured mount element, retained separately from platform bytes.
 	## Namespace enum aliases retain framing here but resolve by URI identity.
 	MountRoot : { namespace : Web.Namespace, prefix : Web.Prefix, local : Str }
 
@@ -2646,84 +2526,17 @@ Core := [].{
 		Ok({ adapter, root: $root, startup: $startup })
 	}
 
-	## Read the existing Web boot format on top of the opaque platform sections.
-	read_mount : List(U8), List(Str) -> Try({ boot : Boot, root : MountRoot, startup : StartupBoot }, Str)
-	read_mount = |bytes, queries| {
-		{ adapter, root, startup } = Core.read_boot_raw(bytes)?
-		if !bytes.is_empty() and adapter.is_empty() {
-			return Err("contract: boot section 1 (location) missing section")
-		}
-		Ok({ boot: Core.read_environment(adapter, queries)?, root, startup })
-	}
-
-	## Private startup framing is separate from app-visible Boot. A concrete
+	## Private startup framing is separate from platform bytes. A concrete
 	## entry is mandatory when binding; fresh entry selection may use pathname.
 	StartupBoot : [Legacy, Fixed({ mode : U8, entry : U32 }), FreshPath(Str)]
 
 	## Internal program metadata used by declarations and the build catalogue.
 	StartupProfile : [Legacy, Deterministic({ paths : List(Str), fallback : [None, Some(U32)], root : MountRoot })]
 
-	## Decode boot sections without crashing. Empty bytes mean `Boot {}`;
-	## otherwise every section must occur once in ascending order. Membership
-	## of storage keys is checked separately when a program mounts.
-	read_boot : List(U8) -> Try(Boot, Str)
-	read_boot = |bytes| Core.read_boot_media(bytes, [])
-
-	## Decode media flags against the declared query order; no names cross in
-	## the media boot body. Empty bytes supply False for every declared query.
-	read_boot_media : List(U8), List(Str) -> Try(Boot, Str)
-	read_boot_media = |bytes, queries| Core.read_mount(bytes, queries).map_ok(|mounted| mounted.boot)
-
-	## Decode only app-visible sections after the engine-only framing has been
-	## separated. This preserves Boot's public shape and section diagnostics.
-	read_environment : List(U8), List(Str) -> Try(Boot, Str)
-	read_environment = |bytes, queries| {
-		initial : Boot
-		initial = { media: queries.map(|query| (query, False)) }
-		var $boot = initial
-		if bytes.is_empty() {
-			return Ok($boot)
-		}
-		var $at = 0.U64
-		for section in boot_sections(queries) {
-			context = "contract: boot section ${section.tag.to_str()} (${section.name})"
-			if $at == bytes.len() {
-				return Err("${context} missing section")
-			}
-			tag = bytes.get($at) ? |_| "${context} missing tag"
-			if tag != section.tag {
-				return Err("${context} expected tag ${section.tag.to_str()}, got ${tag.to_str()} (unknown, repeated or out-of-order section)")
-			}
-			length = boot_u32(bytes, $at + 1) ? |reason| "${context} ${reason}"
-			start = $at + 5
-			if length.to_u64() > bytes.len() - start {
-				return Err("${context} truncated body")
-			}
-			$boot = (section.read)($boot, bytes.sublist({ start, len: length.to_u64() })) ? |reason| "${context} ${reason}"
-			$at = start + length.to_u64()
-		}
-		if $at != bytes.len() {
-			tag = bytes.get($at) ? |_| "contract: boot section after session-storage missing tag"
-			return Err("contract: boot section ${tag.to_str()} after section 11 (session-storage): unexpected section")
-		}
-		Ok($boot)
-	}
-
-	## Encode all boot sections in wire order. Harnesses supply only values
-	## consistent with their program's declared storage keys.
-	write_boot : Boot -> List(U8)
-	write_boot = |boot| Core.write_mount(boot, Core.default_mount_root)
-
-	## Encode an app environment beside engine-only root facts. Harnesses retain
-	## both, while app code is handed only Boot. The root body has a 64 KiB bound.
-	write_mount : Boot, MountRoot -> List(U8)
-	write_mount = |boot, mount_root| Core.write_startup_mount(boot, mount_root, Legacy)
-
-	## Harness encoding of fixed-entry startup input. The host stages these
-	## bytes whole; only the engine interprets profile, mode and entry selection.
-	write_startup_mount : Boot, MountRoot, StartupBoot -> List(U8)
-	write_startup_mount = |boot, mount_root, startup_boot| {
-		environment_bytes = Core.write_environment(boot)
+	## Encode engine mount data between the sections owned by the adapter.
+	## Harnesses pass prefix/suffix separately to retain ascending section order.
+	write_mount_raw : List(U8), MountRoot, StartupBoot -> List(U8)
+	write_mount_raw = |prefix, mount_root, startup_boot| {
 		root_body = put_expanded_name([], mount_root.namespace, mount_root.prefix, mount_root.local)
 		if root_body.len() > 65_536 {
 			crash "contract: boot section 13 (mount-root) exceeds 65536 bytes"
@@ -2733,78 +2546,7 @@ Core := [].{
 			Fixed({ mode, entry }) => put_u32([1, mode], entry)
 			FreshPath(pathname) => put_str(put_u32([1, 0], 0xffffffff), pathname)
 		}
-		put_section(put_section(environment_bytes, 13, root_body), 14, startup_body)
-	}
-
-	## Encode only the declared app-visible facts, without mount or startup data.
-	write_environment : Boot -> List(U8)
-	write_environment = |boot| {
-		location = put_section([], 1, put_str([], boot.url))
-		var $storage = put_u32([if (boot.storage_available) 1 else 0], boot.storage.len().to_u32_wrap())
-		for (key, value) in boot.storage {
-			$storage = put_str(put_str($storage, key), value)
-		}
-		local = put_section(location, 2, $storage)
-		online = put_section(local, 3, [if (boot.online) 1 else 0])
-		visible = put_section(online, 4, [if (boot.visible) 1 else 0])
-		media = put_section(visible, 6, boot.media.map(|(_, matches)| if (matches) 1 else 0))
-		time = put_section(media, 7, put_u64([], boot.now_ms.to_u64_wrap()))
-		seed = put_section(time, 8, put_u128([], boot.seed))
-		languages = boot.languages.fold(put_u32([], boot.languages.len().to_u32_wrap()), put_str)
-		zone = Core.zone_table(boot.zone)
-		var $offsets = put_u32(put_u64(put_u64(put_str([], zone.name), zone.from_ms.to_u64_wrap()), zone.until_ms.to_u64_wrap()), zone.offsets.len().to_u32_wrap())
-		for offset in zone.offsets {
-			$offsets = put_u32(put_u64($offsets, offset.from_ms.to_u64_wrap()), offset.minutes.to_u32_wrap())
-		}
-		zone_bytes = put_section(put_section(seed, 9, languages), 10, $offsets)
-		body = boot.session.fold(put_u32([if (boot.session_available) 1 else 0], boot.session.len().to_u32_wrap()), |bytes, (key, value)| put_str(put_str(bytes, key), value))
-		put_section(zone_bytes, 11, body)
-	}
-
-	## Harness result encoding for the ordinary environment snapshot request.
-	environment_result : Boot -> List(U8)
-	environment_result = |boot| [31].concat(Core.write_environment(boot))
-
-	## The boot value of a declared storage key, or `Missing` if it has none.
-	boot_storage : Boot, Str -> Try(Str, [Missing])
-	boot_storage = |boot, key| match boot.storage.find_first(|(k, _)| k == key) {
-		Ok((_, v)) => Ok(v)
-		Err(_) => Err(Missing)
-	}
-
-	## The session draft read before mount, or Missing when that key was absent.
-	boot_session : Boot, Str -> Try(Str, [Missing])
-	boot_session = |boot, key| match boot.session.find_first(|(name, _)| name == key) {
-		Ok((_, value)) => Ok(value)
-		Err(_) => Err(Missing)
-	}
-
-	## Read a declared media query's boot value. An undeclared query is an
-	## explicit error, so a pure test can catch a misspelt declaration.
-	boot_media : Boot, Str -> Try(Bool, [Undeclared])
-	boot_media = |boot, query| match boot.media.find_first(|(name, _)| name == query) {
-		Ok((_, matches)) => Ok(matches)
-		Err(_) => Err(Undeclared)
-	}
-
-	## Validate program text before mounting: at most 32 distinct nonempty
-	## media queries, each no longer than 256 UTF-8 bytes.
-	media_catalogue : List(Str) -> Try(List(Str), Str)
-	media_catalogue = |queries| {
-		var $seen = []
-		for query in queries {
-			if $seen.len() >= 32 {
-				return Err("contract: more than 32 declared media queries (query \"${query}\" is over the bound)")
-			}
-			if query.is_empty() or query.count_utf8_bytes() > 256 {
-				return Err("contract: media query \"${query}\" must be 1 to 256 UTF-8 bytes")
-			}
-			if $seen.contains(query) {
-				return Err("contract: media query \"${query}\" is declared twice")
-			}
-			$seen = $seen.append(query)
-		}
-		Ok(queries)
+		put_section(put_section(prefix, 13, root_body), 14, startup_body)
 	}
 
 	## A value that never changes. It reads no layer, so it never triggers a refresh.
@@ -3304,7 +3046,7 @@ Core := [].{
 	## (never in the turn, whose every field costs code at each site
 	## that rebuilds it): the worker catalogue's names and the port
 	## declarations with the port code that serves them.
-	Catalogue : { workers : List(Str), ports : Ports, media : List(Str) }
+	Catalogue : { workers : List(Str), ports : Ports, check_service : (U16, List(U8) -> Try({}, Str)) }
 
 	## A program's ports: the declarations, and every piece of port code the
 	## engine runs outside the typed layer, reached only through these
@@ -3335,13 +3077,13 @@ Core := [].{
 	## For test platforms and harnesses: mount with an explicit in-flight effect
 	## bound, running any follow-up turns the mount queued.
 	mount_with : U64, Elem(Root({})) -> App({})
-	mount_with = |max, elem| mount_in(max, { workers: [], ports: no_ports, media: [] }, {}, elem)
+	mount_with = |max, elem| mount_in(max, { workers: [], ports: no_ports, check_service: |_, _| Ok({}) }, {}, elem)
 
 	## For test platforms and harnesses: mount an app whose instance holds
 	## the store that starts as `start` (`Store.initial`), with an explicit
 	## in-flight bound.
 	mount_store : U64, Start(st), Elem(Root(st)) -> App(st)
-	mount_store = |max, start, elem| mount_start(max, { workers: [], ports: no_ports, media: [] }, start, elem)
+	mount_store = |max, start, elem| mount_start(max, { workers: [], ports: no_ports, check_service: |_, _| Ok({}) }, start, elem)
 
 	## For test platforms and harnesses: deliver a DOM event to `node` and its
 	## handler number with the event's payload, as one turn (plus any
@@ -3604,6 +3346,11 @@ Core := [].{
 		{ ..app_program, ingress: Receive(receiver) }
 	}
 
+	## The platform can check issued service requests against its bounded
+	## declarations before a turn's batch is published.
+	with_service_check : Program(st), (U16, List(U8) -> Try({}, Str)) -> Program(st)
+	with_service_check = |app_program, check_service| { ..app_program, check_service }
+
 	## Attach one immutable platform section at construction. Declaration
 	## references may share a path but each must be present in a fixed catalogue.
 	with_declaration : Program(st), { section : U8, bytes : List(U8), entries : List(EntryRoutes.Path) } -> Program(st)
@@ -3633,7 +3380,7 @@ Core := [].{
 		# list contains names only, never a second reference to instance state.
 		worker_names : List(Str),
 		ports : Ports,
-		media : List(Str),
+		check_service : (U16, List(U8) -> Try({}, Str)),
 	}.{
 
 		## Declare the ports the program's effect sites use (see
@@ -3695,13 +3442,13 @@ Core := [].{
 		init = p.init
 		tasks = p.worker_names
 		ports = p.ports
-		media = p.media
+		check_service = p.check_service
 		sections = p.sections.append({ section: 14, bytes: startup_declaration(p.startup) })
 		{
 			version: p.version,
 			tasks,
 			keys: || encode_declarations(sections),
-			init: |boot| init({ workers: tasks, ports, media }, p.ingress, p.service_budget, boot),
+			init: |boot| init({ workers: tasks, ports, check_service }, p.ingress, p.service_budget, boot),
 			event: p.event,
 			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
 				if tx.fx.startup.pending {
@@ -3854,38 +3601,13 @@ Core := [].{
 		Ok($names)
 	}
 
-	## Values read at boot are declared here; request catalogues are added
-	## with `with_ports` or `with_workers`. Defaults let a caller name only
-	## what differs, and let later boot declarations leave existing apps intact.
-	## zone_days declares the zone probe span on each side of mount (default
-	## 366, at most 7305); zero requests only the offset at mount.
-	ProgramProps := { storage_keys : List(Str) ?? [], max_inflight : U64 ?? 32, media : List(Str) ?? [], zone_days : U16 ?? 366, session_keys : List(Str) ?? [] }
-
-	## The [Program] for an app that needs no boot data: mount `view()` with the
-	## default in-flight bound of 32.
+	## A first-frame builder without platform input.
 	program : (() -> Elem(Root({}))) -> Program({})
-	program = |view| Core.program_boot({}, |_| view())
+	program = |view| Core.program_raw({}, |_| { start: Core.no_store, view: view() })
 
-	## The [Program] for an app that reads boot data: the host reads
-	## `storage_keys` from local storage before mount, and `view` receives them in
-	## the [Boot] with the URL and connectivity. `max_inflight` bounds the awaited
-	## requests in flight at once.
-	program_boot : ProgramProps, (Boot -> Elem(Root({}))) -> Program({})
-	program_boot = |cfg, view| Core.program_store(cfg, |_| Core.no_store, view)
-
-	## The [Program] for an app with a root store: `start` gives what
-	## the store starts with at mount (`Store.initial`), from the boot data,
-	## and `view` the UI over it.
-	program_store : ProgramProps, (Boot -> Start(st)), (Boot -> Elem(Root(st))) -> Program(st)
-	program_store = |cfg, start, view| Core.program_profile(cfg, Legacy, |input| start(input.boot), |input| view(input.boot), |_| Ok(0))
-
-	## Fixed initial-route callbacks cannot read live Boot. Catalogue and view
-	## descriptions may be shared; each init constructs independent storage.
-	program_startup : ProgramProps, EntryRoutes.Catalogue(route), (route -> Start(st)), (route -> Elem(Root(st))) -> Program(st)
-	program_startup = |cfg, entry_catalogue, start, view| {
-		facts = EntryRoutes.facts(entry_catalogue)
-		Core.program_profile(cfg, Deterministic(facts), |input| start(EntryRoutes.at(entry_catalogue, input.entry)), |input| view(EntryRoutes.at(entry_catalogue, input.entry)), |url| EntryRoutes.select(entry_catalogue, url).map_err(|UnknownEntry(path)| "contract: no declared initial entry for ${Str.inspect(path)} and no fallback"))
-	}
+	## Describe a deterministic entry from the finite catalogue.
+	program_startup : MountProps, EntryRoutes.Catalogue(route), (route -> Start(st)), (route -> Elem(Root(st))) -> Program(st)
+	program_startup = |cfg, entries, start, view| Core.program_startup_raw(cfg, entries, { start, view, check: |_| {} })
 
 	## The generic engine limit. Adapters attach their own declarations.
 	MountProps := { max_inflight : U64 ?? 32 }
@@ -3914,70 +3636,6 @@ Core := [].{
 		},
 	})
 
-	## Web startup wrapper pending the platform's use of the raw constructors.
-	program_profile : ProgramProps, StartupProfile, ({ boot : Boot, entry : U32 } -> Start(st)), ({ boot : Boot, entry : U32 } -> Elem(Root(st))), (Str -> Try(U32, Str)) -> Program(st)
-	program_profile = |cfg, profile, start, view, select_entry| {
-		if cfg.zone_days > 7305 {
-			crash "contract: ProgramProps.zone_days must be at most 7305"
-		}
-		media = match Core.media_catalogue(cfg.media) {
-			Ok(queries) => queries
-			Err(message) => crash message
-		}
-		base = mount_program({
-			max_inflight: cfg.max_inflight,
-			profile,
-			select_entry,
-			build: |{ bytes, entry }| {
-				boot = read_web_boot(cfg, bytes, media)
-				{ start: start({ boot, entry }), view: view({ boot, entry }) }
-			},
-		})
-		{
-			..base,
-			sections: [
-				{ section: 2, bytes: declaration_names(cfg.storage_keys) },
-				{ section: 5, bytes: put_u32([], 0) },
-				{ section: 6, bytes: declaration_names(media) },
-				{ section: 10, bytes: [cfg.zone_days.to_u8_wrap(), cfg.zone_days.shr_zf_wrap(8).to_u8_wrap()] },
-				{ section: 11, bytes: declaration_names(cfg.session_keys) },
-			],
-			event: result_event(
-				|programs, payload| {
-					res = decode_res_with(payload, programs.ports.decode, media)
-					match res {
-						Environment(facts) => {
-							check_boot_keys(facts, cfg.storage_keys) ?? crash "contract: environment snapshot has an undeclared storage key"
-							if facts.session.any(|(key, _)| !cfg.session_keys.contains(key)) {
-								crash "contract: environment snapshot has an undeclared session key"
-							}
-						}
-						_ => {}
-					}
-					res
-				},
-			),
-			media,
-		}
-	}
-}
-
-read_web_boot : Core.ProgramProps, List(U8), List(Str) -> Core.Boot
-read_web_boot = |cfg, bytes, media| {
-	facts = match Core.read_environment(bytes, media) {
-		Ok(value) => value
-		Err(message) => crash message
-	}
-	match check_boot_keys(facts, cfg.storage_keys) {
-		Ok(_) => {}
-		Err(message) => crash message
-	}
-	for (key, _) in facts.session {
-		if !cfg.session_keys.contains(key) {
-			crash "contract: boot section 11 (session-storage) pair for undeclared key ${Str.inspect(key)}"
-		}
-	}
-	facts
 }
 
 ## The engine chooses mount identity and entry before the platform builds a
@@ -4037,11 +3695,11 @@ mount_program = |{ max_inflight, profile, select_entry, build }| {
 					}
 				}
 			},
-			event: result_event(|programs, payload| decode_res_with(payload, programs.ports.decode, [])),
+			event: result_event(|programs, payload| decode_res_with(payload, programs.ports.decode)),
 			workers: [],
 			worker_names: [],
 			ports: no_ports,
-			media: [],
+			check_service: |_, _| Ok({}),
 		},
 	)
 }
@@ -8699,10 +8357,6 @@ port_table = |decls| {
 	$b
 }
 
-## The Web's name catalogues have a common counted UTF-8 representation.
-declaration_names : List(Str) -> List(U8)
-declaration_names = |names| names.fold(put_u32([], names.len().to_u32_wrap()), put_str)
-
 ## A port's shape as its declaration numbers it.
 port_kind_name : U8 -> Str
 port_kind_name = |kind| match kind {
@@ -8734,8 +8388,8 @@ decode_progress = |bytes| {
 	{ direction, done, total }
 }
 
-decode_res_with : List(U8), (List(U8), List(Blob) -> Result), List(Str) -> Result
-decode_res_with = |b, port_res, queries| {
+decode_res_with : List(U8), (List(U8), List(Blob) -> Result) -> Result
+decode_res_with = |b, port_res| {
 	tag = b.first() ?? crash "contract: empty effect result"
 	text = |n| Str.from_utf8(b.drop_first(n)) ?? crash "contract: effect result text is not UTF-8"
 	bare = |r| if (b.len() == 1) r else crash "contract: effect result tag ${tag.to_str()} carries unexpected bytes"
@@ -8761,8 +8415,6 @@ decode_res_with = |b, port_res, queries| {
 			$i = $i + 1
 		}
 		Http({ status, headers: $hs, body: text($at) })
-	} else if tag == 31 {
-		Environment(Core.read_environment(b.drop_first(1), queries) ?? crash "contract: malformed environment snapshot result")
 	} else if tag == 7 {
 		bare(Timeout)
 	} else if tag == 2 {
@@ -8814,8 +8466,6 @@ decode_res_with = |b, port_res, queries| {
 			[_, store, reason, ..] if (store == 1 or store == 2) and (reason == 1 or reason == 2) => StorageFailed({ store: if (store == 1) Local else Session, reason: if (reason == 1) Quota else Unavailable, key: text(3) })
 			_ => crash "contract: StorageFailed needs store and reason bytes, each 1 or 2"
 		}
-	} else if tag == 22 {
-		Matches(flag())
 	} else if tag == 11 {
 		match b {
 			[_, class] => WorkLost(work_fault(class))
@@ -9148,7 +8798,7 @@ Fx : {
 ## settle check (`Core.settled`) when the view it holds is not the one its
 ## table gives from scratch; the check reports it, and the pass it ran in
 ## is discarded.
-TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckTask(Str, List(U32)), CheckMedia(Str, List(U32)), Port(PortAt), Drift(Str)]
+TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckTask(Str, List(U32)), CheckService(Services.Request, List(U32)), Port(PortAt), Drift(Str)]
 
 ## A port request waiting for the end of its turn (see [Ports]): the
 ## request, the site that issued it, and where its bytes go: at offset `at`
@@ -9416,7 +9066,6 @@ is_sub = |req| match req {
 	Popstate => True
 	OnlineChanges => True
 	VisibilityChanges => True
-	MediaChanges(_) => True
 	StorageChanges(_) => True
 	StorageWriteFailures => True
 	PortSubscribe(_) => True
@@ -9427,7 +9076,7 @@ is_sub = |req| match req {
 ## keep_current; a one-shot zero timer remains an ordinary legal request.
 expect {
 	message = { json: "null", blobs: [], files: [] }
-	kinds = [Interval(1), Popstate, OnlineChanges, VisibilityChanges, MediaChanges("(color)"), StorageChanges("key"), StorageWriteFailures, PortSubscribe({ port: "events", message, refusal: None })]
+	kinds = [Interval(1), Popstate, OnlineChanges, VisibilityChanges, StorageChanges("key"), StorageWriteFailures, PortSubscribe({ port: "events", message, refusal: None })]
 	kinds.all(is_sub) and !is_sub(Timer(0)) and !is_sub(Self)
 }
 
@@ -9524,7 +9173,6 @@ put_fx_progress = |c, id, req, progress_ms| {
 			}
 			put_http_options(put_u32(put_str($b, body), min_u32(timeout_ms, max_timeout_ms)), cache, credentials, progress_ms)
 		}
-		EnvironmentSnapshot => head.append(22)
 		StorageGet(k) => put_str(head.append(2), k)
 		SessionStorageGet(key) => put_str(head.append(17), key)
 		StorageChanges(key) => put_str(head.append(18), key)
@@ -9539,7 +9187,6 @@ put_fx_progress = |c, id, req, progress_ms| {
 		Popstate => head.append(5)
 		OnlineChanges => head.append(6)
 		VisibilityChanges => head.append(7)
-		MediaChanges(query) => put_str(head.append(16), query)
 		Work({ task, input, files, timeout_ms, on_cancel, prepared, .. }) => put_work(head, task, input, files, timeout_ms, on_cancel, prepared)
 		ReadBytes({ file, max_bytes }) => put_u64(put_file(head.append(11).append(1), file), max_bytes)
 		ReadUtf8({ file, max_bytes }) => put_u64(put_file(head.append(11).append(2), file), max_bytes)
@@ -9725,7 +9372,7 @@ turn_end_later = |tx, path, req, taken| {
 		PortCall({ port, message, timeout_ms, refusal: TooDeep }) => Port({ req: Call(port, message, timeout_ms), path, slot: Refused })
 		PortSubscribe({ port, message, refusal: None }) => Port({ req: Subscribe(port, message), path, slot })
 		PortSubscribe({ port, message, refusal: TooDeep }) => Port({ req: Subscribe(port, message), path, slot: Refused })
-		MediaChanges(query) => CheckMedia(query, path)
+		ServiceRequest(service) => CheckService(service, path)
 		_ => Skip
 	}
 	match entry {
@@ -9734,7 +9381,7 @@ turn_end_later = |tx, path, req, taken| {
 		ScrollIntoView(n, props) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(ScrollIntoView(n, props)) })
 		ScrollTo(n, props) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(ScrollTo(n, props)) })
 		Port(p) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Port(p)) })
-		CheckMedia(query, site) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(CheckMedia(query, site)) })
+		CheckService(service, site) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(CheckService(service, site)) })
 	}
 }
 
@@ -10452,201 +10099,6 @@ get_str = |b, at, what| {
 	(Str.from_utf8(bytes) ?? crash "contract: ${what} text is not UTF-8", at + 4 + n)
 }
 
-## The boot section decoders consume bounded bodies, so a malformed field
-## cannot shift the following section. This table is the extension point for
-## browser facts; every nonempty payload must contain each row, in order.
-boot_sections : List(Str) -> List({ tag : U8, name : Str, read : Boot, List(U8) -> Try(Boot, Str) })
-boot_sections = |queries| [
-	{
-		tag: 1,
-		name: "location",
-		read: |boot, body| {
-			(url, at) = boot_str(body, 0)?
-			boot_end(body, at)?
-			Ok({ ..boot, url })
-		},
-	},
-	{
-		tag: 2,
-		name: "local-storage",
-		read: |boot, body| {
-			available = boot_flag(body, 0)?
-			count = boot_u32(body, 1)?.to_u64()
-			var $at = 5.U64
-			var $pairs = []
-			var $index = 0.U64
-			while $index < count {
-				(key, next) = boot_str(body, $at)?
-				(value, end) = boot_str(body, next)?
-				$pairs = $pairs.append((key, value))
-				$at = end
-				$index = $index + 1
-			}
-			boot_end(body, $at)?
-			if !available and !$pairs.is_empty() {
-				return Err("pairs while storage is unavailable")
-			}
-			Ok({ ..boot, storage: $pairs, storage_available: available })
-		},
-	},
-	{
-		tag: 3,
-		name: "connectivity",
-		read: |boot, body| {
-			online = boot_flag(body, 0)?
-			boot_end(body, 1)?
-			Ok({ ..boot, online })
-		},
-	},
-	{
-		tag: 4,
-		name: "visibility",
-		read: |boot, body| {
-			visible = boot_flag(body, 0)?
-			boot_end(body, 1)?
-			Ok({ ..boot, visible })
-		},
-	},
-	{
-		tag: 6,
-		name: "media",
-		read: |boot, body| {
-			if body.len() != queries.len() {
-				return Err("media flag count differs from declared query count")
-			}
-			var $pairs = []
-			var $at = 0.U64
-			for query in queries {
-				matches = boot_flag(body, $at)?
-				$pairs = $pairs.append((query, matches))
-				$at = $at + 1
-			}
-			Ok({ ..boot, media: $pairs })
-		},
-	},
-	{
-		tag: 7,
-		name: "time",
-		read: |boot, body| {
-			now_ms = boot_u64(body, 0)?.to_i64_wrap()
-			boot_end(body, 8)?
-			Ok({ ..boot, now_ms })
-		},
-	},
-	{
-		tag: 8,
-		name: "seed",
-		read: |boot, body| {
-			low = boot_u64(body, 0)?.to_u128()
-			high = boot_u64(body, 8)?.to_u128()
-			boot_end(body, 16)?
-			Ok({ ..boot, seed: low + high.shl_wrap(64) })
-		},
-	},
-	{
-		tag: 9,
-		name: "languages",
-		read: |boot, body| {
-			count = boot_u32(body, 0)?.to_u64()
-			if count == 0 or count > 16 {
-				return Err("expected 1 to 16 languages")
-			}
-			var $at = 4.U64
-			var $languages = []
-			while $languages.len() < count {
-				(language, after) = boot_str(body, $at)?
-				if language.count_utf8_bytes() > 64 {
-					return Err("language exceeds 64 UTF-8 bytes")
-				}
-				$languages = $languages.append(language)
-				$at = after
-			}
-			boot_end(body, $at)?
-			Ok({ ..boot, languages: $languages })
-		},
-	},
-	{
-		tag: 10,
-		name: "time-zone",
-		read: |boot, body| {
-			(name, after_name) = boot_str(body, 0)?
-			from_ms = boot_u64(body, after_name)?.to_i64_wrap()
-			until_ms = boot_u64(body, after_name + 8)?.to_i64_wrap()
-			count = boot_u32(body, after_name + 16)?.to_u64()
-			if count == 0 or count > 128 {
-				return Err("expected 1 to 128 zone offsets")
-			}
-			var $at = after_name + 20
-			var $offsets = []
-			while $offsets.len() < count {
-				start = boot_u64(body, $at)?.to_i64_wrap()
-				minutes = boot_u32(body, $at + 8)?.to_i32_wrap()
-				$offsets = $offsets.append({ from_ms: start, minutes })
-				$at = $at + 12
-			}
-			boot_end(body, $at)?
-			zone = Core.zone_from({ name, from_ms, until_ms, offsets: $offsets })?
-			Ok({ ..boot, zone })
-		},
-	},
-	{
-		tag: 11,
-		name: "session-storage",
-		read: |boot, body| {
-			available = boot_flag(body, 0)?
-			count = boot_u32(body, 1)?.to_u64()
-			var $at = 5.U64
-			var $pairs = []
-			var $index = 0.U64
-			while $index < count {
-				(key, next) = boot_str(body, $at)?
-				(value, end) = boot_str(body, next)?
-				$pairs = $pairs.append((key, value))
-				$at = end
-				$index = $index + 1
-			}
-			boot_end(body, $at)?
-			if !available and !$pairs.is_empty() {
-				return Err("pairs while storage is unavailable")
-			}
-			Ok({ ..boot, session: $pairs, session_available: available })
-		},
-	},
-]
-
-## The zone shape is checked at the boot boundary, the one door to a
-## `Zone`. No malformed table is treated as a UTC guess.
-check_zone : Core.ZoneTable -> Try({}, Str)
-check_zone = |zone| {
-	if zone.name.count_utf8_bytes() > 64 {
-		return Err("zone name exceeds 64 UTF-8 bytes")
-	}
-	if zone.from_ms > zone.until_ms {
-		return Err("zone span starts after it ends")
-	}
-	if zone.offsets.is_empty() or zone.offsets.len() > 128 {
-		return Err("expected 1 to 128 zone offsets")
-	}
-	first = zone.offsets.first() ?? crash "internal: zone has no first offset"
-	if first.from_ms != zone.from_ms {
-		return Err("first zone offset must start at from_ms")
-	}
-	var $previous = zone.from_ms
-	var $first = True
-	for offset in zone.offsets {
-		if offset.from_ms < zone.from_ms or offset.from_ms > zone.until_ms {
-			return Err("zone offset starts outside the span")
-		}
-		if !$first and offset.from_ms <= $previous {
-			return Err("zone offsets must start in strictly ascending order")
-		}
-		$first = False
-		$previous = offset.from_ms
-	}
-	Ok({})
-}
-
-## Read the bits of signed time fields without losing their I64 endpoints.
 boot_u64 : List(U8), U64 -> Try(U64, Str)
 boot_u64 = |bytes, at| {
 	low = boot_u32(bytes, at)?.to_u64()
@@ -10703,19 +10155,6 @@ boot_end = |bytes, at| if (at == bytes.len()) Ok({}) else Err("unexpected traili
 ## Length-prefix a section shared by boot and declaration encoders.
 put_section : List(U8), U8, List(U8) -> List(U8)
 put_section = |bytes, tag, body| put_u32(bytes.append(tag), body.len().to_u32_wrap()).concat(body)
-
-## Reject values the runtime could not have supplied for this program. The
-## structural parser has no program catalogue, so membership is checked here,
-## before either the store or the view sees boot data.
-check_boot_keys : Boot, List(Str) -> Try({}, Str)
-check_boot_keys = |boot, keys| {
-	for (key, _) in boot.storage {
-		if !keys.contains(key) {
-			return Err("contract: boot section 2 (local-storage) pair for undeclared key \"${key}\"")
-		}
-	}
-	Ok({})
-}
 
 ## A routed call reserves its header before running any turn. A stale call
 ## leaves its recycled buffer empty and allocates no header. Scratch buffers stay empty.
@@ -10836,8 +10275,9 @@ flush_turn = |incoming, programs| {
 					if !programs.workers.contains(task) {
 						crash "contract: worker task \"${task}\" is not registered; add its registration to with_workers (site ${show_path(path)})"
 					}
-				CheckMedia(query, path) => if !programs.media.contains(query) {
-					crash "contract: media query \"${query}\" is not declared (site ${show_path(path)})"
+				CheckService(service, path) => match (programs.check_service)(service.kind(), service.payload()) {
+					Ok(_) => {}
+					Err(reason) => crash "contract: ${reason} (site ${show_path(path)})"
 				}
 				Port(at) => (programs.ports.check)(programs.ports.decls, at)
 				Drift(_) | CheckRef(_) => {}
@@ -11097,7 +10537,7 @@ expect {
 				],
 			),
 	)
-	mounted = mount_in(32, { workers: ["t/echo"], ports: no_ports, media: [] }, {}, elem)
+	mounted = mount_in(32, { workers: ["t/echo"], ports: no_ports, check_service: |_, _| Ok({}) }, {}, elem)
 	s = Core.fx_stats(mounted)
 	[s.issued, s.cancelled, s.live, s.reparented] == [1, 1, 0, 0]
 }
@@ -11180,7 +10620,7 @@ expect {
 	msg = { json: "{\"a\":1}", blobs: [[7, 8]], files: [] }
 	ports = [Core.port_declaration("t/c", Command), Core.port_declaration("t/k", Call), Core.port_declaration("t/s", Subscription(Every(4)))]
 	elem = Core.watch(Core.const({}), |_| [PortCommand({ port: "t/c", message: msg, refusal: None }), PortCall({ port: "t/k", message: msg, timeout_ms: 700000, refusal: None }), PortSubscribe({ port: "t/s", message: msg, refusal: None })].map(Core.raw), Core.ignore({}))
-	mounted = mount_in(32, { workers: [], ports: ports_of(ports), media: [] }, {}, elem)
+	mounted = mount_in(32, { workers: [], ports: ports_of(ports), check_service: |_, _| Ok({}) }, {}, elem)
 	(taken, cmds) = Core.take_cmds(mounted, [])
 	body = put_u32(put_u32(put_u32(put_str([], "{\"a\":1}"), 1), 2).concat([7, 8]), 0)
 	want = put_str([19], "t/c").concat(body).concat(put_u32(put_str(put_u32([13], 1).append(9), "t/k").concat(body), 600000)).concat(put_str(put_u32([13], 2).append(10), "t/s").concat(body))
@@ -11217,7 +10657,7 @@ expect {
 				],
 			),
 	)
-	(taken, cmds) = Core.take_cmds(mount_in(32, { workers: [], ports: ports_of([]), media: [] }, {}, elem), [])
+	(taken, cmds) = Core.take_cmds(mount_in(32, { workers: [], ports: ports_of([]), check_service: |_, _| Ok({}) }, {}, elem), [])
 	mounted = put_str(put_str(put_u32(put_u32(put_u32([8], 1), 0), 0).append(0), ""), "div").append(0).concat(put_str(put_u32(put_u32(put_u32([10], 2), 1), 0), ""))
 	cleaned = put_service_body(put_u16([33], 100), { handles: [], payload: [97] }).concat(put_service_body(put_u16([33], 101), { handles: [], payload: [1, 2] }))
 	replaced = put_str(put_u32(put_u32(put_u32([10], 3), 0), 2), "")
@@ -11242,8 +10682,8 @@ expect {
 				],
 			),
 	)
-	disposed = Core.fx_stats(mount_in(32, { workers: [], ports: ports_of(ports), media: [] }, {}, elem))
-	open = mount_in(32, { workers: [], ports: ports_of(ports), media: [] }, {}, Core.watch(Core.const({}), |_| [PortSubscribe({ port: "t/s", message: msg, refusal: None })].map(Core.raw), Core.ignore({})))
+	disposed = Core.fx_stats(mount_in(32, { workers: [], ports: ports_of(ports), check_service: |_, _| Ok({}) }, {}, elem))
+	open = mount_in(32, { workers: [], ports: ports_of(ports), check_service: |_, _| Ok({}) }, {}, Core.watch(Core.const({}), |_| [PortSubscribe({ port: "t/s", message: msg, refusal: None })].map(Core.raw), Core.ignore({})))
 	id = Core.fx_live(open).first() ?? 0
 	kept = Core.fx_stats(Core.result(open, id, PortAnswer(msg)))
 	closed = Core.result(open, id, PortFailed(Closed))
@@ -11671,86 +11111,6 @@ expect {
 	actual == { empty: put_str(prefix.append(1), ""), same: [], named: put_str(prefix.append(1), "name"), absent: prefix.append(0), evaluations: 4, settled: Bool.True }
 }
 
-## Empty boot bytes and a partial Boot record share the public defaults.
-expect {
-	boot = Core.read_boot([])?
-	partial : Boot
-	partial = { url: "/a" }
-	{ boot, partial } == { boot: Boot.{}, partial: Boot.{ url: "/a", online: True, visible: True, storage_available: True, storage: [] } }
-}
-
-## Every accepted nonempty payload is the exact encoding of its boot value.
-expect {
-	boot : Boot
-	boot = { url: "/a?q#b", storage: [("theme", "")], online: False, visible: False }
-	encoded = Core.write_boot(boot)
-	decoded = Core.read_boot(encoded)?
-	{ boot: decoded, bytes: Core.write_boot(decoded) } == { boot, bytes: encoded }
-}
-
-## Sections reject unknown, repeated, out-of-order and missing tags at the
-## section that could not be read, rather than shifting the following fields.
-expect {
-	location = put_section([], 1, put_str([], "/"))
-	local = put_section([], 2, put_u32([1], 0))
-	actual = [Core.read_environment([9], []), Core.read_environment(location.concat(location), []), Core.read_environment(local, []), Core.read_environment(location, [])]
-	actual == [
-		Err("contract: boot section 1 (location) expected tag 1, got 9 (unknown, repeated or out-of-order section)"),
-		Err("contract: boot section 2 (local-storage) expected tag 2, got 1 (unknown, repeated or out-of-order section)"),
-		Err("contract: boot section 1 (location) expected tag 1, got 2 (unknown, repeated or out-of-order section)"),
-		Err("contract: boot section 2 (local-storage) missing section"),
-	]
-}
-
-## Lengths, UTF-8 and trailing bytes are checked inside their owning section.
-expect {
-	actual = [Core.read_environment([1], []), Core.read_environment([1, 9, 0, 0, 0], []), Core.read_environment(put_section([], 1, put_str([], "/").append(0)), []), Core.read_environment(put_section([], 1, [1, 0, 0, 0, 255]), [])]
-	actual == [
-		Err("contract: boot section 1 (location) truncated length"),
-		Err("contract: boot section 1 (location) truncated body"),
-		Err("contract: boot section 1 (location) unexpected trailing bytes in body"),
-		Err("contract: boot section 1 (location) text is not UTF-8"),
-	]
-}
-
-## Unavailable storage cannot carry pairs, and a program rejects undeclared
-## keys before its start callback or view can observe the boot value.
-expect {
-	boot : Boot
-	boot = { storage: [("secret", "value")] }
-	unavailable = Core.write_boot({ ..boot, storage_available: False })
-	{ unavailable: Core.read_boot(unavailable), undeclared: check_boot_keys(boot, []), declared: check_boot_keys(boot, ["secret", "secret"]) } == {
-		unavailable: Err("contract: boot section 2 (local-storage) pairs while storage is unavailable"),
-		undeclared: Err("contract: boot section 2 (local-storage) pair for undeclared key \"secret\""),
-		declared: Ok({}),
-	}
-}
-
-## Declarations contain only their mandatory direction-specific sections:
-## local-storage keys, the port table, media and the zone span, each bounded.
-expect {
-	program = Core.driver(Core.program_boot({ storage_keys: ["theme", "theme"] }, |_| Core.text("")))
-	keys = put_str(put_str(put_u32([], 2), "theme"), "theme")
-	(program.keys)() == put_section(put_section(put_section(put_section(put_section(put_section([], 2, keys), 5, put_u32([], 0)), 6, put_u32([], 0)), 10, [110, 1]), 11, put_u32([], 0)), 14, [0])
-}
-
-## A storage declaration and every port shape retain their bodies inside
-## their own sections; the driver adds the catalogue after storage keys.
-expect {
-	program = Core.driver(
-		Core.program_boot({ storage_keys: ["saved"] }, |_| Core.text("")).with_ports([
-			Core.port_declaration("command", Command),
-			Core.port_declaration("call", Call),
-			Core.port_declaration("updates", Subscription(Every(3))),
-		]),
-	)
-	keys = put_str(put_u32([], 1), "saved")
-	command = put_u32(put_str(put_u32([], 3), "command").concat([1, 0]), 0)
-	call_bytes = put_u32(put_str(command, "call").concat([2, 0]), 0)
-	ports = put_u32(put_str(call_bytes, "updates").concat([3, 1]), 3)
-	(program.keys)() == put_section(put_section(put_section(put_section(put_section(put_section([], 2, keys), 5, ports), 6, put_u32([], 0)), 10, [110, 1]), 11, put_u32([], 0)), 14, [0])
-}
-
 ## Pointer bytes retain the browser's button, modifier and zone facts without
 ## sharing a codec with the runtime or the independent DOM oracle.
 expect {
@@ -12148,50 +11508,6 @@ expect {
 	$ok and Core.settled(moved).is_ok()
 }
 
-## Media boot flags retain the declared order, and empty bytes supply each
-## declared query's False default before the first render.
-expect {
-	queries = ["(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"]
-	boot : Core.Boot
-	boot = { media: [(queries.get(0)?, True), (queries.get(1)?, False)] }
-	decoded = Core.read_boot_media(Core.write_boot(boot), queries)?
-	defaults = Core.read_boot_media([], queries)?
-	{ values: decoded.media, defaults: defaults.media, undeclared: Core.boot_media(decoded, "absent") } == {
-		values: boot.media,
-		defaults: [(queries.get(0)?, False), (queries.get(1)?, False)],
-		undeclared: Err(Undeclared),
-	}
-}
-
-## A media body has one strict flag per declared query, with no ignored tail.
-expect {
-	bytes = Core.write_boot({ media: [("a", True)] })
-	[Core.read_boot_media(bytes, []).is_err(), Core.read_boot_media(bytes, ["a", "b"]).is_err(), Core.read_boot_media(bytes.take_first(37).append(2).concat(bytes.drop_first(38)), ["a"]).is_err(), Core.read_boot_media(bytes.append(0), ["a"]).is_err()] == [True, True, True, True]
-}
-
-## The media catalogue's bounds follow program text, and reject a duplicate
-## rather than silently making two declarations one.
-expect {
-	var $queries = []
-	for index in 0.U64..<32 {
-		$queries = $queries.append("q${index.to_str()}")
-	}
-	queries = $queries
-	{ full: Core.media_catalogue(queries).is_ok(), excess: Core.media_catalogue(queries.append("last")).is_err(), empty: Core.media_catalogue([""]).is_err(), long: Core.media_catalogue([Str.repeat("x", 257)]).is_err(), duplicate: Core.media_catalogue(["a", "a"]).is_err() } == {
-		full: True,
-		excess: True,
-		empty: True,
-		long: True,
-		duplicate: True,
-	}
-}
-
-## The media request and answer use their own closed wire entries.
-expect {
-	request = put_fx([], 7, MediaChanges("(color)"))
-	{ request, answer: Core.decode_res([22, 1]) } == { request: [13, 7, 0, 0, 0, 16, 7, 0, 0, 0, 40, 99, 111, 108, 111, 114, 41], answer: Matches(True) }
-}
-
 ## Layout records consume exactly two words; offsets keep the whole U32 range.
 expect {
 	pair = read_layout_pair([0, 0, 0, 0, 255, 255, 255, 255])?
@@ -12252,42 +11568,6 @@ expect {
 	first.get(0) == Ok(0) and commands == want and empty.is_empty() and Core.work_counters(mounted).get(45) == Ok(0) and Core.work_counters(idle).get(45) == Ok(1) and Core.fx_stats(idle).issued == 0 and Core.settled(idle).is_ok()
 }
 
-## Signed wall time, all seed bits and bounded author data survive the wire.
-expect {
-	boot : Core.Boot
-	boot = { now_ms: -9223372036854775808, seed: 340282366920938463463374607431768211455, languages: ["", "en-AU"], zone: Core.zone_unchecked({ name: "test", from_ms: -100, until_ms: 100, offsets: [{ from_ms: -100, minutes: -60 }, { from_ms: 0, minutes: 90 }] }) }
-	Core.read_boot(Core.write_boot(boot)) == Ok(boot) and Core.decode_res(put_u64([5], (-123.I64).to_u64_wrap())) == Fired(-123)
-}
-
-## Zone lookup includes both endpoints and gives each transition its new
-## offset; a table that breaks the zone rules makes no zone.
-expect {
-	zone = Core.zone_from({ name: "test", from_ms: -100.I64, until_ms: 100.I64, offsets: [{ from_ms: -100.I64, minutes: -60.I32 }, { from_ms: 0.I64, minutes: 90.I32 }] })?
-	[-101.I64, -100, -1, 0, 100, 101].map(|at| zone.offset_at(at)) == [Err(OutsideZone), Ok(-60), Ok(-60), Ok(90), Ok(90), Err(OutsideZone)]
-		and Core.utc.offset_at(-9223372036854775808) == Ok(0)
-		and Core.utc.offset_at(9223372036854775807) == Ok(0)
-		and Core.zone_from({ name: "x", from_ms: 0, until_ms: 1, offsets: [{ from_ms: 1, minutes: 0 }] }).is_err()
-}
-
-## Boot rejects malformed language and zone facts instead of repairing them.
-expect {
-	base : Core.Boot
-	base = {}
-	utc_table = Core.zone_table(Core.utc)
-	bad = [
-		{ ..base, languages: [] },
-		{ ..base, languages: List.repeat("x", 17) },
-		{ ..base, languages: [Str.repeat("λ", 33)] },
-		{ ..base, zone: Core.zone_unchecked({ ..utc_table, name: Str.repeat("x", 65) }) },
-		{ ..base, zone: Core.zone_unchecked({ ..utc_table, from_ms: 1, until_ms: 0 }) },
-		{ ..base, zone: Core.zone_unchecked({ ..utc_table, offsets: [] }) },
-		{ ..base, zone: Core.zone_unchecked({ ..utc_table, offsets: [{ from_ms: 0, minutes: 0 }] }) },
-		{ ..base, zone: Core.zone_unchecked({ name: "x", from_ms: 0, until_ms: 1, offsets: [{ from_ms: 0, minutes: 0 }, { from_ms: 0, minutes: 1 }] }) },
-		{ ..base, zone: Core.zone_unchecked({ name: "x", from_ms: 0, until_ms: 1, offsets: [{ from_ms: 0, minutes: 0 }, { from_ms: 2, minutes: 1 }] }) },
-	]
-	bad.all(|boot| Core.read_boot(Core.write_boot(boot)).is_err()) and Core.read_boot(Core.write_boot({ zone: Core.zone_unchecked({ name: "", from_ms: 0, until_ms: 0, offsets: [{ from_ms: 0, minutes: -2147483648 }] }) })).is_ok()
-}
-
 ## One guard owns just its last Boolean, so a flip or disposal adjusts the
 ## instance count in constant work. Publication waits for the turn to finish.
 guard_inst : Signal(ctx, Bool), Bool -> Inst(ctx)
@@ -12340,12 +11620,6 @@ expect {
 	(ready, _) = Core.take_cmds(initial, [])
 	changed = Core.event(ready, 2, 0, "")
 	{ guards: tx_of(changed).fx.guard.live, emitted: tx_of(changed).fx.guard.emitted, commands: Core.work_counters(changed).get(46), pending: Core.fx_live(changed), settled: Core.settled(changed).is_ok() } == { guards: 0, emitted: False, commands: Ok(2), pending: [], settled: True }
-}
-
-## Session values retain their own availability, independent of local storage.
-expect {
-	boot = Core.read_boot(Core.write_boot({ storage: [("saved", "old")], session: [("draft", "new λ")] }))?
-	{ session: Core.boot_session(boot, "draft"), local: Core.boot_storage(boot, "saved"), missing: Core.boot_session(boot, "absent"), unavailable: Core.read_boot(Core.write_boot({ session_available: False, session: [("draft", "x")] })).is_err() } == { session: Ok("new λ"), local: Ok("old"), missing: Err(Missing), unavailable: True }
 }
 
 ## A selected-row reading contributes its selection dependency even though
@@ -12846,18 +12120,19 @@ enclosing_root = |root| {
 	{ namespace, prefix: root.prefix, local: root.local, raw_namespace: if (namespace == Svg and root.local != "foreignObject") Svg else Html, construction: ParsedHtml.RepairContext.from_parent({ parent: construction_name(root) }) }
 }
 
-## Root facts round-trip beside Boot without becoming an app-visible field.
+## A root section carries only engine mount facts and is independent of
+## opaque platform sections.
 expect {
 	root = { namespace: Svg, prefix: Unprefixed, local: "svg" }
-	decoded = Core.read_mount(Core.write_mount({ url: "/route" }, root), [])?
-	decoded.root == root and decoded.boot.url == "/route" and Core.read_boot(Core.write_mount({ url: "/route" }, root)) == Ok(decoded.boot)
+	adapter = put_section([], 1, put_str([], "/route"))
+	Core.read_boot_raw(Core.write_mount_raw(adapter, root, Legacy)) == Ok({ root, startup: Legacy, adapter })
 }
 
 ## Existing roots can contain identities which NS creation factories cannot
 ## reconstruct. Root decoding checks facts rather than imposing factory limits.
 expect {
 	roots = [{ namespace: Uri("urn:entry"), prefix: Unprefixed, local: "xmlns" }, { namespace: Svg, prefix: Unprefixed, local: "h:div" }]
-	roots.all(|root| Core.read_mount(Core.write_mount({}, root), []).map_ok(|value| value.root) == Ok(root))
+	roots.all(|root| Core.read_boot_raw(Core.write_mount_raw([], root, Legacy)).map_ok(|value| value.root) == Ok(root))
 }
 
 ## The raw namespace rule depends on measured root context. The fixed byte
@@ -12867,7 +12142,7 @@ expect {
 	roots = [{ namespace: Svg, prefix: Unprefixed, local: "svg" }, { namespace: Svg, prefix: Unprefixed, local: "foreignObject" }, { namespace: MathML, prefix: Unprefixed, local: "math" }]
 	actual = roots.map(
 		|root| {
-			(state, commands, _) = (program.init)(Core.write_mount({}, root))
+			(state, commands, _) = (program.init)(Core.write_mount_raw([], root, Legacy))
 			if Core.settled(state).is_err() {
 				crash "root-context program did not settle"
 			}
@@ -12882,7 +12157,7 @@ expect {
 expect {
 	invalid = { namespace: Uri("urn:entry"), prefix: Prefix("xmlns"), local: "entry" }
 	valid = { namespace: Uri("urn:entry"), prefix: Unprefixed, local: "xmlns" }
-	Core.read_mount(Core.write_mount({}, invalid), []).is_err() and Core.read_mount(Core.write_mount({}, valid), []).is_ok()
+	Core.read_boot_raw(Core.write_mount_raw([], invalid, Legacy)).is_err() and Core.read_boot_raw(Core.write_mount_raw([], valid, Legacy)).is_ok()
 }
 
 ## Container intent is checked after namespace inheritance resolves. This is
@@ -13288,7 +12563,7 @@ encode_declarations = |sections| sections
 	.sort_with(|left, right| if (left.section < right.section) Before else if (left.section > right.section) After else Same)
 	.fold([], |bytes, section| put_section(bytes, section.section, section.bytes))
 
-## Only paths/root/fallback cross as declarations; no route value or live Boot
+## Only paths, root and fallback cross as declarations. No route value
 ## is serialized. The root and path byte budgets bound this metadata section.
 startup_declaration : Core.StartupProfile -> List(U8)
 startup_declaration = |profile| match profile {
@@ -13317,28 +12592,6 @@ expect {
 	(mounted, cold, _) = (program.init)([])
 	(_, ack, _) = (program.event)(mounted, [], [], fx_node, 0, [254])
 	cold == [0, 28, 0, 0, 0, 0, 0].concat(put_str(put_u32(put_u32(put_u32([10], 1), 0), 0), "cold")).append(29) and ack == [0, 30]
-}
-
-## An environment snapshot carries every public fact, including declared
-## media, while rejecting mount/startup sections and unknown trailing data.
-expect {
-	facts : Core.Boot
-	facts = { url: "/route?query#fragment", now_ms: -7, seed: 41, media: [("(color)", True)], storage: [("theme", "dark")], session: [("draft", "x")] }
-	payload = Core.environment_result(facts)
-	parsed = decode_res_with(payload, decode_port_res, ["(color)"])
-	decoded = match parsed {
-		Environment(value) => value
-		_ => crash "internal: snapshot decode expected"
-	}
-	Core.write_environment(decoded) == Core.write_environment(facts) and
-		Core.read_environment(Core.write_mount(facts, Core.default_mount_root), ["(color)"]).is_err() and
-			Core.read_environment(Core.write_environment(facts).append(0), ["(color)"]).is_err() and
-				put_fx([], 7, EnvironmentSnapshot) == [13, 7, 0, 0, 0, 22] and
-					(
-						match Core.environment({}) {
-							Core.Ask.(ask) => (ask.read)(Refused)
-						}
-					) == Err(Refused)
 }
 
 ## One task replaces one FIFO owner; nested bodies become eligible only
@@ -13573,3 +12826,6 @@ expect {
 	{ commands, issued: counters.issued, refused: counters.refused, delivered: counters.delivered, settled: Core.settled(mounted).is_ok() } ==
 		{ commands: [], issued: 0, refused: 2, delivered: 2, settled: True }
 }
+
+## A timer result preserves the exact signed timestamp carried by its adapter.
+expect Core.decode_res(put_u64([5], (-123.I64).to_u64_wrap())) == Fired(-123)

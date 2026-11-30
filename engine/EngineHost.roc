@@ -66,17 +66,6 @@ EngineHost := [].{
 	## The file builder's name, media type and optional source file.
 	BuildProps : Core.BuildProps
 
-	## Time-zone facts encoded in a host's boot section.
-	ZoneTable : Core.ZoneTable
-
-	## Validate time-zone facts before using them to construct boot data.
-	zone_from : ZoneTable -> Try(Engine.Zone, Str)
-	zone_from = Core.zone_from
-
-	## Read the exact offset table a host will encode.
-	zone_table : Engine.Zone -> ZoneTable
-	zone_table = Core.zone_table
-
 	## Move the store and sites into the platform's opaque handle.
 	split : App(st) -> (st, Sites(st))
 	split = Core.split
@@ -120,6 +109,11 @@ EngineHost := [].{
 	with_declaration : Engine.Program(st), { section : U8, bytes : List(U8), entries : List(Engine.EntryPath) } -> Engine.Program(st)
 	with_declaration = Core.with_declaration
 
+	## Check service operands against declarations before each command batch is
+	## published. An error is classified with the requesting site's diagnostics.
+	with_service_check : Engine.Program(st), (U16, List(U8) -> Try({}, Str)) -> Engine.Program(st)
+	with_service_check = Core.with_service_check
+
 	## The identity measured for the mount container.
 	MountRoot : Core.MountRoot
 
@@ -131,6 +125,11 @@ EngineHost := [].{
 	read_boot_raw : List(U8) -> Try({ adapter : List(U8), root : MountRoot, startup : StartupBoot }, Str)
 	read_boot_raw = Core.read_boot_raw
 
+	## Encode the two core sections after an already encoded adapter prefix.
+	## A harness appends any later adapter sections in their original order.
+	write_mount_raw : List(U8), MountRoot, StartupBoot -> List(U8)
+	write_mount_raw = Core.write_mount_raw
+
 	## Engine options shared by legacy and fixed startup. Platform inputs are
 	## declared separately and arrive as the adapter's owned byte sections.
 	ProgramProps : Core.MountProps
@@ -140,7 +139,7 @@ EngineHost := [].{
 	program_raw = |props, view| Core.program_raw(props, |bytes| { start: Core.no_store, view: view(bytes) })
 
 	## Construct a legacy view and store from the platform's own boot bytes.
-	program_raw_store : ProgramProps, { start : List(U8) -> Engine.Store(st, h), view : List(U8) -> Engine.Elem(Engine.StoreRoot(st)) } -> Engine.Program(st)
+	program_raw_store : ProgramProps, (List(U8) -> { start : Engine.Store(st, h), view : Engine.Elem(Engine.StoreRoot(st)) }) -> Engine.Program(st)
 	program_raw_store = Engine.ProgramBuilder.raw_store
 
 	## Construct a deterministic first frame. The platform validates its boot

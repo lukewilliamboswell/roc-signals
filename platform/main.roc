@@ -92,6 +92,7 @@ import Wire
 import Worker
 import Files
 import FileType
+import ProgramCore
 import Hosted
 import Html
 import Svg
@@ -145,17 +146,17 @@ release = |handle| {
 
 ## The wire protocol version the engine speaks (design.md, Appendix B).
 version_for_host : () -> U32
-version_for_host = || EngineHost.driver(main).version
+version_for_host = || ProgramCore.driver(main).version
 
 ## The storage keys the app declares, encoded count:u32 (key:str)*; the host
 ## reads their values before mount.
 keys_for_host : () -> List(U8)
-keys_for_host = || ProtocolFacts.append_declaration((EngineHost.driver(main).keys)())
+keys_for_host = || ProtocolFacts.append_declaration((ProgramCore.driver(main).keys)())
 
 ## Mount with the boot bytes (URL and declared storage values).
 init_for_host : List(U8) -> Step
 init_for_host = |boot| {
-	(state, cmds, work) = (EngineHost.driver(main).init)(boot)
+	(state, cmds, work) = (ProgramCore.driver(main).init)(boot)
 	{ cmds, state: hold(state), work }
 }
 
@@ -163,7 +164,7 @@ init_for_host = |boot| {
 ## turn, reusing the previous call's command and work buffers.
 event_for_host : Handle, List(U8), List(U8), U32, U32, List(U8) -> Step
 event_for_host = |boxed, buf, wbuf, node, handler, payload| {
-	(next, cmds, work) = (EngineHost.driver(main).event)(release(boxed), buf, wbuf, node, handler, payload)
+	(next, cmds, work) = (ProgramCore.driver(main).event)(release(boxed), buf, wbuf, node, handler, payload)
 	{ cmds, state: hold(next), work }
 }
 
@@ -171,7 +172,7 @@ event_for_host = |boxed, buf, wbuf, node, handler, payload| {
 ## root turn. Only a successful return publishes its command batch.
 ingress_for_host : Handle, List(U8), List(U8), U8, List(U8), List(Box(U64)) -> Step
 ingress_for_host = |boxed, buf, wbuf, phase, record, handles| {
-	(next, cmds, work) = (EngineHost.driver(main).ingress)(release(boxed), buf, wbuf, phase, record, handles)
+	(next, cmds, work) = (ProgramCore.driver(main).ingress)(release(boxed), buf, wbuf, phase, record, handles)
 	{ cmds, state: hold(next), work }
 }
 
@@ -179,7 +180,7 @@ ingress_for_host = |boxed, buf, wbuf, phase, record, handles| {
 ## staged set into Roc; an event of another kind may never carry them.
 key_for_host : Handle, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> Step
 key_for_host = |boxed, buf, wbuf, node, handler, payload, handles| {
-	(next, cmds, work) = (EngineHost.driver(main).key)(release(boxed), buf, wbuf, node, handler, payload, handles)
+	(next, cmds, work) = (ProgramCore.driver(main).key)(release(boxed), buf, wbuf, node, handler, payload, handles)
 	{ cmds, state: hold(next), work }
 }
 
@@ -187,7 +188,7 @@ key_for_host = |boxed, buf, wbuf, node, handler, payload, handles| {
 ## files, which move into the engine with the call.
 files_for_host : Handle, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> Step
 files_for_host = |boxed, buf, wbuf, node, handler, record, blobs| {
-	(next, cmds, work) = (EngineHost.driver(main).files)(release(boxed), buf, wbuf, node, handler, record, blobs)
+	(next, cmds, work) = (ProgramCore.driver(main).files)(release(boxed), buf, wbuf, node, handler, record, blobs)
 	{ cmds, state: hold(next), work }
 }
 
@@ -195,7 +196,7 @@ files_for_host = |boxed, buf, wbuf, node, handler, record, blobs| {
 ## result turn. Roc takes ownership of every listed box, even on a stale route.
 handles_for_host : Handle, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> Step
 handles_for_host = |boxed, buf, wbuf, node, handler, record, handles| {
-	(next, cmds, work) = (EngineHost.driver(main).handles)(release(boxed), buf, wbuf, node, handler, record, handles)
+	(next, cmds, work) = (ProgramCore.driver(main).handles)(release(boxed), buf, wbuf, node, handler, record, handles)
 	{ cmds, state: hold(next), work }
 }
 
@@ -208,14 +209,14 @@ handles_for_host = |boxed, buf, wbuf, node, handler, record, handles| {
 ## nothing else that runs in an instance can reach them. A worker instance never
 ## mounts.
 work_for_host! : List(U8), List(Box(U64)) => List(U8)
-work_for_host! = |payload, handles| EngineHost.work!(main, Effects.job, payload, handles)
+work_for_host! = |payload, handles| EngineHost.work!(ProgramCore.shared_program(main), Effects.job, payload, handles)
 
 ## A worker instance's preparation (design.md, "Prepared state"): run the
 ## preparation named in `prep:str init:rest` with the handles of its files
 ## and return the state the instance keeps, which the host owns until a
 ## job runs a task on it or the instance forgets it.
 prepare_for_host! : List(U8), List(Box(U64)) => Box(EngineHost.Kept)
-prepare_for_host! = |payload, handles| Box.box(EngineHost.work_prepare!(main, Effects.job, payload, handles))
+prepare_for_host! = |payload, handles| Box.box(EngineHost.work_prepare!(ProgramCore.shared_program(main), Effects.job, payload, handles))
 
 ## A job of a preparation's task on the held state: the state moves in and
 ## back out with the job's answer, so the host owns it again after the call.
@@ -237,4 +238,4 @@ drop_for_host = |_boxed, _buf, _wbuf| {}
 ## The native spec runner: `SpecRunner.main!` over this app's `main`, with
 ## the native host's file and output services.
 spec_main_for_host! : List(Str) => I32
-spec_main_for_host! = |args| SpecRunner.main!(EngineHost.driver(main), { read_file!: Cli.read_file!, stdout!: Cli.stdout!, stderr!: Cli.stderr!, now_ns!: Cli.now_ns!, work!: Cli.work!, mint_files!: Cli.mint_files!, live_files!: Cli.live_files!, mint_targets!: Cli.mint_targets!, live_targets!: Cli.live_targets!, released_targets!: Cli.released_targets!, released_files!: Cli.released_files!, sha256!: Cli.sha256!, crypto!: Cli.crypto!, hold_key!: Cli.hold_key!, live_keys!: Cli.live_keys!, live_allocations!: Cli.live_allocations!, live_bytes!: Cli.live_bytes!, mute_dbg!: Cli.mute_dbg! }, args)
+spec_main_for_host! = |args| SpecRunner.main!(ProgramCore.driver(main), { read_file!: Cli.read_file!, stdout!: Cli.stdout!, stderr!: Cli.stderr!, now_ns!: Cli.now_ns!, work!: Cli.work!, mint_files!: Cli.mint_files!, live_files!: Cli.live_files!, mint_targets!: Cli.mint_targets!, live_targets!: Cli.live_targets!, released_targets!: Cli.released_targets!, released_files!: Cli.released_files!, sha256!: Cli.sha256!, crypto!: Cli.crypto!, hold_key!: Cli.hold_key!, live_keys!: Cli.live_keys!, live_allocations!: Cli.live_allocations!, live_bytes!: Cli.live_bytes!, mute_dbg!: Cli.mute_dbg! }, args)

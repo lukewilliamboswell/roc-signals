@@ -1,5 +1,8 @@
 import WebEffects
 import FileType
+import ProgramCore
+import WebBoot
+import WebEnvironment
 import engine.Engine as SharedEngine
 import Layout
 import FileInternal
@@ -495,7 +498,7 @@ Engine := [].{
 	## bound applies; admission beyond it answers Err(Refused). Facts are sampled
 	## when the next browser-task read runs, after startup acknowledgement.
 	environment : {} -> Ask(Boot, [Refused])
-	environment = SharedEngine.environment
+	environment = WebEnvironment.environment
 
 	## Sample the wall clock once after the delay; Timer(0) is a legal sample.
 	timer : U32 -> Ask(I64, [Refused])
@@ -511,7 +514,7 @@ Engine := [].{
 
 	## Follow matching changes for a declared browser media query.
 	media_changes : Str -> Ask(Bool, [Refused])
-	media_changes = SharedEngine.media_changes
+	media_changes = WebEnvironment.media_changes
 
 	## Follow the current location after history traversal.
 	popstate : {} -> Ask(Str, [Refused])
@@ -1065,7 +1068,7 @@ Engine := [].{
 	## stay fixed within this returned value; request fresh facts or use a timer
 	## for another clock sample. boot_media reads a declared query or
 	## reports Undeclared.
-	Boot : SharedEngine.Boot
+	Boot : WebBoot.Boot
 
 	## The user's UTC offsets over an inclusive millisecond span, as boot
 	## measured them (`boot.zone`). Opaque: only checked boot/environment data,
@@ -1073,15 +1076,15 @@ Engine := [].{
 	## (`""` when unknown), and `zone.offset_at(at_ms)` the minutes east of
 	## UTC at a time, or `Err(OutsideZone)` beyond the span, where the
 	## platform does not guess an offset and the app decides what to show.
-	Zone : SharedEngine.Zone
+	Zone : WebBoot.Zone
 
 	## An offset of zero covering the entire I64 wall-clock range.
 	utc : Zone
-	utc = SharedEngine.utc
+	utc = WebBoot.utc
 
 	## A session draft read before mount, or Missing when no value was stored.
 	boot_session : Boot, Str -> Try(Str, [Missing])
-	boot_session = SharedEngine.boot_session
+	boot_session = WebBoot.boot_session
 
 	## Keep the browser's leave warning while any live guard reads True.
 	## This site renders nothing, takes no in-flight slot and settles once per turn.
@@ -1101,12 +1104,12 @@ Engine := [].{
 
 	## The boot value of a declared storage key, or `Missing` if it has none.
 	boot_storage : Boot, Str -> Try(Str, [Missing])
-	boot_storage = SharedEngine.boot_storage
+	boot_storage = WebBoot.boot_storage
 
 	## A declared media query's first-paint value, or Undeclared for a query
 	## absent from ProgramProps.media. Test that error in the app's pure logic.
 	boot_media : Boot, Str -> Try(Bool, [Undeclared])
-	boot_media = SharedEngine.boot_media
+	boot_media = WebBoot.boot_media
 
 	## A signal that never changes. It reads no state or cell, so it triggers no refresh.
 	const : a -> Signal(ctx, a)
@@ -1330,14 +1333,14 @@ Engine := [].{
 	## The parameter is the type of the plain store the instance holds beside
 	## its sites. The platform infers it from `main`; no separate app-level
 	## `Store` declaration is required.
-	Program(st) : SharedEngine.Program(st)
+	Program(st) : ProgramCore.Program(st)
 
 	## Check the default first page while the app compiles. Bind this call as
 	## a top-level constant in main.roc: a contract error or crash reached by
 	## that mount is then reported at the call. The result is the mount batch's
 	## byte length. Remove the constant to stop checking that default page.
 	mounts : Program(st) -> U64
-	mounts = SharedEngine.mounts
+	mounts = ProgramCore.mounts
 
 	## A worker task or preparation for `Program.with_workers`. Make one with
 	## a typed task's or preparation's `registration` (see `Worker`).
@@ -1367,13 +1370,13 @@ Engine := [].{
 	## receives its fixed route, without live Boot. Later browser facts arrive
 	## through ordinary effects; generated pages bind the complete initial DOM.
 	program_startup : ProgramProps, Entries(route), (route -> Elem(Root)) -> Program({})
-	program_startup = SharedEngine.program_startup
+	program_startup = ProgramCore.program_startup
 
 	## Start each deterministic route with its own fresh store and scopes. The
 	## fixed-route initializer may return an ordinary prepared Store description;
 	## it cannot sample the browser's live Boot or share mounted instance state.
 	program_startup_store : ProgramProps, Entries(route), (route -> Store(st, h)), (route -> Elem(StoreRoot(st))) -> Program(st)
-	program_startup_store = SharedEngine.program_startup_store
+	program_startup_store = ProgramCore.program_startup_store
 
 	## Configure whether a browser can start multiple installed windows.
 	HandoffProps : HandoffCore.Props
@@ -1410,27 +1413,27 @@ Engine := [].{
 	## The [Program] for an app that needs no boot data: mount `view()` with the
 	## default in-flight bound of 32.
 	program : (() -> Elem(Root)) -> Program({})
-	program = SharedEngine.program
+	program = ProgramCore.program
 
 	## Declare values the app reads at boot. Every field has a default, so
 	## callers name only what differs. Request catalogues instead use
 	## `with_ports` and `with_workers` on the resulting program. zone_days asks
 	## for that many days of zone offsets on each side of mount (default 366,
 	## at most 7305); zero asks only for the offset at mount.
-	ProgramProps : SharedEngine.ProgramProps
+	ProgramProps : WebBoot.ProgramProps
 
 	## The [Program] for an app that reads boot data: the host reads
 	## `storage_keys` from local storage before mount, and `view` receives them in
 	## the [Boot] with the URL and connectivity. `max_inflight` bounds the awaited
 	## requests in flight at once.
 	program_boot : ProgramProps, (Boot -> Elem(Root)) -> Program({})
-	program_boot = SharedEngine.program_boot
+	program_boot = ProgramCore.program_boot
 
 	## The [Program] for an app with a [Store]: as `program_boot`, with the
 	## store `start` gives for the boot data held beside the sites, where every
 	## context of `view` reaches its cells. `start` is usually the app's store
 	## with the cells that depend on the boot data set (`Store.with_initial`).
 	program_store : ProgramProps, (Boot -> Store(st, h)), (Boot -> Elem(StoreRoot(st))) -> Program(st)
-	program_store = SharedEngine.program_store
+	program_store = ProgramCore.program_store
 
 }
