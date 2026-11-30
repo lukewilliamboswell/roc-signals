@@ -502,6 +502,9 @@ FileInternal := [].{
 	## A fetch's failure to supply a file, independent of HTTP status.
 	FetchFailure : [Network(Str), Timeout, TooLarge, Refused]
 
+	## A fetch whose response was accepted only for a successful HTTP status.
+	FetchError : [Network(Str), Timeout, Status(U16), TooLarge, Refused]
+
 	## Caps the bytes a page read accepts, independent of the mount limit.
 	ReadProps := { max_bytes : U64 ?? 8388608 }
 
@@ -518,7 +521,7 @@ FileInternal := [].{
 			Drop => "drop"
 			Paste => "paste"
 		}
-		EngineHost.on_handles({ event: name, kind: 2, policy: { prevent: False, stop: False }, decode: decode_files }, handler)
+		EngineHost.on_handles({ event: name, kind: FileInternal.event_kind, policy: { prevent: False, stop: False }, decode: decode_files }, handler)
 	}
 
 	## The hosted operations a worker's files and builders carry by value.
@@ -609,6 +612,10 @@ FileInternal := [].{
 	}
 
 	## Service kinds for the native and browser consumers.
+	## Listener payload kind for files delivered by a DOM event.
+	event_kind : U8
+	event_kind = 2
+
 	open_kind : U16
 	open_kind = 60
 

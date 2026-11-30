@@ -54,13 +54,6 @@ Engine := [].{
 	## Open nonempty event types, including computed custom event names.
 	EventType : Web.EventType
 
-	## The same Fetch method token held by requests and File factory defaults.
-	Method : Web.Method
-
-	## A Fetch method that carries a body, for `File.upload`: never `GET` or
-	## `HEAD`, so a literal one does not compile.
-	UploadMethod : Web.UploadMethod
-
 	## The context at the top of an application without a store: the context of
 	## the [Elem] that `program`'s view returns. Nested contexts ([In], [Row])
 	## are built on top of it.
@@ -617,53 +610,10 @@ Engine := [].{
 	## Text events use the generic handler family with a text payload.
 	Handler(ctx) : HandlerOf(ctx, Str)
 
-	## File events use that same family with received handles and refusals.
-	FilesHandler(ctx) : HandlerOf(ctx, Received)
-
-	## A file the user gave the app, or a range of one (`File.slice`): a handle
-	## with its `name`, `size` and `mime` type, never its bytes on the page. Send
-	## it to a worker task in the task's input, and read its bytes in the job
-	## with `read!` or `contents!`, which bring across exactly what the job asks
-	## for. For a small file, `read_bytes({})` and `read_utf8({})` ask for its
-	## bytes on the page instead. A file stays available while any value holds
-	## it, and is released when nothing does.
-	File : Core.File
-
-	## The files one event delivered, and how many more it carried than the
-	## instance could hold (they were not delivered).
-	Received : Core.Received
-
-	## How much a read of a file into the page accepts: `max_bytes`, 8 MiB
-	## unless the app says otherwise (`file.read_bytes({ max_bytes: n })`),
-	## under the page's `maxFileBytes` ceiling.
-	ReadProps : Core.ReadProps
-
-	## Browser cache policy for HTTP and downloaded files.
-	Cache : Core.Cache
-
-	## Whether requests include cross-origin credentials.
-	Credentials : Core.Credentials
-
 	## An awaited request with typed success and failure. Return asks from an
 	## effect plan, and map their answers when the plan mixes different requests.
 	## `sent` exposes the original request for pure request/answer tests.
 	Ask(output, error) : Core.Ask(output, error)
-
-	## An HTTP response at any status, for applications that classify statuses.
-	Response : Core.Response
-
-	## Why an HTTP request produced no response.
-	HttpFailure : Core.HttpFailure
-
-	## A fetched response, with its body retained as a file handle.
-	Fetched : Core.Fetched
-
-	## Why a fetch produced no response file.
-	FetchFailure : Core.FetchFailure
-
-	## Errors for an app that explicitly classifies a fetched response's status
-	## and keeps only a 2xx file body. File.fetch itself returns every status.
-	FetchError : Core.FetchError
 
 	## Ask through a declared request/result protocol, retaining its reader once.
 	ask_of : asker, input -> Ask(output, error)
@@ -681,39 +631,6 @@ Engine := [].{
 	## Queue a follow-up in this turn, answered with an empty value.
 	again : {} -> Ask({}, error)
 	again = Core.again
-
-	## Ask for a URL backed by the file's retained browser handle.
-	object_url : File -> Ask(Str, FileError)
-	object_url = |file| file.object_url()
-
-	## Ask for the digest of the file or range, without copying it into the page.
-	sha256 : File -> Ask(List(U8), FileError)
-	sha256 = |file| file.sha256()
-
-	## Read a bounded file or range into the page as bytes.
-	read_bytes : File, ReadProps -> Ask(List(U8), FileError)
-	read_bytes = |file, props| file.read_bytes(props)
-
-	## Read a bounded file or range into the page as UTF-8 text.
-	read_utf8 : File, ReadProps -> Ask(Str, FileError)
-	read_utf8 = |file, props| file.read_utf8(props)
-
-	## Send a file or range as the body of an HTTP request.
-	upload : File, UploadProps -> Ask(Response, HttpFailure)
-	upload = |file, props| file.upload(props)
-
-	## Fetch an HTTP response whose body stays outside the page as a file.
-	fetch : FetchProps -> Ask(Fetched, FetchFailure)
-	fetch = Core.File.fetch
-
-	## Browser fetch options; only the URL is required.
-	FetchProps : Core.File.FetchProps
-
-	## How `File.upload` sends a file: `url` (required), `method` (`"POST"`
-	## by default), `headers` (none by default) and `timeout` (`Unlimited`
-	## by default, or `Ms(ms)`).
-	## Credentials default to SameOrigin; Include permits credentials across origins.
-	UploadProps : Core.UploadProps
 
 	## A piece of state as context `ctx` sees it, holding an `s`.
 	## `state` makes a local one, `Cell.state` gives a cell as one, and a
@@ -896,30 +813,6 @@ Engine := [].{
 		where [a.is_eq : a, a -> Bool]
 	derive = |input, body| Core.derive(core_signal(input), |v| body(SignalCore.varying(v)))
 
-	## A request from an effect site.
-	##
-	## Commands are emitted and forgotten: `Push` and `Replace` (history), `Title`,
-	## `StorageSet` and `StorageRemove` (local storage), and `Focus`, `Blur` and
-	## `SelectText` on a reference named with `ref` (resolved at the end of the
-	## turn; a reference that is not mounted then is counted stale). With
-	## `Save` they are the tags of [Command].
-	##
-	## In an [Ask], awaited requests deliver typed results to the site's
-	## [Reaction]. The underlying request kinds `Http`,
-	## `StorageGet` and `Timer` deliver one; `Interval`, `Popstate`,
-	## `OnlineChanges` and `VisibilityChanges` are subscriptions that deliver any
-	## number until their site is disposed. `Self` asks for a follow-up turn whose
-	## result is `Now`, so a site can write state in response to its value changing.
-	## `Http`'s `timeout_ms` of 0 means no timeout; it is capped at 10 minutes.
-	##
-	## `ReadBytes` and `ReadUtf8` read a file into the page (`File.read_bytes`,
-	## `File.read_utf8`) and deliver one `FileBytes`, `FileText` or
-	## `FileFailed`. `Sha256` digests a file and `ObjectUrl` makes a URL that
-	## shows it (`File.sha256`, `File.object_url`), delivering `Digest`,
-	## `FileUrl` or `FileFailed`. Like a timer these belong to their site.
-	## `Upload` is an HTTP request whose body is a file (`File.upload`): it is
-	## answered and kept as `Http` is.
-	##
 	## Opaque service data produced by a typed platform request.
 	ServiceRequest : Services.Request
 
@@ -929,12 +822,11 @@ Engine := [].{
 	## An opaque platform result delivered to the request's reader.
 	ServiceResult : Services.Result
 
+	## A platform service, a same-turn follow-up or an engine command.
 	Request : [
 		ServiceRequest(ServiceRequest),
 		ServiceCommand(ServiceCommand),
 
-
-		## Subscribe to a query listed in ProgramProps.media.
 		Self,
 
 		## Animate the complete host-call batch with unique types in first-issue order.
@@ -948,19 +840,7 @@ Engine := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		ReadBytes({ file : File, max_bytes : U64 }),
-		ReadUtf8({ file : File, max_bytes : U64 }),
-		Upload({ method : UploadMethod, url : Str, headers : List((Str, Str)), body : File, timeout_ms : U32, credentials : Credentials }),
-		Sha256(File),
-		ObjectUrl(File),
 
-
-		## A command that saves a file's range as a download (`File.save`).
-		Save({ file : File, name : Str }),
-
-		## An HTTP request whose response body becomes a file
-		## (`File.fetch`), answered `Fetched`; kept like `Http`.
-		Fetch({ method : Method, url : Str, headers : List((Str, Str)), timeout_ms : U32, cache : Cache, credentials : Credentials }),
 	]
 
 	## A request that is emitted and forgotten: the commands of [Request],
@@ -969,9 +849,7 @@ Engine := [].{
 	## outlive the scope that asked for it: this type has no such tag, so a
 	## cleanup that asks for one does not compile.
 	##
-	## Each tag carries what the tag of the same name in [Request] carries,
-	## and a value written as a tag (`Focus("search")`), or built by
-	## `File.save` or a port command's `send`, fits a list of either type.
+	## A command has the same operands in [Request].
 	Command : [
 		ServiceCommand(ServiceCommand),
 
@@ -986,48 +864,10 @@ Engine := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		Save({ file : File, name : Str }),
 	]
 
-	## The result of an awaited request: an HTTP response (`Http`, with any status),
-	## a network failure (`Network`) or `Timeout`, a storage `Value` or `Missing`, a
-	## timer or interval tick (`Fired` with its sampled wall time), the URL after `Popstate` (`Location`), a
-	## connectivity or visibility change (`Online`, `Visible`), a `Self` follow-up
-	## (`Now`), `Refused` when the in-flight bound turned the request away, or a
-	## file's bytes or text (`FileBytes`, `FileText`), a file's SHA-256 digest (`Digest`) or a URL that shows it
-	## (`FileUrl`), or why an operation on a file produced nothing
-	## (`FileFailed`), or a response whose body is a file
-	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
-
-	## Why an operation on a file produced nothing. One closed type for every
-	## operation on a file, each of which says which arms it can produce:
-	##
-	## - `Unreadable`: the user's file changed or went away since it was given;
-	## - `TooLarge`: it is more than the operation accepts: a page read past
-	##   its `max_bytes` or the page's `maxFileBytes` mount option, a digest of
-	##   a range past `maxFileBytes`, a URL for a 17th range of one file, or,
-	##   in a task's job, an `append!` that would take what the job has
-	##   appended past the `maxOutputBytes` mount option;
-	## - `InvalidUtf8`: text was asked for and the bytes are not UTF-8;
-	## - `Unavailable`: the browser cannot perform the operation (a digest
-	##   without WebCrypto, which a page served over plain HTTP from another
-	##   host than localhost does not have);
-	## - `Refused`: the in-flight bound turned the request away, as the typed
-	##   asks report
-	##   it (a raw result is `Refused` itself);
-	## - `OutsideFile`: in a task's job, a `read!` of a range that does not
-	##   lie within the file (`File.slice` answers it too).
-	##
-	## A task's job reads files with effects that answer it too, and a task
-	## that passes it on answers `Worker.Error`'s `Failed`.
-	FileError : [Unreadable, TooLarge, InvalidUtf8, Unavailable, Refused, OutsideFile]
-
-
-	## A file a task's job is writing: make one with `Files.build!`, append
-	## to it with `append!` and `append_file!`, and `finish!` it into a
-	## [File]. It lives only in the job that opened it.
-	Builder : Core.Builder
+	## An opaque service outcome, a follow-up answer or an admission refusal.
+	Result : [ServiceResult(ServiceResult), Now, Refused]
 
 	## What an effect site does with a result: what it writes, given the value
 	## the request was issued for and its typed result. Make one with `State.on_result`
@@ -1035,7 +875,7 @@ Engine := [].{
 	## `first.also(second)` runs both on one result, in order, as one atomic
 	## transition, the second seeing the first's writes, like `Handler.also`.
 	## `with_progress(props, handler)` attaches a separate sampled transfer
-	## reaction to this site’s HTTP, upload and fetch requests. The handler
+	## reaction to this site’s requests that support progress. The handler
 	## receives the original issued-for item; a report keeps its request live.
 	## Composing attached reactions with `also` runs their progress writes in
 	## operand order, atomically, at the smaller requested interval. Calling
@@ -1062,8 +902,7 @@ Engine := [].{
 
 	## `on_cleanup(name, v, plan)` runs `plan` on `v`, read in the scope's last
 	## environment, when the scope this site is mounted in is disposed, and issues
-	## the commands in the disposing turn. A plan returns [Command]s (history,
-	## title, storage writes, focus, port commands, saves): a request that awaits
+	## the commands in the disposing turn. A plan returns [Command]s: a request that awaits
 	## a result would outlive its owner, and the type has none, so the compiler
 	## rejects it. Each run is counted by `name`. The site renders nothing and
 	## reads nothing while it is live.
@@ -1487,14 +1326,6 @@ Engine := [].{
 	on_click_with : Policy, HandlerOf(ctx, Click) -> Attr(ctx)
 	on_click_with = |policy, handler| Core.on_click_with(policy, HandlerCore.unwrap(handler))
 
-	## Receive handles from `Change` on a file input, `Drop` on a drop target,
-	## or `Paste`. `Drop` prevents the browser's default for drop and dragover
-	## on that target. An occurrence with no files runs no handler. Build the
-	## handler with the same generic decisions and reducers as a text handler;
-	## see `Html.file_input`.
-	on_files : [Change, Drop, Paste], FilesHandler(ctx) -> Attr(ctx)
-	on_files = |ev, handler| Core.on_files(ev, HandlerCore.unwrap(handler))
-
 	## What the host drives: an app built with `program` or `program_boot`, bound
 	## as the app's `main`. The platform mounts it with the boot data and runs one
 	## turn per DOM event or effect result. `with_workers` adds the worker
@@ -1698,27 +1529,4 @@ expect {
 	page = Engine.element("div", [Engine.attr_s("title", "fixed"), Engine.class_s("fixed"), Engine.test_id_s("fixed"), Engine.ref_s("fixed"), Engine.attr_presence("data-empty", Engine.const(Present("")))], [Engine.text_s("fixed"), Engine.element("input", [Engine.prop_s(Engine.Prop.value, "fixed")], [])])
 	mounted = Core.mount(page)
 	Core.evals(mounted) == 2 and Core.settled(mounted).is_ok()
-}
-
-## Public factories and raw asks share one concrete Method type, including
-## omitted defaults. Reading an ask never turns its method back into text.
-expect {
-	default_fetch = match Engine.File.fetch({ url: "/" }).sent() {
-		Fetch(props) => props.method == "GET"
-		_ => False
-	}
-	file = Core.held_file(Box.box(1.U64))
-	default_upload = match file.upload({ url: "/" }).sent() {
-		Upload(props) => props.method == "POST"
-		_ => False
-	}
-	method : Web.Method
-	method = "PATCH"
-	public_request : Engine.Request
-	public_request = Fetch({ url: "/", method, headers: [], timeout_ms: 0, cache: Default, credentials: SameOrigin })
-	shared = match Engine.raw(public_request).sent() {
-		Fetch(props) => props.method == method
-		_ => False
-	}
-	default_fetch and default_upload and shared
 }

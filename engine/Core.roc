@@ -7,7 +7,6 @@ import TableCore exposing [Table]
 import Sig
 import FxCore
 import Services
-import WorkerCodec
 import View
 import Reconcile
 import MarkupAdvice
@@ -30,7 +29,7 @@ Core := [].{
 	## Test-only observations of the producer's actual codecs and constructors.
 	## The independent consumer vocabulary is compared outside Core; importing
 	## it here would let a producer and oracle share the same numbering mistake.
-	protocol_evidence : () -> { kinds : List({ code : U8, name : Str }), properties : List({ index : U8, name : Str, elements : List(Str) }), policies : List({ bit : U32, name : Str }), http_cache : List({ code : U8, name : Str }), http_credentials : List({ code : U8, name : Str }), namespaces : List({ code : U8, name : Str }), template_nodes : List({ code : U8, name : Str }), child_containers : List({ code : U8, name : Str }) }
+	protocol_evidence : () -> { kinds : List({ code : U8, name : Str }), properties : List({ index : U8, name : Str, elements : List(Str) }), policies : List({ bit : U32, name : Str }), namespaces : List({ code : U8, name : Str }), template_nodes : List({ code : U8, name : Str }), child_containers : List({ code : U8, name : Str }) }
 	protocol_evidence = || {
 		paced = protocol_policy(Core.on_pointer_paced(protocol_handler({})))
 		keymap = Core.const(Core.Keymap.keep([]))
@@ -38,7 +37,6 @@ Core := [].{
 		{
 			kinds: [
 				{ code: text_kind.code, name: "TEXT" },
-				{ code: files_kind.code, name: "FILES" },
 				{ code: pointer_kind(Down).code, name: "POINTER" },
 				{ code: key_kind.code, name: "KEY" },
 				{ code: open_kind.code, name: "OPEN_STATE" },
@@ -74,14 +72,6 @@ Core := [].{
 				{ bit: protocol_policy(attach_key(Core.const(Core.Keymap.keep([])), Down, False, True, protocol_handler({}))), name: "DOCUMENT" },
 				{ bit: protocol_policy(Core.on_seen({ ahead: True }, protocol_handler({}))).bitwise_xor(paced), name: "AHEAD" },
 			],
-			http_cache: [
-				{ cache: Default, name: "default" },
-				{ cache: NoStore, name: "no-store" },
-				{ cache: Reload, name: "reload" },
-				{ cache: NoCache, name: "no-cache" },
-				{ cache: ForceCache, name: "force-cache" },
-			].map(|row| { code: put_http_options([], row.cache, SameOrigin, 0).first() ?? crash "internal: protocol cache byte", name: row.name }),
-			http_credentials: [{ credentials: SameOrigin, name: "same-origin" }, { credentials: Include, name: "include" }].map(|row| { code: put_http_options([], Default, row.credentials, 0).get(1) ?? crash "internal: protocol credentials byte", name: row.name }),
 			namespaces: [{ namespace: Html, name: "HTML" }, { namespace: Svg, name: "SVG" }, { namespace: MathML, name: "MATHML" }, { namespace: None, name: "NONE" }, { namespace: Uri("urn:protocol"), name: "URI" }].map(|row| { code: put_namespace([], row.namespace).first() ?? crash "internal: protocol namespace byte", name: row.name }),
 			template_nodes: [{ elem: Core.element("div", [], []), name: "ELEMENT" }, { elem: Core.text(""), name: "TEXT" }, { elem: Core.comment(""), name: "COMMENT" }].map(|row| { code: compile_elem(plan_empty({}), row.elem, [], 0, [], " in a protocol probe", root_enclosing).tree.first() ?? crash "internal: protocol template byte", name: row.name }),
 			child_containers: [{ code: checked_container(template, Children), name: "CHILDREN" }, { code: checked_container(template, TemplateContent), name: "TEMPLATE_CONTENT" }],
@@ -613,404 +603,8 @@ Core := [].{
 		}
 	}
 
-	## The page's handle on a browser `Blob`: a box the host minted in its
-	## resource heap, holding the token the runtime knows the `Blob` by. Roc's
-	## reference count is the handle's lifetime: when the last value holding it
-	## goes, the host lists the token and the runtime lets the `Blob` go. The
-	## platform alone mints one, so an app cannot name a file it was not given.
-	Blob :: Box(U64).{
-
-		## The token the runtime knows the browser `Blob` by.
-		token : Blob -> U64
-		token = |Blob.(b)| Box.unbox(b)
-	}
-
-	## A file the user gave the app, or a range of one: a handle with its name,
-	## size and type, never its bytes on the page. Read its bytes in a worker
-	## task's job, with effects that bring across exactly the range the job
-	## asks for (`read!`, `contents!`); or ask for them on the page with an
-	## awaited request (`read_bytes`, `read_utf8`) when bringing them into the
-	## page's memory is acceptable.
-	##
-	## A file stays available while any value holds it: keep it in a state for
-	## as long as the app needs it, and it is released when nothing refers to it
-	## any more. Two files are equal when they are the same range of the same
-	## file.
-	##
-	## A file in a worker job carries the platform's hosted effects with it,
-	## handed to the engine when the job started, so its effects are methods
-	## (`file.read!(...)`); the engine itself reaches no hosted function.
-	File :: { blob : Blob, name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }.{
-
-		## The file's name, as the browser reports it (no directory).
-		name : File -> Str
-		name = |f| f.name
-
-		## The file's media type as the browser reports it (`""` when it does not
-		## know one).
-		mime : File -> Str
-		mime = |f| f.mime
-
-		## How many bytes this file, or this range of one, holds.
-		size : File -> U64
-		size = |f| f.len
-
-		## A range of the file, `len` bytes from `start` (relative to this file
-		## or range), or `Err(OutsideFile)` when the range does not lie within
-		## it. A worker reading the range reads only those bytes. The size of
-		## a file comes from the browser, so a range computed from it is
-		## checked here, where it is made, and the app decides what an
-		## outside range means.
-		slice : File, { start : U64, len : U64 } -> Try(File, [OutsideFile])
-		slice = |f, { start, len }|
-			if start > f.len or len > f.len - start {
-				Err(OutsideFile)
-			} else {
-				Ok({ ..f, start: f.start + start, len })
-			}
-
-		## The ranges of `chunk` bytes, in order, that cover the file or range
-		## (the last one shorter, none for an empty file), each one an argument
-		## for `read!`, or `Err(ZeroChunk)` for a chunk of 0 bytes, which
-		## covers nothing. A job reads a large file a chunk at a time with
-		## `for span in file.spans(n)? { bytes = file.read!(span)? ... }`.
-		spans : File, U64 -> Try(List({ start : U64, len : U64 }), [ZeroChunk])
-		spans = |f, chunk| {
-			if chunk == 0 {
-				return Err(ZeroChunk)
-			}
-			var $spans = []
-			var $at = 0
-			while $at < f.len {
-				len = (f.len - $at).min(chunk)
-				$spans = $spans.append({ start: $at, len })
-				$at = $at + len
-			}
-			Ok($spans)
-		}
-
-		## A request to read the file's bytes into the page, for an effect
-		## site's plan: `file.read_bytes({})`, or `file.read_bytes({ max_bytes })`
-		## to change how much the app accepts (see [ReadProps]). Its result is
-		## `Ok(bytes)`, or `Err` with `TooLarge` (more than
-		## `max_bytes`, or than the page's `maxFileBytes` mount option allows;
-		## nothing is read) or `Unreadable` (the user's file changed or went
-		## away). The browser reads the file on the
-		## page's thread into a buffer of its own and the bytes are copied once
-		## into the page's memory, so keep it for small files and send large
-		## ones to a worker task. The request holds the file until it is
-		## answered, and disposing its site cancels it.
-		read_bytes : File, ReadProps -> Ask(List(U8), FileError)
-		read_bytes = |f, ReadProps.({ max_bytes })| Core.make_ask(ReadBytes({ file: f, max_bytes }), Core.file_bytes)
-
-		## A request to read the file into the page as text: as `read_bytes`,
-		## answered `Ok(text)`, or `Err(InvalidUtf8)` when the bytes
-		## are not UTF-8. A byte-order mark is kept.
-		read_utf8 : File, ReadProps -> Ask(Str, FileError)
-		read_utf8 = |f, ReadProps.({ max_bytes })| Core.make_ask(ReadUtf8({ file: f, max_bytes }), Core.file_text)
-
-		## A request that sends the file, or its range, as the body of an HTTP
-		## request, for an effect site's plan:
-		## `file.upload({ url: "/upload" })` (see [UploadProps]). The browser
-		## streams it from the file: its bytes never enter the page's memory.
-		## Its typed result retains the response status, headers and text body,
-		## or an HTTP failure. Like HTTP, it is kept when its site is
-		## disposed and answered to the nearest surviving ancestor. A file the
-		## browser can no longer read fails the request, which the browser
-		## reports as a network failure.
-		upload : File, UploadProps -> Ask(Response, HttpFailure)
-		upload = |f, UploadProps.({ url, method, headers, timeout, credentials })| {
-			timeout_ms = Core.timeout_wire(timeout)
-			Core.make_ask(Upload({ method, url, headers, body: f, timeout_ms, credentials }), read_http_response)
-		}
-
-		## A request for the SHA-256 digest of the file, or its range: answered
-		## `Ok(bytes)` with its 32 bytes. The
-		## browser reads the range into a buffer of its own, off the page's
-		## memory, and digests it with WebCrypto. A range over the
-		## `maxFileBytes` mount option (256 MiB by default) is
-		## `Err(TooLarge)`, a browser without WebCrypto (a page not
-		## served over HTTPS or from localhost) `Err(Unavailable)`. Like a
-		## timer it belongs to its site.
-		sha256 : File -> Ask(List(U8), FileError)
-		sha256 = |f| Core.make_ask(Sha256(f), Core.file_digest)
-
-		## A request for a URL the page can show the file, or its range, by:
-		## an `<img>`'s or a `<video>`'s `src`. Answered `Ok(url)`.
-		## The URL is valid exactly as long as the file's handle:
-		## when no value holds the file any more, the browser forgets the URL,
-		## so keep the file beside the URL for as long as it is shown. Asking
-		## twice for the same range answers the same URL; a file gives at most
-		## 16 ranges URLs, and a 17th is `Err(TooLarge)`. Like a timer it
-		## belongs to its site.
-		object_url : File -> Ask(Str, FileError)
-		object_url = |f| Core.make_ask(ObjectUrl(f), Core.file_url)
-
-		## Equal when they are the same range of the same file.
-		is_eq : File, File -> Bool
-		is_eq = |a, b| a.start == b.start and a.len == b.len and a.name == b.name and a.blob.token() == b.blob.token()
-
-		# -- Tasks: effects on a file, and saving and fetching ----------------
-
-		## In a task's job (`Worker.task`, or a preparation's `prepare!`): `len`
-		## bytes at `start` of the file (relative to this file or range), read
-		## from the browser into the job's memory, or `Unreadable` when the
-		## browser can no longer read the file (the user's file changed or went
-		## away). One read copies the bytes once; reading a large file in chunks
-		## keeps the job's memory to a chunk. A range that does not lie within
-		## the file reads nothing and answers `OutsideFile`. Outside a job a
-		## file has no reader: page code cannot call an effect, and the host
-		## refuses one anywhere else.
-		read! : File, { start : U64, len : U64 } => Try(List(U8), [Unreadable, OutsideFile])
-		read! = |f, { start, len }|
-			if start > f.len or len > f.len - start {
-				Err(OutsideFile)
-			} else {
-				read_within!(f, start, len)
-			}
-
-		## In a task's job: the whole file, or range, as `read!` reads it.
-		## For a file larger than a job should hold at once, read it in chunks
-		## with `read!`.
-		contents! : File => Try(List(U8), [Unreadable])
-		contents! = |f| read_within!(f, 0, f.len)
-
-		## In a task's job: the whole file as text, `InvalidUtf8` when its
-		## bytes are not UTF-8 (a byte-order mark is kept), or `Unreadable`.
-		contents_utf8! : File => Try(Str, [Unreadable, InvalidUtf8])
-		contents_utf8! = |f| {
-			bytes = File.contents!(f)?
-			Str.from_utf8(bytes).map_err(|_| InvalidUtf8)
-		}
-
-		## How a file is saved: under its own name (`Same`) or another
-		## (`Named(name)`).
-		SaveProps := { name : [Same, Named(Str)] ?? Same }
-
-		## A command that saves the file, or its range, to the user's disk as
-		## a download, for an effect site's plan. The browser decides where it
-		## goes (usually the downloads folder, without asking). It is emitted
-		## and forgotten: there is no result, and the app learns nothing of
-		## whether the user kept it.
-		##
-		## A save issued in the turn of a click runs inside that click, and
-		## browsers allow it. Issued later (from a task's answer, say) it runs
-		## without the user's gesture, and a browser may hold back a second
-		## automatic download from the page or ask the user first: give the
-		## user a button to press when the file is ready instead.
-		##
-		## Its type is the one tag it returns, so it fits a list of
-		## [Request]s and a cleanup's list of [Command]s alike.
-		save : File, SaveProps -> [Save({ file : File, name : Str })]
-		save = |f, props| {
-			chosen = match props.name {
-				Same => f.name
-				Named(n) => n
-			}
-			Save({ file: f, name: chosen })
-		}
-
-		## How a download into a file is asked for: the URL, the method, the
-		## request headers, and a timeout (`Unlimited` by default; capped at
-		## ten minutes), with browser cache and credentials policies. `Ms(0)`
-		## is a contract error; use `Unlimited` explicitly for no timeout.
-		FetchProps := { url : Str, method : Web.Method ?? "GET", headers : List((Str, Str)) ?? [], timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
-
-		## A request for an HTTP response whose body becomes a [File], for an
-		## effect site's plan: the body stays outside Wasm, and the file can be read, digested, shown,
-		## uploaded, saved or sent to a task like any other. It is answered
-		## `Ok({ status, headers, body })` for any status, or an HTTP failure,
-		## or `Err(TooLarge)` for a body over the `maxFileBytes` mount option.
-		## Like an HTTP request it is kept when its site is
-		## disposed and answered to the nearest surviving ancestor. With progress,
-		## Default cache uses the browser’s Blob path; other cache policies collect
-		## streamed chunks in JavaScript, bounded by maxFileBytes.
-		fetch : FetchProps -> Ask(Fetched, FetchFailure)
-		fetch = |props| {
-			{ url, method, headers, timeout, cache, credentials } = props
-			timeout_ms = Core.timeout_wire(timeout)
-			Core.make_ask(Fetch({ method, url, headers, timeout_ms, cache, credentials }), read_fetch_response)
-		}
-
-		## Carry a file by its read handle. The wire metadata names the
-		## original file and the accepted range, never its contents.
-		encoder_for : encoding -> (File, state -> Try(state, err))
-			where [encoding.encode_handle : encoding, { attachment : WorkerCodec.Attachment(WireScope), metadata : List(WorkerCodec.Field) }, state -> Try(state, err)]
-		encoder_for = |encoding| {
-			Encoding : encoding
-			|file, encoder_state| {
-				attachment = Core.wire_attachment(file)
-				Encoding.encode_handle(encoding, { attachment, metadata: Core.file_wire_metadata(attachment.scope) }, encoder_state)
-			}
-		}
-
-		## Decode the original file's metadata and validate its exact range.
-		## A worker's host effects come from the receiving attachment scope.
-		parser_for : encoding -> (state -> Try({ value : File, rest : state }, err))
-			where [encoding.parse_handle : encoding, { fields : List(WorkerCodec.FieldKind), state : state } -> Try({ value : { attachment : WorkerCodec.Attachment(WireScope), metadata : List(WorkerCodec.Field) }, rest : state }, err), encoding.invalid_value : encoding, state -> err]
-		parser_for = |encoding| {
-			Encoding : encoding
-			|parser_state| {
-				{ value: { attachment, metadata }, rest } = Encoding.parse_handle(encoding, { fields: Core.file_wire_fields, state: parser_state })?
-				match metadata {
-					[Text(filename), Text(media_type), Number(total), Number(start), Number(len)] => {
-						file = Core.placed_file(Core.attachment_file(attachment), { name: filename, mime: media_type, size: total, start, len }) ? |_| Encoding.invalid_value(encoding, rest)
-						Ok({ value: file, rest })
-					}
-					_ => Err(Encoding.invalid_value(encoding, rest))
-				}
-			}
-		}
-
-	}
-
-	## A file a task's job is writing (`Files.build!`): private to the job,
-	## which appends to it and then finishes it into an immutable [File]. It
-	## cannot be sent anywhere: only the file it finishes into can be in an
-	## answer. The builder's parts go when the job ends, whether or not it
-	## finished, and a builder used after the call that opened it has ended
-	## is a contract error.
-	Builder :: { handle : Box(U64), name : Str, mime : Str, effects : JobEffects }.{
-
-		## Append a copy of `bytes`. `TooLarge` when the bytes this job has
-		## appended to its builders would exceed the `maxOutputBytes` mount
-		## option (256 MiB by default): nothing is appended, and the job
-		## decides what to do. Appending to a builder after `finish!` is a
-		## contract error.
-		append! : Builder, List(U8) => Try({}, [TooLarge])
-		append! = |b, bytes| match (b.effects.append!)(Box.unbox(b.handle), bytes) {
-			0 => Ok({})
-			1 => Err(TooLarge)
-			status => builder_refused(b, "append!", status)
-		}
-
-		## Append a file the job holds, or a range of one, by reference: the
-		## bytes are not copied and do not count against `maxOutputBytes`.
-		## Appending to a builder after `finish!` is a contract error.
-		append_file! : Builder, File => {}
-		append_file! = |b, f| {
-			{ token, start, len } = file_ref(f)
-			match (b.effects.append_file!)(Box.unbox(b.handle), token, start, len) {
-				0 => {}
-				status => builder_refused(b, "append_file!", status)
-			}
-		}
-
-		## Finish the builder into an immutable file holding everything
-		## appended, in order. Finishing twice is a contract error.
-		finish! : Builder => File
-		finish! = |b| {
-			handle = (b.effects.mint!)()
-			token = Box.unbox(handle)
-			match (b.effects.finish!)(Box.unbox(b.handle), token) {
-				0 => {}
-				status => builder_refused(b, "finish!", status)
-			}
-			size = (b.effects.size!)(token)
-			{ blob: Blob.(handle), name: b.name, mime: b.mime, size, start: 0, len: size, reach: InJob(b.effects) }
-		}
-	}
-
-	## How a task's [Builder] starts: the new file's `name`, its media
-	## `mime` type (`Auto`: the type of the file it starts from, or none),
-	## and what it starts with: nothing (`Empty`), or the bytes of a file
-	## the job holds (`From(file)`), by reference, without copying them.
-	BuildProps := { name : Str, mime : [Auto, Mime(Str)] ?? Auto, start_from : [Empty, From(File)] ?? Empty }
-
-	## For the platform's `Files.build!`: open a [Builder] with the job's
-	## hosted effects, which the builder and the file it finishes carry.
-	## `build!` has no file to carry the effects to it, so it is the one
-	## effect a task reaches through a platform-only module.
-	open_builder! : JobEffects, BuildProps => Builder
-	open_builder! = |effects, props| {
-		{ name: called, mime: wanted, start_from } = props
-		type = match (wanted, start_from) {
-			(Mime(m), _) => m
-			(Auto, From(source)) => source.mime
-			(Auto, Empty) => ""
-		}
-		handle = (effects.mint!)()
-		token = Box.unbox(handle)
-		status = match start_from {
-			Empty => (effects.open!)(token, called.to_utf8(), type.to_utf8(), 0, 0, 0)
-			From(source) => {
-				{ token: from, start, len } = file_ref(source)
-				(effects.open!)(token, called.to_utf8(), type.to_utf8(), from, start, len)
-			}
-		}
-		if status != 0 {
-			crash "internal: the host could not open a builder (status ${status.to_str()})"
-		}
-		{ handle, name: called, mime: type, effects }
-	}
-
-	## The hosted effects of a worker job (design.md, "Workers"), as the
-	## platform hands them to the engine when it starts a job, a
-	## preparation or a question (`work!`, `work_prepare!`, `work_ask!`).
-	## The engine never reaches a hosted function itself: the files and
-	## builders made in that call carry these, and their methods call them.
-	## Each takes a handle's token as `Hosted.roc` describes it.
-	JobEffects : {
-		read! : U64, U64, U64 => List(U8),
-		size! : U64 => U64,
-		mint! : () => Box(U64),
-		open! : U64, List(U8), List(U8), U64, U64, U64 => U8,
-		append! : U64, List(U8) => U8,
-		append_file! : U64, U64, U64, U64 => U8,
-		finish! : U64, U64 => U8,
-	}
-
-	## The files one event delivered, and how many more it carried than the
-	## instance could take.
-	Received : { files : List(File), refused : U64 }
-
-	## How much a read of a file into the page accepts (`File.read_bytes`,
-	## `File.read_utf8`): `max_bytes`, 8 MiB unless the app says otherwise.
-	## A larger file or range is answered `FileFailed(TooLarge)` without
-	## being read. The page's `maxFileBytes` mount option (256 MiB by
-	## default) caps it whatever the app asks: what the app means is decided
-	## here, what a deployment allows is the mount's.
-	ReadProps := { max_bytes : U64 ?? 8388608 }
-
-	## Browser cache policy carried unchanged to the network service.
-	Cache : [Default, NoStore, Reload, NoCache, ForceCache]
-
-	## Same-origin credentials by default; Include also permits cross-origin credentials.
-	Credentials : [SameOrigin, Include]
-
-	## A timeout as a request carries it. Zero means none on the wire, so
-	## callers use Unlimited explicitly rather than asking for Ms(0).
-	timeout_wire : [Unlimited, Ms(U32)] -> U32
-	timeout_wire = |timeout| match timeout {
-		Unlimited => 0
-		Ms(0) => crash "contract: a timeout of Ms(0) would be read as no timeout; write Unlimited for none, or a timeout of at least 1 ms"
-		Ms(ms) => ms
-	}
-
-	## How to send a file as an HTTP body (`File.upload`):
-	##
-	## - `url`: where to send it; required.
-	## - `method`: `"POST"` unless the app says otherwise; a `Web.UploadMethod`,
-	##   so a method that carries no body (`GET`, `HEAD`) is not one.
-	## - `headers`: none by default; given as `(name, value)` pairs, as an
-	##   `Http` request's are.
-	## - `timeout`: `Ms(ms)` answers `Timeout` when the server has not
-	##   answered in time, capped at ten minutes; `Unlimited` by default.
-	##   `Ms(0)` is a contract error; a finite timeout is at least one millisecond.
-	## - `credentials`: SameOrigin by default, or Include for credentials across origins.
-	UploadProps := {
-		url : Str,
-		method : Web.UploadMethod ?? "POST",
-		headers : List((Str, Str)) ?? [],
-		timeout : [Unlimited, Ms(U32)] ?? Unlimited,
-		credentials : Credentials ?? SameOrigin,
-	}
-
 	## A text handler is the generic family specialised to UTF-8 text.
 	Handler(ctx) : HandlerOf(ctx, Str)
-
-	## A file handler is the same family specialised to received handles.
-	FilesHandler(ctx) : HandlerOf(ctx, Received)
 
 	## An event handler usable in context `ctx`: what an event writes, given its
 	## payload (an input's text, a checkbox's Boolean checked state or `""` for a
@@ -1599,28 +1193,6 @@ Core := [].{
 		},
 	)
 
-	## A request from an effect site.
-	##
-	## Commands are emitted and forgotten: `Push` and `Replace` (history), `Title`,
-	## `StorageSet` and `StorageRemove` (local-storage), and `Focus`, `Blur` and
-	## `SelectText` on a reference named with `ref` (resolved at the end of the
-	## turn; a reference that is not mounted then is counted stale). With
-	## `Save` they are the tags of [Command].
-	##
-	## Awaited requests deliver results to the site's [Reaction]: `Http`,
-	## `StorageGet` and `Timer` deliver one; `Interval`, `Popstate`,
-	## `OnlineChanges` and `VisibilityChanges` are subscriptions that deliver any
-	## number until their site is disposed. `Self` asks for a follow-up turn whose
-	## result is `Now`, so a site can write state in response to its value changing.
-	## `Http`'s `timeout_ms` of 0 means no timeout; it is capped at 10 minutes.
-	##
-	## `ReadBytes` and `ReadUtf8` read a file into the page (`File.read_bytes`,
-	## `File.read_utf8`) and deliver one `FileBytes`, `FileText` or
-	## `FileFailed`. `Sha256` digests a file and `ObjectUrl` makes a URL that
-	## shows it (`File.sha256`, `File.object_url`), delivering `Digest`,
-	## `FileUrl` or `FileFailed`. Like a timer these belong to their site.
-	## `Upload` is an HTTP request whose body is a file (`File.upload`): it is
-	## answered and kept as `Http` is.
 	## Opaque service data produced by a typed platform request.
 	ServiceRequest : Services.Request
 
@@ -1630,10 +1202,10 @@ Core := [].{
 	## An opaque platform result delivered to the request's reader.
 	ServiceResult : Services.Result
 
+	## A platform service, a same-turn follow-up or an engine command.
 	Request : [
 		ServiceRequest(ServiceRequest),
 		ServiceCommand(ServiceCommand),
-
 
 		Self,
 
@@ -1648,21 +1220,7 @@ Core := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		ReadBytes({ file : File, max_bytes : U64 }),
-		ReadUtf8({ file : File, max_bytes : U64 }),
-		Upload({ method : Web.UploadMethod, url : Str, headers : List((Str, Str)), body : File, timeout_ms : U32, credentials : Credentials }),
-		Sha256(File),
-		ObjectUrl(File),
 
-
-		## A command that saves `file` (its range) as a download named `name`
-		## (`File.save`).
-		Save({ file : File, name : Str }),
-
-		## An HTTP request whose response body becomes a file
-		## (`File.fetch`), delivering `Fetched`. `timeout_ms` 0 = none, capped
-		## at 10 minutes; kept like `Http`.
-		Fetch({ method : Web.Method, url : Str, headers : List((Str, Str)), timeout_ms : U32, cache : Cache, credentials : Credentials }),
 	]
 
 	## A request that is emitted and forgotten: the commands of [Request],
@@ -1685,7 +1243,6 @@ Core := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		Save({ file : File, name : Str }),
 	]
 
 	## A request paired with its own result reader. Construct one with the
@@ -1727,78 +1284,8 @@ Core := [].{
 	command : Command -> Ask(output, error)
 	command = |value| { request: command_request(value), read: |_| crash "contract: a command received a result" }
 
-	## The result of an awaited request: an HTTP response (`Http`, with any status),
-	## a network failure (`Network`) or `Timeout`, a storage `Value` or `Missing`, a
-	## timer or interval tick (`Fired`), the URL after `Popstate` (`Location`), a
-	## connectivity or visibility change (`Online`, `Visible`), a `Self` follow-up
-	## (`Now`), `Refused` when the in-flight bound turned the request away, or a
-	## a file's bytes or text (`FileBytes`, `FileText`), a file's digest (`Digest`) or a URL that
-	## shows it (`FileUrl`), or why an operation on a file produced nothing
-	## (`FileFailed`), or a response whose body is a file
-	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
-
-	## Why an operation on a file produced nothing: a file could not be read
-	## (`Unreadable`: the user's file changed or went away since it was
-	## given), it is more than the operation reads (`TooLarge`), its bytes are
-	## not UTF-8 (`InvalidUtf8`, reading text), the browser cannot perform the
-	## operation (`Unavailable`), or the in-flight bound turned the request
-	## away (`Refused`, as the typed readers report it), or, in a job, a read
-	## asked for a range outside the file (`OutsideFile`). One type for every
-	## operation on a file; each says which arms it can produce.
-	FileError : [Unreadable, TooLarge, InvalidUtf8, Unavailable, Refused, OutsideFile]
-
-	## A `read_bytes` result as the file's bytes or a typed [FileError]. Any
-	## other result is a contract error.
-	file_bytes : Result -> Try(List(U8), FileError)
-	file_bytes = |res| match res {
-		FileBytes(bytes) => Ok(bytes)
-		FileFailed(e) => Err(e)
-		Refused => Err(Refused)
-		_ => crash "contract: file_bytes was given a result that is not from File.read_bytes"
-	}
-
-	## A `read_utf8` result as the file's text or a typed [FileError]. Any
-	## other result is a contract error.
-	file_text : Result -> Try(Str, FileError)
-	file_text = |res| match res {
-		FileText(content) => Ok(content)
-		FileFailed(e) => Err(e)
-		Refused => Err(Refused)
-		_ => crash "contract: file_text was given a result that is not from File.read_utf8"
-	}
-
-	## A `sha256` result as the digest's 32 bytes or a typed [FileError]. Any
-	## other result is a contract error.
-	file_digest : Result -> Try(List(U8), FileError)
-	file_digest = |res| match res {
-		Digest(bytes) => Ok(bytes)
-		FileFailed(e) => Err(e)
-		Refused => Err(Refused)
-		_ => crash "contract: file_digest was given a result that is not from File.sha256"
-	}
-
-	## An `object_url` result as the URL or a typed [FileError]. Any other
-	## result is a contract error.
-	file_url : Result -> Try(Str, FileError)
-	file_url = |res| match res {
-		FileUrl(url) => Ok(url)
-		FileFailed(e) => Err(e)
-		Refused => Err(Refused)
-		_ => crash "contract: file_url was given a result that is not from File.object_url"
-	}
-
-	## An HTTP answer at any status; classification of statuses belongs to the app.
-	Response : { status : U16, headers : List((Str, Str)), body : Str }
-
-	## Why an HTTP request produced no response.
-	HttpFailure : [Network(Str), Timeout, Refused]
-
-	## A fetched response retains its status and headers beside the file handle.
-	Fetched : { status : U16, headers : List((Str, Str)), body : File }
-
-	## Why a fetch produced no response file.
-	FetchFailure : [Network(Str), Timeout, TooLarge, Refused]
+	## An opaque service outcome, a follow-up answer or an admission refusal.
+	Result : [ServiceResult(ServiceResult), Now, Refused]
 
 	## Queue one follow-up in the same turn; it has no failure result.
 	again : {} -> Ask({}, error)
@@ -1809,26 +1296,6 @@ Core := [].{
 			_ => crash "contract: again received a result other than Now"
 		},
 	)
-
-	## Why a `File.fetch` produced no file, as `fetched` reports it: the
-	## browser could not reach the server (`Network`), the request's timeout
-	## expired (`Timeout`), the server answered outside 2xx (`Status`), the
-	## body is more than the `maxFileBytes` mount option allows (`TooLarge`),
-	## or the in-flight bound refused the request (`Refused`).
-	FetchError : [Network(Str), Timeout, Status(U16), TooLarge, Refused]
-
-	## A `File.fetch` result as the body of a 2xx response, or a typed
-	## [FetchError]. Apps that read the status or headers themselves match on
-	## `Fetched` directly. Any other result is a contract error.
-	fetched : Result -> Try(File, FetchError)
-	fetched = |res| match res {
-		Fetched({ status, body, .. }) => if (status >= 200 and status < 300) Ok(body) else Err(Status(status))
-		Network(message) => Err(Network(message))
-		Timeout => Err(Timeout)
-		FileFailed(_) => Err(TooLarge)
-		Refused => Err(Refused)
-		_ => crash "contract: fetched was given a result that is not from File.fetch"
-	}
 
 	## A sampled transfer count. Unknown never substitutes a guessed total.
 	Transfer : { direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }
@@ -1855,7 +1322,7 @@ Core := [].{
 	## set it wrote.
 	Reaction(ctx, a, result) :: { run : (ctx, a, result, List(U32) -> (ctx, Sig.Wrote)), progress : ProgressHandler(ctx, a) }.{
 
-		## Ask every HTTP transfer issued by this site to sample progress, using
+		## Ask all requests at this site that support progress to sample it, using
 		## the original issued-for item and ordinary turn settlement.
 		with_progress : Reaction(ctx, a, result), ProgressProps, ProgressReaction(ctx, a) -> Reaction(ctx, a, result)
 		with_progress = |reaction, props, progress_reaction| { ..reaction, progress: Reporting({ every_ms: if (props.every_ms < 16) 16 else props.every_ms, run: progress_reaction.run }) }
@@ -1886,8 +1353,7 @@ Core := [].{
 
 	## `on_cleanup(name, v, plan)` runs `plan` on `v`, read in the scope's last
 	## environment, when the scope this site is mounted in is disposed, and issues
-	## the commands in the disposing turn. A plan returns [Command]s (history,
-	## title, storage writes, focus, port commands, saves): a request that awaits
+	## the commands in the disposing turn. A plan returns [Command]s: a request that awaits
 	## a result would outlive its owner, and the type has none, so the compiler
 	## rejects it. Each run is counted by `name`. The site renders nothing and
 	## reads nothing while it is live.
@@ -2152,51 +1618,6 @@ Core := [].{
 	## For test platforms and harnesses: the ids of the requests in flight, in issue order.
 	fx_live : App(st) -> List(U32)
 	fx_live = |App.(AppBody.({ tx, .. }))| tx.fx.life.live.map(|l| l.id)
-
-	## The file facts and its reach belong to the Web adapter beside a
-	## generic wire attachment. The attachment owns the only handle reference
-	## this value needs.
-	WireScope : { name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }
-
-	wire_attachment : File -> WorkerCodec.Attachment(WireScope)
-	wire_attachment = |File.({ blob: Blob.(handle), name, mime, size, start, len, reach })| { handle: Services.from_box(handle), scope: { name, mime, size, start, len, reach } }
-
-	attachment_file : WorkerCodec.Attachment(WireScope) -> File
-	attachment_file = |{ handle, scope: { name, mime, size, start, len, reach } }| File.{ blob: Blob.(Services.into_box(handle)), name, mime, size, start, len, reach }
-
-	file_wire_fields : List(WorkerCodec.FieldKind)
-	file_wire_fields = [Text, Text, Number, Number, Number]
-
-	file_wire_metadata : WireScope -> List(WorkerCodec.Field)
-	file_wire_metadata = |scope| [Text(scope.name), Text(scope.mime), Number(scope.size), Number(scope.start), Number(scope.len)]
-
-	## For the wire format: what a file's encoding carries beside its handle.
-	file_parts : File -> { name : Str, mime : Str, size : U64, start : U64, len : U64 }
-	file_parts = |f| { name: f.name, mime: f.mime, size: f.size, start: f.start, len: f.len }
-
-	## For the wire format: a file a job was sent, as the worker's host
-	## minted its handle; decoding the payload gives it its name, type and
-	## range (`placed_file`).
-	held_file : Box(U64) -> File
-	held_file = |handle| { blob: Blob.(handle), name: "", mime: "", size: 0, start: 0, len: 0, reach: OnPage }
-
-	## For the wire format: the handle that arrived beside a payload at a
-	## file's place, with the name, type, size and range the payload gives
-	## it. A range outside the size is `Malformed`.
-	placed_file : File, { name : Str, mime : Str, size : U64, start : U64, len : U64 } -> Try(File, [Malformed])
-	placed_file = |source, { name, mime, size, start, len }| {
-		if start > size or len > size - start {
-			return Err(Malformed)
-		}
-		Ok({ blob: source.blob, name, mime, size, start, len, reach: source.reach })
-	}
-
-	## For test platforms and harnesses: decode an effect result payload as the
-	## host encodes it (design.md, Appendix B). A payload that does not follow the
-	## encoding (unknown tag, truncated, trailing bytes, text that is not UTF-8) is
-	## a contract error: the host broke the protocol, and nothing is guessed.
-	decode_res : List(U8) -> Result
-	decode_res = decode_result
 
 	## The measured mount element, retained separately from platform bytes.
 	## Namespace enum aliases retain framing here but resolve by URI identity.
@@ -2711,22 +2132,6 @@ Core := [].{
 	on_click_with : Policy, HandlerOf(ctx, Click) -> Attr(ctx)
 	on_click_with = |policy, handler| attach_kind("click", click_kind, policy_bits(policy), handler)
 
-	## `on_files(event, handler)` listens for the files an event carries:
-	## `"change"` on a file input, `"drop"` (whose default the runtime
-	## prevents, with `dragover`'s, so the browser does not open the file) and
-	## `"paste"`. The handler receives the files as handles, never their bytes.
-	on_files : [Change, Drop, Paste], FilesHandler(ctx) -> Attr(ctx)
-	on_files = |file_event, handler| attach_kind(
-		match file_event {
-			Change => "change"
-			Drop => "drop"
-			Paste => "paste"
-		},
-		files_kind,
-		0,
-		handler,
-	)
-
 	## A platform-owned DOM event decodes only after the route finds its live
 	## handler. Construction sites appear on diagnostics, as for core kinds.
 	on_handles : { event : Str, kind : U8, policy : Policy, decode : (List(U8), List(Services.HostHandle) -> Try(p, Str)) }, HandlerOf(ctx, p) -> Attr(ctx)
@@ -2804,16 +2209,6 @@ Core := [].{
 	## follow-up turns). An event on a node that has since been removed is ignored.
 	event : App(st), U32, U32, Str -> App(st)
 	event = |inst, node, handler, payload| deliver(inst, node, handler, Ev(payload.to_utf8()))
-
-	## For test platforms and harnesses: deliver the files a files-kind event
-	## carries, as one turn like `event`. `record` is the event's file
-	## record (Appendix B) and `blobs` the handles the host minted for it, in
-	## the record's order; a record that does not match them is a contract
-	## error. An event on a removed node is ignored, and its handles go with it.
-	event_files : App(st), U32, U32, List(U8), List(Blob) -> App(st)
-	event_files = |inst, node, handler, record, blobs| {
-		deliver(inst, node, handler, Files(record, blobs))
-	}
 
 	## Route an event's payload to its node's handler.
 	deliver : App(st), U32, U32, Payload -> App(st)
@@ -2952,7 +2347,7 @@ Core := [].{
 	## difference is
 	## part of the note.
 	##
-	## The end of the turn ([TurnEnd]: focus, program checks, port requests)
+	## The end of the turn ([TurnEnd]: focus and platform checks)
 	## is not run and follow-ups do not run; a request the pass queues for it
 	## is a change.
 	##
@@ -3116,7 +2511,7 @@ Core := [].{
 	}
 
 	## The platform's turn entry points, plus settle and liveness checks for harnesses.
-	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
+	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
 	driver = |p| {
 		init = p.init
 		check_service = p.check_service
@@ -3134,47 +2529,11 @@ Core := [].{
 				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: buf.clear() }), programs })
 				finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
 			},
-			files: |inst, buf, wbuf, node, handler, record, blobs| {
-				App.(AppBody.({ store, root, tx, programs })) = inst
-				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
-					crash "contract: bootstrap acknowledgement required before files ingress"
-				}
-				{ cmds: _, next, free, routes, work, paths, site_free, observations, fx } = tx
-				fresh = App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx }, programs })
-				handles = blobs.map(|b| Blob.(b))
-				if node == fx_node {
-					finish(Core.result(fresh, handler, decode_held_res(record, handles)), [], wbuf)
-				} else {
-					finish(Core.event_files(fresh, node, handler, record, handles), [], wbuf)
-				}
-			},
 			handles: Core.handle_ingress,
 			settled: Core.settled,
 			live: Core.fx_live,
 		}
 	}
-
-	## For the worker layer: a job's answer as its entry returns it,
-	## `n:u32 (token:u64)* output:rest`, from the answer's bytes and the
-	## files it holds, in the order the bytes refer to them. Each must be a
-	## handle the job holds. An answer may hold at most `answer_file_limit`
-	## files (design.md, "Boundedness"): the worker layer answers more as
-	## `TooManyFiles` before it gets here, so more here is a platform bug.
-	task_answer : Str, List(U8), List(File) -> List(U8)
-	task_answer = |name, bytes, files| {
-		if files.len() > max_answer_files {
-			crash "internal: worker task \"${name}\" answered with ${files.len().to_str()} files past the bound of ${max_answer_files.to_str()} the worker layer refuses"
-		}
-		var $b = put_u32(List.with_capacity(4 + 8 * files.len() + bytes.len()), files.len().to_u32_wrap())
-		for f in files {
-			$b = put_u64($b, file_ref(f).token)
-		}
-		$b.concat(bytes)
-	}
-
-	## For the worker layer: how many files one job's answer may hold (16).
-	answer_file_limit : U64
-	answer_file_limit = max_answer_files
 
 	## A first-frame builder without platform input.
 	program : (() -> Elem(Root({}))) -> Program({})
@@ -3300,10 +2659,8 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 	if node == fx_node {
 		if payload.first() == Ok(26) {
 			finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
-		} else if payload.first() == Ok(32) {
-			finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
 		} else {
-			finish(Core.result(fresh, handler, decode_result(payload)), [], wbuf)
+			finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
 		}
 	} else {
 		finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
@@ -3370,7 +2727,7 @@ Mount(ctx) := [Mount((ctx, Args, Tx -> (Inst(ctx), U128, Tx)))]
 ## the written layers below it (`Sig.at_state`). Each of them joined that
 ## pass if the pass reached its site; the walk refreshes, at its own site,
 ## each one the pass did not reach, and stops at the deepest of them.
-Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Files(List(U8), List(Core.Blob)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
+Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
 
 ## Whether a payload is a `Settle` walk, and if so whether it names a
 ## layer below index `depth`, so that it goes on past the state site there.
@@ -3516,20 +2873,6 @@ text_kind = {
 	decode: |payload, site| match payload {
 		Ev(bytes) => Str.from_utf8(bytes) ?? crash "contract: text event payload is not UTF-8 at site ${show_path(site)}"
 		_ => crash "contract: event payload does not match text kind at site ${show_path(site)}"
-	},
-}
-
-## Files stay handles until the typed handler consumes them; a stale route
-## drops the staged handles without decoding.
-files_kind : Core.Kind(Core.Received)
-files_kind = {
-	code: 2,
-	decode: |payload, site| match payload {
-		Files(record, blobs) => {
-			(files, refused) = decode_files(record, blobs, site)
-			{ files, refused }
-		}
-		_ => crash "contract: event payload does not match files kind at site ${show_path(site)}"
 	},
 }
 
@@ -7581,17 +6924,15 @@ derive_settle = |input, block, depth, out, tx| {
 # mount) and whenever the value changes (equality-pruned), `plan` turns
 # the value into requests.
 #
-# - Commands (Push, Replace, Title, StorageSet, StorageRemove) are
-#   emitted into the command stream and forgotten.
-# - Awaited requests (Http, StorageGet, Timer, Interval, Popstate) get a
+# - Commands are emitted into the command stream and forgotten.
+# - Awaited service requests get a
 #   fresh instance-wide id (issue order, from 1), are recorded in the
 #   in-flight table with the issuing site's path, and are owned by that
-#   site. Interval and Popstate are subscriptions: they stay in flight,
+#   site. A subscription stays in flight,
 #   delivering any number of results, until the site is disposed.
 # - Disposal (design.md, "Disposal and reparenting" and "Observable
-#   lifetime rules"): subscriptions, intervals, timers and work are stopped
-#   (CANCEL id, counted `cancelled`) and forgotten. Admitted requests (Http, StorageGet) are
-#   not cancelled: they reparent to the nearest surviving ancestor site
+#   lifetime rules"): subscriptions and scoped requests stop (CANCEL id,
+#   counted `cancelled`). Kept requests reparent to a surviving ancestor site
 #   (the `when`/`switch` that switched branch, or the `each` that removed
 #   the row), which delivers the result by running the reaction in its
 #   current environment. The disposed layers are snapshots there: writes
@@ -7622,44 +6963,9 @@ derive_settle = |input, block, depth, out, tx| {
 #   bounds the follow-up turns of depth 2 or more of one host call, so a
 #   loop that multiplies is stopped too (see `drain`).
 #
-# Command stream additions:
-#  13 FX      id kind:u8 ... 1 HTTP method:str url:str n:u32 (name:str value:str)* body:str timeout_ms:u32
-#                            2 STORAGE_GET key:str  3 TIMER ms:u32  4 INTERVAL ms:u32  5 POPSTATE
-#                            6 ONLINE  7 VISIBILITY
-#                            8 WORK task:str input:(u32 len, raw bytes) n:u32 (token start len)*n
-#                                   timeout_ms:u32 cancel:u8 prepared:u8 [prep:str input_len:u32 input_files:u32]
-#                            11 READ mode:u8 token:u64 start:u64 len:u64 max_bytes:u64 (a file's range)
-#                            12 UPLOAD method:str url:str n:u32 (name:str value:str)* token start len timeout_ms:u32
-#                            13 DIGEST algorithm:u8 token start len   14 URL token start len
-#                            15 FETCH method:str url:str n:u32 (name:str value:str)* timeout_ms:u32
-#             (kind 8's cancel: 1 stop, 2 finish; prepared: 0 none, 1 a
-#             preparation's task with its operands)
-#  14 CANCEL  id
-#  15 NAV     mode:u8 (1 push, 2 replace) url:str
-#  16 STORAGE   op:u8 (1 set: key:str value:str, 2 remove: key:str)
-#  17 TITLE   text:str
-#  18 FOCUS   op:u8 (1 focus, 2 blur, 3 select text) node   (end of turn)
-#  20 SAVE    token:u64 start:u64 len:u64 name:str (save a file's range)
-# Results come back as an event on node `fx_node` with handler = id and
-# payload bytes: 1 status:u16 n:u32 (name:str value:str)* body (HTTP
-# response with its headers), 7 (HTTP timeout), 2 message (network
-# failure), 3 value (storage value), 4 (storage missing), 5 (timer
-# fired), 6 url (location), 8 online:u8, 9 visible:u8, 10 n:u32 (size
-# name type)* output (a job's answer, with n staged handles), 11
-# class:u8 (work lost), 13 reason:u8 (file failure), 14 message (port
-# answer), 15 class:u8 [text] (port failure), 21
-# status:u16 headers size name type (a fetched body, one staged handle;
-# design.md, Appendix B).
-
-## A browser timer stores a signed 32-bit millisecond delay.
-## Largest per-request HTTP timeout the host will arm (10
-## minutes).
-max_timeout_ms : U32
-max_timeout_ms = 600000
-
-## The most files a job's answer holds (design.md, "Boundedness").
-max_answer_files : U64
-max_answer_files = 16
+# The wire carries generic service requests and commands as opcodes 32
+# and 33, and cancels them by id with opcode 14. The result entry uses a
+# generic answer envelope, or a fixed transfer report (tag 26, Appendix B).
 
 ## Mount `elem` with the in-flight bound `max` and the program's catalogue,
 ## running any follow-up turns the mount queued.
@@ -7725,210 +7031,6 @@ complete_startup = |Core.App.(AppBody.({ store, root, tx, programs }))| {
 	Core.App.(AppBody.({ store: live_store, root: live_root, tx: live_tx, programs: live_names })) = drain(fresh)
 	complete = emit_op(with_fx(live_tx, |effects| { ..effects, batch: { ..effects.batch, mounting: False } }), 30, |bytes| bytes)
 	Core.App.(AppBody.{ store: live_store, root: live_root, tx: complete, programs: live_names })
-}
-
-## A files-kind event's record (design.md, Appendix B), `count:u32
-## refused:u32 (size:u64 name:str type:str)*count`, paired in order with the
-## handles the host minted for it. Anything else is a contract error: the
-## runtime and the host broke the protocol, and nothing is guessed.
-decode_files : List(U8), List(Blob), List(U32) -> (List(File), U64)
-decode_files = |record, blobs, site| {
-	context = "file record at site ${show_path(site)}"
-	count = get_u32(record, 0, context).to_u64()
-	refused = get_u32(record, 4, context).to_u64()
-	if count != blobs.len() {
-		crash "contract: a file record lists ${count.to_str()} files but the host minted ${blobs.len().to_str()} handles at site ${show_path(site)}"
-	}
-	var $at = 8.U64
-	var $files = List.with_capacity(count)
-	for blob in blobs {
-		size = get_u64(record, $at, context)
-		(name, a1) = get_str(record, $at + 8, context)
-		(mime, a2) = get_str(record, a1, context)
-		$files = $files.append({ blob, name, mime, size, start: 0, len: size, reach: OnPage })
-		$at = a2
-	}
-	if $at != record.len() {
-		crash "contract: a file record carries ${(record.len() - $at).to_str()} unexpected trailing bytes at site ${show_path(site)}"
-	}
-	($files, refused)
-}
-
-## The contract error a builder effect answered with `status`: 2 when
-## the builder was finished, 3 when the call that opened it has ended (a
-## builder kept in a prepared state and used by a later job).
-builder_refused : Builder, Str, U8 -> a
-builder_refused = |b, what, status| {
-	if status == 3 {
-		crash "contract: Builder.${what} on \"${b.name}\", a builder that outlived the call that opened it; a builder never leaves its job, so keep the file it finishes instead"
-	}
-	crash "contract: Builder.${what} on \"${b.name}\" after it was finished"
-}
-
-## A file's handle and range, for a request or an effect that names it.
-file_ref : File -> { token : U64, start : U64, len : U64 }
-file_ref = |f| { token: f.blob.token(), start: f.start, len: f.len }
-
-## Where a file can be read: on the page, which has no effects, or in a
-## worker job, whose hosted effects the file carries (design.md,
-## "Workers").
-Reach : [OnPage, InJob(Core.JobEffects)]
-
-## The files a job was sent, as the handles its instance's host minted for
-## them in the request's order, each carrying the job's effects. Decoding
-## the job's input gives each its name, type and range (`placed_file`).
-job_files : List(Box(U64)), Core.JobEffects -> List(File)
-job_files = |handles, effects| handles.map(|handle| { blob: Blob.(handle), name: "", mime: "", size: 0, start: 0, len: 0, reach: InJob(effects) })
-
-## The effects a file's method `what` calls: the job's, which the file
-## carries. A file on the page has none; page code cannot call an effect,
-## so reaching one with a page's file is a contract error.
-job_effects : File, Str -> Core.JobEffects
-job_effects = |f, what| match f.reach {
-	InJob(effects) => effects
-	OnPage => crash "contract: ${what} on \"${f.name}\" outside a worker job; a file's effects run only in a task's job"
-}
-
-## `len` bytes at `start` of `f`, a range the caller has checked lies
-## within it, read through the job's effects; `Unreadable` when the browser
-## gave fewer bytes than asked (the file changed or went away).
-read_within! : File, U64, U64 => Try(List(U8), [Unreadable])
-read_within! = |f, start, len| {
-	effects = job_effects(f, "File.read!")
-	bytes = (effects.read!)(f.blob.token(), f.start + start, len)
-	if (bytes.len() == len) Ok(bytes) else Err(Unreadable)
-}
-
-## A file's handle and range on the wire: `token:u64 start:u64 len:u64`.
-put_file : List(U8), File -> List(U8)
-put_file = |buf, f| {
-	{ token, start, len } = file_ref(f)
-	put_u64(put_u64(put_u64(buf, token), start), len)
-}
-
-# ------------------------------------------------------------------
-decode_progress : List(U8) -> Core.Transfer
-decode_progress = |bytes| {
-	if bytes.len() != 19 {
-		crash "contract: transfer progress needs exactly 19 bytes"
-	}
-	direction = match bytes.get(1) {
-		Ok(1) => Sending
-		Ok(2) => Receiving
-		_ => crash "contract: transfer progress direction must be 1 or 2"
-	}
-	done = get_u64(bytes, 2, "transfer progress")
-	total_bytes = get_u64(bytes, 11, "transfer progress")
-	total = match bytes.get(10) {
-		Ok(0) if total_bytes == 0 => Unknown
-		Ok(1) => Known(total_bytes)
-		_ => crash "contract: transfer progress total flag must be 0 with zero total, or 1"
-	}
-	{ direction, done, total }
-}
-
-decode_result : List(U8) -> Result
-decode_result = |b| {
-	tag = b.first() ?? crash "contract: empty effect result"
-	text = |n| Str.from_utf8(b.drop_first(n)) ?? crash "contract: effect result text is not UTF-8"
-	bare = |r| if (b.len() == 1) r else crash "contract: effect result tag ${tag.to_str()} carries unexpected bytes"
-	if tag == 1 {
-		if b.len() < 7 {
-			crash "contract: truncated HTTP effect result"
-		}
-		status = (b.get(1) ?? 0).to_u16() + (b.get(2) ?? 0).to_u16().shl_wrap(8)
-		n = get_u32(b, 3, "HTTP effect result").to_u64()
-		var $at = 7.U64
-		var $hs = []
-		var $i = 0.U64
-		while $i < n {
-			(k, a1) = get_str(b, $at, "HTTP effect result")
-			(v, a2) = get_str(b, a1, "HTTP effect result")
-			$hs = $hs.append((k, v))
-			$at = a2
-			$i = $i + 1
-		}
-		Http({ status, headers: $hs, body: text($at) })
-	} else if tag == 7 {
-		bare(Timeout)
-	} else if tag == 2 {
-		Network(text(1))
-	} else if tag == 13 {
-		match b {
-			[_, 1] => FileFailed(Unreadable)
-			[_, 2] => FileFailed(TooLarge)
-			[_, 3] => FileFailed(Unavailable)
-			_ => crash "contract: effect result tag 13 needs one reason byte, 1, 2 or 3"
-		}
-	} else if tag == 16 {
-		FileBytes(b.drop_first(1))
-	} else if tag == 17 {
-		# A file's text is the file's own bytes: not being UTF-8 is an
-		# answer about the file, not the host breaking the protocol.
-		match Str.from_utf8(b.drop_first(1)) {
-			Ok(t) => FileText(t)
-			Err(_) => FileFailed(InvalidUtf8)
-		}
-	} else if tag == 18 {
-		if b.len() != 33 {
-			crash "contract: effect result tag 18 needs a 32-byte SHA-256 digest"
-		}
-		Digest(b.drop_first(1))
-	} else if tag == 19 {
-		FileUrl(text(1))
-	} else if tag == 21 {
-		decode_held_res(b, [])
-	} else {
-		crash "contract: unknown effect result tag ${tag.to_str()}"
-	}
-}
-
-## Result tags 10 and 21 (design.md, Appendix B), paired in order with the
-## handles the host minted for their files: a job's answer, `n:u32
-## (size:u64 name:str type:str)*n output:rest`, and a response whose body
-## is a file, `status:u16 n:u32 (name:str value:str)*n size:u64 name:str
-## type:str` with exactly one handle. Anything else is a contract error.
-decode_held_res : List(U8), List(Blob) -> Result
-decode_held_res = |b, handles| {
-	what = "effect result tag ${(b.first() ?? 0).to_str()}"
-	files_at = |at0, count| {
-		if count != handles.len() {
-			crash "contract: an ${what} lists ${count.to_str()} files but the host minted ${handles.len().to_str()} handles"
-		}
-		var $at = at0
-		var $files = List.with_capacity(count)
-		for blob in handles {
-			size = get_u64(b, $at, what)
-			(name, a1) = get_str(b, $at + 8, what)
-			(mime, a2) = get_str(b, a1, what)
-			$files = $files.append({ blob, name, mime, size, start: 0, len: size, reach: OnPage })
-			$at = a2
-		}
-		($files, $at)
-	}
-	match b {
-		[21, s0, s1, ..] => {
-			status = s0.to_u16() + s1.to_u16().shl_wrap(8)
-			n = get_u32(b, 3, what).to_u64()
-			var $at = 7.U64
-			var $headers = []
-			while $headers.len() < n {
-				(k, a1) = get_str(b, $at, what)
-				(v, a2) = get_str(b, a1, what)
-				$headers = $headers.append((k, v))
-				$at = a2
-			}
-			(files, end) = files_at($at, 1)
-			if end != b.len() {
-				crash "contract: an ${what} carries ${(b.len() - end).to_str()} unexpected trailing bytes"
-			}
-			match files {
-				[body] => Fetched({ status, headers: $headers, body })
-				_ => crash "contract: an ${what} needs exactly one file"
-			}
-		}
-		_ => crash "contract: an ${what} carries file handles it cannot hold"
-	}
 }
 
 RefMap : Dict(Str, List({ node : U32, path : List(U32), value_control : Bool }))
@@ -8070,6 +7172,27 @@ deliver_service = |inst, { id, record, handles }| {
 	}
 }
 
+## Decode one non-terminal, engine-owned transfer report.
+decode_progress : List(U8) -> Core.Transfer
+decode_progress = |bytes| {
+	if bytes.len() != 19 {
+		crash "contract: transfer progress needs exactly 19 bytes"
+	}
+	direction = match bytes.get(1) {
+		Ok(1) => Sending
+		Ok(2) => Receiving
+		_ => crash "contract: transfer progress direction must be 1 or 2"
+	}
+	done = get_u64(bytes, 2, "transfer progress")
+	total_bytes = get_u64(bytes, 11, "transfer progress")
+	total = match bytes.get(10) {
+		Ok(0) if total_bytes == 0 => Unknown
+		Ok(1) => Known(total_bytes)
+		_ => crash "contract: transfer progress total flag must be 0 with zero total, or 1"
+	}
+	{ direction, done, total }
+}
+
 ## Internal input for a request’s ordinary turn. A final result carries the
 ## liveness decision already made at ingress; progress keeps the id live.
 EffectInput : [Final(Result, Bool), Progress(Core.Transfer)]
@@ -8100,7 +7223,6 @@ progress_interval = |reaction| match reaction.progress {
 supports_progress : Request -> Bool
 supports_progress = |request| match request {
 	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == OneShotWithProgress
-	Upload(_) | Fetch(_) => True
 	_ => False
 }
 
@@ -8120,29 +7242,13 @@ combine_progress : ProgressHandler(ctx, a), ProgressHandler(ctx, a) -> ProgressH
 combine_progress = |first, second| match (first, second) {
 	(NoProgress, report) | (report, NoProgress) => report
 	(Reporting(left), Reporting(right)) => Reporting({
-		every_ms: min_u32(left.every_ms, right.every_ms),
+		every_ms: left.every_ms.min(right.every_ms),
 		run: |env, a, transfer, site| {
 			(e1, w1) = (left.run)(env, a, transfer, site)
 			(e2, w2) = (right.run)(e1, a, transfer, site)
 			(e2, Sig.union(w1, w2))
 		},
 	})
-}
-
-put_http_options : List(U8), Core.Cache, Core.Credentials, U32 -> List(U8)
-put_http_options = |bytes, cache, credentials, progress_ms| {
-	cache_code = match cache {
-		Default => 1
-		NoStore => 2
-		Reload => 3
-		NoCache => 4
-		ForceCache => 5
-	}
-	credentials_code = match credentials {
-		SameOrigin => 1
-		Include => 2
-	}
-	put_u32(bytes.append(cache_code).append(credentials_code), progress_ms)
 }
 
 ## Fixed per effect site: `plan` gives the requests for the value at
@@ -8268,32 +7374,7 @@ expect {
 is_kept : Request -> Bool
 is_kept = |req| match req {
 	ServiceRequest(sent) => Services.request_data(sent).policy.dispose == Keep
-	Upload(_) => True
-	Fetch(_) => True
 	_ => False
-}
-
-min_u32 : U32, U32 -> U32
-min_u32 = |a, b| if (a < b) a else b
-
-## File.upload shares the public request family: an upload method that
-## cannot carry a body is not a `Web.UploadMethod`, so none reaches
-## admission, and a body-carrying method retains its exact spelling in the
-## ask.
-expect {
-	file = Core.held_file(Box.box(1.U64))
-	refused = ["GET", "get", "GeT", "HEAD", "head", "HeAd"].all(|method| Web.UploadMethod.from_str(method).is_err())
-	accepted = ["POST", "post", "PROPFIND", "custom"].all(
-		|method| {
-			checked = Web.UploadMethod.from_str(method) ?? crash "valid method in upload contract expect"
-			request = file.upload({ url: "/upload", method: checked }).sent()
-			match request {
-				Upload(props) => props.method.text() == method
-				_ => False
-			}
-		},
-	)
-	refused and accepted
 }
 
 ## An admitted request's effect command (design.md, Appendix B).
@@ -8304,36 +7385,7 @@ put_req = |c, id, req, progress_ms| match req {
 		header = put_u32(put_u16(put_u32(c.append(32), id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
 		put_service_body(header, { payload, handles })
 	}
-	_ => put_fx_progress(c, id, req, progress_ms)
-}
-
-put_fx : List(U8), U32, Request -> List(U8)
-put_fx = |c, id, req| put_fx_progress(c, id, req, 0)
-
-put_fx_progress : List(U8), U32, Request, U32 -> List(U8)
-put_fx_progress = |c, id, req, progress_ms| {
-	head = put_u32(c.append(13), id)
-	match req {
-		ReadBytes({ file, max_bytes }) => put_u64(put_file(head.append(11).append(1), file), max_bytes)
-		ReadUtf8({ file, max_bytes }) => put_u64(put_file(head.append(11).append(2), file), max_bytes)
-		Upload({ method, url, headers, body, timeout_ms, credentials }) => {
-			var $b = put_u32(put_str(put_str(head.append(12), method.text()), url), headers.len().to_u32_wrap())
-			for (k, v) in headers {
-				$b = put_str(put_str($b, k), v)
-			}
-			put_http_options(put_u32(put_file($b, body), min_u32(timeout_ms, max_timeout_ms)), Default, credentials, progress_ms)
-		}
-		Sha256(f) => put_file(head.append(13).append(1), f)
-		ObjectUrl(f) => put_file(head.append(14), f)
-		Fetch({ method, url, headers, timeout_ms, cache, credentials }) => {
-			var $b = put_u32(put_str(put_str(head.append(15), method.text()), url), headers.len().to_u32_wrap())
-			for (k, v) in headers {
-				$b = put_str(put_str($b, k), v)
-			}
-			put_http_options(put_u32($b, min_u32(timeout_ms, max_timeout_ms)), cache, credentials, progress_ms)
-		}
-		_ => crash "not an awaited request"
-	}
+	_ => crash "contract: an unawaited command cannot issue a request"
 }
 
 ## Both service opcodes end with a token list and a length-prefixed byte
@@ -8373,8 +7425,7 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 		_ => { exclusive: 0, local: None, busy: Refused }
 	}
 	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, local, busy, full: Refused }))
-	# A port request's bytes are written at the end of the turn, at the
-	# offset its `FX` would take, or nowhere when it was refused.
+	# Only an admitted request contributes an effect record to the batch.
 	match admission {
 		Refused(id) => (id, turn_end_later(t1, path, req))
 		Admitted(id) => {
@@ -8459,13 +7510,6 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 					fx: { ..fx, focus: fx.focus.append(CheckService(kind, payload, path)) },
 				}
 			}
-			Save({ file, name }) => {
-				# Opcode 20 is not counted by opcode: index 20 of the work
-				# record is `set_checked`.
-				{ token, start, len } = file_ref(file)
-				{ cmds, next, free, routes, work, paths, site_free, observations, fx } = $tx
-				$tx = { cmds: put_str(put_u64(put_u64(put_u64(cmds.append(20), token), start), len), name), next, free, routes, work, paths, site_free, observations, fx }
-			}
 			_ => {
 				(id, t1) = fx_admit_progress($tx, path, req, progress_ms)
 				$tx = t1
@@ -8477,9 +7521,8 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 }
 
 ## A disposed site's requests (design.md, "Disposal and reparenting"):
-## admitted requests (HTTP, storage read) survive and become orphans that
-## reparent to the nearest surviving ancestor;
-## subscriptions, intervals and timers are stopped (CANCEL) and forgotten;
+## admitted requests with a keep policy reparent to a surviving ancestor;
+## subscriptions and scoped requests are stopped (CANCEL) and forgotten;
 ## queued follow-ups it would have received are dropped and counted stale.
 fx_dispose : Tx, Reaction(ctx, a, Result), List(Owned(a)), List(U32) -> (List(Orphan(ctx)), Tx)
 fx_dispose = |tx, react, owned, site| {
@@ -8735,7 +7778,6 @@ command_request = |command| match command {
 	FocusInPlace(name) => FocusInPlace(name)
 	ScrollIntoView(name, props) => ScrollIntoView(name, props)
 	ScrollTo(name, props) => ScrollTo(name, props)
-	Save(saved) => Save(saved)
 }
 
 count_name : List((Str, U64)), Str -> List((Str, U64))
@@ -9445,39 +8487,11 @@ settle_note = |a, b| {
 		("cancelled", a.life.counts.cancelled, b.life.counts.cancelled),
 		("in flight", a.life.live.len(), b.life.live.len()),
 		("queued follow-ups", a.life.queue.waiting.len(), b.life.queue.waiting.len()),
-		("end-of-turn focus requests, program checks and port requests", a.focus.len(), b.focus.len() - drifts.len()),
+		("end-of-turn focus requests and platform checks", a.focus.len(), b.focus.len() - drifts.len()),
 	]
 	changed = pairs.keep_if(|(_, x, y)| x != y).map(|(name, x, y)| "${name} ${x.to_str()} -> ${y.to_str()}")
 	invalid = if (!a.startup.ready.is_valid() or !b.startup.ready.is_valid()) ["invalid placeholder ready index"] else []
 	Str.join_with(drifts.concat(changed).concat(invalid).concat(if (a.startup.ready != b.startup.ready) ["placeholder ready owners changed"] else []).concat(if (b.batch.asked) ["view transition requested by settle check"] else []), ", ")
-}
-
-## A file's spans cover it in order, the last one shorter, a range's
-## spans are relative to the range, as `read!` reads them, a chunk of 0
-## bytes is refused, and a range outside the file is refused where it is
-## made.
-expect {
-	file = |len| match Core.placed_file(Core.held_file(Box.box(1)), { name: "log", mime: "", size: 10, start: 0, len }) {
-		Ok(placed) => placed
-		Err(Malformed) => crash "spans expect: the file lies within its size"
-	}
-	actual =
-		\\ten by four: ${Str.inspect(file(10).spans(4))}
-		\\ten by ten: ${Str.inspect(file(10).spans(10))}
-		\\ten by twenty: ${Str.inspect(file(10).spans(20))}
-		\\empty: ${Str.inspect(file(0).spans(4))}
-		\\range: ${Str.inspect(file(10).slice({ start: 3, len: 5 }).map_ok(|range| range.spans(2)))}
-		\\zero: ${Str.inspect(file(10).spans(0))}
-		\\outside: ${Str.inspect(file(10).slice({ start: 8, len: 3 }).map_ok(|range| range.size()))}
-	expected =
-		\\ten by four: Ok([{ len: 4, start: 0 }, { len: 4, start: 4 }, { len: 2, start: 8 }])
-		\\ten by ten: Ok([{ len: 10, start: 0 }])
-		\\ten by twenty: Ok([{ len: 10, start: 0 }])
-		\\empty: Ok([])
-		\\range: Ok(Ok([{ len: 2, start: 0 }, { len: 2, start: 2 }, { len: 1, start: 4 }]))
-		\\zero: Err(ZeroChunk)
-		\\outside: Err(OutsideFile)
-	actual == expected
 }
 
 ## The breadth bound does not count the follow-ups an external turn queued
@@ -9501,33 +8515,13 @@ expect {
 	[stats.issued, stats.refused, stats.delivered, stats.live] == [4, 4196, 4296, 4]
 }
 
-## A page read's result: bytes as they are; text only when it is UTF-8, which
-## is an answer about the file rather than a broken protocol.
-expect {
-	bytes = Core.decode_res([16, 1, 2])
-	text = Core.decode_res([17, 104, 105])
-	cut = Core.decode_res([17, 0xC3])
-	bytes == FileBytes([1, 2]) and text == FileText("hi") and cut == FileFailed(InvalidUtf8) and Core.file_text(cut) == Err(InvalidUtf8) and Core.file_bytes(Refused) == Err(Refused)
-}
-
-## A digest result is exactly 32 bytes and a URL is text; a browser that
-## cannot digest answers Unavailable.
-expect {
-	digest = Core.decode_res([18].concat(List.repeat(7, 32)))
-	url = Core.decode_res([19].concat("blob:x".to_utf8()))
-	unavailable = Core.decode_res([13, 3])
-	Core.file_digest(digest) == Ok(List.repeat(7, 32)) and Core.file_url(url) == Ok("blob:x") and Core.file_digest(unavailable) == Err(Unavailable)
-}
-
 ## A cleanup's commands issue the requests of the same tags, carrying the
-## same values, in the plan's order; `File.save` builds a command as well as
-## a request.
+## same values, in the plan's order.
 expect {
-	file = Core.placed_file(Core.held_file(Box.box(1)), { name: "log", mime: "", size: 10, start: 0, len: 10 }) ?? crash "command expect: the file lies within its size"
 	commands : List(Core.Command)
-	commands = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), File.save(file, { name: Named("copy") })]
+	commands = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant })]
 	requests : List(Core.Request)
-	requests = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), Save({ file, name: "copy" })]
+	requests = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant })]
 	commands.map(command_request) == requests
 }
 
@@ -9552,28 +8546,6 @@ expect {
 	cleaned = put_service_body(put_u16([33], 100), { handles: [], payload: [97] }).concat(put_service_body(put_u16([33], 101), { handles: [], payload: [1, 2] }))
 	replaced = put_str(put_u32(put_u32(put_u32([10], 3), 0), 2), "")
 	cmds == [0].concat(mounted).concat(cleaned).concat(replaced) and tx_of(taken).fx.cleanups == [("closing", 1)]
-}
-
-## A file in a job carries the job's effects, and nothing else about it
-## changes: it equals the page's file of the same range, inspects the same
-## and puts the same bytes on the wire, so carried effects never reach an
-## answer, a comparison or a request.
-expect {
-	effects : Core.JobEffects
-	effects = {
-		read!: |_, _, len| List.repeat(7, len),
-		size!: |_| 0,
-		mint!: || Box.box(0),
-		open!: |_, _, _, _, _, _| 0,
-		append!: |_, _| 0,
-		append_file!: |_, _, _, _| 0,
-		finish!: |_, _| 0,
-	}
-	parts = { name: "a.txt", mime: "text/plain", size: 9, start: 2, len: 5 }
-	in_job = Core.placed_file(job_files([Box.box(3)], effects).first() ?? crash "one file", parts) ?? crash "in range"
-	on_page = Core.placed_file(Core.held_file(Box.box(3)), parts) ?? crash "in range"
-	actual = { equal: in_job == on_page, inspected: Str.inspect(in_job) == Str.inspect(on_page), wire: put_file([], in_job) == put_file([], on_page), parts: Core.file_parts(in_job) == parts }
-	actual == { equal: Bool.True, inspected: Bool.True, wire: Bool.True, parts: Bool.True }
 }
 
 ## Closing a writing turn retains its changes and rearms exactly its table
@@ -10629,26 +9601,6 @@ expect {
 }
 
 ## Typed timeouts distinguish a positive duration from the wire's zero sentinel.
-expect Core.timeout_wire(Unlimited) == 0 and Core.timeout_wire(Ms(1)) == 1 and Core.timeout_wire(Ms(4294967295)) == 4294967295
-
-read_http_response : Result -> Try(Core.Response, Core.HttpFailure)
-read_http_response = |result| match result {
-	Http(response) => Ok(response)
-	Network(message) => Err(Network(message))
-	Timeout => Err(Timeout)
-	Refused => Err(Refused)
-	_ => crash "contract: HTTP ask received a non-HTTP result"
-}
-
-read_fetch_response : Result -> Try(Core.Fetched, Core.FetchFailure)
-read_fetch_response = |result| match result {
-	Fetched(response) => Ok(response)
-	Network(message) => Err(Network(message))
-	Timeout => Err(Timeout)
-	FileFailed(_) => Err(TooLarge)
-	Refused => Err(Refused)
-	_ => crash "contract: fetch ask received a non-fetch result"
-}
 
 ## Mapping an ask preserves its request and transforms its typed answer.
 expect {
@@ -10668,36 +9620,12 @@ test_ask = |delivery| Core.make_ask(
 	},
 )
 
-## Explicit static addresses take priority over descendant text; dynamic
-## labels are not sampled to make an error more descriptive.
-expect {
-	node : Elem({})
-	node = Core.element("button", [Core.attr("id", "secondary"), Core.attr("data-testid", "primary"), Core.attr("aria-label", "spoken")], [Core.text("Save")])
-	dynamic : Elem({})
-	dynamic = Core.element("button", [Core.attr_s("aria-label", Core.const("dynamic"))], [Core.text("Static")])
-	{ explicit: element_hint(node), dynamic: element_hint(dynamic) } == { explicit: "primary", dynamic: "Static" }
-}
-
 ## Diagnostic bounds preserve whole UTF-8 scalars and never exceed 64 bytes.
 expect {
 	{ ascii: bounded_element_hint(Str.repeat("x", 100)), paired: bounded_element_hint(Str.repeat("é", 40)), cut: bounded_element_hint("x${Str.repeat("é", 40)}") } == {
 		ascii: Str.repeat("x", 64),
 		paired: Str.repeat("é", 32),
 		cut: "x${Str.repeat("é", 31)}",
-	}
-}
-
-## Static positions exclude nested sites, whose factories are never run by
-## diagnostic lookup. Child indices remain useful without exposing engine ids.
-expect {
-	button : Elem({})
-	button = Core.element("button", [], [Core.text("Save")])
-	root : Elem({})
-	root = Core.element("section", [], [Core.when(Core.const(Bool.True), || crash "diagnostics must not enter a site", || Core.text("")), Core.element("div", [], [Core.text("First"), button])])
-	{ path: static_element_path(root, 3), text: first_static_text(root), place: static_element_place(root, 3, button) } == {
-		path: Found([1, 1]),
-		text: "First",
-		place: " (element /1/1, \"Save\")",
 	}
 }
 

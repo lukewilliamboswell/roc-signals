@@ -90,13 +90,10 @@ SpecRunner := [].{
 		init : List(U8) -> (state, List(U8), List(U8)),
 		event : state, List(U8), List(U8), U32, U32, List(U8) -> (state, List(U8), List(U8)),
 
-		## An event carrying files: its file record and the handles minted for it.
-		files : state, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
-
-		## A crypto-key result with its freshly minted zero-or-one key handle.
-
 		## An untargeted external occurrence at the program root.
 		ingress : state, List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
+
+		## A routed event or service result carrying staged handle boxes.
 		handles : state, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
 
 		## The engine's settle check (`Core.settled`): `Err` holds the
@@ -5026,7 +5023,7 @@ SpecRunner := [].{
 	## body becomes a file the page holds, through a handle `mint!` gives,
 	## delivered as result tag 21 with the status and headers; a reject is
 	## `Timeout` or `Network` as for an HTTP request; a body over the
-	## runtime's `maxFileBytes` is `FileFailed(TooLarge)`. The stub's URL
+	## runtime's `maxFileBytes` or a full Blob heap answers `TooLarge`. The stub's URL
 	## must be the request's.
 	deliver_fetch! : Program(state), S(state), U32, Scm.Stub, (U64 => List(Box(U64))) => Try(S(state), Str)
 	deliver_fetch! = |program, s, id, stub, mint!| {
@@ -5046,7 +5043,10 @@ SpecRunner := [].{
 					return Ok(SpecRunner.deliver(program, rest, id, [13, 2]))
 				}
 				handles = mint!(1)
-				handle = handles.first() ? |_| "the host had no slot for the fetched file"
+				handle = match handles.first() {
+					Ok(held) => held
+					Err(_) => return Ok(SpecRunner.deliver(program, rest, id, [13, 2]))
+				}
 				mime = (headers.find_first(|h| h.name == "content-type") ?? { name: "", value: "" }).value
 				name = SpecRunner.url_file_name(url)
 				key = "#${b.files.len().to_str()}"
@@ -5057,11 +5057,7 @@ SpecRunner := [].{
 				record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($record, bytes.len()), name), mime)
 				rb = rest.browser
 				s1 = { ..rest, browser: { ..rb, files: rb.files.append({ name: key, mime, bytes }), given: rb.given.append({ token: Box.unbox(handle), name: key }), network: rb.network.remove(id), report_sources: rb.report_sources.remove(id), reports: { ..rb.reports, index: rb.reports.index.remove(Request(id)) } } }
-				if b.service_routes.contains(id) {
-					return Ok(SpecRunner.deliver_service(program, s1, id, record, handles))
-				}
-				next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, SpecRunner.fx_node, id, record, handles))
-				Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
+				Ok(SpecRunner.deliver_service(program, s1, id, record, handles))
 			}
 		}
 	}
@@ -5998,7 +5994,7 @@ SpecRunner := [].{
 	## went to (`Target`), the payload, the handles an event carrying files
 	## held, and the work it did (`SpecRunner.round_trip_work`), which each
 	## replay of it must repeat.
-	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), ServiceHandles(List(U8)), ServiceKey(List(U8))], work : List(U64) }
+	Call : { target : Target, payload : List(U8), files : [Event, ServiceHandles(List(U8)), ServiceKey(List(U8))], work : List(U64) }
 
 	## What a recorded call went to, named so that a later cycle finds the
 	## same thing under the ids that cycle gave it. An event goes to the
@@ -6059,12 +6055,11 @@ SpecRunner := [].{
 	show_work : List(U64) -> Str
 	show_work = |work| Str.join_with(SpecRunner.round_trip_counters.map_with_index(|counter, i| "${counter.name} ${(work.get(i) ?? 0).to_str()}"), ", ")
 
-	## `program`, recording every `event` and `files` call made into it.
+	## `program`, recording every `event`, `handles` and `ingress` call made into it.
 	recording : Program(state) -> Program(Recorded(state))
 	recording = |program| {
 		init = program.init
 		event = program.event
-		files = program.files
 		settled = program.settled
 		live = program.live
 		{
@@ -6080,13 +6075,6 @@ SpecRunner := [].{
 				(inst, cmds, w) = event(recorded.inst, buf, wbuf, node, h, payload)
 				after = SpecRunner.round_trip_work(w)
 				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: Event, work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: if (node == SpecRunner.fx_node) recorded.crypto_recipes.remove(h) else recorded.crypto_recipes }
-				(SpecRunner.recorded_commands(next, cmds), cmds, w)
-			},
-			files: |recorded, buf, wbuf, node, h, payload, handles| {
-				target = SpecRunner.target_of(recorded.dom, live(recorded.inst), node, h)
-				(inst, cmds, w) = files(recorded.inst, buf, wbuf, node, h, payload, handles)
-				after = SpecRunner.round_trip_work(w)
-				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: Files(handles), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
 			handles: |recorded, buf, wbuf, node, handler, payload, handles| {
@@ -6305,7 +6293,6 @@ SpecRunner := [].{
 						ProgramIngress(phase) => (program.ingress)($inst, $buf, $wbuf, phase, payload, $service_handles)
 						_ => (program.handles)($inst, $buf, $wbuf, node, handler, payload, $service_handles)
 					}
-					Files(handles) => (program.files)($inst, $buf, $wbuf, node, handler, call.payload, handles)
 				}
 				after_allocations = (host.live_allocations!)()
 				after_bytes = (host.live_bytes!)()
@@ -7114,7 +7101,6 @@ expect {
 			cmds = if (next == 4096) [] else SpecRunner.put_u32([0, 18, 1], if (node == 1) 2 else 1)
 			(next, cmds, List.repeat(0, 8))
 		},
-		files: |count, _buf, _work, _node, _handler, _payload, _files| (count, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7139,7 +7125,6 @@ expect {
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, node, _handler, _payload| (seen.append(node), if (node == 1) SpecRunner.put_u32([0, 18, 1], 3) else [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7164,7 +7149,6 @@ expect {
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |count, _buf, _work, node, _handler, _payload| (count + 1, SpecRunner.put_u32([0, 18, 1], if (node == 1) 2 else 1), List.repeat(0, 8)),
-		files: |count, _buf, _work, _node, _handler, _payload, _files| (count, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7194,7 +7178,6 @@ expect {
 			cmds = if (id == 1) SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32([5], 2).append(8), 2), 0), 0).append(0), ""), "input").append(0) else []
 			(seen.append(id), [0].concat(cmds), List.repeat(0, 8))
 		},
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7223,7 +7206,6 @@ expect {
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |seen, _buf, _work, _node, _handler, _payload| (seen + 1, [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7556,7 +7538,6 @@ expect {
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, _node, _handler, payload| (seen.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8"), [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7588,7 +7569,6 @@ expect {
 		keys: || [],
 		init: |_| ({ events: [], files: 0 }, [], []),
 		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8") }, [], List.repeat(0, 8)),
-		files: |_, _, _, _, _, _, _| crash "the fixture uses generic handle ingress",
 		settled: |_| Ok({}),
 		handles: |seen, _buf, _work, _node, _handler, _payload, _handles| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7626,7 +7606,6 @@ report_probe = |_| {
 	keys: || [2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 0, 10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0],
 	init: |_| ([], [0, 13, 1, 0, 0, 0, 6, 13, 2, 0, 0, 0, 7], List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), [], List.repeat(0, 8)),
-	files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
 	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -7973,7 +7952,6 @@ pointer_probe = |_props| {
 	keys: || [2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 0, 10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0],
 	init: |_| ([], [], List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, handler, payload| (seen.append({ handler, payload }), [], List.repeat(0, 8)),
-	files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
 	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
@@ -8833,7 +8811,6 @@ declaration_probe = |_| {
 	},
 	init: |_| crash "declaration probe unexpectedly initialized",
 	event: |_, _, _, _, _, _| crash "declaration probe unexpectedly entered an event",
-	files: |_, _, _, _, _, _, _| crash "declaration probe unexpectedly staged files",
 	settled: |_| crash "declaration probe unexpectedly inspected state",
 	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
 	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",

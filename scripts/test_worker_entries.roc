@@ -52,7 +52,6 @@ probe = |_props| {
 	keys: || [],
 	init: |_boot| ({}, [], List.repeat(0, 8)),
 	event: |_, _, _, _, _, _| crash "worker answer entered an event without its service envelope",
-	files: |_, _, _, _, _, _, _| crash "worker answer entered the legacy file result entry",
 	handles: |inst, _buf, _work, _node, _handler, _payload, _handles| (inst, [], List.repeat(0, 8)),
 	ingress: |_, _, _, _, _, _| crash "worker answer entered the root ingress",
 	settled: |_inst| Ok({}),
@@ -73,7 +72,6 @@ describe = |calls| calls.map(
 	|call| {
 		(entry, kinds) = match call.files {
 			Event => ("event", [])
-			Files(_) => ("files", [])
 			ServiceHandles(held) => ("handles", held)
 			ServiceKey(_) => ("key", [])
 		}

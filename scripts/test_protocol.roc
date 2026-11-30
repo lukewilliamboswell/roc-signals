@@ -9,7 +9,9 @@ app [main!] {
 
 import cli.Path
 import engine.Core
+import pf.FileInternal
 import pf.Protocol
+import pf.WebServiceWire
 import src/ApiSurface
 import src/Proc
 import src/UnionShape
@@ -18,7 +20,26 @@ import src/ProtocolEvidence
 ## Check authored protocol rows without generating architectural authority.
 ## Both package roots must declare identical, published internal dependencies.
 main! = |_args| {
-	producer = Core.protocol_evidence()
+	observed = Core.protocol_evidence()
+	producer = {
+		properties: observed.properties,
+		policies: observed.policies,
+		namespaces: observed.namespaces,
+		template_nodes: observed.template_nodes,
+		child_containers: observed.child_containers,
+		kinds: observed.kinds.append({ code: FileInternal.event_kind, name: "FILES" }).sort_with(|a, b| if (a.code < b.code) Before else if (a.code > b.code) After else Same),
+		http_cache: [
+			{ cache: Default, name: "default" },
+			{ cache: NoStore, name: "no-store" },
+			{ cache: Reload, name: "reload" },
+			{ cache: NoCache, name: "no-cache" },
+			{ cache: ForceCache, name: "force-cache" },
+		].map(|{ cache, name }| { code: WebServiceWire.request_policy([], { timeout: Unlimited, cache, credentials: SameOrigin }).get(4) ?? crash "internal: protocol cache byte", name }),
+		http_credentials: [
+			{ credentials: SameOrigin, name: "same-origin" },
+			{ credentials: Include, name: "include" },
+		].map(|{ credentials, name }| { code: WebServiceWire.request_policy([], { timeout: Unlimited, cache: Default, credentials }).get(5) ?? crash "internal: protocol credentials byte", name }),
+	}
 	consumer = { ..consumer_vocabulary, kinds: Protocol.kinds.map(|row| { code: row.code, name: row.name }) }
 	if !ProtocolEvidence.mutations_rejected(producer, consumer) {
 		return Err(ProducerVocabularyMismatch({ producer, consumer }))

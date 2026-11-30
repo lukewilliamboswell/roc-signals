@@ -80,13 +80,6 @@ EngineHost := [].{
 	on_handles : { event : Engine.EventType, kind : U8, policy : Engine.Policy, decode : (List(U8), List(HostHandle) -> Try(p, Str)) }, Engine.HandlerOf(ctx, p) -> Engine.Attr(ctx)
 	on_handles = |{ event, kind, policy, decode }, handler| Core.on_handles({ event: event.text(), kind, policy, decode }, HandlerCore.unwrap(handler))
 
-	## The closed set of hosted operations for a worker job. Each operation
-	## must refuse outside its job. A platform supplies these as callbacks.
-	JobEffects : Core.JobEffects
-
-	## The file builder's name, media type and optional source file.
-	BuildProps : Core.BuildProps
-
 	## Move the store and sites into the platform's opaque handle.
 	split : App(st) -> (st, Sites(st))
 	split = Core.split
@@ -104,7 +97,6 @@ EngineHost := [].{
 		keys : () -> List(U8),
 		init : List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
-		files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		settled : App(st) -> Try({}, { cmds : List(U8), note : Str }),
@@ -174,10 +166,6 @@ EngineHost := [].{
 	## Bind the host's ingress to the app's program without mounting it.
 	driver : Engine.Program(st) -> Driver(st)
 	driver = Core.driver
-
-	## Open a builder in the current job using the platform's hosted operations.
-	open_builder! : JobEffects, BuildProps => Engine.Builder
-	open_builder! = Core.open_builder!
 
 	## Give an adapter request its typed reader before it enters a plan.
 	make_ask : Engine.Request, (Engine.Result -> Try(output, error)) -> Engine.Ask(output, error)

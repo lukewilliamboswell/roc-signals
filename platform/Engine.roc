@@ -1,6 +1,7 @@
 import PortJson
 import PortRegistry
 import WebEffects
+import WebServiceWire
 import FileType
 import ProgramCore
 import WebBoot
@@ -28,11 +29,11 @@ Engine := [].{
 	EventType : SharedEngine.EventType
 
 	## The same Fetch method token held by requests and File factory defaults.
-	Method : SharedEngine.Method
+	Method : Web.Method
 
 	## A Fetch method that carries a body, for `File.upload`: never `GET` or
 	## `HEAD`, so a literal one does not compile.
-	UploadMethod : SharedEngine.UploadMethod
+	UploadMethod : Web.UploadMethod
 
 	## The context at the top of an application without a store: the context of
 	## the [Elem] that `program`'s view returns. Nested contexts ([In], [Row])
@@ -437,10 +438,10 @@ Engine := [].{
 	ReadProps : FileInternal.ReadProps
 
 	## Browser cache policy for HTTP and downloaded files.
-	Cache : SharedEngine.Cache
+	Cache : WebServiceWire.Cache
 
 	## Whether requests include cross-origin credentials.
-	Credentials : SharedEngine.Credentials
+	Credentials : WebServiceWire.Credentials
 
 	## An awaited request with typed success and failure. Return asks from an
 	## effect plan, and map their answers when the plan mixes different requests.
@@ -448,10 +449,10 @@ Engine := [].{
 	Ask(output, error) : SharedEngine.Ask(output, error)
 
 	## An HTTP response at any status, for applications that classify statuses.
-	Response : SharedEngine.Response
+	Response : WebServiceWire.Response
 
 	## Why an HTTP request produced no response.
-	HttpFailure : SharedEngine.HttpFailure
+	HttpFailure : WebServiceWire.HttpFailure
 
 	## A fetched response, with its body retained as a file handle.
 	Fetched : FileInternal.Fetched
@@ -461,7 +462,7 @@ Engine := [].{
 
 	## Errors for an app that explicitly classifies a fetched response's status
 	## and keeps only a 2xx file body. File.fetch itself returns every status.
-	FetchError : SharedEngine.FetchError
+	FetchError : FileInternal.FetchError
 
 	## Ask through a declared request/result protocol, retaining its reader once.
 	ask_of : asker, input -> Ask(output, error)
