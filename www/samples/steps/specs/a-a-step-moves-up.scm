@@ -1,0 +1,23 @@
+(test "Steps — moving a step up moves one row, and undo moves it back"
+  (steps
+    (expect-text (test-id "steps") "PlanUp PlanDown PlanFinish PlanBuildUp BuildDown BuildFinish BuildTestUp TestDown TestFinish TestShipUp ShipDown ShipFinish Ship")
+    (mark-metrics)
+    (click (role button :name "Up Test"))
+    (expect-text (test-id "steps") "PlanUp PlanDown PlanFinish PlanTestUp TestDown TestFinish TestBuildUp BuildDown BuildFinish BuildShipUp ShipDown ShipFinish Ship")
+    (expect-metric-delta rows_moved 1)
+    (expect-metric-delta rows_created 0)
+    (expect-metric-delta rows_removed 0)
+    (mark-metrics)
+    (click (role button :name "Undo"))
+    (expect-text (test-id "steps") "PlanUp PlanDown PlanFinish PlanBuildUp BuildDown BuildFinish BuildTestUp TestDown TestFinish TestShipUp ShipDown ShipFinish Ship")
+    (expect-metric-delta rows_moved 1)
+    ; A finished step leaves the open steps, and an added one appears in place.
+    (expect-visible (test-id "Build"))
+    (click (role button :name "Finish Build"))
+    (click (role button :name "Open steps"))
+    (expect-absent (test-id "Build"))
+    (mark-metrics)
+    (click (role button :name "Add Review"))
+    (expect-text (test-id "steps") "PlanUp PlanDown PlanFinish PlanTestUp TestDown TestFinish TestReviewUp ReviewDown ReviewFinish ReviewShipUp ShipDown ShipFinish Ship")
+    (expect-metric-delta rows_created 1)
+    (expect-metric-delta rows_removed 0)))

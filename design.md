@@ -4614,7 +4614,7 @@ of them is platform semantics.
 | [roc-lang/roc#12949](https://github.com/roc-lang/roc/pull/12949) | Native links now require PIC libraries and PIE startup; roc-fuzz 0.6.0's immutable Linux inputs predate that requirement | The platform builds matching PIC musl inputs with its pinned Zig. Fuzz examples and campaigns always attempt their requested targets; compiler, linker and runtime failures fail the task. Linux needs matching PIC roc-star inputs |
 | [roc-lang/roc#12846](https://github.com/roc-lang/roc/issues/12846) | A record captured by one closure is copied on every update under `--opt=speed/size` in some call shapes | Sites return rebuilt closures from each branch; row sites rebuilt before running a handler |
 | [roc-lang/roc#13624](https://github.com/roc-lang/roc/issues/13624) | On `nightly-2026-11-27-f79ae91`, under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`), a function in another module that returns its record parameter whole on one path and takes a refcounted field of it on another keeps a borrowed signature: a whole-program build keeps per-module emission units but commits the owned field-take convention only for workers it marks exported, so the caller retains the field and every write copies it. The same source in the caller's module, or a body that takes the record apart with `match` before deciding, is linear. Every `Table.insert`, `put`, `replace`, `update` and `remove` an app folded over n keys copied every row: 99 ms at 10,000 keys and 391 ms at 20,000 under `--opt=size`; specialized builds were linear | `TableCore.keyed_write` takes the table apart with `match`, looks the key up in its parts and applies the operation's decision; each keyed operation is one call of it. Same rows, changes, versions and phases. The table-write scaling gate measures every operation at N and 4N keys in development, shipping and both speed lowerings. Restore the reads once the pinned compiler keeps a parameter owned across a field read |
-| [roc-lang/roc#13087](https://github.com/roc-lang/roc/issues/13087) | Under Boxy (`--specialize=no`, the default for size builds), `Dict.remove` copies its bucket data on every removal, making a sequence of removals quadratic; reproduced on `nightly-2026-11-18-a520eed` and `nightly-2026-11-27-f79ae91` | A table's keyed removal (`TableCore.drop_key`) is the equivalent `Dict.update` callback returning `Err(Missing)`, in a function of its own: on `nightly-2026-11-27-f79ae91` the same call written inline in `TableCore.keyed_write` copied the rows on every removal under `--opt=speed`. The independent DOM oracle removes row membership through the same callback. Removed keys leave the dictionary, with no tombstones, retained history or shared engine index. The original allocation-scaling guard and all inputs remain unchanged. Restore direct removal after the upstream fix passes those controls |
+| [roc-lang/roc#13087](https://github.com/roc-lang/roc/issues/13087) | Under Boxy (`--specialize=no`, the default for size builds), `Dict.remove` copies its bucket data on every removal, making a sequence of removals quadratic; reproduced on `nightly-2026-11-18-a520eed` and `nightly-2026-11-27-f79ae91` | A table's keyed removal (`TableCore.drop_key`) is the equivalent `Dict.update` callback returning `Err(Missing)`, in a function of its own: on `nightly-2026-11-27-f79ae91` the same call written inline in `TableCore.keyed_write` copied the rows on every removal under `--opt=speed`. The independent DOM oracle removes row membership through the same callback. Removed keys leave the dictionary, with no tombstones, retained history or shared engine index. The original allocation-scaling guard and all inputs remain unchanged. An ordered table's order removes a key from its chunk index the same way (`PosSeq.drop_key`), and a move writes the key's new chunk id over the old one with `Dict.insert`, never removing it; 1,000 moves cost the same at 5,000, 20,000 and 80,000 rows in both `--opt=speed` and `--opt=size`. Restore direct removal after the upstream fix passes those controls |
 | [roc-lang/roc#13221](https://github.com/roc-lang/roc/issues/13221) | On `nightly-2026-11-18-a520eed`, x64mac development builds corrupt interior strings extracted or rejoined after `Str.split_on`; retained lines from repeated `split_first` also reproduce it. Runtime inputs demonstrate lost leading bytes in filename IDs, compiler versions, scaffold lines, reports, requests and paths; the original filename control preserves its bytes on arm64mac and the Nov15 compiler | Validated filename, version and parent boundaries use equivalent `split_first`/`split_last` operations. The private CLI text helper assembles owned UTF-8 parts for affected ASCII-delimited lines, requests and path guards; hidden paths are classified directly from prefixes. No character is invented or repaired, all exact native/CLI checks remain required, and a byte comparison checks generated scaffolds. Remove the helper and workaround notes once the compiler preserves slicing |
 | [roc-lang/roc#13374](https://github.com/roc-lang/roc/issues/13374) | An erased closure that rebuilds itself reads its captures borrowed, so an update of a captured list copies it, when the erased call is in tail position (a deferred call never transfers the closure) or when the closure's result holds exactly one function (the callee keeps its own closure as the destination for it). The host boxes the engine state, so every site's function is erased: a turn copied the child list of every block on the event's path, linear in the block's fan-out | `Core.call` binds the site's answer before returning it, and `Inst` has a variant, `Spare(List(Inst(ctx)))`, that is never built (`call` crashes on it as internal), so a site's answer holds more than one function. Neither half alone keeps the captures owned. Commands, turns and counters are unchanged; `Inst` grows by its tag. Remove both once the pinned compiler owns an erased callee's captures |
 | Not filed upstream: [destructure-sharing and dict-update-sharing](https://github.com/lukewilliamboswell/roc-native-macos/blob/59f1746/patches/roc-compiler/README.adoc) | In optimized builds, a record taken apart by a destructuring statement or a parameter pattern keeps its refcounted fields shared until the function returns when it has two or more of them, and `Dict.update` copies a dictionary it shares when it grows. A table's keyed write (`TableCore.write`'s `{ rows, record, .. } = table`), `Engine.inner`'s `|{ t }| t` inlined into a cell's modifier, and a modifier handed a table its lens still held each copied the table's rows, so a turn that wrote a few rows cost the table and a loop of `Table.insert` was quadratic | `TableCore.keyed_write` and `Engine.inner` take the table apart with `match`; the change record takes a key with `contains` and `insert`; the table cell's lens (`Core.table_of`) keeps the table it began unwrapped and wraps it only to call the modifier. Same changes recorded, commands and turns. Restore the statements once the pinned compiler moves the parts of a destructured value |
@@ -4893,6 +4893,8 @@ cell : a -> Cells(whole, a, Cell(whole, a))                       # one cell sta
                                               # one cell: Engine.cell(x).map(|c| { c: c })
 table : Table(k, v)                                               # one cell holding rows by key, from its start;
         -> Cells(whole, Table(k, v), Cell(whole, Table(k, v)))    # k has is_eq and to_hash
+ordered_table : OrderedTable(k, v)                                # one cell holding rows by key in a placed order
+        -> Cells(whole, OrderedTable(k, v), Cell(whole, OrderedTable(k, v)))
 Cells(whole, st, h)                           # opaque: a description; { a: .., b: .. }.Engine.Cells
 Cells.map2 : Cells(whole, a, ha), Cells(whole, b, hb), (ha, hb -> hc)
              -> Cells(whole, (a, b), hc)      # what the record builder calls
@@ -4984,6 +4986,12 @@ table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq
 table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName,
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) },
+            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # the table's order
+ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, AttrName, (template as above) -> Elem(ctx)
+ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) },
+            (template as above) -> Elem(ctx)                                                        # q has is_eq
+ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query, keep, window } as above, AttrName, (template as above) -> Elem(ctx)
 QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] }
 sort_by : { keep : k, v -> Bool, sort : k, v -> s } -> QueryPlan(k, v, (s, k))
     where [s.order_relative_to : s, s -> [Before, Same, After], k.order_relative_to : k, k -> [Before, Same, After]]
@@ -5187,10 +5195,33 @@ Table.to_list : Table(k, v) -> List({ key : k, row : v })               # in no 
 Table.changes : Table(k, v) -> [Keyed(Dict(k, [Absent, Was(v)])), Rewritten]   # the last writing turn's changes
 Table.inverse : Table(k, v) -> Try(List([Put(k, v), Remove(k)]), [Rewritten])   # undoes the retained writing turn
 Table.apply : Table(k, v), List([Put(k, v), Remove(k)]) -> Table(k, v)
+
+Place(k) : [First, Last, Before(k), After(k)]
+OrderedWrite(k, v) : [Put(k, v, Place(k)), Move(k, Place(k)), Remove(k)]
+OrderedTable(k, v)                            # opaque: rows by key in a placed order, and this turn's changes
+OrderedTable.from_list : List({ key : k, row : v }) -> Try(OrderedTable(k, v), [DuplicateKey(k)])   # in list order
+OrderedTable.empty : {} -> OrderedTable(k, v)
+OrderedTable.len, get, contains                                         # as Table's
+OrderedTable.at : OrderedTable(k, v), U64 -> Try({ key : k, row : v }, [OutOfBounds])
+OrderedTable.index_of : OrderedTable(k, v), k -> Try(U64, [Missing])
+OrderedTable.first, last : OrderedTable(k, v) -> Try({ key : k, row : v }, [Empty])
+OrderedTable.neighbours : OrderedTable(k, v), k -> Try({ before : Try(k, [First]), after : Try(k, [Last]) }, [Missing])
+OrderedTable.slice : OrderedTable(k, v), Window -> List({ key : k, row : v })
+OrderedTable.fold, to_list                                              # in order
+OrderedTable.insert_at : OrderedTable(k, v), k, v, Place(k) -> OrderedTable(k, v)   # a held key or missing anchor: unchanged
+OrderedTable.put_at : OrderedTable(k, v), k, v, Place(k) -> OrderedTable(k, v)      # replace in place, or insert at the place
+OrderedTable.replace, update, remove                                    # as Table's, keeping the order
+OrderedTable.move : OrderedTable(k, v), k, Place(k) -> OrderedTable(k, v)          # missing key or anchor, self-anchor, no move: unchanged
+OrderedTable.update_all : OrderedTable(k, v), (k, v -> v) -> OrderedTable(k, v)    # a whole rewrite, keeping the order
+OrderedTable.changes : OrderedTable(k, v) -> [Keyed(Dict(k, [Absent, Was(v)])), Rewritten]   # rows only; a move is no row's change
+OrderedTable.inverse : OrderedTable(k, v) -> Try(List(OrderedWrite(k, v)), [Rewritten])     # undoes rows and order
+OrderedTable.apply : OrderedTable(k, v), List(OrderedWrite(k, v)) -> OrderedTable(k, v)
 ```
 
 These operations are for apps. `changes`,
-`inverse` and `apply` read and replay the retained writing turn. A later event
+`inverse` and `apply` read and replay the retained writing turn, of a table
+and of an ordered table alike; an ordered table's inverse also puts its
+keys back in the order the turn began with. A later event
 may read its inverse before writing; a history keeps an inverse that must
 survive the next write. A pure test reads which rows its transition recorded.
 

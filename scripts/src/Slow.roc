@@ -42,6 +42,7 @@ Slow := [].{
 		{ example: "worker-search", spec: "round-trip-search-and-report" },
 		{ example: "table", spec: "round-trip-edit-scroll-and-rewrite" },
 		{ example: "selection", spec: "round-trip-picks-and-focus" },
+		{ example: "ordered", spec: "round-trip-moves-and-filter" },
 		{ example: "ports", spec: "round-trip-bytes" },
 		{ example: "prerender", spec: "round-trip" },
 		{ example: "dbg", spec: "round-trip-dbg" },

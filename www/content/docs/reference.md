@@ -22,7 +22,7 @@ internal `Core` module, which apps cannot import. This page is the map of it. Th
 | Handoffs | `Program.with_handoffs`, `handoffs`, `open_files`, `open_links`, `Handoff`, `Handed` | [Files](@/docs/files.md#opening-files-and-links-at-launch) |
 | Contexts | `Root`, `StoreRoot(st)` (the top of an app with a store), `In(outer, s)`, `Row(outer, item)`, `Reach(ctx, st)` (how a context reaches the store; a function that uses cells asks `where [ctx.store : () -> Engine.Reach(ctx, _)]`) | [Thinking in Signals](@/docs/thinking-in-signals.md#contexts) |
 | Signals | `Signal`, `const`, `Signal.map`, `Signal.map2` (which Roc's record builder calls: `{ a: va, b: vb }.Engine.Signal` is a signal of the record, the way a decision reads several cells), `Signal.lift`, `Signal.lift_row`, text literals/interpolation and `Signal.to_text_signal` | [Thinking in Signals](@/docs/thinking-in-signals.md#signals-declare-what-they-read) |
-| The store | `cell`, `table`, `Cells(whole, st, h)` (a description, built with the record builder: `{ a: .., b: .. }.Engine.Cells`; a store of one cell is `Engine.cell(init).map(\|c\| { c: c })`), `Cells.map`, `Cells.map2`, `Cells.with_reset`, `store`, `Stored(tag, st)`, `Store(st, h)`, `Store.cells`, `Store.with_initial`, `Store.after`, `Store.read` | [Shared State](@/docs/shared-state.md) |
+| The store | `cell`, `table`, `ordered_table`, `Cells(whole, st, h)` (a description, built with the record builder: `{ a: .., b: .. }.Engine.Cells`; a store of one cell is `Engine.cell(init).map(\|c\| { c: c })`), `Cells.map`, `Cells.map2`, `Cells.with_reset`, `store`, `Stored(tag, st)`, `Store(st, h)`, `Store.cells`, `Store.with_initial`, `Store.after`, `Store.read` | [Shared State](@/docs/shared-state.md) |
 | Cells and writes | `Cell(st, a)`, `Cell.signal`, `Cell.state`, `Cell.set`, `Cell.update`, `Write(st)` | [Shared State](@/docs/shared-state.md#writes-are-values) |
 | Decisions | `handle`, `handle_by` (handlers generic over the payload), `react`, `react_by` (reactions): each from one pure function that returns a `List(Write(st))`; `does` (a handler from a list of writes, for a transition that needs nothing from the event) | [Shared State](@/docs/shared-state.md#decisions) |
 | State | `state`, `State(ctx, s)` (a piece of state as one context sees it, local or shared), `State.signal`, `State.lift`, `State.lift_row` | [Local State, Events, and Forms](@/docs/state-and-events.md) |
@@ -31,6 +31,7 @@ internal `Core` module, which apps cannot import. This page is the map of it. Th
 | Lists | `each`, `Row(outer, item)` (an `each` row's context), `RowRef`, `RowRef.key`, `RowRef.field`, `RowRef.item` (the whole item), `RowRef.select` | [Conditionals and Lists](@/docs/dynamic-structure.md#keyed-lists) |
 | Selections | `Selection(outer, k, v)` (what a drawn row sees as a function of its key), `keyed` (one key), `keyed_maybe` (one key or `Unselected`), `keyed_table` (a table cell: a set of keys, or state that belongs to a key), `Selection.select` (read in an `each` or a table view row), `Selection.lift`, `Selection.lift_row`, `KeyReach(row, outer, k)` (what a row context answers from `row_key`) | [Tables and Table Views](@/docs/tables-and-views.md#selection) |
 | Table views | `table_view`, `table_view_counted` (also counts the rows kept into an attribute of the parent), `ViewRow(outer, k)` (a drawn row's context), `TableViewProps` (`query`, `plan`, `window`), `sort_by` (the sort value's order, then the key's), `QueryPlan(k, v, s)` (the explicit `keep`, `sort`, `compare` form), `Window` (`start`, `count`), `every_row` (the window that draws every row) | [Tables and Table Views](@/docs/tables-and-views.md) |
+| Ordered views | `ordered_view` (an ordered table in its own order, through a window), `ordered_view_counted`, `ordered_view_where` (the rows `keep(query)` lets through), `ordered_view_where_counted`; the template is a table view's | [Tables and Table Views](@/docs/tables-and-views.md#ordered) |
 | Ordered values | `Order.pair`, `Order.asc`, `Order.desc`, `Order.directed`, `Order.utf8`, `Order.compare`; types whose `order_relative_to` also works with ordinary Roc sorting | [Tables and Table Views](@/docs/tables-and-views.md#the-query-is-data) |
 | URL values | `Url.parse`, checked literals, `append_path_segments`, `append_query_param`, `resolve`, `request_target`, `path_segments`, `query_pairs` | [Building URLs](@/docs/effects-and-browser.md#building-urls) |
 | Attributes | `Attr`, `attr`, `attr_s` (present text, including empty), `attr_presence` (a signal of `Absent` or `Present(text)`), `class`, `class_s`, `test_id`, `test_id_s`, `ref`, `ref_s` (a signal of the reference's name, including in a row; the empty name names nothing) | [Attribute values](#attribute-values), [Focus](@/docs/effects-and-browser.md#focus) |
@@ -90,6 +91,24 @@ wrote.
 
 Table bookkeeping belongs to the internal `TableCore` module and is absent
 from `Engine.Table`.
+
+## OrderedTable
+
+`OrderedTable(k, v)` is the value an ordered table cell holds: rows by key,
+in the order the user placed them (`import pf.Engine exposing
+[OrderedTable]`). A `Place(k)` is `First`, `Last`, `Before(key)` or
+`After(key)`; see [Ordered tables](@/docs/tables-and-views.md#ordered).
+
+| Area | Symbols |
+|---|---|
+| Building | `from_list` (in list order; `Err(DuplicateKey(key))` for two rows with one key), `empty` |
+| Placing | `insert_at` (unchanged for a held key or a missing anchor), `put_at` (replace in place, or insert at the place), `move` (unchanged for a missing key or anchor, the row as its own anchor, or the place it already has) |
+| Keyed writes | `replace`, `update`, `remove` (each keeps the order; unchanged for a key it does not hold) |
+| Whole rewrites | `update_all` (change every row, keeping the order); a `set` of a new table |
+| Reading | `get`, `contains`, `len`, `at`, `index_of`, `first`, `last`, `neighbours` (the keys before and after a row), `slice`, `fold` and `to_list` (in order) |
+| This turn's changes | `changes` (the keys whose rows it wrote, added or removed), `inverse` (the `OrderedWrite`s that undo its rows and its order, or `Err(Rewritten)`), `apply` (a list of `Put(k, v, Place(k))`, `Move(k, Place(k))` and `Remove(k)`) |
+
+Its bookkeeping belongs to the internal `OrderedTableCore` module.
 
 ## Html
 

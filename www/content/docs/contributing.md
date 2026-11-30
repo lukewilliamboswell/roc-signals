@@ -37,7 +37,7 @@ recipe ready.
 |---|---|
 | `engine/` | The pure Roc engine package (`main.roc`), its authoring types and its host interface (`EngineHost.roc`). The engine implements scheduling (`Core.roc`, `Sig.roc`), reconciliation (`Reconcile.roc`), requests (`FxCore.roc`) and tables and their views (`TableCore.roc`, `View.roc`, `Seq.roc`). Its internal test root is `main-fuzz.roc`. |
 | `platform/` | The Web platform wraps the engine's authoring API and adds the HTML and SVG vocabularies, hosted worker effects, the Wasm host and JavaScript runtime, and the native spec runner. Its internal `main-fuzz.roc` also exposes the Web oracle and spec parser for properties that exercise them. |
-| `tests/` | Native lifetime contracts, browser contract tests and the apps they drive (`tests/apps/`, for example `store` for cells read and written at depth, `writes` for decisions, resets and `also`, `table` for a table and its table views, `selection` for keyed selections read by the rows of a table view and an `each`, `remount` for `remount_on`, `files` for file handles, `file-effects` for operations on files, `ports` for ports, `worker-typed` for the task API, `deep-payload` for the payload's nesting bound, `prepared` for preparations, `tasks` for jobs that read and build files, `outbox` for posting requests and `gather` for one question split over several jobs, with the platform's fuzz targets of the effect channel and the controls beside their test apps as `fuzz-<subject>.roc`), the Chrome spec replay, and the release check helper |
+| `tests/` | Native lifetime contracts, browser contract tests and the apps they drive (`tests/apps/`, for example `store` for cells read and written at depth, `writes` for decisions, resets and `also`, `table` for a table and its table views, `selection` for keyed selections read by the rows of a table view and an `each`, `ordered` for an ordered table drawn through a filtered, counted ordered view, `remount` for `remount_on`, `files` for file handles, `file-effects` for operations on files, `ports` for ports, `worker-typed` for the task API, `deep-payload` for the payload's nesting bound, `prepared` for preparations, `tasks` for jobs that read and build files, `outbox` for posting requests and `gather` for one question split over several jobs, with the platform's fuzz targets of the effect channel and the controls beside their test apps as `fuzz-<subject>.roc`), the Chrome spec replay, and the release check helper |
 | `fuzz/` | The platform's fuzz targets of the shared support (the spec, wire and port formats, generated site trees, and tables with their views) and of the engine's pure cores (read signatures and write sets, a table's changes, a view kept from them, the request lifecycle and the reconciliation plan) |
 | `examples/` | The example apps, each with its specs, any fuzz targets of its own pure logic (`fuzz-<subject>.roc`), and any JavaScript of its own beside it (the port handlers of the Reading List, the Status Page and the Million-Row Explorer, `ports.mjs`; the simulated service of Conduit, Field Notes and the Status Page, `backend.mjs`; the Log Explorer's `log-timings` element, `timings.mjs`, the Status Page's `latency-feed-monitor`, `feed-monitor.mjs`, and the Million-Row Explorer's `query-meter`, `meter.mjs`); `examples/shared/` holds the JavaScript several examples load (the `plume-chart` and `worker-pool-panel` elements) |
 | `cli/` | The source of `signals.roc`, the tool app authors run to create, serve, build and test an app (below) |
@@ -771,7 +771,15 @@ drawn rows, against a filter, a sort and a slice of a plain list),
 explicit depth for every follow-up) and `fuzz/reconcile` (`Reconcile.plan`
 applied to lists of up to thousands of keys), and `fuzz/table-write-matrix`
 (every single-key keyed write of `TableCore.Table` and `Engine.Table`, from
-every state one key can be in, against a pure reference). `fuzz/table-changes` and
+every state one key can be in, against a pure reference),
+`fuzz/ordered-place-matrix` (every single write of an ordered table of up to
+four rows at every key and place, against a list, with its inverse) and
+`fuzz/ordered-table-changes` (`OrderedTableCore`'s rows, order and changes
+over branching `Store.after` histories, with chunks of four keys and their
+structural invariants). `fuzz/ordered-view` drives the engine: an ordered
+table drawn by `ordered_view_counted`, `ordered_view` and
+`ordered_view_where`, checked against the `Dom.roc` oracle, the settle check
+and the exact rows created, removed and moved. `fuzz/table-changes` and
 `fuzz/view-follow` also replay fixed histories whose every turn states its
 outcome, kept as Roc values beside each target (`ChangeVectors.roc`,
 `FollowVectors.roc`): `roc test` on the target's root replays them against
@@ -822,9 +830,9 @@ standalone builds use their own app as the suite root.
 | Suite | Members |
 |---|---|
 | `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
-| `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls` |
+| `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
-| `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile` |
+| `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
 | `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |

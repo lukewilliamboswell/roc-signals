@@ -30,7 +30,7 @@ outcome and the accumulator. Messages are:
   `False` to children).
 
 Every site kind — `state`, `when`, `switch`, `remount_on`, `each`,
-`table_view`, `derive`, `resource`, effect sites, and the root site, which
+`table_view` and the ordered views, `derive`, `resource`, effect sites, and the root site, which
 holds the view's top block and receives the store in its context for each
 call — implements these three messages.
 The engine therefore needs no node table, no erased value registry and no
@@ -46,8 +46,8 @@ A site's environment is a typed context:
 - `In(outer, s)` — inside a state, derived or asynchronous layer of type `s`.
 - `Row(outer, item)` — inside one row of an `each` site: its text key and
   its item.
-- `ViewRow(outer, k)` — inside one drawn row of a table view: the table's
-  key, typed as the table types it.
+- `ViewRow(outer, k)` — inside one drawn row of a table view or an ordered
+  view: the table's key, typed as the table types it.
 
 Each `In`, `Row` or `ViewRow` adds a *layer*, named by its index on the path
 from the root. Values crossing into a nested context are lifted explicitly
@@ -602,6 +602,112 @@ app-facing type makes it impossible for an app to call it.
   removal, which no app can avoid. An `expect` over `Store.after` sees that
   the transition wrote no row.
 
+### Ordered tables and their views
+
+An *ordered table* is a store cell that holds rows by key in an order the
+user chose: a list ordered by hand, the cards of a column, an outline in
+depth-first order. It is made with `Engine.ordered_table(start)`, and its
+cell is an ordinary `Cell(st, OrderedTable(k, v))`. A table has no order of
+its own and a view sorts it by a field; storing a rank in that field makes
+one move rewrite every rank between the two places, and a fractional rank
+pushes rebalancing onto the app. An ordered table's writes name the row
+they place and where it goes instead.
+
+- **Placed by key.** `Place(k)` is `First`, `Last`, `Before(key)` or
+  `After(key)`. `insert_at` and `put_at` add a row at a place, `move`
+  moves a held row there, and `replace`, `update` and `remove` act on a
+  row where it is. `at`, `index_of`, `first`, `last`, `slice`, `fold` and
+  `to_list` read in order, and `neighbours(key)` gives the keys just
+  before and after a row, which is what a "move up" decision reads.
+- **Race-safe writes record nothing.** A write that cannot apply leaves
+  the table as it was, records nothing and counts no write: `insert_at`
+  of a held key; `move`, `replace`, `update` and `remove` of a missing
+  key; an anchor the table does not hold; a key anchored at itself; and a
+  move to where the row already is. An earlier write of the same event may
+  have removed the row or the anchor, so none of them is an error, and
+  none guesses another place (no fallback to `Last`).
+- **The order is chunks with stable ids.** `PosSeq` holds the keys in
+  chunks of at most 512, each with an id that does not change when another
+  chunk splits or merges, and a key's chunk is found by its id in one
+  lookup. Inserting, removing and moving a key cost the chunk it is in and
+  a pass over the chunk ids in order, which is the table's size divided by
+  the chunk size; no write moves another chunk's keys or renames them.
+  Splitting a chunk renames only the keys that move to the new one, and
+  no two neighbouring chunks hold half a chunk or fewer between them, so
+  the chunk count stays within four times the table's size over the chunk
+  size, plus one. A move writes the key's new id over its old one rather
+  than removing and inserting it (see
+  [Compiler Limitations](../design.md#compiler-limitations)).
+- **The rows are a table, the order beside them.** An ordered table holds
+  a table (`TableCore`) and its order, so its rows' changes, its identity,
+  its count and its recording phase are the table's own, and a cell's
+  lens, a reset, `Store.after` and the root's rearming treat it as they
+  treat a table: a write that leaves another ordered table in the cell is a
+  whole rewrite, and the root rearms it at the end of the turn that wrote
+  it. Every write, of a row or of the order, adds one to the count.
+- **Changes: the rows', and the order's.** `changes` names the keys whose
+  rows the turn wrote, added or removed, with each row before its first
+  write, as a table's do; a move changes no row and is not named there.
+  Beside them the table logs each change of its order with the key after
+  the row's old place (or `Last`), and the row a removal took. `inverse`
+  undoes the order's changes from the last to the first, then puts every
+  written row back where it is. Each step of the log is undone exactly
+  in the order it was made, because when its undo runs the table is as the
+  step left it: the key it names as the old successor is there. So the
+  rows and the order come back as they were even when an anchor was moved
+  or removed later in the turn. The log is bounded by the table: a turn
+  whose order changes exceed one per eight rows, beyond 64, is recorded as
+  a whole rewrite and has no inverse.
+
+The two views draw an ordered table with the template a table view has: a
+row's key and a `State` of its row, whose write is `OrderedTable.update` of
+that key, so a row component draws either kind of table. Their site is the
+table view's site (`view_site`), over the operations of an `OrderedView`
+instead of a `View`, so its rows, its selection, its one change of the
+rows drawn, its count and its settle check are the same.
+
+- **`ordered_view`: the table is the order.** It keeps no order of its
+  own. Its window is a slice of the table's order, so a mount, a scroll,
+  a whole rewrite and missed writes cost the rows drawn, never the table.
+  A turn that only wrote rows marks the drawn rows of the keys it wrote. A
+  turn that changed the order reaches the window only if a key it placed
+  was drawn or is now in the window, or the window's first key or its
+  length changed: otherwise the window is a run of keys the turn did not
+  place, and the same run as before. That costs a lookup of the place of
+  each key placed.
+- **`ordered_view_where`: the kept keys in the table's order.** The site
+  keeps the keys `keep(query)` lets through in a `PosSeq` of their own. A
+  turn removes the keys it placed, so the keys left keep the table's order
+  among themselves; a key whose row it wrote but did not place stays,
+  leaves or enters as `keep` now answers; then each placed key `keep` lets
+  through is inserted by a binary search against the table's order. A
+  change at or before the window's last position reaches the window. A
+  change of query to an unequal value, a rewrite, missed writes and changes
+  large next to the table build the kept keys again with a pass over the
+  table in order, with no sort.
+- **One change of the rows drawn.** When a turn reaches the window, the
+  view draws it once, comparing the rows drawn before with the window
+  after (`View.diff`, the comparison a table view draws with): rows that
+  left are removed, rows that entered are created, kept rows off one
+  longest run of their old order are moved, and drawn rows whose rows were
+  written are marked. A move within the window is one `MOVE`, an insert
+  one `INST`, a write of a row's value no structural command and an
+  evaluation of that row's holes that read it.
+- **Counted.** `ordered_view_counted` and `ordered_view_where_counted` set
+  their parent element's attribute to the number of rows the view keeps,
+  under the rules of `table_view_counted`.
+
+**Known limits.**
+
+- A change of the order that reaches the window costs the rows drawn, as
+  a table view's move does: with every row drawn (`every_row`), one moved
+  row costs the whole view. The command it emits is still one `MOVE`.
+- Finding a position (`at`, `index_of`, `compare_order`, a slice's start)
+  passes over the chunk ids, the table's size divided by 512; a filtered
+  view's insert makes a binary search of such comparisons.
+- `neighbours` is a lookup and the chunk, plus the chunk ids at a chunk's
+  edge.
+
 ### State, derivation and conditionals
 
 - `state(init, body)` adds a layer holding a typed value per instance of its
@@ -858,6 +964,7 @@ Rules:
 | Change an item's key | End the old row, create a new one | Remove and insert |
 | Move an item between `each` sites | Dispose at the old site, create at the new | No cross-site transfer |
 | Write a row of a table | Preserve the row in every view whose window holds it before and after; re-evaluate its holes that read the row | Update only changed holes; move its nodes if its place changed |
+| Move a row of an ordered table | Preserve the row in every view whose window holds it before and after | Move its nodes: one `MOVE` within a window |
 | A row leaves a table view's window (a scroll, a change of query, a move past the window's edge, removal from the table) | Dispose the row's sites, as for a removed key; its admitted requests reparent to the table view site. The table's row is untouched | Remove its node |
 | A row enters a table view's window | A new row lifetime. Rows that enter in one turn are created from the first to the last, as a mount creates them | Build new structure |
 | One event writes two of a table view's table, query and window | A row in the window before the event and after it is preserved; no row is created that the event does not leave drawn | One change of the rows drawn: move, remove and insert as the window after the event requires |
@@ -1058,7 +1165,8 @@ Pruning happens at observation points:
 - `resource` compares its layer after each `pending` and `resolve` to its
   previous value;
 - `when`/`switch` compare the selected branch, and `remount_on` its key;
-- a table view site compares its query and its window with the ones it holds;
+- a table view site and an ordered view site compare their query and their
+  window with the ones they hold;
 - effect sites compare their watched value.
 
 States and cells do not prune on write: a handler that returns an equal value
@@ -1226,6 +1334,11 @@ keys a turn wrote in a table.
 | Row event | O(1) to find the row (slot from the node id) | key or list scan |
 | Keyed writes to a table, per table view | Per written key: two placements with the query, a search of the ordered keys and a move inside one chunk. O(W) more when a change reaches the window. O(J) row evaluations and DOM commands at most | a pass over the table; a comparison of two lists of rows; a copy of the table |
 | A move of a row within a view | O(W) | O(T) |
+| A write of an ordered table (`insert_at`, `move`, `remove`) | O(chunk + T/chunk) to place the key, and one log step | moving or renaming other chunks' keys; a rewrite of ranks |
+| A keyed turn of an ordered table, per `ordered_view` | One lookup of the place of each key placed, O(J (chunk + T/chunk)); O(W) more when a change reaches the window; O(J) row evaluations otherwise | a pass over the table or its order; a copy of the order |
+| A keyed turn of an ordered table, per `ordered_view_where` | Per key written or placed: a call of `keep` and, if placed, a removal and a binary search of the table's order, O((chunk + T/chunk) log T); O(W) more when a change reaches the window | a pass over the table; a sort |
+| Mount, scroll, rewrite or miss writes of an `ordered_view` | O(W + T/chunk) | O(T) |
+| Change an `ordered_view_where`'s query, rewrite its table, mount it | O(T) with `keep`, in order, no sort | — |
 | Change a table view's window | O(old window + new window), plus the chunk count to find the position | touching the ordered keys or the table |
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
