@@ -5108,41 +5108,17 @@ on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> 
 ignore : {} -> Reaction(ctx, a, result)
 on_cleanup : Str, Signal(ctx, a), (a -> List(Command)) -> Elem(ctx)   # an awaited request does not compile
 cleanup : Str -> Elem(ctx)
-Request : [Http({ method : Method, url, headers, body, timeout_ms, cache, credentials }), EnvironmentSnapshot, StorageGet(Str), SessionStorageGet(Str), Timer(U32),
-       Crypto(CryptoRequest),
-       Work({ task : Str, input : List(U8), files : List(File), timeout_ms : U32,
-              on_dispose : [Stop, Keep], on_cancel : [Stop, Finish],
-              prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })],
-              refusal : [None, TooDeep, NanKeys] }),
-       Interval(U32), Popstate, OnlineChanges, VisibilityChanges, MediaChanges(Str),
-       StorageChanges(Str), StorageWriteFailures,
-       ClipboardWrite({ text : Str, html : [Plain, Html(Str)] }), Self, Push(Str),
-       Replace(Str), Title(Str), Focus(Str), Blur(Str), SelectText(Str), ApplyValue(Str), FocusInPlace(Str),
+# Generic request data used by Ask.sent. The Web asks above provide typed answers.
+ServiceRequest, ServiceCommand, ServiceResult       # opaque platform data
+Request : [ServiceRequest(ServiceRequest), ServiceCommand(ServiceCommand), Self,
+       ViewTransition(List(Str)), Focus(Str), Blur(Str), SelectText(Str), ApplyValue(Str), FocusInPlace(Str),
        ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
-       ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-       StorageSet(Str, Str), StorageRemove(Str), SessionStorageSet(Str, Str), SessionStorageRemove(Str), ReadBytes({ file, max_bytes }),
-       ReadUtf8({ file, max_bytes }),
-       Upload({ method : UploadMethod, url, headers, body : File, timeout_ms, credentials }), Sha256(File), ObjectUrl(File),
-       PortCommand({ port, message, refusal : [None, TooDeep] }), PortCall({ port, message, timeout_ms, refusal : [None, TooDeep] }),
-       PortSubscribe({ port, message, refusal : [None, TooDeep] }),
-       Save({ file : File, name : Str }), Fetch({ method : Method, url, headers, timeout_ms, cache, credentials }),
-       ViewTransition(List(Str))]
-Command : [Push(Str), Replace(Str), Title(Str), Focus(Str), Blur(Str), SelectText(Str), ApplyValue(Str), FocusInPlace(Str),
+       ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior })]
+Command : [ServiceCommand(ServiceCommand), ViewTransition(List(Str)),
+       Focus(Str), Blur(Str), SelectText(Str), ApplyValue(Str), FocusInPlace(Str),
        ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
-       ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-       StorageSet(Str, Str), StorageRemove(Str), SessionStorageSet(Str, Str), SessionStorageRemove(Str),
-       PortCommand({ port, message, refusal : [None, TooDeep] }), Save({ file : File, name : Str }), ViewTransition(List(Str))]     # the requests that await nothing: a cleanup's plan
-Result : [Environment(Boot), Http({ status, headers, body }), Network(Str), Timeout, Value(Str), Missing,
-       CryptoKey(CryptoKey), CryptoBytes(List(U8)),
-       CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError),
-       Fired(I64), Location(Str), Online(Bool), Visible(Bool), Matches(Bool), Now, Refused,
-       Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault),
-       WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError),
-       FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str),
-       PortAnswer(PortMessage), PortFailed(PortFailure), Copied,
-       ClipboardFailed([NotAllowed, Unavailable]),
-       StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] }),
-       Fetched({ status : U16, headers : List((Str, Str)), body : File })]
+       ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior })]
+Result : [ServiceResult(ServiceResult), Now, Refused]
 FileError : [Unreadable, TooLarge, InvalidUtf8, Unavailable, Refused, OutsideFile]
 PortMessage : { json : Str, blobs : List(List(U8)), files : List(File) }
 PortFailure : [Threw(Str), TooLarge, Closed]
