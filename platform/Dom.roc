@@ -1223,6 +1223,17 @@ Dom := [].{
 					_ => Fetch(id, method, url, $headers, timeout, options)
 				}
 			}
+			9 | 10 => {
+				(port, at) = Dom.str(payload, 0)
+				(msg, after_msg) = Dom.port_msg_at(payload, at, Held(tokens))
+				if kind == 9 {
+					Dom.service_end(payload, after_msg + 4)
+					PortCall(id, port, msg, Dom.u32(payload, after_msg))
+				} else {
+					Dom.service_end(payload, after_msg)
+					PortListen(id, port, msg)
+				}
+			}
 			2 | 16 | 17 | 18 => {
 				(key, next) = Dom.str(payload, 0)
 				Dom.service_end(payload, next)
@@ -1302,7 +1313,7 @@ Dom := [].{
 			}
 			_ => return ServiceAsk(request)
 		}
-		if ![11, 12, 13, 14].contains(kind) and !tokens.is_empty() {
+		if ![9, 10, 11, 12, 13, 14].contains(kind) and !tokens.is_empty() {
 			crash "contract: this Web service takes no handles"
 		}
 		typed
@@ -1328,7 +1339,13 @@ Dom := [].{
 			Dom.service_end(payload, end)
 			return Save(file, name)
 		}
-		if kind < 100 or kind > 106 or !tokens.is_empty() {
+		if kind == 107 {
+			(port, at) = Dom.str(payload, 0)
+			(msg, end) = Dom.port_msg_at(payload, at, Held(tokens))
+			Dom.service_end(payload, end)
+			return PortSend(port, msg)
+		}
+		if kind < 100 or kind > 108 or kind == 107 or !tokens.is_empty() {
 			crash "contract: invalid Web command kind or handles"
 		}
 		(text, at) = Dom.str(payload, 0)
@@ -1344,6 +1361,7 @@ Dom := [].{
 			102 => Title(text)
 			104 => Remove(text)
 			106 => SessionRemove(text)
+			108 => PortUnsent(text)
 			_ => crash "internal: a checked Web command kind has no decoder"
 		}
 	}
@@ -1369,7 +1387,10 @@ Dom := [].{
 	## A port message at `at`: `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32
 	## (token:u64 start:u64 len:u64)*`, and where it ends.
 	port_msg : List(U8), U64 -> (PortMsg, U64)
-	port_msg = |b, at| {
+	port_msg = |b, at| Dom.port_msg_at(b, at, Inline)
+
+	port_msg_at : List(U8), U64, [Inline, Held(List(U64))] -> (PortMsg, U64)
+	port_msg_at = |b, at, backing| {
 		(json, a1) = Dom.str(b, at)
 		nblobs = Dom.u32(b, a1).to_u64()
 		var $a = a1 + 4
@@ -1382,9 +1403,25 @@ Dom := [].{
 		nfiles = Dom.u32(b, $a).to_u64()
 		$a = $a + 4
 		var $files = []
-		while $files.len() < nfiles {
-			$files = $files.append({ token: Dom.u64(b, $a), start: Dom.u64(b, $a + 8), len: Dom.u64(b, $a + 16) })
-			$a = $a + 24
+		match backing {
+			Inline => {
+				while $files.len() < nfiles {
+					$files = $files.append({ token: Dom.u64(b, $a), start: Dom.u64(b, $a + 8), len: Dom.u64(b, $a + 16) })
+					$a = $a + 24
+				}
+			}
+			Held(tokens) => {
+				if tokens.len() != nfiles {
+					crash "contract: port message file count differs from its handles"
+				}
+				for token in tokens {
+					if token.shr_wrap(16).to_u8_wrap() != 1 {
+						crash "contract: a port message expects Blob handles"
+					}
+					$files = $files.append({ token, start: Dom.u64(b, $a), len: Dom.u64(b, $a + 8) })
+					$a = $a + 16
+				}
+			}
 		}
 		({ json, blobs: $blobs, files: $files }, $a)
 	}

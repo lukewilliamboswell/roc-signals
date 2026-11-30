@@ -1,6 +1,6 @@
 import star.Fuzz
 import star.Star
-import engine.PortJson
+import pf.PortJson
 import engine.Wire
 
 ## The port message format is total over arbitrary text, and stable once a

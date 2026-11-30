@@ -1,3 +1,5 @@
+import PortJson
+import PortRegistry
 import WebEffects
 import FileType
 import ProgramCore
@@ -777,7 +779,7 @@ Engine := [].{
 	## A port message as it crosses: JSON text, the byte blocks its
 	## `{"$bytes":N}` markers name and the files its `{"$file":N}` markers
 	## name. `Port` writes and reads it for an app's own types.
-	PortMessage : SharedEngine.PortMessage
+	PortMessage : PortJson.Message
 
 	## Why a port request has no answer: the page's JavaScript threw or
 	## rejected, or answered with something that is not JSON data (`Threw`,
@@ -789,11 +791,11 @@ Engine := [].{
 	## How a subscription's undelivered messages wait: `Latest` keeps only
 	## the newest; `Every(n)` keeps up to `n` (1 to 1024) in order and refuses
 	## the JavaScript's `emit` beyond them.
-	PortDelivery : SharedEngine.PortDelivery
+	PortDelivery : PortRegistry.Delivery
 
 	## A port the program registers with `Program.with_ports`: its name and
 	## shape. Each typed port makes its own (`registration`).
-	PortRegistration : SharedEngine.PortRegistration
+	PortRegistration : PortRegistry.Registration
 
 	## Why an operation on a file produced nothing. One closed type for every
 	## operation on a file, each of which says which arms it can produce:

@@ -3347,7 +3347,16 @@ Core := [].{
 	## The platform can check issued service requests against its bounded
 	## declarations before a turn's batch is published.
 	with_service_check : Program(st), (U16, List(U8) -> Try({}, Str)) -> Program(st)
-	with_service_check = |app_program, check_service| { ..app_program, check_service }
+	with_service_check = |app_program, check_service| {
+		earlier = app_program.check_service
+		{
+			..app_program,
+			check_service: |kind, payload| {
+				earlier(kind, payload)?
+				check_service(kind, payload)
+			},
+		}
+	}
 
 	## Validate authored attachment metadata before the declaration can be retained.
 	check_declaration : Core.StartupProfile, List(Declaration), { section : U8, bytes : List(U8), entries : List(EntryRoutes.Path) } -> Try({}, Str)
@@ -3466,11 +3475,12 @@ Core := [].{
 		tasks = p.worker_names
 		ports = p.ports
 		check_service = p.check_service
-		sections = p.sections.append({ section: 14, bytes: startup_declaration(p.startup) })
+		sections = p.sections
+		startup = p.startup
 		{
 			version: p.version,
 			tasks,
-			keys: || encode_declarations(sections),
+			keys: || encode_declarations(sections.append({ section: 14, bytes: startup_declaration(startup) })),
 			init: |boot| init({ workers: tasks, ports, check_service }, p.ingress, p.service_budget, boot),
 			event: p.event,
 			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
@@ -8776,7 +8786,7 @@ Fx : {
 ## settle check (`Core.settled`) when the view it holds is not the one its
 ## table gives from scratch; the check reports it, and the pass it ran in
 ## is discarded.
-TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckTask(Str, List(U32)), CheckService(Services.Request, List(U32)), Port(PortAt), Drift(Str)]
+TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckTask(Str, List(U32)), CheckService(U16, List(U8), List(U32)), Port(PortAt), Drift(Str)]
 
 ## A port request waiting for the end of its turn (see [Ports]): the
 ## request, the site that issued it, and where its bytes go: at offset `at`
@@ -9277,7 +9287,7 @@ turn_end_later = |tx, path, req, taken| {
 		PortCall({ port, message, timeout_ms, refusal: TooDeep }) => Port({ req: Call(port, message, timeout_ms), path, slot: Refused })
 		PortSubscribe({ port, message, refusal: None }) => Port({ req: Subscribe(port, message), path, slot })
 		PortSubscribe({ port, message, refusal: TooDeep }) => Port({ req: Subscribe(port, message), path, slot: Refused })
-		ServiceRequest(service) => CheckService(service, path)
+		ServiceRequest(service) => CheckService(service.kind(), service.payload(), path)
 		_ => Skip
 	}
 	match entry {
@@ -9286,7 +9296,7 @@ turn_end_later = |tx, path, req, taken| {
 		ScrollIntoView(n, props) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(ScrollIntoView(n, props)) })
 		ScrollTo(n, props) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(ScrollTo(n, props)) })
 		Port(p) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Port(p)) })
-		CheckService(service, site) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(CheckService(service, site)) })
+		CheckService(kind, payload, site) => with_fx(tx, |fx| { ..fx, focus: fx.focus.append(CheckService(kind, payload, site)) })
 	}
 }
 
@@ -9342,7 +9352,17 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 			ServiceCommand(sent) => {
 				{ kind, payload, handles } = Services.command_data(sent)
 				{ cmds, next, free, routes, work, paths, site_free, observations, fx } = $tx
-				$tx = { cmds: put_service_body(put_u16(cmds.append(33), kind), { payload, handles }), next, free, routes, work, paths, site_free, observations, fx }
+				$tx = {
+					cmds: put_service_body(put_u16(cmds.append(33), kind), { payload, handles }),
+					next,
+					free,
+					routes,
+					work,
+					paths,
+					site_free,
+					observations,
+					fx: { ..fx, focus: fx.focus.append(CheckService(kind, payload, path)) },
+				}
 			}
 			Save({ file, name }) => {
 				# Opcode 20 is not counted by opcode: index 20 of the work
@@ -10180,7 +10200,7 @@ flush_turn = |incoming, programs| {
 					if !programs.workers.contains(task) {
 						crash "contract: worker task \"${task}\" is not registered; add its registration to with_workers (site ${show_path(path)})"
 					}
-				CheckService(service, path) => match (programs.check_service)(service.kind(), service.payload()) {
+				CheckService(kind, payload, path) => match (programs.check_service)(kind, payload) {
 					Ok(_) => {}
 					Err(reason) => crash "contract: ${reason} (site ${show_path(path)})"
 				}

@@ -5117,6 +5117,13 @@ export class RocEngineRuntime {
       if (file && (offset > file.size || len > file.size - offset)) throw new ContractFault("contract: file range is outside the held file");
       return { file, start: offset, len, token: tokens[0], blob: file === undefined || offset === 0 && len === file.size ? file : file.slice(offset, offset + len) };
     };
+    const portMessage = () => {
+      if (handleKinds.some(value => value !== 1)) throw new ContractFault("contract: a port message expects Blob handles");
+      const port = text();
+      const message = this.readPortMessage(payload, view, at, preflight, handles);
+      at = message.at;
+      return { port, msg: message.msg };
+    };
     const network = () => {
       const method = text(), url = text(), count = word();
       if (count > (payload.length - at) / 8) throw new ContractFault("contract: malformed HTTP header count");
@@ -5150,7 +5157,7 @@ export class RocEngineRuntime {
         checkedEnd();
         return request("crypto", crypto.request);
       }
-      if (![11, 12, 13, 14].includes(kind)) checkedHandles([]);
+      if (![9, 10, 11, 12, 13, 14].includes(kind)) checkedHandles([]);
       if (progressMs !== 0 && ![1, 12, 15].includes(kind)) throw new ContractFault("contract: service has no transfer progress");
       switch (kind) {
         case 1: effect = request("http", network()); break;
@@ -5164,6 +5171,8 @@ export class RocEngineRuntime {
         case 5: effect = request("popstate"); break;
         case 6: effect = request("online"); break;
         case 7: effect = request("visibility"); break;
+        case 9: effect = request("portcall", { ...portMessage(), timeout: word() }); break;
+        case 10: effect = request("portsub", portMessage()); break;
         case 11: {
           const mode = byte(), range = ref(), maxBytes = natural();
           if (mode !== 1 && mode !== 2) throw new ContractFault("contract: invalid file read mode");
@@ -5192,7 +5201,7 @@ export class RocEngineRuntime {
         case 22: effect = request("environment"); break;
       }
     } else {
-      if (kind !== 63) checkedHandles([]);
+      if (kind !== 63 && kind !== 107) checkedHandles([]);
       switch (kind) {
         case 63: {
           const range = ref(), name = text();
@@ -5202,6 +5211,8 @@ export class RocEngineRuntime {
         case 100: effect = { op: "push", url: text() }; break;
         case 101: effect = { op: "replace", url: text() }; break;
         case 102: effect = { op: "title", text: text() }; break;
+        case 107: effect = { op: "port", ...portMessage() }; break;
+        case 108: effect = { op: "unsent", port: text() }; break;
         case 103: case 104: case 105: case 106: {
           const key = text(), set = kind === 103 || kind === 105;
           effect = { op: set ? "set" : "remove", session: kind >= 105, key, value: set ? text() : undefined };
@@ -5855,8 +5866,10 @@ export class RocEngineRuntime {
 
   serviceAnswer(id, payload, report) {
     const kind = this.serviceRoutes.get(id);
-    if (kind === undefined || payload[0] === 26) return payload;
-    const ends = !report && ![4, 5, 6, 7, 16, 18, 20].includes(kind);
+    const head = payload.parts?.[0] ?? payload;
+    if (kind === undefined || head[0] === 26) return payload;
+    const terminalPort = head[0] === RES_PORT_FAILED && (head[1] === 1 || head[1] === 3);
+    const ends = !report && (kind === 10 ? terminalPort : ![4, 5, 6, 7, 16, 18, 20].includes(kind));
     if (ends) this.serviceRoutes.delete(id);
     return {
       serviceAnswer: { original: payload, ends },
@@ -6662,12 +6675,9 @@ export class RocEngineRuntime {
   // ---------------------------------------------------------------------
   // Ports (see "Ports" above).
 
-  // A port message at `at` in a batch: `json:str nblobs:u32 (len:u32
-  // bytes)* nfiles:u32 (token:u64 start:u64 len:u64)*`. The blobs are
-  // copied out of linear memory (it may move before the handler runs) and
-  // the files resolved now, while the handles the batch released still name
-  // their files.
-  readPortMessage(u8, dv, at0, dry = false) {
+  // Port messages carry JSON, byte blocks and ranges of the held Blobs in
+  // order. Copy the blocks and resolve ranges before releasing the batch.
+  readPortMessage(u8, dv, at0, dry = false, held) {
     let at = at0;
     const n = dv.getUint32(at, true);
     const json = readStr(u8, at + 4, n);
@@ -6684,14 +6694,20 @@ export class RocEngineRuntime {
     const files = [];
     const nfiles = dv.getUint32(at, true);
     at += 4;
+    if (held !== undefined && nfiles !== held.length) throw new ContractFault("contract: port message file count differs from its handles");
     for (let i = 0; i < nfiles; i += 1) {
-      const { token, start, len } = fileRange(dv, at);
+      const range = held === undefined
+        ? fileRange(dv, at)
+        : { start: tokenAt(dv, 0, at), len: tokenAt(dv, 0, at + 8) };
+      const { token, start, len } = range;
+      if (!Number.isSafeInteger(start + len)) throw new ContractFault("contract: unrepresentable port file range");
       if (!dry) {
-        const file = this.files.get(token);
-        if (file === undefined) throw new Error(`a port message names file handle ${token}, which this runtime does not hold`);
+        const file = held === undefined ? this.files.get(token) : held[i];
+        if (file === undefined) throw new ContractFault("contract: a port message names an unheld Blob");
+        if (start > file.size || len > file.size - start) throw new ContractFault("contract: a port range is outside its held Blob");
         files.push(start === 0 && len === file.size ? file : new File([file.slice(start, start + len)], file.name ?? "", { type: file.type }));
       }
-      at += 24;
+      at += held === undefined ? 24 : 16;
     }
     return { msg: { json, blobs, files }, at };
   }

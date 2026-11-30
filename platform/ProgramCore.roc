@@ -1,3 +1,4 @@
+import PortRegistry
 import Handoff
 import FileInternal
 import engine.Engine as Shared
@@ -7,15 +8,15 @@ import WebEnvironment
 import WebServiceWire
 
 ## The Web program owns its declarations and authenticates Web input before
-## handing it to the pure engine. It stores no mounted shared data.
+## handing it to the pure engine. It stores no mounted application data.
 ProgramCore := [].{
 
-	Program(st) :: { shared : Shared.Program(st), snapshot_declarations : List(U8), has_handoffs : Bool }.{
+	Program(st) :: { shared : Shared.Program(st), snapshot_declarations : List(U8), has_handoffs : Bool, ports : PortRegistry.Registry }.{
 
 		## Declare the named services that mount's JavaScript supplies. They are
 		## checked as the program is built, and again when a site issues a request.
-		with_ports : Program(st), List(Shared.PortRegistration) -> Program(st)
-		with_ports = |held, ports| { ..held, shared: held.shared.with_ports(ports) }
+		with_ports : Program(st), List(PortRegistry.Registration) -> Program(st)
+		with_ports = |held, entries| { ..held, ports: checked_ports(held.ports.registrations.concat(entries)) }
 
 		## Register the worker tasks the program's requests may use. A worker and
 		## the page both read the same compiled catalogue.
@@ -29,7 +30,7 @@ ProgramCore := [].{
 		with_handoffs = |held, kinds, handler| { ..held, shared: Handoff.attach(held.shared, kinds, handler), has_handoffs: True }
 	}
 
-	## An shared can omit boot facts while still supplying a view.
+	## An app can omit boot facts while still supplying a view.
 	program : (() -> Shared.Elem(Shared.Root)) -> Program({})
 	program = |view| ProgramCore.program_boot({}, |_| view())
 
@@ -87,16 +88,18 @@ ProgramCore := [].{
 
 	## The same driver underlies the browser and native spec turn adapters.
 	driver : Program(st) -> EngineHost.Driver(st)
-	driver = |Program.({ shared, snapshot_declarations, has_handoffs })| {
-		plain = EngineHost.driver(shared)
-		get_keys = plain.keys
+	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports })| {
+		checked = EngineHost.with_service_check(shared, |kind, payload| PortRegistry.check(ports, { kind, payload }))
+		plain = EngineHost.driver(checked)
+		ports_section = ports.bytes
 		do_init = plain.init
 		do_event = plain.event
 		do_handles = plain.handles
 		{
 			..plain,
 			keys: || {
-				bytes = get_keys()
+				declared = EngineHost.with_declaration(shared, { section: 5, bytes: ports_section, entries: [] })
+				bytes = (EngineHost.driver(declared).keys)()
 				if has_handoffs {
 					bytes
 				} else {
@@ -153,7 +156,6 @@ wrap = |props, shared| {
 	}
 	declarations = [
 		{ section: 2, bytes: names(props.storage_keys), entries: [] },
-		{ section: 5, bytes: [0, 0, 0, 0], entries: [] },
 		{ section: 6, bytes: names(media), entries: [] },
 		{ section: 10, bytes: [props.zone_days.to_u8_wrap(), props.zone_days.shr_zf_wrap(8).to_u8_wrap()], entries: [] },
 		{ section: 11, bytes: names(props.session_keys), entries: [] },
@@ -182,7 +184,7 @@ wrap = |props, shared| {
 			|request| FileInternal.inline_budget(cap, request)
 		},
 	)
-	ProgramCore.Program.({ shared: budgeted, snapshot_declarations: WebEnvironment.snapshot_declarations(props), has_handoffs: False })
+	ProgramCore.Program.({ shared: budgeted, snapshot_declarations: WebEnvironment.snapshot_declarations(props), has_handoffs: False, ports: checked_ports([]) })
 }
 
 names : List(Str) -> List(U8)
@@ -215,4 +217,10 @@ expect {
 		{ section: 16, bytes: Handoff.empty_declaration },
 	].fold([], |out, part| WebServiceWire.put_u32(out.append(part.section), part.bytes.len().to_u32_wrap()).concat(part.bytes))
 	(ProgramCore.driver(program).keys)() == expected
+}
+
+checked_ports : List(PortRegistry.Registration) -> PortRegistry.Registry
+checked_ports = |entries| match PortRegistry.registry(entries) {
+	Ok(port_catalogue) => port_catalogue
+	Err(reason) => crash reason
 }

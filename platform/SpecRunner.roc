@@ -1627,7 +1627,7 @@ SpecRunner := [].{
 		browser = cleaned.browser
 		{ wire, service_routes } = match browser.service_routes.get(h) {
 			Ok(kind) if node == SpecRunner.fx_node and payload.first() != Ok(26) and payload.first() != Ok(32) => {
-				ends = ![4, 5, 6, 7, 16, 18, 20].contains(kind)
+				ends = if (kind == 10) payload.first() == Ok(15) and [Ok(1), Ok(3)].contains(payload.get(1)) else ![4, 5, 6, 7, 16, 18, 20].contains(kind)
 				{ wire: SpecRunner.service_answer(payload, { ends, handles: 0 }), service_routes: if (ends) browser.service_routes.remove(h) else browser.service_routes }
 			}
 			_ => { wire: payload, service_routes: browser.service_routes }

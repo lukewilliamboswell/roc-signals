@@ -47,9 +47,28 @@ EngineHost := [].{
 		},
 	)
 
+	## Read the opaque result a platform request received. Typed service
+	## modules also use this to expose their raw request/result protocol.
+	service_outcome : Engine.Result -> Try(ServiceOutcome, [Unrelated])
+	service_outcome = |result| match result {
+		ServiceResult(answer) => Ok(Services.outcome(answer))
+		Refused => Ok(Refused)
+		_ => Err(Unrelated)
+	}
+
+	## Use the engine's asynchronous layer policy for a typed service.
+	follow : asker -> { init : Engine.Remote(output, error), pending : (Engine.Remote(output, error), input -> Engine.Remote(output, error)), plan : (input -> List(Engine.Ask(output, error))), resolve : (Engine.Remote(output, error), input, Try(output, error) -> Engine.Remote(output, error)) }
+		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error)]
+	follow = Core.follow
+
+	## Use the same asynchronous layer when some inputs have no request.
+	follow_when : asker -> { init : Engine.Remote(output, error), pending : (Engine.Remote(output, error), [Run(input), Skip] -> Engine.Remote(output, error)), plan : ([Run(input), Skip] -> List(Engine.Ask(output, error))), resolve : (Engine.Remote(output, error), [Run(input), Skip], Try(output, error) -> Engine.Remote(output, error)) }
+		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error)]
+	follow_when = Core.follow_when
+
 	## Construct a command that crosses the host boundary without admission
 	## or a result. The host keeps its tokens valid through the batch.
-	service_command : Services.CommandData -> Engine.Command
+	service_command : Services.CommandData -> [ServiceCommand(Engine.ServiceCommand)]
 	service_command = |data| ServiceCommand(Services.command(data))
 
 	## Install a platform-declared listener kind with a typed payload decoder.
