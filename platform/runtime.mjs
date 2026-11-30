@@ -4259,9 +4259,9 @@ export class RocEngineRuntime {
   }
 
   // The exact call boundary excludes staging and executor callbacks.
-  callEvent(node, handler, files = false) {
+  callEvent(node, handler, entry = "event") {
     this.calling = true;
-    const said = files ? this.x.event_files(node, handler) : this.x.event(node, handler);
+    const said = this.x[entry](node, handler);
     this.calling = false;
     if (said === 1) this.takeDbg(null);
     return said;
@@ -5357,16 +5357,17 @@ export class RocEngineRuntime {
       return this.callEvent(node, handler);
     }
     const files = payload.files;
-    const minted = this.x.files_stage(files.length);
-    const tokens = new DataView(this.x.memory.buffer, this.x.files_tokens(), 8 * minted);
-    const parts = [u32(minted), u32(files.length - minted)];
-    for (let i = 0; i < minted; i += 1) {
-      const f = files[i];
-      this.files.set(tokens.getBigUint64(8 * i, true), f);
-      parts.push(u64le(f.size), encStr(f.name), encStr(f.type));
+    const minted = Math.min(files.length, this.serviceHandleCapacity().files);
+    const selected = files.slice(0, minted);
+    if (!this.stageHandles(selected.map(object => ({ kind: 1, object })))) {
+      throw new ContractFault("contract: file input exceeded its handle reservation");
     }
-    this.stage(concat(parts));
-    return this.callEvent(node, handler, true);
+    const parts = [u32(minted), u32(files.length - minted)];
+    for (const file of selected) {
+      parts.push(u64le(file.size), encStr(file.name), encStr(file.type));
+    }
+    this.stageParts(parts);
+    return this.callEvent(node, handler, "event_handles");
   }
 
   // Let go of the files whose handles Roc released during the last call:
@@ -7069,7 +7070,7 @@ export class RocEngineRuntime {
         parts.push(u64le(f.size), encStr(f.name ?? ""), encStr(f.type ?? ""));
       }
       this.stageParts(parts.concat(tail));
-      return this.callEvent(node, handler, true);
+      return this.callEvent(node, handler, "event_files");
     } finally {
       if (payload.after) payload.after();
     }

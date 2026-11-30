@@ -4907,7 +4907,7 @@ SpecRunner := [].{
 		}
 		b = selected.browser
 		s1 = { ..selected, browser: { ..b, given: $given } }
-		next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, target.node, target.handler, $record, handles))
+		next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.handles)(inst, buf, wbuf, target.node, target.handler, $record, handles))
 		Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
 	}
 
@@ -7603,9 +7603,9 @@ expect {
 		keys: || [],
 		init: |_| ({ events: [], files: 0 }, [], []),
 		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8") }, [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
+		files: |_, _, _, _, _, _, _| crash "the fixture uses generic handle ingress",
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		handles: |seen, _buf, _work, _node, _handler, _payload, _handles| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
 		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
