@@ -6,7 +6,7 @@
   (steps
     (expect-text (test-id "entry") "Opening project…")
     (expect-text (test-id "status") "Waiting")
-    (click (role button "Tap"))
+    (click (role button :name "Tap"))
     (expect-text (test-id "taps") "1")
     (run-handoff-start)
     (expect-text (test-id "status") "plan.example writable")
@@ -16,5 +16,5 @@
     (expect-targets 0)
     (handoff-link deep "example:open?id=7")
     (expect-text (test-id "status") "example:open?id=7")
-    (click (role button "Close file"))
+    (click (role button :name "Close file"))
     (expect-files 0)))

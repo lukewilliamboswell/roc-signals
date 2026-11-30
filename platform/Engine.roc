@@ -24,16 +24,6 @@ Engine := [].{
 	## Open nonempty event types, including computed custom event names.
 	EventType : SharedEngine.EventType
 
-	## A non-extractable AES-256-GCM key. Keep it in state while unlocked;
-	## writing that state without it releases the key with its last reference.
-	CryptoKey : SharedEngine.CryptoKey
-
-	## The crypto operations carried by a raw request; WebCrypto builds typed asks.
-	CryptoRequest : SharedEngine.CryptoRequest
-
-	## Why cryptography produced no answer. Authentication reveals no plaintext.
-	CryptoError : SharedEngine.CryptoError
-
 	## The same Fetch method token held by requests and File factory defaults.
 	Method : SharedEngine.Method
 
@@ -752,8 +742,6 @@ Engine := [].{
 	## `Upload` is an HTTP request whose body is a file (`File.upload`): it is
 	## answered and kept as `Http` is.
 	##
-	## `Crypto` carries the closed cryptographic operations. Prefer the typed
-	## `WebCrypto` asks; these operations are scoped and keep keys opaque.
 	Request : SharedEngine.Request
 
 	## A request that is emitted and forgotten: the commands of [Request],
@@ -783,8 +771,7 @@ Engine := [].{
 	## there is none (`PortFailed`), or `PortRefused(TooDeep)` when its
 	## message was nested past the port format's bound and nothing was
 	## sent, or a response whose body is a file
-	## (`Fetched`). Cryptography answers with a `CryptoKey`, `CryptoBytes`,
-	## `CryptoSealed` or typed `CryptoFailed`; use WebCrypto to read them.
+	## (`Fetched`).
 	Result : SharedEngine.Result
 
 	## A port message as it crosses: JSON text, the byte blocks its

@@ -134,10 +134,10 @@ try {
     let slices = 0;
     const file = new File(["abcdef"], "source.txt"); const slice = file.slice.bind(file); file.slice = (...args) => { slices++; return slice(...args); };
     const save = [20, ...word(1), ...word(0), ...word(1), ...word(0), ...word(2), ...word(0), ...text("saved.txt")];
-    const malformedFile = fixture({ batch: [0, ...save, 255] }); malformedFile.runtime.files.set(1, file); malformedFile.runtime.mount();
+    const malformedFile = fixture({ batch: [0, ...save, 255] }); malformedFile.runtime.files.set(1n, file); malformedFile.runtime.mount();
     check("pure preflight does not resolve file slices or stage effects", slices === 0 && malformedFile.runtime.fxOut.length === 0 && malformedFile.root.firstChild === malformedFile.old && malformedFile.runtime.poisoned?.class === "executor"); malformedFile.cleanup();
     const portFile = [19, ...text("any"), ...text("null"), ...word(0), ...word(1), ...word(1), ...word(0), ...word(1), ...word(0), ...word(2), ...word(0)];
-    const malformedPort = fixture({ batch: [0, ...portFile, 255] }); malformedPort.runtime.files.set(1, file); malformedPort.runtime.mount();
+    const malformedPort = fixture({ batch: [0, ...portFile, 255] }); malformedPort.runtime.files.set(1n, file); malformedPort.runtime.mount();
     check("pure preflight does not materialize port files", slices === 0 && malformedPort.runtime.fxOut.length === 0 && malformedPort.root.firstChild === malformedPort.old && malformedPort.runtime.poisoned?.class === "executor"); malformedPort.cleanup();
     for (const [label, command] of [
       ["port blob", [19, ...text("any"), ...text("null"), ...word(1), ...word(4), 1, 2, 3, 4, ...word(0)]],
@@ -157,7 +157,7 @@ try {
       ["end", [...scalar(1), ...scalar(0xffffffff, 0x1fffff), ...scalar(1)]],
     ]) {
       const f = fixture({ batch: [0, 20, ...range, ...text("invalid.txt")] }); let lookups = 0;
-      f.runtime.files.set(1, file); const get = f.runtime.files.get.bind(f.runtime.files); f.runtime.files.get = key => { lookups++; return get(key); };
+      f.runtime.files.set(1n, file); const get = f.runtime.files.get.bind(f.runtime.files); f.runtime.files.get = key => { lookups++; return get(key); };
       f.runtime.mount();
       check(`unsafe file ${label} is refused before lookup and picture replacement`, lookups === 0 && slices === 0 && f.root.firstChild === f.old && f.runtime.poisoned?.message.includes("safe integer")); f.cleanup();
     }

@@ -767,15 +767,6 @@ function readCryptoRequest(runtime, { u8, dv, at, dry, held }) {
     if (algorithm !== 1 && algorithm !== 3 && (derivation || algorithm !== 2)) throw new ContractFault(`contract: invalid crypto hash ${algorithm}`);
     return algorithm;
   };
-  const key = () => {
-    if (held !== null) return held[0];
-    within(8);
-    const token = dv.getBigUint64(at, true); at += 8;
-    if (dry) return null;
-    const object = runtime.keys.get(token);
-    if (object === undefined) throw new ContractFault(`contract: a crypto request names key handle ${token}, which this runtime does not hold`);
-    return object;
-  };
   let request;
   if (action === 1) {
     within(8);
@@ -797,8 +788,8 @@ function readCryptoRequest(runtime, { u8, dv, at, dry, held }) {
       throw error;
     }
     request = { action: "derive", hash: algorithm, iterations, password, salt: bytes() };
-  } else if (action === 3) request = { action: "encrypt", key: key(), plaintext: bytes(), associated: bytes() };
-  else if (action === 4) request = { action: "decrypt", key: key(), iv: bytes(), ciphertext: bytes(), associated: bytes() };
+  } else if (action === 3) request = { action: "encrypt", key: held[0], plaintext: bytes(), associated: bytes() };
+  else if (action === 4) request = { action: "decrypt", key: held[0], iv: bytes(), ciphertext: bytes(), associated: bytes() };
   else if (action === 5) request = { action: "digest", hash: hash(false), bytes: bytes() };
   else throw new ContractFault(`contract: invalid crypto operation ${action}`);
   // IVs have a fixed, separately checked 12-byte shape. Charge bulk
@@ -1132,7 +1123,7 @@ const COMMAND_APPLIERS = {
     } else if (kind === 11) {
       const mode = u8[at];
       if (mode !== 1 && mode !== 2) throw new Error(`unknown file read mode ${mode}`);
-      const maxBytes = tokenAt(dv, 0, at + 25);
+      const maxBytes = sizeAt(dv, 0, at + 25);
       queueEffect(this, reader, { op: "read", id, mode, maxBytes, ...this.fileRef(dv, at + 1, reader.mode === "preflight") });
       at += 33;
     } else if (kind === 12) {
@@ -1190,10 +1181,6 @@ const COMMAND_APPLIERS = {
       queueEffect(this, reader, { op: "storagefailures", id });
     } else if (kind === 22) {
       queueEffect(this, reader, { op: "environment", id });
-    } else if (kind === 21) {
-      const crypto = readCryptoRequest(this, { u8, dv, at, dry: reader.mode === "preflight", held: null });
-      at = crypto.at;
-      queueEffect(this, reader, { op: "crypto", id, ...crypto.request });
     } else throw new Error(`unknown effect kind ${kind}`);
     return at;
   },
@@ -1875,15 +1862,14 @@ function u64le(v) {
   return b;
 }
 
-// The u64 at `8 * i + at` of a view, as a Number (tokens, sizes and offsets
-// stay below 2^53).
-function tokenAt(dv, i, at = 0) {
+// Read sizes and byte offsets from a pair of little-endian words.
+function sizeAt(dv, i, at = 0) {
   return dv.getUint32(at + 8 * i, true) + dv.getUint32(at + 8 * i + 4, true) * 0x100000000;
 }
 
 
 function fileRange(dv, at) {
-  const token = tokenAt(dv, 0, at), start = tokenAt(dv, 0, at + 8), len = tokenAt(dv, 0, at + 16);
+  const token = dv.getBigUint64(at, true), start = sizeAt(dv, 0, at + 8), len = sizeAt(dv, 0, at + 16);
   if (![token, start, len, start + len].every(Number.isSafeInteger)) throw new Error("file range exceeds the safe integer boundary");
   return { token, start, len };
 }
@@ -3088,7 +3074,7 @@ class WorkPool {
       throw { lost: LOST_RESOURCE_LIMIT, message: `resource_limit: a job was sent ${objects.length} files and its instance has room for ${n}` };
     }
     const tokens = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
-    for (let i = 0; i < n; i += 1) this.inlineHeld.set(tokenAt(tokens, i), objects[i]);
+    for (let i = 0; i < n; i += 1) this.inlineHeld.set(tokens.getBigUint64(8 * i, true), objects[i]);
   }
 
   // Inline mode: let go of what the instance's host released.
@@ -3096,7 +3082,7 @@ class WorkPool {
     const n = x.files_released();
     if (n === 0) return;
     const dv = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
-    for (let i = 0; i < n; i += 1) this.inlineHeld.delete(tokenAt(dv, i));
+    for (let i = 0; i < n; i += 1) this.inlineHeld.delete(dv.getBigUint64(8 * i, true));
   }
 
   // Inline mode: a second instance of the module on this thread, one job at
@@ -3165,7 +3151,7 @@ class WorkPool {
           const count = dv.getUint32(0, true);
           const objects = [];
           for (let i = 0; i < count; i += 1) {
-            const o = this.inlineHeld.get(tokenAt(dv, i, 4));
+            const o = this.inlineHeld.get(dv.getBigUint64(4 + 8 * i, true));
             if (o === undefined) throw new Error("a job's answer names a handle that is not a file");
             objects.push({ blob: o, name: o.name ?? "", type: o.type ?? "" });
           }
@@ -5057,7 +5043,7 @@ export class RocEngineRuntime {
       }
       const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
       const heap = this.handleObjects(kind);
-      for (let index = 0; index < count; index += 1) heap.set(tokenAt(tokens, index), resources[at + index].object);
+      for (let index = 0; index < count; index += 1) heap.set(tokens.getBigUint64(8 * index, true), resources[at + index].object);
       at = end;
     }
     return true;
@@ -5319,7 +5305,6 @@ export class RocEngineRuntime {
     if (payload?.serviceResult) return this.callServiceResult(handler, payload.serviceResult);
     if (payload?.rootIngress) return this.callRootIngress(payload.rootIngress);
     if (payload?.opportunity) this.cancelOpportunity();
-    if (payload !== null && typeof payload === "object" && payload.cryptoKey !== undefined) return this.callKey(node, handler, payload.cryptoKey);
     if (payload !== null && typeof payload === "object" && payload.parts !== undefined) return this.callPort(node, handler, payload);
     if (payload === null || typeof payload !== "object" || payload.files === undefined) {
       this.stage(payload);
@@ -5331,7 +5316,7 @@ export class RocEngineRuntime {
     const parts = [u32(minted), u32(files.length - minted)];
     for (let i = 0; i < minted; i += 1) {
       const f = files[i];
-      this.files.set(tokenAt(tokens, i), f);
+      this.files.set(tokens.getBigUint64(8 * i, true), f);
       parts.push(u64le(f.size), encStr(f.name), encStr(f.type));
     }
     this.stage(concat(parts));
@@ -5346,14 +5331,14 @@ export class RocEngineRuntime {
     if (this.x.handles_released) {
       const count = this.x.handles_released(4);
       const targets = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
-      for (let index = 0; index < count; index += 1) this.saveTargets.delete(tokenAt(targets, index));
+      for (let index = 0; index < count; index += 1) this.saveTargets.delete(targets.getBigUint64(8 * index, true));
     }
     const n = this.x.files_released();
     if (n === 0) return;
     const tokens = new DataView(this.x.memory.buffer, this.x.files_tokens(), 8 * n);
     const released = [];
     for (let i = 0; i < n; i += 1) {
-      const token = tokenAt(tokens, i);
+      const token = tokens.getBigUint64(8 * i, true);
       this.files.delete(token);
       const urls = this.urls.get(token);
       if (urls !== undefined) {
@@ -5366,28 +5351,11 @@ export class RocEngineRuntime {
     if (this.pool !== null) this.pool.released(released);
   }
 
-  // Key objects enter only on an ordinary result turn. Staging cannot run
-  // while a view-transition batch owns the waiting command buffer.
-  callKey(node, handler, key) {
-    const count = this.x.keys_stage(1);
-    if (count !== 1) {
-      this.stage(new Uint8Array([RES_CRYPTO_FAILED, CRYPTO_REFUSED]));
-      return this.callEvent(node, handler);
-    }
-    const tokens = new DataView(this.x.memory.buffer, this.x.keys_tokens(), 8);
-    this.keys.set(tokens.getBigUint64(0, true), key);
-    this.stage(new Uint8Array([RES_CRYPTO_KEY]));
-    this.calling = true;
-    const said = this.x.event_key(node, handler);
-    this.calling = false;
-    if (said === 1) this.takeDbg(null);
-    return said;
-  }
-
   releaseKeys() {
-    const count = this.x.keys_released();
+    if (!this.x.handles_released) return;
+    const count = this.x.handles_released(2);
     if (count === 0) return;
-    const tokens = new DataView(this.x.memory.buffer, this.x.keys_tokens(), 8 * count);
+    const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
     for (let index = 0; index < count; index += 1) this.keys.delete(tokens.getBigUint64(8 * index, true));
   }
 
@@ -7046,7 +7014,7 @@ export class RocEngineRuntime {
       const parts = payload.parts.slice();
       for (let i = 0; i < minted; i += 1) {
         const f = files[i];
-        this.files.set(tokenAt(tokens, i), f);
+        this.files.set(tokens.getBigUint64(8 * i, true), f);
         parts.push(u64le(f.size), encStr(f.name ?? ""), encStr(f.type ?? ""));
       }
       this.stageParts(parts.concat(tail));

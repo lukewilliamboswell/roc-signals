@@ -41,7 +41,6 @@ extern fn roc_engine_init(boot: RocList) callconv(.c) Step;
 extern fn roc_engine_event(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, payload: RocList) callconv(.c) Step;
 extern fn roc_engine_drop(state: *anyopaque, buf: RocList, wbuf: RocList) callconv(.c) void;
 extern fn roc_engine_files(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, blobs: RocList) callconv(.c) Step;
-extern fn roc_engine_key(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, keys: RocList) callconv(.c) Step;
 extern fn roc_engine_handles(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, handles: RocList) callconv(.c) Step;
 extern fn roc_engine_ingress(state: *anyopaque, buf: RocList, wbuf: RocList, phase: u8, record: RocList, handles: RocList) callconv(.c) Step;
 extern fn roc_engine_work(payload: RocList, handles: RocList) callconv(.c) RocList;
@@ -692,7 +691,7 @@ fn releaseHandles(heap: anytype) u32 {
     return @intCast(len);
 }
 
-const HandleEvent = enum { files, key, generic, ingress };
+const HandleEvent = enum { files, generic, ingress };
 
 fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
     refuseIfPoisoned();
@@ -708,7 +707,6 @@ fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
     pending_payload = RocList.empty;
     const step = switch (kind) {
         .files => roc_engine_files(owned, buf, wbuf, address, handler, record, staged),
-        .key => roc_engine_key(owned, buf, wbuf, address, handler, record, staged),
         .generic => roc_engine_handles(owned, buf, wbuf, address, handler, record, staged),
         .ingress => roc_engine_ingress(owned, buf, wbuf, @intCast(address), record, staged),
     };
@@ -758,25 +756,6 @@ export fn files_released() callconv(.c) u32 {
 
 export fn event_files(node: u32, handler: u32) callconv(.c) u32 {
     return callHandles(.files, node, handler);
-}
-
-/// Single-kind staging for a derived crypto key.
-export fn keys_stage(n: u32) callconv(.c) u32 {
-    const count = @min(n, max_keys - key_heap.live_count);
-    handles_begin(@intCast(count));
-    return handles_stage(@backingInt(resources.Kind.key), @intCast(count));
-}
-
-export fn keys_tokens() callconv(.c) usize {
-    return handles_tokens();
-}
-
-export fn keys_released() callconv(.c) u32 {
-    return handles_released(@backingInt(resources.Kind.key));
-}
-
-export fn event_key(node: u32, handler: u32) callconv(.c) u32 {
-    return callHandles(.key, node, handler);
 }
 
 // ---------------------------------------------------------------------------
@@ -933,7 +912,7 @@ export fn cmd_len() callconv(.c) usize {
 }
 
 /// The engine's work record after the last call, readable until the next
-/// `event`, `event_files`, `event_key` or `drop` (0 and 0 before mount).
+/// `event`, a handle event, `ingress` or `drop` (0 and 0 before mount).
 export fn work_ptr() callconv(.c) usize {
     return if (work.ptr) |p| @intFromPtr(p) else 0;
 }

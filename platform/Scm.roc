@@ -1104,7 +1104,7 @@ Scm := [].{
 		ClipboardDenied => { shows: [], needs: [] }
 		MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => { shows: [], needs: [] }
 		MountRoot(_) => { shows: [], needs: [] }
-		File(_) | StartHandoff(_) | MaxSaveBytes(_) => { shows: [], needs: [] }
+		File(_) | StartHandoff(_) | SaveInPlace(_) | MaxSaveBytes(_) => { shows: [], needs: [] }
 		MaxOutputBytes(_) => { shows: [], needs: [] }
 	}
 

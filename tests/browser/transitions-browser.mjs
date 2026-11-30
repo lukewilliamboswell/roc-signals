@@ -117,7 +117,7 @@ try {
   check("ordinary and fallback batches read once; an animated batch reads twice", readings,
     [[["normal"], ["early", "update"], 1], ...Array(3).fill([["normal"], ["normal"], 1])]);
   const emptyRelease = await page.evaluate(() => {
-    const f = __transitionFixture(); f.rt.files.set(1, new File(["x"], "released.txt"));
+    const f = __transitionFixture(); f.rt.files.set(1n, new File(["x"], "released.txt"));
     f.x.cmd_len = () => 0; f.x.files_released = () => 1; f.x.files_tokens = () => 100;
     new DataView(f.x.memory.buffer).setBigUint64(100, 1n, true);
     const bytes = f.rt.apply(), held = f.rt.files.size; f.end(); return [bytes, held];
@@ -335,17 +335,17 @@ try {
   check("late ready and finished rejections are consumed silently after every lifecycle boundary", lateRejections,
     [[["applied"], true], [["applied"], true], [["applied", "applied"], false]]);
   const retainedFiles = await page.evaluate(() => {
-    const f = __transitionFixture(); const file = new File(["abc"], "source.txt"); f.rt.files.set(1, file);
+    const f = __transitionFixture(); const file = new File(["abc"], "source.txt"); f.rt.files.set(1n, file);
     const u64 = n => f.join(f.u32(n), f.u32(0));
     const save = f.join([20], u64(1), u64(0), u64(3), f.str("answer.txt"));
     f.raw(1, f.elem(1), save, f.mark());
-    const before = [f.rt.saveLog.map(record => record.name), f.releases, f.rt.files.get(1) === file];
+    const before = [f.rt.saveLog.map(record => record.name), f.releases, f.rt.files.get(1n) === file];
     f.starts[0].update(); const after = f.releases; f.starts[0].finish(); f.end(); return [before, after];
   });
   check("SAVE resolves files in the early pass and release draining waits for apply", retainedFiles, [[["answer.txt"], 0, true], 1]);
   await page.evaluate(() => {
     const f = __transitionFixture(); const button = document.createElement("button"); button.textContent = "save"; button.style.cssText = "position:fixed;left:10px;top:10px;width:100px;height:40px"; document.body.append(button);
-    f.rt.files.set(1, new File(["abc"], "source.txt")); const u64 = n => f.join(f.u32(n), f.u32(0));
+    f.rt.files.set(1n, new File(["abc"], "source.txt")); const u64 = n => f.join(f.u32(n), f.u32(0));
     let listener = false; const performed = [];
     const original = f.rt.perform.bind(f.rt); f.rt.perform = fx => { if (fx.op === "save") performed.push([listener, navigator.userActivation.isActive]); original(fx); };
     button.addEventListener("click", () => { listener = true; f.raw(1, f.elem(1), f.join([20], u64(1), u64(0), u64(3), f.str("gesture.txt")), f.mark()); listener = false; });

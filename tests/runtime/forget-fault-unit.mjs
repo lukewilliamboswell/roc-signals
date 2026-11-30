@@ -45,10 +45,10 @@ const fixture = (maxWorkers = 1) => {
   };
   // A preparation keyed on file token 7: its worker holds the state after
   // the job, until the runtime lets go of that file.
-  const key = { name: "prep", init: new Uint8Array([1]), ranges: [7, 0, 1] };
+  const key = { name: "prep", init: new Uint8Array([1]), ranges: [7n, 0, 1] };
   const prepared = { key, prepare: new Uint8Array([9]), prepareObjects: [] };
-  runtime.files.set(7, {});
-  const release = () => { runtime.files.delete(7); pool.released([7]); };
+  runtime.files.set(7n, {});
+  const release = () => { runtime.files.delete(7n); pool.released([7n]); };
   return { runtime, pool, results, submit, prepared, release };
 };
 const forgetFault = { type: "fault", code: 4, message: "app_crash: forget trapped", dbg: null };
@@ -261,9 +261,9 @@ const inlineFixture = () => {
     pool.submit(new Uint8Array([job]), outcome => results.set(job, outcome), { id: job, task: `task${job}`, prepared });
     return job;
   };
-  const key = { name: "prep", init: new Uint8Array([1]), ranges: [7, 0, 1] };
+  const key = { name: "prep", init: new Uint8Array([1]), ranges: [7n, 0, 1] };
   const prepared = { key, prepare: new Uint8Array([9]), prepareObjects: [] };
-  runtime.files.set(7, {});
+  runtime.files.set(7n, {});
   return { runtime, pool, results, submit, prepared, instances, fakeInstance };
 };
 
@@ -277,8 +277,8 @@ await check("inline: a trap in the instance's forget drops that instance, never 
     assert.deepEqual([...results.get(first).output], [1]);
     assert.equal(pool.inlineKey, prepared.key, "the inline instance keeps the prepared state");
     instances[0].forgetTraps = true;
-    runtime.files.delete(7);
-    assert.doesNotThrow(() => runtime.guard(() => pool.released([7])));
+    runtime.files.delete(7n);
+    assert.doesNotThrow(() => runtime.guard(() => pool.released([7n])));
     assert.equal(runtime.poisoned, null, "the page is not poisoned");
     assert.equal(pool.instance, null, "the trapped instance is dropped");
     assert.equal(pool.inlineKey, null);
