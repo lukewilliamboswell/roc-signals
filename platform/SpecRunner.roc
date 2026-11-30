@@ -1156,7 +1156,7 @@ SpecRunner := [].{
 			}
 			{ b, command } = match c {
 				ServiceAsk(request) => { b: { ..$b, service_routes: $b.service_routes.insert(request.id, request.kind) }, command: Dom.web_service_ask(request) }
-				ServiceCommand(request) if request.kind != FileInternal.download_kind => { b: $b, command: Dom.web_service_command(request) }
+				ServiceCommand(request) => { b: $b, command: Dom.web_service_command(request) }
 				_ => { b: $b, command: c }
 			}
 			$b = match command {
@@ -1173,7 +1173,6 @@ SpecRunner := [].{
 					id = service.id
 					{ ..b, pending: b.pending.append({ id, url: "service", body: "", kind: ServiceRequest(service) }), issued: b.issued.append(id) }
 				}
-				ServiceCommand(download) if download.kind == FileInternal.download_kind => SpecRunner.download_file(b, download)
 				ServiceCommand(unknown) => { ..b, deferred_error: "no native executor for Web service command ${unknown.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
 				Http(id, method, url, _, body, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
@@ -1397,18 +1396,6 @@ SpecRunner := [].{
 					if (bytes.len() == range.len) Bytes(bytes) else Unreadable
 				}
 			}
-		}
-	}
-
-	download_file : Browser, Dom.ServiceCommand -> Browser
-	download_file = |browser, command| {
-		request = FileInternal.decode_request({ kind: command.kind, payload: command.payload, handles: command.tokens.len() }) ?? crash "contract: malformed download"
-		match request {
-			Download({ name, start: from, len }) => {
-				token = command.tokens.first() ?? crash "contract: download missing Blob"
-				{ ..browser, saves: browser.saves.append({ name, bytes: SpecRunner.file_bytes(browser, { token, start: from, len }) }) }
-			}
-			_ => crash "contract: a question was sent as a download"
 		}
 	}
 
@@ -3187,18 +3174,19 @@ SpecRunner := [].{
 		var $op = 1.U64
 		while $op <= 18 {
 			engine = s.work.counters.get($op) ?? 0
-			oracle = (s.ops.get($op) ?? 0) + (if ($op == 13) s.ops.get(32) ?? 0 else 0)
+			wire_op = if ($op == 13) 32 else $op
+			oracle = s.ops.get(wire_op) ?? 0
 			if engine != oracle {
-				return Err("the engine counted ${engine.to_str()} ${Dom.op_name($op.to_u8_wrap())} commands but emitted ${oracle.to_str()}")
+				return Err("the engine counted ${engine.to_str()} ${Dom.op_name(wire_op.to_u8_wrap())} commands but emitted ${oracle.to_str()}")
 			}
 			$op = $op + 1
 		}
-		# Every issued request is one FX command and every cancelled one a
+		# Every issued request is one SERVICE_FX command and every cancelled one a
 		# CANCEL (design.md, "Counters"), so the effect counters must agree
 		# with the commands too.
-		for (counter, op, what) in [(32.U64, 13.U64, "issued"), (36, 14, "cancelled"), (40, 33, "service commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
+		for (counter, op, what) in [(32.U64, 32.U64, "issued"), (36, 14, "cancelled"), (40, 33, "service commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
 			engine = s.work.counters.get(counter) ?? 0
-			oracle = (s.ops.get(op) ?? 0) + (if (op == 13) s.ops.get(32) ?? 0 else 0)
+			oracle = s.ops.get(op) ?? 0
 			if engine != oracle {
 				return Err("the engine counted ${engine.to_str()} effects ${what} but emitted ${oracle.to_str()} ${Dom.op_name(op.to_u8_wrap())} commands")
 			}
@@ -7608,13 +7596,24 @@ expect {
 	}
 }
 
+## Fixture service commands use the ordinary envelope and no staged handles.
+probe_ask : U32, U8, List(U8) -> List(U8)
+probe_ask = |id, kind, payload| {
+	head = SpecRunner.put_u32([32], id).append(kind).append(0)
+	SpecRunner.put_u32(head.concat(List.repeat(0, 8)), payload.len().to_u32_wrap()).concat(payload)
+}
+
+probe_command : U8, List(U8) -> List(U8)
+probe_command = |kind, payload|
+	SpecRunner.put_u32([33, kind, 0, 0, 0, 0, 0], payload.len().to_u32_wrap()).concat(payload)
+
 ## A protocol probe records delivered inputs without reactive semantics;
 ## the ingress tests can distinguish frozen payloads and exact turn order.
 report_probe : {} -> SpecRunner.Program(List({ id : U32, payload : List(U8) }))
 report_probe = |_| {
 	version: Dom.protocol_version,
 	keys: || [2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 0, 10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0],
-	init: |_| ([], [0, 13, 1, 0, 0, 0, 6, 13, 2, 0, 0, 0, 7], List.repeat(0, 8)),
+	init: |_| ([], [0].concat(probe_ask(1, 6, [])).concat(probe_ask(2, 7, [])), List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
 	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
@@ -7626,17 +7625,17 @@ report_probe = |_| {
 ## when its request preceded a storage write; opportunities remain explicit.
 expect {
 	base = report_probe({})
-	set = |value| SpecRunner.put_str(SpecRunner.put_str([16, 1], "k"), value)
+	set = |value| probe_command(103, SpecRunner.put_str(SpecRunner.put_str([], "k"), value))
 	program = { ..base, event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), if (payload == [254]) [0].concat(set("ack")).concat([31, 1, 7, 0, 0, 0, 0, 0, 0, 0, 30]) else [], List.repeat(0, 8)) }
 	browser = { ..SpecRunner.fresh_browser({}), environment_keys: { local: ["k"], session: [] } }
 	initial = SpecRunner.fresh([], browser)
-	cold = [0, 28, 0, 0, 0, 0, 0, 13, 9, 0, 0, 0, 22].concat(set("cold")).append(29)
+	cold = [0, 28, 0, 0, 0, 0, 0].concat(probe_ask(9, 22, [])).concat(set("cold")).append(29)
 	ready = SpecRunner.drain_focus(program, SpecRunner.take(initial, [], cold, List.repeat(0, 8)))
 	snapshot = ready.inst.get(1)?
 	{
 		order: ready.inst.map(|event| event.id),
 		ack: ready.inst.first()?.payload,
-		snapshot: snapshot.payload == [31].concat(SpecRunner.encode_environment({ storage: [("k", "ack")] })),
+		snapshot: snapshot.payload == SpecRunner.service_answer([31].concat(SpecRunner.encode_environment({ storage: [("k", "ack")] })), { ends: True, handles: 0 }),
 		current: ready.browser.env.storage,
 		opportunity: ready.browser.opportunity,
 	} == { order: [0, 9], ack: [254], snapshot: True, current: [("k", "ack")], opportunity: Some(7) }
@@ -7647,7 +7646,7 @@ expect {
 expect {
 	base = report_probe({})
 	profile = SpecRunner.put_u32(SpecRunner.put_str(SpecRunner.put_u32([1].concat(SpecRunner.root_bytes(Scm.default_mount_root)), 1), "/tasks/"), 0xffffffff)
-	program = { ..base, keys: || SpecRunner.put_section((base.keys)().drop_last(6), { tag: 14, body: profile }), init: |boot| ([{ id: 0, payload: boot }], [0, 13, 9, 0, 0, 0, 22], List.repeat(0, 8)) }
+	program = { ..base, keys: || SpecRunner.put_section((base.keys)().drop_last(6), { tag: 14, body: profile }), init: |boot| ([{ id: 0, payload: boot }], [0].concat(probe_ask(9, 22, [])), List.repeat(0, 8)) }
 	live : Scm.Environment
 	live = { url: "/tasks/?live=1#part", storage: [("private", "value")], online: False, visible: False, now_ms: 1234, seed: 99, languages: ["fr"], storage_available: False, session_available: False }
 	fixed = SpecRunner.mount_in(program, live)
@@ -7661,7 +7660,7 @@ expect {
 		fixed: SpecRunner.encode_startup_mount({ save_in_place: True }, Scm.default_mount_root, SpecRunner.put_str(SpecRunner.put_u32([1, 0], 0xffffffff), "/tasks/")),
 		legacy: SpecRunner.encode_mount({ ..live, storage: [], save_in_place: True }, Scm.default_mount_root),
 		live,
-		snapshot: [31].concat(SpecRunner.encode_environment({ ..live, storage: [], save_in_place: True })),
+		snapshot: SpecRunner.service_answer([31].concat(SpecRunner.encode_environment({ ..live, storage: [], save_in_place: True })), { ends: True, handles: 0 }),
 	}
 }
 
@@ -7697,7 +7696,7 @@ expect {
 		next: delivered.browser.opportunity,
 		unarmed_refused: SpecRunner.one(program, delivered, RunOpportunity).is_err(),
 	} == {
-		inputs: [{ id: 1, payload: [8, 0] }, { id: 0, payload: [255, 7, 0, 0, 0, 0, 0, 0, 0] }],
+		inputs: [{ id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }, { id: 0, payload: [255, 7, 0, 0, 0, 0, 0, 0, 0] }],
 		still_held: True,
 		next: None,
 		unarmed_refused: True,
@@ -7718,7 +7717,7 @@ expect {
 	after = SpecRunner.one(program, d, ReleaseReports)?
 	{ before, delivered: after.inst, indexed: after.browser.reports.index.len() } == {
 		before: [],
-		delivered: [{ id: 1, payload: [8, 1] }, { id: 2, payload: [9, 0] }],
+		delivered: [{ id: 1, payload: SpecRunner.service_answer([8, 1], { ends: False, handles: 0 }) }, { id: 2, payload: SpecRunner.service_answer([9, 0], { ends: False, handles: 0 }) }],
 		indexed: 0,
 	}
 }
@@ -7734,7 +7733,7 @@ expect {
 	d = SpecRunner.report(program, { state: c, id: 1, payload: [8, 0] })
 	after = SpecRunner.release_reports(program, { ..d, applying_focus: Bool.False })
 	{ seen: after.inst, replacements: after.browser.reports.replaced, indexed: after.browser.reports.index.len() } == {
-		seen: [{ id: 1, payload: [8, 0] }, { id: 9, payload: [5] }, { id: 1, payload: [8, 0] }],
+		seen: [{ id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }, { id: 9, payload: [5] }, { id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }],
 		replacements: 1,
 		indexed: 0,
 	}
@@ -7849,7 +7848,12 @@ ingress_replay = |script| {
 			_ => crash "ingress_replay: unknown step ${op}"
 		}
 	}
-	delivered = $s.inst.map(|e| "${e.id.to_str()}:${(e.payload.first() ?? 0).to_str()}")
+	delivered = $s.inst.map(
+		|{ id, payload }| {
+			tag = if (payload.first() == Ok(32)) payload.get(2) else payload.first()
+			"${id.to_str()}:${(tag ?? 0).to_str()}"
+		},
+	)
 	Str.join_with(if ($s.fault == Healthy) delivered else delivered.append("poisoned"), " ")
 }
 
@@ -7938,8 +7942,8 @@ expect {
 		..base,
 		event: |seen, _buf, _work, _node, id, payload| {
 			commands = match id {
-				1 => SpecRunner.put_str([13, 3, 0, 0, 0, 2], "k")
-				9 => SpecRunner.put_str(SpecRunner.put_str([16, 1], "k"), "new")
+				1 => probe_ask(3, 2, SpecRunner.put_str([], "k"))
+				9 => probe_command(103, SpecRunner.put_str(SpecRunner.put_str([], "k"), "new"))
 				_ => []
 			}
 			(seen.append({ id, payload }), [0].concat(commands), List.repeat(0, 8))
@@ -7949,7 +7953,7 @@ expect {
 	queued = SpecRunner.report(program, { state: initial, id: 1, payload: [8, 0] })
 	after = SpecRunner.send(program, queued, SpecRunner.fx_node, 9, [])
 	{ delivered: after.inst, pending_reads: after.browser.gets } == {
-		delivered: [{ id: 1, payload: [8, 0] }, { id: 9, payload: [] }, { id: 3, payload: [3, 'n', 'e', 'w'] }],
+		delivered: [{ id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }, { id: 9, payload: [] }, { id: 3, payload: SpecRunner.service_answer([3, 'n', 'e', 'w'], { ends: True, handles: 0 }) }],
 		pending_reads: [],
 	}
 }
@@ -8392,7 +8396,7 @@ expect {
 expect {
 	base_program = pointer_probe({})
 	declarations = SpecRunner.put_section([2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0], { tag: 6, body: SpecRunner.put_str(SpecRunner.put_u32([], 1), "dark") }).concat([10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0])
-	listen = SpecRunner.put_str(SpecRunner.put_u32([13], 1).append(16), "dark")
+	listen = probe_ask(1, 16, SpecRunner.put_str([], "dark"))
 	program = { ..base_program, keys: || declarations, init: |_boot| ([], [0].concat(listen), List.repeat(0.U8, 8)) }
 	base = SpecRunner.mount_in(program, {})
 	held = SpecRunner.one(program, base, HoldReports)?
@@ -8403,7 +8407,7 @@ expect {
 	waiting = SpecRunner.one(program, SpecRunner.one(program, answered, HoldReports)?, SetMedia({ query: "dark", matches: True }))?
 	cancelled = SpecRunner.take_batch(waiting, waiting.inst, SpecRunner.put_u32([0, 14], 1))
 	done = SpecRunner.one(program, cancelled, ReleaseReports)?
-	{ seen: done.inst, replacements: done.browser.reports.replaced, sources: done.browser.report_sources.len(), subscriptions: done.browser.subs.len(), media: done.browser.env.media } == { seen: [{ handler: 1.U32, payload: [22.U8, 0] }], replacements: 1, sources: 0, subscriptions: 0, media: [("dark", True)] }
+	{ seen: done.inst, replacements: done.browser.reports.replaced, sources: done.browser.report_sources.len(), subscriptions: done.browser.subs.len(), media: done.browser.env.media } == { seen: [{ handler: 1.U32, payload: SpecRunner.service_answer([22, 0], { ends: False, handles: 0 }) }], replacements: 1, sources: 0, subscriptions: 0, media: [("dark", True)] }
 }
 
 ## Marked batches start non-node effects before references, preserving order
@@ -8412,11 +8416,11 @@ expect {
 	base = SpecRunner.fresh(0.U64, SpecRunner.fresh_browser({}))
 	(d, target) = Dom.add_node(base.dom, { ..Dom.empty_node, tag: "button" })
 	dom = Dom.bind(Dom.insert(d, d.root, target, Err(End)), 1, target)
-	commands = SpecRunner.put_u32([18, 1], 1).concat(SpecRunner.put_str([17], "early"))
+	commands = SpecRunner.put_u32([18, 1], 1).concat(probe_command(102, SpecRunner.put_str([], "early")))
 	marked = SpecRunner.take_batch({ ..base, dom }, 0, [1].concat(commands).concat([24, 0, 0, 0, 0]))
 	ordinary = SpecRunner.take_batch({ ..base, dom }, 0, [0].concat(commands))
 	ref = Ref({ node: 1, target, action: Focus(1) })
-	{ marked: marked.after_batch, ordinary: ordinary.after_batch } == { marked: [Effect(Title("early")), ref], ordinary: [ref, Effect(Title("early"))] }
+	{ marked: marked.after_batch, ordinary: ordinary.after_batch } == { marked: [Effect(ServiceCommand({ kind: 102, payload: SpecRunner.put_str([], "early"), tokens: [] })), ref], ordinary: [ref, Effect(ServiceCommand({ kind: 102, payload: SpecRunner.put_str([], "early"), tokens: [] }))] }
 }
 
 ## Assertion failures distinguish an unperformed ordinal, an evicted record
@@ -8540,7 +8544,7 @@ expect {
 	program = {
 		..base_program,
 		event: |seen, _buffer, _work, _node, id, payload| {
-			commands = if (seen.is_empty()) [0, 16, 1, 1, 0, 0, 0, 'd', 1, 0, 0, 0, 'x'] else []
+			commands = if (seen.is_empty()) [0].concat(probe_command(103, SpecRunner.put_str(SpecRunner.put_str([], "d"), "x"))) else []
 			(seen.append({ id, payload }), commands, List.repeat(0.U8, 8))
 		},
 	}

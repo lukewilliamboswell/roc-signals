@@ -1081,8 +1081,8 @@ Dom := [].{
 	HttpOptions : { cache : Str, credentials : Str, progress_ms : U32 }
 
 	## Validate the closed policy bytes, including upload’s fixed default cache.
-	http_options : List(U8), U64, Bool -> HttpOptions
-	http_options = |bytes, at, upload| {
+	http_options : List(U8), U64, U32, Bool -> HttpOptions
+	http_options = |bytes, at, progress_ms, upload| {
 		cache_code = Dom.byte(bytes, at)
 		if upload and cache_code != 1 {
 			crash "invalid HTTP cache policy"
@@ -1090,7 +1090,6 @@ Dom := [].{
 		cache = (Protocol.http_cache.find_first(|row| row.code == cache_code) ?? crash "invalid HTTP cache policy").name
 		credentials_code = Dom.byte(bytes, at + 1)
 		credentials = (Protocol.http_credentials.find_first(|row| row.code == credentials_code) ?? crash "invalid HTTP credentials policy").name
-		progress_ms = Dom.u32(bytes, at + 2)
 		if progress_ms > 0 and progress_ms < 16 {
 			crash "invalid HTTP progress interval"
 		}
@@ -1130,7 +1129,7 @@ Dom := [].{
 		VisibilitySub(U32),
 		MediaSub(U32, Str),
 
-		## A worker job (`FX` kind 8): its id, then its task's name, input
+		## A worker job (service kind 8): its id, then its task's name, input
 		## bytes, the files it names (each a handle's token and a range of its
 		## file), timeout (ms, 0 none), cancel policy (1 stop, 2 finish) and,
 		## for a preparation's task, the preparation and where its input lies.
@@ -1168,18 +1167,18 @@ Dom := [].{
 		## reason is a message nested past the port format's bound.
 		PortUnsent(Str),
 
-		## A port call (`FX` kind 9): id, port, message and timeout (ms, 0
+		## A port call (service kind 9): id, port, message and timeout (ms, 0
 		## none).
 		PortCall(U32, Str, PortMsg, U32),
 
-		## A port subscription (`FX` kind 10): id, port and message.
+		## A port subscription (service kind 10): id, port and message.
 		PortListen(U32, Str, PortMsg),
 
-		## An HTTP request whose body becomes a file (`FX` kind 15): id,
+		## An HTTP request whose body becomes a file (service kind 15): id,
 		## method, URL, headers and timeout (ms, 0 none).
 		Fetch(U32, Str, Str, List((Str, Str)), U32, HttpOptions),
 
-		## A file's range saved as a download (`SAVE`), and the name it is
+		## A file's range saved as a download (service command kind 63), and the name it is
 		## saved under.
 		Save({ token : U64, start : U64, len : U64 }, Str),
 	]
@@ -1214,9 +1213,7 @@ Dom := [].{
 				}
 				Dom.service_end(payload, after_body + 6)
 				timeout = Dom.u32(payload, after_body)
-				# Generic wire carries progress only in the envelope.
-				policy = payload.append(progress_ms.to_u8_wrap()).append(progress_ms.shr_wrap(8).to_u8_wrap()).append(progress_ms.shr_wrap(16).to_u8_wrap()).append(progress_ms.shr_wrap(24).to_u8_wrap())
-				options = Dom.http_options(policy, after_body + 4, kind == 12)
+				options = Dom.http_options(payload, after_body + 4, progress_ms, kind == 12)
 				match kind {
 					1 => Http(id, method, url, $headers, body, timeout, options)
 					12 => Upload(id, method, url, $headers, file, timeout, options)
@@ -1419,7 +1416,7 @@ Dom := [].{
 	## markers name.
 	PortMsg : { json : Str, blobs : List(List(U8)), files : List({ token : U64, start : U64, len : U64 }) }
 
-	## A worker job as `FX` kind 8 describes it (see [FxCmd]'s `Work`).
+	## A worker job as service kind 8 describes it (see [FxCmd]'s `Work`).
 	WorkJob : { task : Str, input : List(U8), files : List({ token : U64, start : U64, len : U64 }), timeout_ms : U32, cancel : U8, prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })] }
 
 	## A port message at `at` and where it ends. The service envelope owns
@@ -1735,172 +1732,9 @@ Dom := [].{
 				$at = next
 				$written = $written.append(i)
 				$d = Dom.set_text_on($d, i, t)
-			} else if op == 13 {
-				id = Dom.u32(b, $at)
-				kind = Dom.byte(b, $at + 4)
-				$at = $at + 5
-				if kind == 1 {
-					(method, a1) = Dom.str(b, $at)
-					(url, a2) = Dom.str(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $hs = []
-					var $a = a2 + 4
-					var $k = 0.U64
-					while $k < n {
-						(hk, h1) = Dom.str(b, $a)
-						(hv, h2) = Dom.str(b, h1)
-						$hs = $hs.append((hk, hv))
-						$a = h2
-						$k = $k + 1
-					}
-					(body, a3) = Dom.str(b, $a)
-					timeout = Dom.u32(b, a3)
-					$at = a3 + 10
-					$fx = $fx.append(Http(id, method, url, $hs, body, timeout, Dom.http_options(b, a3 + 4, False)))
-				} else if kind == 2 {
-					(key, a1) = Dom.str(b, $at)
-					$at = a1
-					$fx = $fx.append(Get(id, key))
-				} else if kind == 3 {
-					$fx = $fx.append(Timer(id, Dom.u32(b, $at)))
-					$at = $at + 4
-				} else if kind == 4 {
-					$fx = $fx.append(Interval(id, Dom.u32(b, $at)))
-					$at = $at + 4
-				} else if kind == 5 {
-					$fx = $fx.append(Pop(id))
-				} else if kind == 6 {
-					$fx = $fx.append(OnlineSub(id))
-				} else if kind == 7 {
-					$fx = $fx.append(VisibilitySub(id))
-				} else if kind == 11 {
-					mode = Dom.byte(b, $at)
-					if mode != 1 and mode != 2 {
-						crash "unknown file read mode ${mode.to_str()}"
-					}
-					$fx = $fx.append(FileRead(id, mode, Dom.file_ref(b, $at + 1), Dom.u64(b, $at + 25)))
-					$at = $at + 33
-				} else if kind == 12 {
-					(method, a1) = Dom.str(b, $at)
-					(url, a2) = Dom.str(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $hs = []
-					var $a = a2 + 4
-					while $hs.len() < n {
-						(hk, h1) = Dom.str(b, $a)
-						(hv, h2) = Dom.str(b, h1)
-						$hs = $hs.append((hk, hv))
-						$a = h2
-					}
-					$fx = $fx.append(Upload(id, method, url, $hs, Dom.file_ref(b, $a), Dom.u32(b, $a + 24), Dom.http_options(b, $a + 28, True)))
-					$at = $a + 34
-				} else if kind == 13 {
-					algorithm = Dom.byte(b, $at)
-					if algorithm != 1 {
-						crash "unknown digest algorithm ${algorithm.to_str()}"
-					}
-					$fx = $fx.append(Digest(id, algorithm, Dom.file_ref(b, $at + 1)))
-					$at = $at + 25
-				} else if kind == 14 {
-					$fx = $fx.append(FileUrl(id, Dom.file_ref(b, $at)))
-					$at = $at + 24
-				} else if kind == 17 or kind == 18 {
-					(key, next) = Dom.str(b, $at)
-					$at = next
-					$fx = $fx.append(if (kind == 17) SessionGet(id, key) else StorageSub(id, key))
-				} else if kind == 22 {
-					$fx = $fx.append(Environment(id))
-				} else if kind == 21 {
-					crypto_start = $at
-					crypto_op = Dom.byte(b, $at)
-					$at = $at + 1
-					if crypto_op == 1 {
-						_ = Dom.u64(b, $at)
-						$at = $at + 8
-					} else if crypto_op == 2 {
-						hash = Dom.byte(b, $at)
-						if hash != 1 and hash != 3 {
-							crash "unknown PBKDF2 hash"
-						}
-						_ = Dom.u32(b, $at + 1)
-						(_, password_end) = Dom.str(b, $at + 5)
-						(_, salt_end) = Dom.raw(b, password_end)
-						$at = salt_end
-					} else if crypto_op == 3 or crypto_op == 4 {
-						_ = Dom.u64(b, $at)
-						$at = $at + 8
-						if crypto_op == 4 {
-							(_, iv_end) = Dom.raw(b, $at)
-							$at = iv_end
-						}
-						(_, input_end) = Dom.raw(b, $at)
-						(_, associated_end) = Dom.raw(b, input_end)
-						$at = associated_end
-					} else if crypto_op == 5 {
-						hash = Dom.byte(b, $at)
-						if hash < 1 or hash > 3 {
-							crash "unknown crypto digest hash"
-						}
-						(_, input_end) = Dom.raw(b, $at + 1)
-						$at = input_end
-					} else {
-						crash "unknown crypto operation"
-					}
-					$fx = $fx.append(Crypto(id, b.sublist({ start: crypto_start, len: $at - crypto_start })))
-				} else if kind == 20 {
-					$fx = $fx.append(StorageFailures(id))
-				} else if kind == 19 {
-					(text, next) = Dom.str(b, $at)
-					flag = Dom.byte(b, next)
-					$at = next + 1
-					html = if (flag == 0) Plain else if flag == 1 {
-						(markup, end) = Dom.str(b, $at)
-						$at = end
-						Html(markup)
-					} else crash "executor: invalid ClipboardWrite representation flag"
-					$fx = $fx.append(Clipboard(id, { text, html }))
-				} else if kind == 16 {
-					(query, next) = Dom.str(b, $at)
-					$at = next
-					$fx = $fx.append(MediaSub(id, query))
-				} else if kind == 15 {
-					(method, a1) = Dom.str(b, $at)
-					(url, a2) = Dom.str(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $hs = []
-					var $a = a2 + 4
-					while $hs.len() < n {
-						(hk, h1) = Dom.str(b, $a)
-						(hv, h2) = Dom.str(b, h1)
-						$hs = $hs.append((hk, hv))
-						$a = h2
-					}
-					$fx = $fx.append(Fetch(id, method, url, $hs, Dom.u32(b, $a), Dom.http_options(b, $a + 4, False)))
-					$at = $a + 10
-				} else {
-					crash "unknown effect kind ${kind.to_str()}"
-				}
 			} else if op == 14 {
 				$fx = $fx.append(Cancel(Dom.u32(b, $at)))
 				$at = $at + 4
-			} else if op == 15 {
-				mode = Dom.byte(b, $at)
-				(url, a1) = Dom.str(b, $at + 1)
-				$at = a1
-				$fx = $fx.append(if (mode == 1) Push(url) else if (mode == 2) Replace(url) else crash "unknown nav mode")
-			} else if op == 16 {
-				mode = Dom.byte(b, $at)
-				(key, a1) = Dom.str(b, $at + 1)
-				if mode == 1 or mode == 3 {
-					(v, a2) = Dom.str(b, a1)
-					$at = a2
-					$fx = $fx.append(if (mode == 1) Set(key, v) else SessionSet(key, v))
-				} else if mode == 2 or mode == 4 {
-					$at = a1
-					$fx = $fx.append(if (mode == 2) Remove(key) else SessionRemove(key))
-				} else {
-					crash "unknown store op"
-				}
 			} else if op == 18 {
 				mode = Dom.byte(b, $at)
 				ref_node = Dom.u32(b, $at + 1)
@@ -1930,15 +1764,6 @@ Dom := [].{
 					crash "executor: unknown REF mode ${mode.to_str()}"
 				}
 				$fx = $fx.append(Ref({ node: ref_node, target: target_index, action }))
-			} else if op == 17 {
-				(t, a1) = Dom.str(b, $at)
-				$at = a1
-				$fx = $fx.append(Title(t))
-			} else if op == 20 {
-				file = Dom.file_ref(b, $at)
-				(name, a1) = Dom.str(b, $at + 24)
-				$at = a1
-				$fx = $fx.append(Save(file, name))
 			} else if op == 28 {
 				if intent != 1 or flags != 0 {
 					crash "executor: STARTUP must begin an unmarked cold batch"
@@ -2023,11 +1848,6 @@ Dom := [].{
 		}
 		{ dom: $d, ops: $ops, fx: $fx, written: $written, values: $values, next: $at }
 	}
-
-	## A file's handle token and range on the wire, `token:u64 start:u64
-	## len:u64`, at `at`.
-	file_ref : List(U8), U64 -> { token : U64, start : U64, len : U64 }
-	file_ref = |b, at| { token: Dom.u64(b, at), start: Dom.u64(b, at + 8), len: Dom.u64(b, at + 16) }
 
 	## The engine's work record (design.md, Appendix B): `count:u32
 	## (counter:u64)*count`, then `n:u32 (name:str runs:u64)*`. Decoded here,
@@ -3962,9 +3782,9 @@ expect {
 ## Private startup records are independently decoded without consuming an
 ## awaited slot; quiet acknowledgement batches retain valid framing.
 expect {
-	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 13, 9, 0, 0, 0, 22, 29])
+	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 32, 9, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29])
 	committed = Dom.apply_full(cold.dom, [0, 31, 1, 1, 0, 0, 0, 0, 0, 0, 0, 30])
-	cold.fx == [Startup({ mode: 0, entry: 2 }), Environment(9), StartupAck] and committed.fx == [Opportunity({ action: 1, generation: 1 }), StartupComplete] and cold.dom.nodes.len() == 1
+	cold.fx == [Startup({ mode: 0, entry: 2 }), ServiceAsk({ id: 9, kind: 22, progress_ms: 0, tokens: [], payload: [] }), StartupAck] and committed.fx == [Opportunity({ action: 1, generation: 1 }), StartupComplete] and cold.dom.nodes.len() == 1
 }
 
 ## Binding validates the complete deterministic plan while retaining the
