@@ -3554,7 +3554,9 @@ set_route = |{ cmds, next, free, routes, work, paths, site_free, observations, f
 	while $r.len() <= id.to_u64() {
 		$r = $r.append(NoRoute)
 	}
-	{ cmds, next, free, routes: $r.set(id.to_u64(), Route(path, handler)) ?? $r, work, paths, site_free, observations, fx }
+	# As in `set_row_route`: `set` cannot fail here, and a fallback naming
+	# `$r` made every handler mounted under Boxy copy every route.
+	{ cmds, next, free, routes: $r.set(id.to_u64(), Route(path, handler)) ?? crash "internal: route", work, paths, site_free, observations, fx }
 }
 
 set_row_route : Tx, U32, U32, U32 -> Tx
