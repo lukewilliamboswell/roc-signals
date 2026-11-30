@@ -3,14 +3,14 @@ import star.Star
 import engine.Core
 import pf.Dom
 import engine.Engine
-import engine.Port
+import engine.EngineHost
 import pf.SpecRunner
 
 ## Stored result readers over generated issue, sample, dispose, progress and
 ## result turns. The model records the reader's marker when issued, separately
 ## from its issued-for value. A changed sample cannot change an old reader;
 ## stale results cannot apply it again. Supersession cancels live requests,
-## disposal reparents HTTP requests, and a resource's retired writes are skipped.
+## disposal reparents kept requests, and a resource's retired writes are skipped.
 Mode : [Posted, Latest, Resource]
 
 Input : { mode : Mode, bytes : List(U8) }
@@ -20,8 +20,33 @@ Live : { id : U32, item : U64, marker : U64, orphan : Bool }
 marker : U64 -> U64
 marker = |value| value * 17 + 7
 
+## A platform service configured like the kept request and progress paths
+## the reader model exercises. It does not depend on a Web service kind.
+base_ask : U64 -> Engine.Ask({}, [Failed])
+base_ask = |value| EngineHost.service_ask(
+	{
+		kind: 902,
+		payload: value.to_str().to_utf8(),
+		handles: [],
+		policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery: OneShotWithProgress, exclusive: 0 },
+		local_refusal: None,
+	},
+	|result| match result {
+		Answered({ tag: 1, payload: [], handles: [] }) => Ok({})
+		Answered({ tag: 2, payload: [], handles: [] }) | Refused => Err(Failed)
+		_ => crash "contract: the reader fixture received an unrelated answer"
+	},
+)
+
+## The simulator sends the same service-answer envelope as a platform host.
+deliver_answer : Core.App({}), { id : U32, tag : U8, ends : Bool } -> (Core.App({}), List(U8))
+deliver_answer = |page, { id, tag, ends }| {
+	(next, commands, _) = Core.handle_ingress(page, [], [], 0xffffffff, id, [32, if (ends) 1 else 0, tag, 0, 0, 0, 0, 0, 0, 0, 0, 0], [])
+	(next, commands)
+}
+
 ask : U64 -> Engine.Ask(U64, [])
-ask = |value| Engine.http({ url: "/reader/${value.to_str()}" })
+ask = |value| base_ask(value)
 	.map_ok(|_| marker(value))
 	.map_err(|_| marker(value) + 1)
 	.map(normalized)
@@ -101,7 +126,7 @@ sequence = |{ mode, bytes }| {
 		op = byte % 5
 		id = (byte // 5).to_u32() % $next + 1
 		var $issue = False
-		engine = if op == 3 or (op == 4 and mode != Resource) {
+		(taken, commands) = if op == 3 or (op == 4 and mode != Resource) {
 			match $live.find_first(|entry| entry.id == id) {
 				Err(_) => {
 					$stale = $stale + 1
@@ -123,7 +148,11 @@ sequence = |{ mode, bytes }| {
 					}
 				}
 			}
-			if (op == 4) Core.progress($engine, id, { direction: Receiving, done: byte.to_u64(), total: Unknown }) else Core.result($engine, id, if (byte % 2 == 0) Timeout else Http({ status: 503, headers: [], body: "answer" }))
+			if op == 4 {
+				Core.take_cmds(Core.progress($engine, id, { direction: Receiving, done: byte.to_u64(), total: Unknown }), [])
+			} else {
+				deliver_answer($engine, { id, tag: if (byte % 2 == 0) 2 else 1, ends: True })
+			}
 		} else {
 			node = if op == 1 {
 				$query = $query + 1
@@ -149,13 +178,12 @@ sequence = |{ mode, bytes }| {
 			}
 			index = SpecRunner.find($dom, Text(if (node == 3) "issue" else if (node == 4) "toggle" else "sample")) ?? crash "reader model button absent"
 			route = Dom.target($dom, index, "click", True) ?? crash "reader model route absent"
-			Core.event($engine, route.node, route.handler, "\u(0000)\u(0000)")
+			Core.take_cmds(Core.event($engine, route.node, route.handler, "\u(0000)\u(0000)"), [])
 		}
 		if $issue {
 			$live = $live.append({ id: $next, item: $query, marker: marker(if (mode == Posted) $sample else $query), orphan: False })
 			$next = $next + 1
 		}
-		(taken, commands) = Core.take_cmds(engine, [])
 		$dom = Dom.apply($dom, commands)
 		stats = Core.fx_stats(taken)
 		text = "sampleissuetoggle${$answer.to_str()}/${$progress.to_str()}${if (mode == Resource and $shown) "r${$resource.to_str()}" else ""}"
@@ -172,18 +200,33 @@ sequence = |{ mode, bytes }| {
 	{}
 }
 
-## A subscription reader owns a large capture and a real Roc file handle box.
+## A subscription reader owns a large capture and a real Roc handle box.
 ## One of each post's two asks is refused at admission; the other terminates.
 ## Neither reader may remain owned after those authoritative terminal turns.
-Capture : { checksum : U64, file : Engine.File, message : U64, offset : U64 }
+Capture : { checksum : U64, resource : EngineHost.HostHandle, message : U64, offset : U64 }
 
 capture_of : Try(Capture, []) -> Capture
 capture_of = |answer| match answer {
 	Ok(capture) => capture
 }
 
-feed : Port.Subscription({}, U64)
-feed = Port.subscription({ name: "test.roc-signals/result-reader", delivery: Every(1) })
+feed : {} -> Engine.Ask(U64, [Closed, Failed, Refused])
+feed = |_| EngineHost.service_ask(
+	{
+		kind: 903,
+		payload: [],
+		handles: [],
+		policy: { dispose: Cancel, supersede: Cancel, keep_current: Allow, delivery: Subscription, exclusive: 0 },
+		local_refusal: None,
+	},
+	|result| match result {
+		Answered({ tag: 7, payload: [], handles: [] }) => Ok(7)
+		Answered({ tag: 8, payload: [], handles: [] }) => Err(Closed)
+		Answered({ tag: 9, payload: [], handles: [] }) => Err(Failed)
+		Refused => Err(Refused)
+		_ => crash "contract: the reader fixture received an unrelated subscription answer"
+	},
+)
 
 ownership_view : {} -> Engine.Elem(Engine.Root)
 ownership_view = |_| Engine.state(
@@ -198,11 +241,11 @@ ownership_view = |_| Engine.state(
 				|serial| [0.U64, 1].map(
 					|offset| {
 						buffer = List.repeat((serial + offset).to_u8_wrap(), 16384)
-						file = Core.held_file(Box.box(serial * 2 + offset))
-						feed.ask({}).map(
+						resource = EngineHost.handle_from_box(Box.box(serial * 2 + offset))
+						feed({}).map(
 							|answer| Ok({
 								checksum: buffer.fold(0.U64, |total, b| total + b.to_u64()),
-								file,
+								resource,
 								offset,
 								message: match answer {
 									Ok(n) => n
@@ -218,11 +261,11 @@ ownership_view = |_| Engine.state(
 						if capture.checksum != (serial + capture.offset).to_u8_wrap().to_u64() * 16384 {
 							crash "reader capture bytes changed"
 						}
-						{ ..s, last: [capture.file] }
+						{ ..s, last: [capture.resource] }
 					},
 				),
 			),
-			Engine.watch_changes(state.signal().map(|s| s.last), |files| files.map(|file| Engine.command(Engine.File.save(file, {}))), Engine.ignore({})),
+			Engine.watch_changes(state.signal().map(|s| s.last), |resources| resources.map(|resource| Engine.command(EngineHost.service_command({ kind: 904, payload: [], handles: [resource] }))), Engine.ignore({})),
 		],
 	),
 )
@@ -233,12 +276,13 @@ ownership_round = |engine, route, round| {
 	id = Core.fx_live(posted).first() ?? crash "reader admission did not retain one subscription"
 	# A nonterminal message and progress-free subscription keep the reader;
 	# Closed and Threw both retire it. Repeating the terminal result is stale.
-	message = Core.result(posted, id, PortAnswer({ json: "7", blobs: [], files: [] }))
+	(message, _) = deliver_answer(posted, { id, tag: 7, ends: False })
 	if Core.fx_live(message) != [id] {
 		crash "reader disappeared after a nonterminal message"
 	}
-	result = if (round % 2 == 0) PortFailed(Closed) else PortFailed(Threw("closed"))
-	(ended, _) = Core.take_cmds(Core.result(Core.result(message, id, result), id, result), [])
+	reply = { id, tag: if (round % 2 == 0) 8 else 9, ends: True }
+	(closed, _) = deliver_answer(message, reply)
+	(ended, _) = deliver_answer(closed, reply)
 	stats = Core.fx_stats(ended)
 	if Core.fx_live(ended) != [] or stats.refused != round + 1 or stats.delivered != (round + 1) * 3 or stats.stale != round + 1 {
 		crash "reader terminal/refusal/stale counters differ: ${Str.inspect(stats)}"
@@ -254,14 +298,7 @@ measured_round! = |engine, route, round| Star.measure!("reader-retirement", || o
 
 ownership! : U64 => {}
 ownership! = |rounds| {
-	program = Engine.program_boot({ storage_keys: [], max_inflight: 1 }, |_| ownership_view({})).with_ports(
-		Port.registrations(
-			{
-				feed
-			},
-		),
-	)
-	(mounted, batch, _) = (Core.driver(program).init)([])
+	(mounted, batch) = Core.take_cmds(Core.mount_with(1, ownership_view({})), [])
 	dom = Dom.apply(Dom.new({}), batch)
 	index = SpecRunner.find(dom, Text("post")) ?? crash "ownership post absent"
 	route = Dom.target(dom, index, "click", True) ?? crash "ownership post route absent"
@@ -279,7 +316,7 @@ ownership! = |rounds| {
 		$engine = measured.value
 	}
 	# Consume the final engine, so the invocation's own leak check also sees
-	# the remaining file handle, root state and all reader captures released.
+	# the remaining resource handle, root state and all reader captures released.
 	if Core.settled($engine).is_err() {
 		crash "final reader engine is unsettled"
 	}
@@ -305,8 +342,8 @@ current_ownership_view = |_| Engine.state(
 					[0.U64, 1].map(
 						|offset| {
 							buffer = List.repeat((query + offset).to_u8_wrap(), 16384)
-							file = Core.held_file(Box.box(query * 2 + offset))
-							Engine.http({ url: "/current-reader" }).map(|_| Ok({ checksum: buffer.fold(0.U64, |sum, byte| sum + byte.to_u64()), file, offset, message: 0.U64 }))
+							resource = EngineHost.handle_from_box(Box.box(query * 2 + offset))
+							base_ask(query).map(|_| Ok({ checksum: buffer.fold(0.U64, |sum, byte| sum + byte.to_u64()), resource, offset, message: 0.U64 }))
 						},
 					)
 				},
@@ -316,11 +353,11 @@ current_ownership_view = |_| Engine.state(
 						if capture.checksum != (query + capture.offset).to_u8_wrap().to_u64() * 16384 {
 							crash "current reader used another step's capture"
 						}
-						{ ..s, last: [capture.file] }
+						{ ..s, last: [capture.resource] }
 					},
 				).with_progress({}, state.on_progress(|s, _, _| s)),
 			),
-			Engine.watch_changes(state.signal().map(|s| s.last), |files| files.map(|file| Engine.command(Engine.File.save(file, {}))), Engine.ignore({})),
+			Engine.watch_changes(state.signal().map(|s| s.last), |resources| resources.map(|resource| Engine.command(EngineHost.service_command({ kind: 904, payload: [], handles: [resource] }))), Engine.ignore({})),
 		],
 	),
 )
@@ -337,10 +374,10 @@ current_round = |engine, route| {
 	var $engine = second
 	for id in live {
 		$engine = Core.progress($engine, id, { direction: Receiving, done: 1, total: Unknown })
-		# A withheld request's typed HTTP reader rejects this wrong-kind data
+		# A withheld request's typed service reader rejects this wrong-kind data
 		# if policy checks accidentally run after decoding the result.
-		result = if (old.contains(id)) FileBytes([7]) else Timeout
-		(taken, _) = Core.take_cmds(Core.result($engine, id, result), [])
+		tag = if (old.contains(id)) 99 else 2
+		(taken, _) = deliver_answer($engine, { id, tag, ends: True })
 		$engine = taken
 	}
 	if !Core.fx_live($engine).is_empty() or Core.settled($engine).is_err() {
@@ -384,11 +421,11 @@ expect sequence({ mode: Resource, bytes: [1, 0, 0, 1, 4, 3, 2, 8, 9, 2, 1, 13, 1
 large_ask : U64 -> Engine.Ask(U64, [])
 large_ask = |value| {
 	capture = List.repeat(value.to_u8_wrap(), 65536)
-	Engine.http({ url: "/resource-reader" }).map(|_| Ok(capture.fold(0.U64, |sum, byte| sum + byte.to_u64())))
+	base_ask(value).map(|_| Ok(capture.fold(0.U64, |sum, byte| sum + byte.to_u64())))
 }
 
-resource_result! : Core.App({}) => { value : Core.App({}), stats : Star.Stats }
-resource_result! = |engine| Star.measure!("resource-result", || Core.result(engine, 1, Timeout))
+resource_result! : Core.App({}) => { value : (Core.App({}), List(U8)), stats : Star.Stats }
+resource_result! = |engine| Star.measure!("resource-result", || deliver_answer(engine, { id: 1, tag: 2, ends: True }))
 
 resource_plan! : () => {}
 resource_plan! = || {
@@ -408,7 +445,7 @@ resource_plan! = || {
 	if measured.stats.requested_bytes >= 32768 {
 		crash "resource result allocated a fresh reader plan: ${Str.inspect(measured.stats)}"
 	}
-	(after, commands) = Core.take_cmds(measured.value, [])
+	(after, commands) = measured.value
 	shown = Dom.apply(dom, commands)
 	if Dom.text_of(shown, shown.root) != "458752" or Core.settled(after).is_err() {
 		crash "resource did not use its stored capture"
@@ -417,7 +454,7 @@ resource_plan! = || {
 }
 
 ## Mapping the result preserves the exact request the ask sends.
-expect ask(5).sent() == Engine.http({ url: "/reader/5" }).sent()
+expect ask(5).sent() == base_ask(5).sent()
 
 test! : Input => Fuzz.Outcome
 test! = |input| {

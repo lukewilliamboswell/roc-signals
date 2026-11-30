@@ -3,6 +3,6 @@ app [main!] { cli: platform "https://github.com/roc-lang/basic-cli/releases/down
 import Fixture
 
 main! = |_| {
-	Fixture.worker_check!()
+	Fixture.wire_check({})
 	Ok({})
 }
