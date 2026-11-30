@@ -1,5 +1,5 @@
 import engine.Wire as SharedWire
-import engine.FileWire
+import FileWire
 import engine.WorkerCodec
 
 ## The Web platform’s Wire API forwards to the shared engine package.

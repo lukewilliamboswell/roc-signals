@@ -6,12 +6,13 @@ import engine.EngineHost
 import WebBoot
 import WebEnvironment
 import WebServiceWire
+import WorkerRuntime
 
 ## The Web program owns its declarations and authenticates Web input before
 ## handing it to the pure engine. It stores no mounted application data.
 ProgramCore := [].{
 
-	Program(st) :: { shared : Shared.Program(st), snapshot_declarations : List(U8), has_handoffs : Bool, ports : PortRegistry.Registry }.{
+	Program(st) :: { shared : Shared.Program(st), snapshot_declarations : List(U8), has_handoffs : Bool, ports : PortRegistry.Registry, workers : List(WorkerRuntime.Registration) }.{
 
 		## Declare the named services that mount's JavaScript supplies. They are
 		## checked as the program is built, and again when a site issues a request.
@@ -20,8 +21,15 @@ ProgramCore := [].{
 
 		## Register the worker tasks the program's requests may use. A worker and
 		## the page both read the same compiled catalogue.
-		with_workers : Program(st), List(Shared.Registration) -> Program(st)
-		with_workers = |held, workers| { ..held, shared: held.shared.with_workers(workers) }
+		with_workers : Program(st), List(WorkerRuntime.Registration) -> Program(st)
+		with_workers = |held, registrations| {
+			catalogue = match WorkerRuntime.catalogue(registrations) {
+				Ok(task_names) => task_names
+				Err(reason) => crash reason
+			}
+			shared = EngineHost.with_declaration(held.shared, { section: 17, bytes: names(catalogue), entries: [] })
+			{ ..held, shared, workers: registrations }
+		}
 
 		## Receive opened files and links for the instance's lifetime. Initial
 		## payloads arrive only after the first fixed frame has committed.
@@ -88,25 +96,21 @@ ProgramCore := [].{
 
 	## The same driver underlies the browser and native spec turn adapters.
 	driver : Program(st) -> EngineHost.Driver(st)
-	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports })| {
-		checked = EngineHost.with_service_check(shared, |kind, payload| PortRegistry.check(ports, { kind, payload }))
-		plain = EngineHost.driver(checked)
-		ports_section = ports.bytes
+	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports, workers: registrations })| {
+		handoffs = if (has_handoffs) shared else EngineHost.with_declaration(shared, { section: 16, bytes: Handoff.empty_declaration, entries: [] })
+		declared = EngineHost.with_declaration(handoffs, { section: 5, bytes: ports.bytes, entries: [] })
+		catalogue = match WorkerRuntime.catalogue(registrations) {
+			Ok(task_names) => task_names
+			Err(reason) => crash reason
+		}
+		checked = EngineHost.with_service_check(declared, |kind, payload| PortRegistry.check(ports, { kind, payload }))
+		plain = EngineHost.driver(EngineHost.with_service_check(checked, |kind, bytes| WorkerRuntime.check(catalogue, kind, bytes)))
 		do_init = plain.init
 		do_event = plain.event
 		do_handles = plain.handles
 		{
 			..plain,
-			keys: || {
-				declared = EngineHost.with_declaration(shared, { section: 5, bytes: ports_section, entries: [] })
-				bytes = (EngineHost.driver(declared).keys)()
-				if has_handoffs {
-					bytes
-				} else {
-					body = Handoff.empty_declaration
-					WebServiceWire.put_u32(bytes.append(16), body.len().to_u32_wrap()).concat(body)
-				}
-			},
+			tasks: catalogue,
 			init: |boot| {
 				if boot.first() == Ok(13) {
 					crash "contract: boot section 1 (location) missing section"
@@ -133,9 +137,9 @@ ProgramCore := [].{
 		}
 	}
 
-	## The engine catalogue a worker instance uses without mounting a page.
-	shared_program : Program(st) -> Shared.Program(st)
-	shared_program = |Program.({ shared, .. })| shared
+	## The Web catalogue a worker instance uses without mounting a page.
+	workers : Program(st) -> List(WorkerRuntime.Registration)
+	workers = |Program.({ workers: catalogue, .. })| catalogue
 
 	## Exercise the actual default Web mounting path at compile time.
 	mounts : Program(st) -> U64
@@ -184,7 +188,7 @@ wrap = |props, shared| {
 			|request| FileInternal.inline_budget(cap, request)
 		},
 	)
-	ProgramCore.Program.({ shared: budgeted, snapshot_declarations: WebEnvironment.snapshot_declarations(props), has_handoffs: False, ports: checked_ports([]) })
+	ProgramCore.Program.({ shared: budgeted, snapshot_declarations: WebEnvironment.snapshot_declarations(props), has_handoffs: False, ports: checked_ports([]), workers: [] })
 }
 
 names : List(Str) -> List(U8)

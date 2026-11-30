@@ -1262,6 +1262,44 @@ Dom := [].{
 					_ => Environment(id)
 				}
 			}
+			8 => {
+				(task, a1) = Dom.str(payload, 0)
+				(input, a2) = Dom.raw(payload, a1)
+				count = Dom.u32(payload, a2).to_u64()
+				if count != tokens.len() {
+					crash "contract: a worker request's file count does not match its handles"
+				}
+				var $at = a2 + 4
+				var $files = []
+				for token in tokens {
+					if token.shr_wrap(16).to_u8_wrap() != 1 {
+						crash "contract: worker requests take Blob handles"
+					}
+					$files = $files.append({ token, start: Dom.u64(payload, $at), len: Dom.u64(payload, $at + 8) })
+					$at = $at + 16
+				}
+				timeout_ms = Dom.u32(payload, $at)
+				cancel = Dom.byte(payload, $at + 4)
+				profile = Dom.byte(payload, $at + 5)
+				$at = $at + 6
+				if cancel < 1 or cancel > 2 or timeout_ms > 600000 or profile > 1 {
+					crash "contract: invalid worker timeout or policy"
+				}
+				prepared = if profile == 0 {
+					Unprepared
+				} else {
+					(name, from) = Dom.str(payload, $at)
+					input_len = Dom.u32(payload, from).to_u64()
+					input_files = Dom.u32(payload, from + 4).to_u64()
+					if input_len > input.len() or input_files > count {
+						crash "contract: invalid worker preparation operands"
+					}
+					$at = from + 8
+					Prepared({ name, input_len, input_files })
+				}
+				Dom.service_end(payload, $at)
+				Work(id, { task, input, files: $files, timeout_ms, cancel, prepared })
+			}
 			11 => {
 				Dom.service_end(payload, 25)
 				mode = Dom.byte(payload, 0)
@@ -1313,7 +1351,7 @@ Dom := [].{
 			}
 			_ => return ServiceAsk(request)
 		}
-		if ![9, 10, 11, 12, 13, 14].contains(kind) and !tokens.is_empty() {
+		if ![8, 9, 10, 11, 12, 13, 14].contains(kind) and !tokens.is_empty() {
 			crash "contract: this Web service takes no handles"
 		}
 		typed

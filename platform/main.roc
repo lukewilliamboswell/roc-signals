@@ -90,6 +90,7 @@ import Url
 import Web
 import Wire
 import Worker
+import WorkerRuntime
 import Files
 import FileType
 import ProgramCore
@@ -201,26 +202,26 @@ handles_for_host = |boxed, buf, wbuf, node, handler, record, handles| {
 ## nothing else that runs in an instance can reach them. A worker instance never
 ## mounts.
 work_for_host! : List(U8), List(Box(U64)) => List(U8)
-work_for_host! = |payload, handles| EngineHost.work!(ProgramCore.shared_program(main), Effects.job, payload, handles)
+work_for_host! = |payload, handles| WorkerRuntime.work!(ProgramCore.workers(main), Effects.job, payload, handles)
 
 ## A worker instance's preparation (design.md, "Prepared state"): run the
 ## preparation named in `prep:str init:rest` with the handles of its files
 ## and return the state the instance keeps, which the host owns until a
 ## job runs a task on it or the instance forgets it.
-prepare_for_host! : List(U8), List(Box(U64)) => Box(EngineHost.Kept)
-prepare_for_host! = |payload, handles| Box.box(EngineHost.work_prepare!(ProgramCore.shared_program(main), Effects.job, payload, handles))
+prepare_for_host! : List(U8), List(Box(U64)) => Box(WorkerRuntime.Kept)
+prepare_for_host! = |payload, handles| Box.box(WorkerRuntime.work_prepare!(ProgramCore.workers(main), Effects.job, payload, handles))
 
 ## A job of a preparation's task on the held state: the state moves in and
 ## back out with the job's answer, so the host owns it again after the call.
-ask_for_host! : Box(EngineHost.Kept), List(U8), List(Box(U64)) => { held : Box(EngineHost.Kept), out : List(U8) }
+ask_for_host! : Box(WorkerRuntime.Kept), List(U8), List(Box(U64)) => { held : Box(WorkerRuntime.Kept), out : List(U8) }
 ask_for_host! = |boxed, payload, handles| {
 	state = Box.unbox(boxed)
-	out = EngineHost.work_ask!(state, payload, handles)
+	out = WorkerRuntime.work_ask!(state, payload, handles)
 	{ held: Box.box(state), out }
 }
 
 ## Let go of the held state: the instance evicts it or prepares another.
-forget_for_host : Box(EngineHost.Kept) -> {}
+forget_for_host : Box(WorkerRuntime.Kept) -> {}
 forget_for_host = |_boxed| {}
 
 ## Teardown: the state and both buffers are released with the call.

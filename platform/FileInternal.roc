@@ -573,6 +573,28 @@ FileInternal := [].{
 	file_ref : File -> { token : U64, start : U64, len : U64 }
 	file_ref = |file| { token: file.blob.token(), start: file.start, len: file.len }
 
+	## Transfer only a file's Blob to its worker instance.
+	blob_handle : File -> EngineHost.HostHandle
+	blob_handle = |file| file.blob
+
+	## Worker answers carry the ordinary file metadata and ordered Blob
+	## handles, then exactly the task's encoded answer.
+	decode_worker_answer : List(U8), List(EngineHost.HostHandle) -> Try({ output : List(U8), files : List(File) }, Str)
+	decode_worker_answer = |bytes, handles| {
+		count = get_u32({ bytes, offset: 0 })?
+		if count.value.to_u64() != handles.len() or handles.len() > 16 {
+			return Err("worker answer's file count does not match its handles")
+		}
+		var $rest = count.rest
+		var $files = []
+		for blob in handles {
+			decoded = decode_legacy_snapshot($rest, blob)?
+			$rest = decoded.rest
+			$files = $files.append(decoded.file)
+		}
+		Ok({ output: bytes.drop_first($rest.offset), files: $files })
+	}
+
 	## Decode the snapshot record shared by open/save and Web handoffs.
 	## Handoffs mint each writable target alongside its snapshot.
 	decode_snapshots : List(U8), List(EngineHost.HostHandle) -> Try(List(File), Str)

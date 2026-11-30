@@ -35,11 +35,35 @@ EngineHost := [].{
 	with_service_budget : Engine.Program(st), (List(U8) -> ServiceBudget) -> Engine.Program(st)
 	with_service_budget = Core.with_service_budget
 
+	## The sent request for a typed platform asker using the shared
+	## request/result protocol.
+	service_request : Services.RequestData -> Engine.Request
+	service_request = |data| ServiceRequest(Services.request(data))
+
+	## Read platform outcomes from the raw request/result protocol. The
+	## typed adapter still validates the service-specific answer itself.
+	service_outcome : Engine.Result -> Try(ServiceOutcome, [UnrelatedResult])
+	service_outcome = |raw| match raw {
+		ServiceResult(result) => Ok(Services.outcome(result))
+		Refused => Ok(Refused)
+		_ => Err(UnrelatedResult)
+	}
+
+	## A resource over any typed request/result protocol.
+	follow : asker -> { init : Engine.Remote(output, error), pending : (Engine.Remote(output, error), input -> Engine.Remote(output, error)), plan : (input -> List(Engine.Ask(output, error))), resolve : (Engine.Remote(output, error), input, Try(output, error) -> Engine.Remote(output, error)) }
+		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error)]
+	follow = Core.follow
+
+	## A resource whose source sometimes asks no question.
+	follow_when : asker -> { init : Engine.Remote(output, error), pending : (Engine.Remote(output, error), [Run(input), Skip] -> Engine.Remote(output, error)), plan : ([Run(input), Skip] -> List(Engine.Ask(output, error))), resolve : (Engine.Remote(output, error), [Run(input), Skip], Try(output, error) -> Engine.Remote(output, error)) }
+		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error)]
+	follow_when = Core.follow_when
+
 	## Construct a typed request. Its data crosses the host boundary only
 	## after admission, and its reader stays with the request's owning scope.
 	service_ask : Services.RequestData, (ServiceOutcome -> Try(output, error)) -> Engine.Ask(output, error)
 	service_ask = |data, read| Core.make_ask(
-		ServiceRequest(Services.request(data)),
+		EngineHost.service_request(data),
 		|raw_result| match raw_result {
 			ServiceResult(result) => read(Services.outcome(result))
 			Refused => read(Refused)

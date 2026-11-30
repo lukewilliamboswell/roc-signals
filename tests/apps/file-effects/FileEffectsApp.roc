@@ -302,4 +302,5 @@ FileEffectsApp := [].{
 
 	program : Engine.Program
 	program = Engine.program(|| Html.div("file-services", [Engine.state({ files: [], read: Skip, panel: Bool.False, send: Skip, send_panel: Bool.False, panel_sent: "nothing sent", progress: "none", progress_sent: "idle", progress_pick: Skip, digest: Skip, show: Skip }, |st| FileEffectsApp.view(st)), PickerApp.view({})]))
+		.with_workers([PickerApp.copy_task.registration()])
 }

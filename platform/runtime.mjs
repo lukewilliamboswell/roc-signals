@@ -3684,6 +3684,7 @@ export class RocEngineRuntime {
     }
     this.onPortFault = options.onPortFault ?? null;
     this.portDecls = new Map();
+    this.workerNames = new Set();
     this.pushSubs = new Map();
     this.portLog = [];
     this.portCounts = new Map();
@@ -3840,6 +3841,7 @@ export class RocEngineRuntime {
         }
       } else if (this.root.hasAttributeNS(null, "data-roc-frame")) throw new Error("startup: annotated frame requires deterministic entry");
       this.portDecls = new Map(boot.decls.map((d) => [d.name, d]));
+      this.workerNames = boot.workerNames;
       checkPortHandlers(boot.decls, this.ports, this.manual);
       const bytes = this.bootBytes();
       this.monitor.runtimeMounted();
@@ -5157,7 +5159,7 @@ export class RocEngineRuntime {
         checkedEnd();
         return request("crypto", crypto.request);
       }
-      if (![9, 10, 11, 12, 13, 14].includes(kind)) checkedHandles([]);
+      if (![8, 9, 10, 11, 12, 13, 14].includes(kind)) checkedHandles([]);
       if (progressMs !== 0 && ![1, 12, 15].includes(kind)) throw new ContractFault("contract: service has no transfer progress");
       switch (kind) {
         case 1: effect = request("http", network()); break;
@@ -5171,6 +5173,39 @@ export class RocEngineRuntime {
         case 5: effect = request("popstate"); break;
         case 6: effect = request("online"); break;
         case 7: effect = request("visibility"); break;
+        case 8: {
+          const task = text();
+          if (!this.workerNames.has(task)) throw new ContractFault("contract: worker task is outside the compiled catalogue");
+          const length = word(), start = take(length);
+          const input = preflight ? null : payload.subarray(start, start + length);
+          const count = word();
+          if (count !== handles.length || handleKinds.some(byte => byte !== 1)) {
+            throw new ContractFault("contract: worker request's files need ordered Blob handles");
+          }
+          const ranges = [];
+          for (let index = 0; index < count; index += 1) {
+            const from = natural(), len = natural(), file = handles[index];
+            if (from > BigInt(Number.MAX_SAFE_INTEGER) || len > BigInt(Number.MAX_SAFE_INTEGER) ||
+                file !== undefined && (from > BigInt(file.size) || len > BigInt(file.size) - from)) {
+              throw new ContractFault("contract: worker request range is outside its file");
+            }
+            if (!preflight) ranges.push(tokens[index], Number(from), Number(len));
+          }
+          const timeout = word(), cancel = byte(), prepared = byte();
+          if ((cancel !== 1 && cancel !== 2) || prepared > 1 || timeout > MAX_TIMEOUT_MS) {
+            throw new ContractFault("contract: invalid worker timeout or policy");
+          }
+          let prep = null;
+          if (prepared === 1) {
+            const name = text(), initLen = word(), initFiles = word();
+            if (initLen > length || initFiles > count || !this.workerNames.has(name)) {
+              throw new ContractFault("contract: invalid worker preparation operands");
+            }
+            prep = { name, initLen, initFiles, ranges: ranges.slice(0, 3 * initFiles) };
+          }
+          effect = request("work", { task, input, files: handles, timeout, finish: cancel === 2, prep });
+          break;
+        }
         case 9: effect = request("portcall", { ...portMessage(), timeout: word() }); break;
         case 10: effect = request("portsub", portMessage()); break;
         case 11: {
@@ -7525,7 +7560,7 @@ export function readDeclarations(x) {
 
 // The sections `boot_keys` left at `cmd_ptr`, read after the call returned.
 function readDeclarationBytes(bytes) {
-  const out = { keys: [], sessionKeys: [], decls: [], media: [], zoneDays: 366 };
+  const out = { keys: [], sessionKeys: [], decls: [], media: [], zoneDays: 366, workerNames: new Set() };
   const sections = [
     { tag: 2, name: "local-storage", read: (r) => {
       for (let n = r.u32(); n > 0; n -= 1) out.keys.push(r.str());
@@ -7587,9 +7622,20 @@ function readDeclarationBytes(bytes) {
         throw new Error("handoff entry is outside the startup catalogue");
       }
     } },
+    { tag: 17, name: "workers", optional: true, read: r => {
+      if (r.remaining() > 65536) throw new Error("worker declarations exceed section capacity");
+      const count = r.u32();
+      if (count > 64) throw new Error("more than 64 worker registrations");
+      for (let index = 0; index < count; index += 1) {
+        const name = r.str();
+        if (out.workerNames.has(name)) throw new Error("duplicate worker registration");
+        out.workerNames.add(name);
+      }
+    } },
   ];
   let at = 0;
   for (const section of sections) {
+    if (section.optional && bytes[at] !== section.tag) continue;
     const prefix = `contract: declaration section ${section.tag} (${section.name})`;
     try {
       if (at === bytes.length) throw new Error("is missing");

@@ -582,9 +582,10 @@ SpecRunner := [].{
 			}
 			body_start = handoff_at + 5
 			body_len = (SpecRunner.get_u32(b, handoff_at + 1) ?? crash "contract: handoff declaration short length").to_u64()
-			if body_start + body_len != b.len() {
+			if body_start + body_len > b.len() {
 				crash "contract: handoff declaration length mismatch"
 			}
+			_ = SpecRunner.worker_declarations(b.drop_first(body_start + body_len))
 			b.sublist({ start: body_start, len: body_len })
 		}
 		handoffs = match Handoff.read_declaration(handoff_bytes) {
@@ -592,6 +593,40 @@ SpecRunner := [].{
 			Err(reason) => crash "contract: malformed handoff declaration: ${reason}"
 		}
 		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup, handoffs }
+	}
+
+	## Section 17 is present only when with_workers contributed a catalogue.
+	## Validate it independently of the engine driver.
+	worker_declarations : List(U8) -> List(Str)
+	worker_declarations = |record| {
+		if record.is_empty() {
+			return []
+		}
+		if record.first() != Ok(17) {
+			crash "contract: unknown declaration after handoffs"
+		}
+		length = (SpecRunner.get_u32(record, 1) ?? crash "contract: truncated worker declaration header").to_u64()
+		if length > 65536 or length + 5 != record.len() {
+			crash "contract: invalid worker declaration section length"
+		}
+		count = (SpecRunner.get_u32(record, 5) ?? crash "contract: truncated worker catalogue count").to_u64()
+		if count > 64 {
+			crash "contract: more than 64 worker registrations"
+		}
+		var $names = []
+		var $at = 9
+		for _ in (0.U64).until(count) {
+			(name, next) = Dom.str(record, $at)
+			if $names.contains(name) {
+				crash "contract: duplicate worker registration"
+			}
+			$names = $names.append(name)
+			$at = next
+		}
+		if $at != record.len() {
+			crash "contract: trailing worker declaration bytes"
+		}
+		$names
 	}
 
 	## Validate bounded declaration transport before constructing lists or selecting
@@ -4922,6 +4957,10 @@ SpecRunner := [].{
 	## file, not its range, and reads the range itself.
 	whole_file : Browser, U64 -> List(U8)
 	whole_file = |b, token| {
+		match b.file_model.blobs.get(token) {
+			Ok(snapshot) => return SpecRunner.file_snapshot_bytes(b, { token, start: 0, len: snapshot.bytes.len() }) ?? []
+			Err(_) => {}
+		}
 		name = (b.given.find_first(|g| g.token == token) ?? { token, name: "" }).name
 		(b.files.find_first(|f| f.name == name) ?? { name, mime: "", bytes: [] }).bytes
 	}
@@ -4980,6 +5019,9 @@ SpecRunner := [].{
 				}
 				rb = rest.browser
 				s1 = { ..rest, browser: { ..rb, files: $files, given: $given } }
+				if s1.browser.service_routes.contains(id) {
+					return Ok(SpecRunner.deliver_service(program, s1, id, $payload.concat(output), handles))
+				}
 				next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, SpecRunner.fx_node, id, $payload.concat(output), handles))
 				Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
 			}

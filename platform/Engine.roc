@@ -8,6 +8,7 @@ import WebEnvironment
 import engine.Engine as SharedEngine
 import Layout
 import FileInternal
+import WorkerRuntime
 import FileType as CheckedFileType
 import Web
 
@@ -828,7 +829,7 @@ Engine := [].{
 	## worker-only effect (`Unavailable`), or the worker itself failed
 	## (`Executor`). The diagnostic goes to the page's console, never into the
 	## result.
-	WorkFault : SharedEngine.WorkFault
+	WorkFault : WorkerRuntime.WorkFault
 
 	## Why an HTTP request did not produce a successful response, as `http_body`
 	## reports it: the browser could not reach the server (`Network`, with the
@@ -1333,7 +1334,7 @@ Engine := [].{
 
 	## A worker task or preparation for `Program.with_workers`. Make one with
 	## a typed task's or preparation's `registration` (see `Worker`).
-	Registration : SharedEngine.Registration
+	Registration : WorkerRuntime.Registration
 
 	## A canonical root-relative initial-entry path. Literal and computed path
 	## constructors refuse query/fragment facts and spellings needing repair.
