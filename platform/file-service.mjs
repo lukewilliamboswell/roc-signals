@@ -61,7 +61,7 @@ export function encodeSnapshots(snapshots, overflow = () => result("snapshotUnav
   const parts = [u32(snapshots.length)];
   const resources = [];
   for (const { file, target, reuseTarget } of snapshots) {
-    parts.push(...putText(file.name), ...putText(file.type), u64(file.size));
+    parts.push(u64(file.size), ...putText(file.name), ...putText(file.type));
     parts.push(Uint8Array.of(target === undefined ? 0 : reuseTarget ? 2 : 1));
     resources.push({ kind: BLOB, object: file });
     if (target !== undefined) {

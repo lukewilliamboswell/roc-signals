@@ -39,7 +39,7 @@ Release := [].{
 
 	## The platform files a bundle carries, relative to `platform/`.
 	bundle_files : List(Str)
-	bundle_files = ["main.roc", "Base64.roc", "Engine.roc", "Layout.roc", "Port.roc", "PortJson.roc", "Url.roc", "Web.roc", "Wire.roc", "Worker.roc", "MarkupLiteral.roc", "Clipboard.roc", "WebCrypto.roc", "WebServiceWire.roc", "Html.roc", "Svg.roc", "Order.roc", "Protocol.roc", "ProtocolFacts.roc", "Effects.roc", "Files.roc", "FileType.roc", "FileCapabilities.roc", "Hosted.roc", "Cli.roc", "SpecRunner.roc", "PicturePage.roc", "Scm.roc", "Dom.roc", "JsonOut.roc", "host/crypto.zig", "host/crypto_result.zig", "host/crypto_abi.zig", "targets/wasm32/host.wasm"].concat(PlatformTest.spec_inputs).concat(SpecSuite.runtime_files)
+	bundle_files = ["main.roc", "Base64.roc", "Engine.roc", "Layout.roc", "Port.roc", "PortJson.roc", "Url.roc", "Web.roc", "Wire.roc", "Worker.roc", "MarkupLiteral.roc", "Clipboard.roc", "WebCrypto.roc", "WebServiceWire.roc", "Html.roc", "Svg.roc", "Order.roc", "Protocol.roc", "ProtocolFacts.roc", "Effects.roc", "Files.roc", "FileType.roc", "FileCapabilities.roc", "FileInternal.roc", "Hosted.roc", "Cli.roc", "SpecRunner.roc", "PicturePage.roc", "Scm.roc", "Dom.roc", "JsonOut.roc", "host/crypto.zig", "host/crypto_result.zig", "host/crypto_abi.zig", "targets/wasm32/host.wasm"].concat(PlatformTest.spec_inputs).concat(SpecSuite.runtime_files)
 
 	## The production package's pure source closure, relative to engine/.
 	engine_files : List(Str)
