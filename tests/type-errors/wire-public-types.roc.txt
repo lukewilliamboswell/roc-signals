@@ -1,0 +1,14 @@
+app [main] { pf: platform "<PLATFORM>" }
+
+import pf.Engine
+import pf.PortJson
+import pf.Wire
+
+forward_attachment : Wire.Format, Wire.Attachment(Wire.Scope), Wire.Enc(Wire.Scope) -> Try(Wire.Enc(Wire.Scope), [])
+forward_attachment = |format, held, out| Wire.Format.encode_handle(format, { attachment: held, metadata: [] }, out)
+
+read_attachment : PortJson.Format, PortJson.State -> Try({ value : { attachment : Wire.Attachment(Wire.Scope), metadata : List(Wire.Field) }, rest : PortJson.State }, PortJson.Error)
+read_attachment = |format, state| PortJson.Format.parse_handle(format, { fields: [Text], state })
+
+main : Engine.Program
+main = Engine.program(|| Engine.text("wire API contract"))
