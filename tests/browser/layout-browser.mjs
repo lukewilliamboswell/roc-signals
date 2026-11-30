@@ -46,7 +46,7 @@ try {
       const exports = { memory, cmd_ptr: () => 0, cmd_len: () => length, handles_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
       const rt = new RocEngineRuntime(exports, root, options);
       __bindProtocolFixture(rt);
-      const calls = []; rt.deliver = (node, handler, bytes) => calls.push({ node, handler, bytes: typeof bytes === "string" ? bytes : [...bytes] });
+      const calls = []; rt.deliver = (node, handler, bytes) => calls.push({ node, handler, bytes: typeof bytes === "string" ? bytes : [...(bytes.serviceAnswer?.original ?? bytes)] });
       const raw = (...parts) => { const bytes = join([0], ...parts); if (bytes.length > memory.buffer.byteLength) memory.grow(Math.ceil((bytes.length - memory.buffer.byteLength) / 65536)); new Uint8Array(memory.buffer).set(bytes); length = bytes.length; rt.busy = true; try { rt.apply(); } finally { rt.busy = false; length = 0; } rt.drainQueue(); };
       const elem = (id, parent, tag) => join([8], u32(id), u32(parent), u32(0), [0], str(""), str(tag), [0]);
       const attr = (id, name, value) => join([9], u32(id), [3], str(""), str(name), [1], str(value));
@@ -192,8 +192,8 @@ try {
     const query = new EventTarget(); query.matches = false;
     const f = __layoutFixture({ manualEffects: true, environment: { matchMedia: () => query } });
     f.rt.mediaQueries = ["q"];
-    const query = f.str("q");
-    f.raw(f.join([32], f.u32(7), [16, 0], f.u32(0), f.u32(0), f.u32(query.length), query));
+    const operands = f.str("q");
+    f.raw(f.join([32], f.u32(7), [16, 0], f.u32(0), f.u32(0), f.u32(operands.length), operands));
     query.matches = true; query.dispatchEvent(new Event("change")); f.rt.releaseReports();
     f.raw(f.join([14], f.u32(7)));
     query.matches = false; query.dispatchEvent(new Event("change")); f.rt.releaseReports();

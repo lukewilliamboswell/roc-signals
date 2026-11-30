@@ -11,6 +11,7 @@ import { parseArgs, runtimeFiles } from "./args.mjs";
 
 const options = parseArgs(process.argv.slice(2), ["runner"], ["wasm", "runtime", "runner"]);
 const native = spawnSync(options.runner, ["--handoff-manifest"], { encoding: "utf8" });
+if (native.error) throw native.error;
 assert.equal(native.status, 0, native.stderr);
 const manifest = JSON.parse(native.stdout);
 const files = runtimeFiles(options.runtime);

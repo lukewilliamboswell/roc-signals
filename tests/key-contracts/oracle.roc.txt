@@ -5,6 +5,7 @@ app [main] {
 import engine.Engine
 import engine.Core
 import pf.Dom
+import pf.Engine as WebEngine
 
 ## The contracts the native oracle and the engine package keep, one case per
 ## first page, chosen by the path the instance boots at, so each case runs
@@ -12,8 +13,8 @@ import pf.Dom
 ## exposes the oracle and depends on the same engine test package as this
 ## fixture. Each case is the view of the fixture it replaced. The root path
 ## breaks no contract.
-main : Engine.Program
-main = Engine.program_boot({}, |boot| case(boot.url))
+main : WebEngine.Program
+main = WebEngine.program_boot({}, |boot| case(boot.url))
 
 case = |path| match path {
     "/oracle-flags" => count_nodes(Dom.apply(Dom.new({}), [2]))

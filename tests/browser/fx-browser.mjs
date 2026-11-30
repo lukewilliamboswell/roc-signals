@@ -125,6 +125,8 @@ const stats = (page) => page.evaluate(() => ({ live: [...window.__rt.live.keys()
   check("result for a stopped interval is dropped", await log(page), before);
   await page.evaluate(() => window.__rt.injectResult(99, 200, "never"));
   check("result for a never-issued id is dropped", await log(page), before);
+  // Chrome skips script-created history entries from a document without user activation.
+  await page.click("[aria-label=badge]");
   await page.evaluate(() => history.pushState(null, "", "/app/#/a"));
   await page.evaluate(() => history.pushState(null, "", "/app/#/b"));
   await page.evaluate(() => history.back());

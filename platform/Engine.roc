@@ -1523,7 +1523,13 @@ Engine := [].{
 
 	## One handed-over file selection or link, with typed external failures.
 	Handoff(kind) : HandoffCore.Value(kind)
+
+	## Counts of files the browser could not read or the instance could not
+	## admit. A handoff can contain usable files alongside these refusals.
 	FileRefusal : HandoffCore.FileRefusal
+
+	## A handed-over link was invalid or exceeded the accepted byte limit.
+	## `TooLong` carries both the measured size and the limit.
 	LinkError : HandoffCore.LinkError
 
 	## Live handoffs reach the store after the initial frame commits. An empty

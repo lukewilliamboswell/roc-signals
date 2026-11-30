@@ -131,7 +131,6 @@ shape_name = |kind| match kind {
 	_ => "a subscription"
 }
 
-
 ## The 64th port and the maximum Every bound are admitted. Adding a port
 ## past the catalogue bound identifies the extra declaration.
 expect {

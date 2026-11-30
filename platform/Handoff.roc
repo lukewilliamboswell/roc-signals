@@ -282,11 +282,16 @@ Handoff := [].{
 					JsonOut.field("display", Text("standalone")),
 					JsonOut.field("scope", Text("/")),
 					JsonOut.field("start_url", Text(start.entry.text())),
-					JsonOut.field("icons", Array([Object([
-						JsonOut.field("src", Text(icon_url)),
-						JsonOut.field("sizes", Text("512x512")),
-						JsonOut.field("type", Text("image/png")),
-					])])),
+					JsonOut.field(
+						"icons",
+						Array([
+							Object([
+								JsonOut.field("src", Text(icon_url)),
+								JsonOut.field("sizes", Text("512x512")),
+								JsonOut.field("type", Text("image/png")),
+							]),
+						]),
+					),
 					JsonOut.field("file_handlers", Array(files)),
 					JsonOut.field("protocol_handlers", Array(protocols)),
 					JsonOut.field("launch_handler", Object([JsonOut.field("client_mode", Text(if (instances == Single) "focus-existing" else "navigate-new"))])),

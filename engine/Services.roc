@@ -47,6 +47,8 @@ Services := [].{
 
 	## Data sent by a typed platform ask. The handles stay private.
 	Request :: RequestData.{
+
+		## Compare service operands, handle identities and delivery policy.
 		is_eq : _
 
 		## Inspect the service number the platform assigned.
@@ -60,11 +62,15 @@ Services := [].{
 
 	## A command built by a platform service. It has no result or in-flight slot.
 	Command :: CommandData.{
+
+		## Compare service operands and handle identities.
 		is_eq : _
 	}
 
 	## Carries a platform outcome between the effect channel and the typed reader.
 	Result :: Outcome.{
+
+		## Compare service outcomes, including any returned handle identities.
 		is_eq : _
 	}
 

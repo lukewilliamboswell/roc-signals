@@ -43,7 +43,7 @@ Release := [].{
 
 	## The production package's pure source closure, relative to engine/.
 	engine_files : List(Str)
-	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "Layout", "MarkupAdvice", "ReadyIndex", "Reconcile", "Seq", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "WireCodec"].map(|name| "${name}.roc")
+	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "Layout", "MarkupAdvice", "OrderedTableCore", "OrderedView", "PosSeq", "ReadyIndex", "Reconcile", "Seq", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "WireCodec"].map(|name| "${name}.roc")
 
 	engine_bundle! : SpecSuite.Options, Str => Try(Str, _)
 	engine_bundle! = |o, out| {
@@ -257,13 +257,25 @@ Release := [].{
 	notes = |version, bundle_url, { compiler, tooling }|
 		\\# Roc Signals ${version}
 		\\
-		\\<!-- What changed, for app authors. Write this on GitHub before publishing. -->
+		\\## Standalone Roc engine and Web platform
+		\\
+		\\The pure Roc engine ships as a separate package. Web apps continue to import `pf.Engine` and the other Web modules from the platform bundle. The Web bundle resolves its engine from this same release. Other platforms can depend on the engine package directly.
+		\\
+		\\## Keyed selections and ordered tables
+		\\
+		\\Use `Engine.keyed`, `Engine.keyed_maybe` and `Engine.keyed_table` to read selections by row key. A table view's row callbacks now use `Engine.ViewRow` for their context. Update explicit row type annotations when migrating.
+		\\
+		\\`Engine.OrderedTable` keeps an explicit order. Use `Engine.ordered_table` for the store cell and `Engine.ordered_view` or `Engine.ordered_view_where` to draw a window of its rows. Its inverse operations restore both rows and their order.
+		\\
+		\\## Web files and handoffs
+		\\
+		\\Apps can open and save files through browser pickers, download files, and detect conflicts when saving back to a file. Declare file and link handoff routes for an installable app. `signals.roc build` generates its installation manifest from those declarations.
 		\\
 		\\## Deterministic startup and deferred content
 		\\
 		\\`Engine.entries` supplies one finite typed route catalogue. New sites use `Engine.program_startup` or `Engine.program_startup_store`; `signals.roc build` prerenders every declared entry by default. Serve matching generated HTML and module assets together. `--no-prerender` builds a plain page; existing Boot-dependent initializers must migrate before using annotated startup.
 		\\
-		\\Ordinary initial content survives startup. `Html.placeholder` combines checked `Html.Static` content with a deferred live body; readiness and browser-task opportunities activate it through ordinary scoped turns. Use `Engine.environment` for live browser facts after startup. Protocol 23 requires rebuilding modules and deploying their matching runtime files together.
+		\\Ordinary initial content survives startup. `Html.placeholder` combines checked `Html.Static` content with a deferred live body; readiness and browser-task opportunities activate it through ordinary scoped turns. Use `Engine.environment` for live browser facts after startup.
 		\\
 		\\The compiler infers the store's type from `main`; a separate app-level `Store` declaration is no longer required. This needs a Roc compiler containing roc-lang/roc#13142.
 		\\

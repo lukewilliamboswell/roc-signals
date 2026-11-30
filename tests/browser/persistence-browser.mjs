@@ -352,7 +352,7 @@ try {
       const cases = [];
       for (const flag of [2, 255]) {
         const f = window.__fixture(); f.raw(f.join(new Uint8Array([0]), f.fx(1, 19, f.str("text"), new Uint8Array([flag]))));
-        cases.push(f.rt.poisoned?.class === "executor"); f.end();
+        cases.push(f.rt.poisoned?.class === "contract"); f.end();
       }
       const f = window.__fixture(); f.raw(f.join(new Uint8Array([0]), f.store(5, "key"))); cases.push(f.rt.poisoned?.class === "executor"); f.end();
       return cases;
@@ -423,15 +423,33 @@ try {
       const stage = (x, payload) => { const pointer = x.payload_reserve(payload.length); new Uint8Array(x.memory.buffer, pointer, payload.length).set(payload); };
       const badResults = [[23, 0], [24], [24, 0], [24, 3], [24, 1, 0], [25], [25, 1], [25, 0, 1], [25, 3, 1], [25, 1, 0], [25, 1, 3], [25, 1, 1, 255]];
       const resultCases = [];
-      for (const payload of badResults) {
-        const x = await fresh(); stage(x, new Uint8Array()); x.init(); stage(x, new Uint8Array(payload));
-        let failed = false; try { x.event(0xffffffff, 999999); } catch { failed = x.fault() === 1; }
-        resultCases.push(failed);
-      }
-      for (const payload of [[23], [24, 1], [24, 2], [25, 1, 1], [25, 2, 2, 107]]) {
-        const x = await fresh(); stage(x, new Uint8Array()); x.init(); stage(x, new Uint8Array(payload));
-        let accepted = true; try { x.event(0xffffffff, 999999); } catch { accepted = false; }
-        resultCases.push(accepted); if (accepted) x.drop();
+      const validResults = [[23], [24, 1], [24, 2], [25, 1, 1], [25, 2, 2, 107]];
+      history.replaceState(null, "", "#service-results");
+      for (const [index, [tag, ...body]] of [...badResults, ...validResults].entries()) {
+        const x = await fresh();
+        const root = document.createElement("div"); document.body.append(root);
+        const rt = new RocEngineRuntime(x, root, { module, manualEffects: true, environment: { now: () => 0, seed: () => new Uint8Array(16) } });
+        rt.mount();
+        const kind = tag === 25 ? 20 : 19;
+        const route = [...rt.serviceRoutes].find(([, service]) => service === kind);
+        if (!route) throw new Error(`the services module did not issue service ${kind}`);
+        const envelope = new Uint8Array(12 + body.length);
+        envelope.set([32, tag === 25 ? 0 : 1, tag]);
+        new DataView(envelope.buffer).setUint32(8, body.length, true);
+        envelope.set(body, 12);
+        const malformed = index < badResults.length;
+        let checked = false;
+        try {
+          stage(x, envelope);
+          x.event_service(route[0]);
+          if (!malformed) {
+            stage(x, envelope);
+            x.event_service(999999);
+            checked = true;
+          }
+        } catch { checked = malformed && x.fault() === 1; }
+        resultCases.push(checked);
+        rt.unmount(); root.remove();
       }
       const fixture = window.__fixture();
       const section = (tag, body) => fixture.join(new Uint8Array([tag]), fixture.u32(body.length), body);
