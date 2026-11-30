@@ -240,6 +240,7 @@ SpecRunner := [].{
 		## Live report sources are indexed so cancelling or delivering one
 		## never searches the full subscription set.
 		report_sources : Dict(U32, {}),
+		service_routes : Dict(U32, U16),
 
 		## Policy metadata for pending network requests only; removed by final
 		## delivery or cancel, so the engine’s in-flight cap bounds this map.
@@ -987,6 +988,7 @@ SpecRunner := [].{
 		scroll_exhausted: Bool.False,
 		scroll_error: "",
 		report_sources: Dict.empty(),
+		service_routes: Dict.empty(),
 		network: Dict.empty(),
 		reports: { held: Bool.False, releasing: Bool.False, replaced: 0, epoch: 0, head: 0, index: Dict.empty(), bound: 4096, period: 0, periods: 0, raised: 0, stop: None },
 	}
@@ -1012,8 +1014,12 @@ SpecRunner := [].{
 			if !$b.deferred_error.is_empty() {
 				break
 			}
-			b = $b
-			$b = match c {
+			{ b, command } = match c {
+				ServiceAsk(request) => { b: { ..$b, service_routes: $b.service_routes.insert(request.id, request.kind) }, command: Dom.web_service_ask(request) }
+				ServiceCommand(request) => { b: $b, command: Dom.web_service_command(request) }
+				_ => { b: $b, command: c }
+			}
+			$b = match command {
 				Startup(_) | StartupComplete => b
 				StartupAck => crash "internal: startup acknowledgement must enter the driver after cold effects"
 				Opportunity({ action, generation }) => match (action, b.opportunity) {
@@ -1025,7 +1031,7 @@ SpecRunner := [].{
 					id = service.id
 					{ ..b, pending: b.pending.append({ id, url: "service", body: "", kind: ServiceRequest(service) }), issued: b.issued.append(id) }
 				}
-				ServiceCommand(command) => { ..b, deferred_error: "no native executor for Web service command ${command.kind.to_str()}" }
+				ServiceCommand(_) => crash "internal: the native service command reached the oracle without decoding"
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
 				Http(id, method, url, _, body, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
@@ -1068,7 +1074,7 @@ SpecRunner := [].{
 							Failures => !failures.is_empty()
 						},
 					)
-					{ ..b, pending: b.pending.keep_if(|request| request.id != id), subs: b.subs.keep_if(|entry| entry.id != id), gets: tasks, failure_queue: failures, failure_scheduled: b.failure_scheduled and !failures.is_empty(), reports: { ..b.reports, index: b.reports.index.remove(Request(id)) }, report_sources: b.report_sources.remove(id), network: b.network.remove(id) }
+					{ ..b, pending: b.pending.keep_if(|request| request.id != id), subs: b.subs.keep_if(|entry| entry.id != id), gets: tasks, failure_queue: failures, failure_scheduled: b.failure_scheduled and !failures.is_empty(), reports: { ..b.reports, index: b.reports.index.remove(Request(id)) }, report_sources: b.report_sources.remove(id), network: b.network.remove(id), service_routes: b.service_routes.remove(id) }
 				}
 				Push(url) =>
 					match SpecRunner.resolve_in_document(b.env.url, url) {
@@ -1435,9 +1441,27 @@ SpecRunner := [].{
 		}
 		is_final_network = node == SpecRunner.fx_node and payload.first() != Ok(26) and active.browser.network.contains(h)
 		cleaned = if (is_final_network) { ..active, browser: { ..active.browser, report_sources: active.browser.report_sources.remove(h), network: active.browser.network.remove(h), reports: { ..active.browser.reports, index: active.browser.reports.index.remove(Request(h)) } } } else active
-		counted = { ..cleaned, turns: cleaned.turns + if (spends) 1 else 0 }
-		next = SpecRunner.answer_gets_in_loop(program, SpecRunner.engine_call(counted, |inst, buf, wbuf| (program.event)(inst, buf, wbuf, node, h, payload)))
+		browser = cleaned.browser
+		{ wire, service_routes } = match browser.service_routes.get(h) {
+			Ok(kind) if node == SpecRunner.fx_node and payload.first() != Ok(26) and payload.first() != Ok(32) => {
+				ends = ![4, 5, 6, 7, 16, 18, 20].contains(kind)
+				{ wire: SpecRunner.service_answer(payload, { ends, handles: 0 }), service_routes: if (ends) browser.service_routes.remove(h) else browser.service_routes }
+			}
+			_ => { wire: payload, service_routes: browser.service_routes }
+		}
+		counted = { ..cleaned, browser: { ..browser, service_routes }, turns: cleaned.turns + if (spends) 1 else 0 }
+		next = SpecRunner.answer_gets_in_loop(program, SpecRunner.engine_call(counted, |inst, buf, wbuf| (program.event)(inst, buf, wbuf, node, h, wire)))
 		if (outer) { ..SpecRunner.drain_focus_in_loop(program, next), draining: Bool.False } else next
+	}
+
+	## Wrap Web answer bytes in the generic effect envelope. The first byte
+	## is the platform result tag, and the remaining bytes are its operands.
+	service_answer : List(U8), { ends : Bool, handles : U32 } -> List(U8)
+	service_answer = |bytes, { ends, handles }| {
+		match bytes {
+			[tag, .. as payload] => SpecRunner.put_u32(SpecRunner.put_u32([32, if (ends) 1 else 0, tag, 0], handles), payload.len().to_u32_wrap()).concat(payload)
+			_ => crash "internal: a Web service answer must have a result tag"
+		}
 	}
 
 	## Move the instance and reusable buffers out before an engine call. Keeping
@@ -2917,7 +2941,7 @@ SpecRunner := [].{
 		var $op = 1.U64
 		while $op <= 18 {
 			engine = s.work.counters.get($op) ?? 0
-			oracle = s.ops.get($op) ?? 0
+			oracle = (s.ops.get($op) ?? 0) + (if ($op == 13) s.ops.get(32) ?? 0 else 0)
 			if engine != oracle {
 				return Err("the engine counted ${engine.to_str()} ${Dom.op_name($op.to_u8_wrap())} commands but emitted ${oracle.to_str()}")
 			}
@@ -2928,7 +2952,7 @@ SpecRunner := [].{
 		# with the commands too.
 		for (counter, op, what) in [(32.U64, 13.U64, "issued"), (36, 14, "cancelled"), (40, 19, "port commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
 			engine = s.work.counters.get(counter) ?? 0
-			oracle = s.ops.get(op) ?? 0
+			oracle = (s.ops.get(op) ?? 0) + (if (op == 13) s.ops.get(32) ?? 0 else 0)
 			if engine != oracle {
 				return Err("the engine counted ${engine.to_str()} effects ${what} but emitted ${oracle.to_str()} ${Dom.op_name(op.to_u8_wrap())} commands")
 			}
@@ -4766,10 +4790,24 @@ SpecRunner := [].{
 				record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($record, bytes.len()), name), mime)
 				rb = rest.browser
 				s1 = { ..rest, browser: { ..rb, files: rb.files.append({ name: key, mime, bytes }), given: rb.given.append({ token: Box.unbox(handle), name: key }), network: rb.network.remove(id), report_sources: rb.report_sources.remove(id), reports: { ..rb.reports, index: rb.reports.index.remove(Request(id)) } } }
+				if b.service_routes.contains(id) {
+					return Ok(SpecRunner.deliver_service(program, s1, id, record, handles))
+				}
 				next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, SpecRunner.fx_node, id, record, handles))
 				Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
 			}
 		}
+	}
+
+	## Send a terminal service record with its ordered staged boxes. The
+	## caller has already associated each new token with its model object.
+	deliver_service : Program(state), S(state), U32, List(U8), List(Box(U64)) -> S(state)
+	deliver_service = |program, state, id, payload, handles| {
+		browser = state.browser
+		ready = { ..state, browser: { ..browser, service_routes: browser.service_routes.remove(id), pending: browser.pending.keep_if(|item| item.id != id) }, draining: True, turns: 0 }
+		wire = SpecRunner.service_answer(payload, { ends: True, handles: handles.len().to_u32_wrap() })
+		result = SpecRunner.engine_call(ready, |inst, buf, wbuf| (program.handles)(inst, buf, wbuf, SpecRunner.fx_node, id, wire, handles))
+		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, result)), draining: False }
 	}
 
 	## The name a fetched body gets: the last segment of the URL's path,

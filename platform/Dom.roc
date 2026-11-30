@@ -1184,6 +1184,154 @@ Dom := [].{
 		Save({ token : U64, start : U64, len : U64 }, Str),
 	]
 
+	## Decode the Web operands that use the shared browser services. The
+	## generic envelope has already checked token framing.
+	web_service_ask : ServiceAsk -> FxCmd
+	web_service_ask = |request| {
+		{ id, kind, progress_ms, tokens, payload } = request
+		if progress_ms != 0 and ![1, 12, 15].contains(kind) {
+			crash "contract: this Web service does not report progress"
+		}
+		typed = match kind {
+			1 | 12 | 15 => {
+				(method, first) = Dom.str(payload, 0)
+				(url, second) = Dom.str(payload, first)
+				count = Dom.u32(payload, second).to_u64()
+				var $at = second + 4
+				var $headers = []
+				while $headers.len() < count {
+					(name, next) = Dom.str(payload, $at)
+					(value, rest) = Dom.str(payload, next)
+					$headers = $headers.append((name, value))
+					$at = rest
+				}
+				start = $at
+				file = if (kind == 12) Dom.service_file(tokens, payload, start) else { token: 0, start: 0, len: 0 }
+				(body, after_body) = if kind == 1 {
+					Dom.str(payload, start)
+				} else {
+					("", if (kind == 12) start + 16 else start)
+				}
+				Dom.service_end(payload, after_body + 6)
+				timeout = Dom.u32(payload, after_body)
+				# Generic wire carries progress only in the envelope.
+				policy = payload.append(progress_ms.to_u8_wrap()).append(progress_ms.shr_wrap(8).to_u8_wrap()).append(progress_ms.shr_wrap(16).to_u8_wrap()).append(progress_ms.shr_wrap(24).to_u8_wrap())
+				options = Dom.http_options(policy, after_body + 4, kind == 12)
+				match kind {
+					1 => Http(id, method, url, $headers, body, timeout, options)
+					12 => Upload(id, method, url, $headers, file, timeout, options)
+					_ => Fetch(id, method, url, $headers, timeout, options)
+				}
+			}
+			2 | 16 | 17 | 18 => {
+				(key, next) = Dom.str(payload, 0)
+				Dom.service_end(payload, next)
+				match kind {
+					2 => Get(id, key)
+					16 => MediaSub(id, key)
+					17 => SessionGet(id, key)
+					_ => StorageSub(id, key)
+				}
+			}
+			3 | 4 => {
+				Dom.service_end(payload, 4)
+				delay = Dom.u32(payload, 0)
+				if delay > 2147483647 or (kind == 4 and delay == 0) {
+					crash "contract: invalid timer or interval delay"
+				}
+				if (kind == 3) Timer(id, delay) else Interval(id, delay)
+			}
+			5 | 6 | 7 | 20 | 22 => {
+				Dom.service_end(payload, 0)
+				match kind {
+					5 => Pop(id)
+					6 => OnlineSub(id)
+					7 => VisibilitySub(id)
+					20 => StorageFailures(id)
+					_ => Environment(id)
+				}
+			}
+			11 => {
+				Dom.service_end(payload, 25)
+				mode = Dom.byte(payload, 0)
+				if mode != 1 and mode != 2 {
+					crash "contract: invalid file read mode"
+				}
+				FileRead(id, mode, Dom.service_file(tokens, payload, 1), Dom.u64(payload, 17))
+			}
+			13 => {
+				Dom.service_end(payload, 17)
+				if Dom.byte(payload, 0) != 1 {
+					crash "contract: invalid file digest algorithm"
+				}
+				Digest(id, 1, Dom.service_file(tokens, payload, 1))
+			}
+			14 => {
+				Dom.service_end(payload, 16)
+				FileUrl(id, Dom.service_file(tokens, payload, 0))
+			}
+			19 => {
+				(text, flag_at) = Dom.str(payload, 0)
+				tag = Dom.byte(payload, flag_at)
+				if tag == 0 {
+					Dom.service_end(payload, flag_at + 1)
+					Clipboard(id, { text, html: Plain })
+				} else if tag == 1 {
+					(html, end) = Dom.str(payload, flag_at + 1)
+					Dom.service_end(payload, end)
+					Clipboard(id, { text, html: Html(html) })
+				} else {
+					crash "contract: invalid clipboard HTML flag"
+				}
+			}
+			_ => return ServiceAsk(request)
+		}
+		if ![11, 12, 13, 14].contains(kind) and !tokens.is_empty() {
+			crash "contract: this Web service takes no handles"
+		}
+		typed
+	}
+
+	## Decode fire-and-forget Web commands without changing batch ordering.
+	web_service_command : ServiceCommand -> FxCmd
+	web_service_command = |command| {
+		{ kind, tokens, payload } = command
+		if kind == 63 {
+			file = Dom.service_file(tokens, payload, 0)
+			(name, end) = Dom.str(payload, 16)
+			Dom.service_end(payload, end)
+			return Save(file, name)
+		}
+		if kind < 100 or kind > 106 or !tokens.is_empty() {
+			crash "contract: invalid Web command kind or handles"
+		}
+		(text, at) = Dom.str(payload, 0)
+		if kind == 103 or kind == 105 {
+			(value, end) = Dom.str(payload, at)
+			Dom.service_end(payload, end)
+			return if (kind == 103) Set(text, value) else SessionSet(text, value)
+		}
+		Dom.service_end(payload, at)
+		match kind {
+			100 => Push(text)
+			101 => Replace(text)
+			102 => Title(text)
+			104 => Remove(text)
+			106 => SessionRemove(text)
+			_ => crash "internal: a checked Web command kind has no decoder"
+		}
+	}
+
+	## A service's one Blob and its payload range.
+	service_file : List(U64), List(U8), U64 -> { token : U64, start : U64, len : U64 }
+	service_file = |tokens, payload, at| match tokens {
+		[token] if token.shr_wrap(16).to_u8_wrap() == 1 => { token, start: Dom.u64(payload, at), len: Dom.u64(payload, at + 8) }
+		_ => crash "contract: a file service needs exactly one Blob handle"
+	}
+
+	service_end : List(U8), U64 -> {}
+	service_end = |payload, at| if (at == payload.len()) {} else crash "contract: incorrect Web service payload length"
+
 	## A port message as the wire carries it: JSON text, the byte blocks its
 	## bytes markers name, and the handles and ranges of the files its file
 	## markers name.

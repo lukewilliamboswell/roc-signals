@@ -1,3 +1,4 @@
+import WebEffects
 import FileType
 import engine.Engine as SharedEngine
 import Layout
@@ -466,7 +467,12 @@ Engine := [].{
 
 	## Ask for a 2xx response body, treating other statuses as HttpError.Status.
 	http_body : HttpProps -> Ask(Str, HttpError)
-	http_body = SharedEngine.http_body
+	http_body = |props| WebEffects.http(props).map(
+		|result| match result {
+			Ok(response) => if (response.status >= 200 and response.status < 300) Ok(response.body) else Err(Status(response.status))
+			Err(error) => Err(error)
+		},
+	)
 
 	## Request current URL, connectivity, visibility, time, entropy, languages,
 	## time zone and declared storage/media values after construction. Use this
@@ -478,11 +484,11 @@ Engine := [].{
 
 	## Sample the wall clock once after the delay; Timer(0) is a legal sample.
 	timer : U32 -> Ask(I64, [Refused])
-	timer = SharedEngine.timer
+	timer = WebEffects.timer
 
 	## Sample the wall clock on each interval tick until its site is disposed.
 	interval : U32 -> Ask(I64, [Refused])
-	interval = SharedEngine.interval
+	interval = WebEffects.interval
 
 	## Queue a follow-up in this turn, answered with an empty value.
 	again : {} -> Ask({}, error)
@@ -494,31 +500,51 @@ Engine := [].{
 
 	## Follow the current location after history traversal.
 	popstate : {} -> Ask(Str, [Refused])
-	popstate = SharedEngine.popstate
+	popstate = WebEffects.popstate
 
 	## Read one local-storage key, distinguishing absence from empty text.
 	storage_get : Str -> Ask(Str, [Missing, Refused])
-	storage_get = SharedEngine.storage_get
+	storage_get = |key| WebEffects.storage_get(Local, key)
 
 	## Read one session-storage key with the same absence semantics.
 	session_get : Str -> Ask(Str, [Missing, Refused])
-	session_get = SharedEngine.session_get
+	session_get = |key| WebEffects.storage_get(Session, key)
 
 	## Follow another document's changes to a local-storage key.
 	storage_changes : Str -> Ask([Set(Str), Removed], [Refused])
-	storage_changes = SharedEngine.storage_changes
+	storage_changes = WebEffects.storage_changes
 
 	## Follow browser failures of writes to local/session storage.
 	storage_write_failures : {} -> Ask({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] }, [Refused])
-	storage_write_failures = SharedEngine.storage_write_failures
+	storage_write_failures = WebEffects.storage_write_failures
 
 	## Follow browser connectivity changes.
 	online_changes : {} -> Ask(Bool, [Refused])
-	online_changes = SharedEngine.online_changes
+	online_changes = WebEffects.online_changes
 
 	## Follow document visibility changes.
 	visibility_changes : {} -> Ask(Bool, [Refused])
-	visibility_changes = SharedEngine.visibility_changes
+	visibility_changes = WebEffects.visibility_changes
+
+	## Push a history entry in the current browser document.
+	push : Str -> Command
+	push = WebEffects.push
+
+	## Replace the current browser history entry.
+	replace : Str -> Command
+	replace = WebEffects.replace
+
+	## Set the browser document title.
+	title : Str -> Command
+	title = WebEffects.title
+
+	## Write a text key in this origin's local storage or this tab's session.
+	storage_set : [Local, Session], { key : Str, value : Str } -> Command
+	storage_set = WebEffects.storage_set
+
+	## Remove a text key from the chosen browser storage.
+	storage_remove : [Local, Session], Str -> Command
+	storage_remove = WebEffects.storage_remove
 
 	## Ask for a URL backed by the file's retained browser handle.
 	object_url : File -> Ask(Str, FileError)
@@ -548,11 +574,11 @@ Engine := [].{
 	FetchProps : SharedEngine.FetchProps
 
 	## HTTP options; only the URL is required.
-	HttpProps : SharedEngine.HttpProps
+	HttpProps : WebEffects.HttpProps
 
 	## Construct a request with explicit browser cache and credential policies.
 	http : HttpProps -> Ask(Response, HttpFailure)
-	http = SharedEngine.http
+	http = WebEffects.http
 
 	## How `File.upload` sends a file: `url` (required), `method` (`"POST"`
 	## by default), `headers` (none by default) and `timeout` (`Unlimited`
