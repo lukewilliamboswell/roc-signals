@@ -1130,3 +1130,53 @@ expect {
 		FileInternal.decode_request({ kind: request.kind, payload: request.payload, handles: 1 }).is_err(),
 	] == List.repeat(True, 3)
 }
+
+## A file's spans cover it in order, the last one shorter, a range's
+## spans are relative to the range, as `read!` reads them, a chunk of 0
+## bytes is refused, and a range outside the file is refused where it is
+## made.
+expect {
+	file = |len| match FileInternal.placed_file(FileInternal.held_file(Box.box(16842752.U64)), { name: "log", mime: "", size: 10, start: 0, len }) {
+		Ok(placed) => placed
+		Err(Malformed) => crash "spans expect: the file lies within its size"
+	}
+	actual =
+		\\ten by four: ${Str.inspect(file(10).spans(4))}
+		\\ten by ten: ${Str.inspect(file(10).spans(10))}
+		\\ten by twenty: ${Str.inspect(file(10).spans(20))}
+		\\empty: ${Str.inspect(file(0).spans(4))}
+		\\range: ${Str.inspect(file(10).slice({ start: 3, len: 5 }).map_ok(|range| range.spans(2)))}
+		\\zero: ${Str.inspect(file(10).spans(0))}
+		\\outside: ${Str.inspect(file(10).slice({ start: 8, len: 3 }).map_ok(|range| range.size()))}
+	expected =
+		\\ten by four: Ok([{ len: 4, start: 0 }, { len: 4, start: 4 }, { len: 2, start: 8 }])
+		\\ten by ten: Ok([{ len: 10, start: 0 }])
+		\\ten by twenty: Ok([{ len: 10, start: 0 }])
+		\\empty: Ok([])
+		\\range: Ok(Ok([{ len: 2, start: 0 }, { len: 2, start: 2 }, { len: 1, start: 4 }]))
+		\\zero: Err(ZeroChunk)
+		\\outside: Err(OutsideFile)
+	actual == expected
+}
+
+## A file in a job carries the job's effects, and nothing else about it
+## changes: it equals the page's file of the same range, inspects the same
+## and puts the same bytes on the wire, so carried effects never reach an
+## answer, a comparison or a request.
+expect {
+	effects : FileInternal.JobEffects
+	effects = {
+		read!: |_, _, len| List.repeat(7, len),
+		size!: |_| 0,
+		mint!: || Box.box(0),
+		open!: |_, _, _, _, _, _| 0,
+		append!: |_, _| 0,
+		append_file!: |_, _, _, _| 0,
+		finish!: |_, _| 0,
+	}
+	parts = { name: "a.txt", mime: "text/plain", size: 9, start: 2, len: 5 }
+	in_job = FileInternal.placed_file(FileInternal.job_files([Box.box(16842755.U64)], effects).first() ?? crash "one file", parts) ?? crash "in range"
+	on_page = FileInternal.placed_file(FileInternal.held_file(Box.box(16842755.U64)), parts) ?? crash "in range"
+	actual = { equal: in_job == on_page, inspected: Str.inspect(in_job) == Str.inspect(on_page), wire: FileInternal.file_ref(in_job) == FileInternal.file_ref(on_page), parts: FileInternal.file_parts(in_job) == parts }
+	actual == { equal: Bool.True, inspected: Bool.True, wire: Bool.True, parts: Bool.True }
+}
