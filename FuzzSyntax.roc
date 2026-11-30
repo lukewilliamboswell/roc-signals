@@ -3,6 +3,7 @@ app [target] {
 	p0: "fuzz/links/fuzz-package.roc",
 	p1: "fuzz/base64/fuzz-package.roc",
 	p10: "fuzz/reconcile/fuzz-package.roc",
+	p11: "fuzz/fx-admission/fuzz-package.roc",
 	p2: "fuzz/scm-parse/fuzz-package.roc",
 	p3: "fuzz/protocol-facts/fuzz-package.roc",
 	p4: "fuzz/url/fuzz-package.roc",
@@ -26,6 +27,7 @@ import p7.FuzzTableChangesProperty
 import p8.FuzzViewFollowProperty
 import p9.FuzzFxCoreProperty
 import p10.FuzzReconcileProperty
+import p11.FuzzFxAdmissionProperty
 
 target = Star.suite([
 	FuzzLinksProperty.target,
@@ -39,4 +41,5 @@ target = Star.suite([
 	FuzzViewFollowProperty.target,
 	FuzzFxCoreProperty.target,
 	FuzzReconcileProperty.target,
+	FuzzFxAdmissionProperty.target,
 ])
