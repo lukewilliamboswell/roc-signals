@@ -41,6 +41,22 @@ for (const navigation of ["reload", "back_forward"]) {
   assert.equal(page.win.location.href, "https://app.test/open");
 }
 
+const protocolUrl = "https://app.test/open?roc-link=deep&u=web%2Bexample%3Aopen";
+for (const queuedFirst of [false, true]) {
+  const page = browser(protocolUrl);
+  const source = browserHandoffs(page.win);
+  if (queuedFirst) page.launch({ targetURL: protocolUrl, files: [] });
+  source.prepare();
+  if (!queuedFirst) page.launch({ targetURL: protocolUrl, files: [] });
+  const captures = [];
+  source.subscribe(item => captures.push(item));
+  const item = { form: 2, name: "deep", url: "web+example:open" };
+  assert.deepEqual(await source.start(), [item]);
+  page.launch({ targetURL: protocolUrl, files: [] });
+  assert.deepEqual(captures, [item]);
+}
+
+
 const overflowing = browser("https://app.test/");
 const bounded = browserHandoffs(overflowing.win, { bound: 1 });
 for (const file of ["one", "two"]) overflowing.launch({ targetURL: "https://app.test/?roc-handoff=project", files: [file] });

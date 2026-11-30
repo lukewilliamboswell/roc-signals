@@ -733,7 +733,7 @@ SpecRunner := [].{
 	}
 
 	file_handoff_entry : Handoff.Declared, List({ name : Str, mime : Str, text : Str, repeat : U64, writable : Bool }), Scm.FileHandoff -> Try(Handoff.Path, Str)
-	file_handoff_entry = |catalogue, files, { kind, file, access }| {
+	file_handoff_entry = |catalogue, files, { kind, file, access, .. }| {
 		row = catalogue.kinds.find_first(|item| item.name == kind) ? |_| "no declared file handoff ${Str.inspect(kind)}"
 		match row.form {
 			Link(_) => return Err("${Str.inspect(kind)} is a link handoff")
@@ -5329,33 +5329,43 @@ SpecRunner := [].{
 	}
 
 	file_handoff! : Program(state), Host, S(state), U8, Scm.FileHandoff => Try(S(state), Str)
-	file_handoff! = |program, host, s, phase, { kind, file: name, access }| {
+	file_handoff! = |program, host, s, phase, { kind, file: name, access, count }| {
 		browser = s.browser
 		index = browser.handoffs.kinds.find_first_index(|row| row.name == kind) ? |_| "unknown file handoff"
 		entry = SpecFiles.find_entry(browser.file_model, name)?
 		head = SpecRunner.put_u32([1, 0, 0, 0], index.to_u32_wrap()).append(1)
-		blobs = (host.mint_files!)(1)
-		target_boxes = if (access == Designated and !blobs.is_empty()) (host.mint_targets!)(1) else []
-		if blobs.is_empty() or (access == Designated and target_boxes.is_empty()) {
-			refused = SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(head, 0), 1), 0)
-			return Ok(SpecRunner.send_handoff(program, s, phase, refused, []))
+		bounded = if (count > 64) 64 else count
+		if access == Unreadable {
+			record = SpecRunner.handoff_counts(head, { minted: 0, refused: count - bounded, unreadable: bounded })
+			return Ok(SpecRunner.send_handoff(program, s, phase, record, []))
 		}
-		blob = blobs.first() ?? crash "internal: a handoff minted no Blob"
-		file_head = SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(head, 1), 0), 0)
-		file_record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64(file_head, entry.bytes.len()), entry.name), entry.mime)
-		model = browser.file_model
-		target_names = match target_boxes {
-			[target] => model.target_names.insert(Box.unbox(target), name)
-			_ => model.target_names
+		blobs = (host.mint_files!)(bounded)
+		target_boxes = if (access == Designated and !blobs.is_empty()) (host.mint_targets!)(blobs.len()) else []
+		minted = if (access == Designated) target_boxes.len() else blobs.len()
+		var $record = SpecRunner.handoff_counts(head, { minted, refused: count - minted, unreadable: 0 })
+		var $handles = []
+		var $model = browser.file_model
+		for i in 0..<minted {
+			blob = blobs.get(i) ?? crash "internal: missing handoff Blob"
+			$handles = $handles.append(blob)
+			model = $model
+			$model = { ..model, blobs: model.blobs.insert(Box.unbox(blob), entry) }
+			$record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($record, entry.bytes.len()), entry.name), entry.mime)
+			if access == Designated {
+				target = target_boxes.get(i) ?? crash "internal: missing handoff target"
+				$handles = $handles.append(target)
+				$model = { ..$model, target_names: $model.target_names.insert(Box.unbox(target), name) }
+				$record = SpecRunner.put_u64(SpecRunner.put_u64($record.append(1), entry.id), entry.modified.to_u64_wrap())
+			} else {
+				$record = $record.append(0)
+			}
 		}
-		record = if target_boxes.is_empty() {
-			file_record.append(0)
-		} else {
-			SpecRunner.put_u64(SpecRunner.put_u64(file_record.append(1), entry.id), entry.modified.to_u64_wrap())
-		}
-		ready = { ..s, browser: { ..browser, file_model: { ..model, blobs: model.blobs.insert(Box.unbox(blob), entry), target_names } } }
-		Ok(SpecRunner.send_handoff(program, ready, phase, record, blobs.concat(target_boxes)))
+		ready = { ..s, browser: { ..browser, file_model: $model } }
+		Ok(SpecRunner.send_handoff(program, ready, phase, $record, $handles))
 	}
+
+	handoff_counts : List(U8), { minted : U64, refused : U64, unreadable : U64 } -> List(U8)
+	handoff_counts = |head, { minted, refused, unreadable }| SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(head, minted.to_u32_wrap()), refused.to_u32_wrap()), unreadable.to_u32_wrap())
 
 	link_handoff : Program(state), S(state), { kind : Str, url : Str } -> Try(S(state), Str)
 	link_handoff = |program, s, { kind, url }| {

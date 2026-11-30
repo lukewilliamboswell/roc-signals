@@ -56,6 +56,7 @@ export function readHandoffCatalogue(reader) {
 export function browserHandoffs(win, { bound = 4096, fileLimit = 64 } = {}) {
   let closed = false, stopped = false, started = false, prepared = false;
   let failure = null, waiting = [], consumer = null;
+  let coldLink = false, matchedNavigation = false;
   const origin = win?.location?.origin;
   const capture = (item) => {
     if (stopped || failure) return;
@@ -77,6 +78,7 @@ export function browserHandoffs(win, { bound = 4096, fileLimit = 64 } = {}) {
     const values = url.searchParams.getAll("u");
     return { form: 2, name: names[0], url: values.length === 1 ? values[0] : null };
   };
+  const navigation = win ? urlOf(win.location.href)?.href : undefined;
   win?.launchQueue?.setConsumer(params => {
     const url = urlOf(params?.targetURL);
     if (url === null) return;
@@ -87,7 +89,15 @@ export function browserHandoffs(win, { bound = 4096, fileLimit = 64 } = {}) {
       capture({ form: 1, name: names[0], handles: Array.prototype.slice.call(files, 0, fileLimit), handleLimit: Math.max(0, count - fileLimit) });
     } else {
       const link = linkFrom(url);
-      if (link) capture(link);
+      if (link) {
+        // A cold protocol navigation can carry the same launch in both the
+        // address and LaunchParams. Match one queue item during cold capture.
+        if (!closed && !matchedNavigation && url.href === navigation) {
+          matchedNavigation = true;
+          if (coldLink) return;
+        }
+        capture(link);
+      }
     }
   });
   const prepare = () => {
@@ -97,7 +107,10 @@ export function browserHandoffs(win, { bound = 4096, fileLimit = 64 } = {}) {
     if (!url?.searchParams.has("roc-link")) return;
     const nav = win.performance?.getEntriesByType?.("navigation")?.[0]?.type;
     const cold = nav !== "reload" && nav !== "back_forward" ? linkFrom(url) : null;
-    if (cold) capture(cold);
+    if (cold && !matchedNavigation) {
+      coldLink = true;
+      capture(cold);
+    }
     url.searchParams.delete("roc-link");
     url.searchParams.delete("u");
     win.history.replaceState(win.history.state, "", url.pathname + url.search + url.hash);

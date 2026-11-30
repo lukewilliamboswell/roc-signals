@@ -1671,7 +1671,9 @@ async function installEnvironment(page, state, seed = false) {
       const asHandoff = async step => {
         if (step.op === "handoff-link") return { form: 2, name: step.kind, url: `web+${step.url}` };
         const filepath = window.__specFiles.open([step.file])[0];
-        return { form: 1, name: step.kind, handles: [step.designated ? filepath : await filepath.getFile()] };
+        const unreadable = { getFile: async () => { throw new DOMException("file cannot be read", "NotReadableError"); } };
+        const selected = step.unreadable ? unreadable : step.designated ? filepath : await filepath.getFile();
+        return { form: 1, name: step.kind, handles: Array(step.count).fill(selected) };
       };
       let releaseInitial;
       const waited = seed && handoffFixture.manual;

@@ -285,7 +285,7 @@ Scm := [].{
 	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
 
 	## A named file handoff through the program's installed catalogue.
-	FileHandoff : { kind : Str, file : Str, access : [Designated, Data] }
+	FileHandoff : { kind : Str, file : Str, access : [Designated, Data, Unreadable], count : U64 }
 
 	## Declarative state applied before the app mounts.
 	Setup : [
@@ -2378,16 +2378,23 @@ Scm := [].{
 
 	file_handoff : Sx, List(Sx) -> Try(FileHandoff, Problem)
 	file_handoff = |form, args| {
-		a = Scm.arity(form, args, 3)?
-		kind = Scm.handoff_kind(Scm.arg(a, 0))?
-		access_sx = Scm.arg(a, 1)
+		if args.len() < 3 or args.len() > 4 {
+			return Err(Scm.bad(form, "a file handoff takes KIND, ACCESS, FILE and an optional repeat count"))
+		}
+		kind = Scm.handoff_kind(Scm.arg(args, 0))?
+		access_sx = Scm.arg(args, 1)
 		access = match access_sx {
 			Sym("designated", _) => Designated
 			Sym("data", _) => Data
-			_ => return Err(Scm.bad(access_sx, "handoff access is designated or data"))
+			Sym("unreadable", _) => Unreadable
+			_ => return Err(Scm.bad(access_sx, "handoff access is designated, data or unreadable"))
 		}
-		file = Scm.string(Scm.arg(a, 2), "the setup file name")?
-		Ok({ kind, file, access })
+		file = Scm.string(Scm.arg(args, 2), "the setup file name")?
+		count = if (args.len() == 4) Scm.unsigned(Scm.arg(args, 3), "the repeat count")? else 1
+		if count == 0 or count > 4096 {
+			return Err(Scm.bad(form, "a handoff repeat count must be 1 to 4096"))
+		}
+		Ok({ kind, file, access, count })
 	}
 
 	handoff_kind : Sx -> Try(Str, Problem)
@@ -3058,10 +3065,12 @@ Scm := [].{
 	pos_fields = |pos| [JsonOut.field("line", Nat(pos.line)), JsonOut.field("column", Nat(pos.column))]
 
 	handoff_file_json : FileHandoff -> List({ key : Str, value : JsonOut.Value })
-	handoff_file_json = |{ kind, file, access }| [
+	handoff_file_json = |{ kind, file, access, count }| [
 		JsonOut.field("kind", Text(kind)),
 		JsonOut.field("file", Text(file)),
 		JsonOut.field("designated", Bool(access == Designated)),
+		JsonOut.field("unreadable", Bool(access == Unreadable)),
+		JsonOut.field("count", Nat(count)),
 	]
 
 	## Retain typed setup forms and their origins for fixtures and diagnostics.
