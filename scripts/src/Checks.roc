@@ -288,10 +288,10 @@ Checks := [].{
 	key_contracts! = |o| {
 		cases = [
 			{ name: "oracle-flags", rejection: "unknown command batch flags", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-invalid", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-overlong", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-surrogate", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-truncated", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
+			{ name: "oracle-crypto-password-invalid", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
+			{ name: "oracle-crypto-password-overlong", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
+			{ name: "oracle-crypto-password-surrogate", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
+			{ name: "oracle-crypto-password-truncated", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
 			{ name: "oracle-crypto-password-empty", rejection: "", prefix: "", code: 0, program: Oracle },
 			{ name: "oracle-missing-transition", rejection: "marked batch is missing TRANSITION", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "oracle-unmarked-transition", rejection: "TRANSITION requires marked batch", prefix: "executor:", code: 70, program: Oracle },
@@ -321,9 +321,9 @@ Checks := [].{
 			{ name: "picker-resource", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "save-name", rejection: "File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes (site /0)", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "interval-zero", rejection: "Interval(0) has no period", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "timer-overflow", rejection: "Timer(3000000000) is longer", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "interval-overflow", rejection: "Interval(2147483648) is longer", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "timer-overflow-boundary", rejection: "Timer(2147483648) is longer", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "timer-overflow", rejection: "Timer(3000000000) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "interval-overflow", rejection: "Interval(2147483648) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "timer-overflow-boundary", rejection: "Timer(2147483648) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "timeout-zero", rejection: "a timeout of Ms(0)", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "raw-controlled-attributes", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "oracle-namespace", rejection: "unknown namespace kind", prefix: "executor:", code: 70, program: Oracle },
@@ -389,7 +389,7 @@ Checks := [].{
 		}
 		run_case! = |program, name, path| {
 			spec = "${dir}/${name}.scm"
-			Path.write_utf8!(Path.utf8(spec), contract_spec(path))?
+			Path.write_utf8!(Path.utf8(spec), contract_spec({ path, step: if (name.starts_with("oracle-crypto-password-")) "(run-effect 1)" else "(mark-metrics)" }))?
 			{ code, stdout } = Proc.merged!({ program: runner_of(program), args: [spec], cwd: dir })?
 			Ok({ code, message: Str.from_utf8_lossy(stdout) })
 		}
@@ -731,14 +731,13 @@ expect {
 	browser_fixtures(script, ["oracle-flags", "document-bound", "raw-controlled-attributes"]) == { listed: ["document-bound", "raw-controlled-attributes"], unknown: ["gone"] }
 }
 
-## The spec that boots an app at `path` and only mounts it: a case's
-## contract is refused at mount, or at the first turn's requests, before
-## any step.
-contract_spec : Str -> Str
-contract_spec = |path| "(test \"contract\"\n  (setup (initial-location \"${path}\"))\n  (steps (mark-metrics)))\n"
+## Boot an isolated case at its path. The step either observes the mount
+## or makes the native runner perform the crypto request issued at mount.
+contract_spec : { path : Str, step : Str } -> Str
+contract_spec = |{ path, step }| "(test \"contract\"\n  (setup (initial-location \"${path}\"))\n  (steps ${step}))\n"
 
 ## A case's spec boots at its path.
-expect contract_spec("/dialog-open") == "(test \"contract\"\n  (setup (initial-location \"/dialog-open\"))\n  (steps (mark-metrics)))\n"
+expect contract_spec({ path: "/dialog-open", step: "(mark-metrics)" }) == "(test \"contract\"\n  (setup (initial-location \"/dialog-open\"))\n  (steps (mark-metrics)))\n"
 
 ## What a gate prints for the problems it collected: one `FAIL` line each.
 failure_lines : List(Str) -> List(Str)

@@ -1104,6 +1104,10 @@ while encoding recursive worker values. The repository builds the `workers`
 and `deep-payload` fixtures with `--specialize=yes` for development Wasm.
 Their native and shipping builds keep the usual flags. [Roc’s V8 Boxy stack report](https://github.com/roc-lang/roc/issues/12778)
 
+CSV Converter can also crash during Boxy lowering on this nightly. Its
+repository builds select `--specialize=yes` and run the same native and
+browser specs. [Roc’s Boxy lowering report](https://github.com/roc-lang/roc/issues/13619)
+
 A spec a compiler defect keeps from passing is skipped the same way, and
 only through `scripts/src/CompilerSkips.roc`: each entry names the app, the
 spec, the runner and build it skips in (Chrome on the development Wasm build
