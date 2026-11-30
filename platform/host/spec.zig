@@ -171,6 +171,11 @@ export fn roc_dealloc(ptr: *anyopaque, align_arg: usize) callconv(.c) void {
         .retired => return,
         .corrupt => fail("internal: a crypto key was released twice", ""),
     }
+    switch (save_targets.route(ptr)) {
+        .not_owned => {},
+        .retired => return,
+        .corrupt => fail("internal: a save target was released twice", ""),
+    }
     switch (crypto_holds.route(ptr)) {
         .not_owned => {},
         .retired => return,
@@ -183,7 +188,7 @@ export fn roc_dealloc(ptr: *anyopaque, align_arg: usize) callconv(.c) void {
 }
 
 export fn roc_realloc(ptr: *anyopaque, size: usize, align_arg: usize) callconv(.c) *anyopaque {
-    if (blobs.contains(ptr) or keys.contains(ptr) or crypto_holds.contains(ptr)) fail("internal: a resource handle was resized", "");
+    if (blobs.contains(ptr) or keys.contains(ptr) or save_targets.contains(ptr) or crypto_holds.contains(ptr)) fail("internal: a resource handle was resized", "");
     const user: [*]u8 = @ptrCast(ptr);
     const old = @as(*const usize, @ptrCast(@alignCast(user - header_size))).*;
     const next = roc_alloc(size, align_arg);
@@ -313,6 +318,10 @@ fn hostedStderr(text: RocStr) callconv(.c) void {
 /// process never fills one in.
 var blobs: resources.Heap(.blob, 64, Held) = .{};
 
+// The spec runner, like JavaScript, owns the entry model. The host only
+// allocates separately typed boxes with Roc's reference counts.
+var save_targets: resources.Heap(.save_target, 64, void) = .{};
+
 /// What a job's child holds behind a token, as the worker script holds a
 /// `Blob` or a builder's parts: nothing (a page handle), a file's bytes, an
 /// open builder, a builder that was finished, or one the call that opened
@@ -336,17 +345,49 @@ fn hostedMintFiles(n: u64) callconv(.c) RocList {
     // Roc retired before counting admission, including a previous spec's
     // teardown. Live Roc-owned handles stay reserved.
     _ = hostedLiveFiles();
-    const want: usize = @min(@as(usize, @intCast(n)), 64 - blobs.live_count);
+    return mintPageHandles(&blobs, Held{}, n);
+}
+
+fn hostedMintTargets(n: u64) callconv(.c) RocList {
+    return mintPageHandles(&save_targets, {}, n);
+}
+
+fn mintPageHandles(heap: anytype, value: anytype, n: u64) RocList {
+    const want: usize = @intCast(@min(n, 64 - heap.live_count));
     if (want == 0) return .{ .elements = null, .length = 0, .capacity_or_alloc_ptr = 0 };
-    // A list of refcounted elements, laid out as Roc lays one out: its
-    // original length, then its refcount (1), then the elements.
+    // The list and each box have one reference, owned by the Roc caller.
     const base: [*]u8 = @ptrCast(roc_alloc(@sizeOf(usize) * (want + 2), @alignOf(usize)));
     const words: [*]usize = @ptrCast(@alignCast(base));
-    words[0] = want;
     words[1] = 1;
     const elems: [*]usize = words + 2;
-    for (0..want) |i| elems[i] = @intFromPtr(blobs.mint(.{}) orelse unreachable);
-    return .{ .elements = @ptrCast(elems), .length = want, .capacity_or_alloc_ptr = want << 1 };
+    var minted: usize = 0;
+    while (minted < want) : (minted += 1) {
+        const payload = heap.mint(value) orelse break;
+        elems[minted] = @intFromPtr(payload);
+    }
+    if (minted == 0) {
+        roc_dealloc(base, @alignOf(usize));
+        return .{ .elements = null, .length = 0, .capacity_or_alloc_ptr = 0 };
+    }
+    words[0] = minted;
+    return .{ .elements = @ptrCast(elems), .length = minted, .capacity_or_alloc_ptr = want << 1 };
+}
+
+fn hostedLiveTargets() callconv(.c) u64 {
+    return save_targets.live_count - save_targets.retired_count;
+}
+
+fn hostedReleasedTargets() callconv(.c) RocList {
+    const len = save_targets.retired_count;
+    if (len == 0) return .{ .elements = null, .length = 0, .capacity_or_alloc_ptr = 0 };
+    const alignment_u64 = @alignOf(u64);
+    const base: [*]u8 = @ptrCast(roc_alloc(alignment_u64 + len * @sizeOf(u64), alignment_u64));
+    const data: [*]u64 = @ptrCast(@alignCast(base + alignment_u64));
+    @as(*isize, @ptrCast(@alignCast(base + alignment_u64 - @sizeOf(isize)))).* = 1;
+    for (0..len) |i| {
+        if (!save_targets.releaseOne(&data[i], nothing)) unreachable;
+    }
+    return .{ .elements = @ptrCast(data), .length = len, .capacity_or_alloc_ptr = len << 1 };
 }
 
 /// `Cli.live_files!`: free the slots of the handles Roc released, as the
@@ -1117,6 +1158,9 @@ comptime {
     @export(&hostedLiveKeys, .{ .name = "roc_test_live_keys" });
     @export(&hostedMintFiles, .{ .name = "roc_test_mint_files" });
     @export(&hostedLiveFiles, .{ .name = "roc_test_live_files" });
+    @export(&hostedMintTargets, .{ .name = "roc_test_mint_targets" });
+    @export(&hostedLiveTargets, .{ .name = "roc_test_live_targets" });
+    @export(&hostedReleasedTargets, .{ .name = "roc_test_released_targets" });
     @export(&hostedReadFile, .{ .name = "roc_test_read_file" });
     @export(&hostedSha256, .{ .name = "roc_test_sha256" });
     @export(&hostedFileExists, .{ .name = "roc_test_file_exists" });

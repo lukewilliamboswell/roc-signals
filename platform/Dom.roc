@@ -1097,6 +1097,13 @@ Dom := [].{
 		{ cache, credentials, progress_ms }
 	}
 
+	## An adapter request has an engine id and a progress interval. Its
+	## payload and ordered tokens still belong to its platform service.
+	ServiceAsk : { id : U32, kind : U16, progress_ms : U32, tokens : List(U64), payload : List(U8) }
+
+	## Fire-and-forget service data uses the same body without a request id.
+	ServiceCommand : { kind : U16, tokens : List(U64), payload : List(U8) }
+
 	## An effect command, decoded independently of the engine.
 	FxCmd : [
 		## Cold bootstrap metadata and its private barriers are not app requests.
@@ -1105,6 +1112,8 @@ Dom := [].{
 		StartupComplete,
 		Opportunity({ action : U8, generation : U64 }),
 		Environment(U32),
+		ServiceAsk(ServiceAsk),
+		ServiceCommand(ServiceCommand),
 		Http(U32, Str, Str, List((Str, Str)), Str, U32, HttpOptions),
 		Get(U32, Str),
 		SessionGet(U32, Str),
@@ -1774,6 +1783,32 @@ Dom := [].{
 				}
 				$at = $at + 9
 				$fx = $fx.append(Opportunity({ action, generation }))
+			} else if op == 32 or op == 33 {
+				requested = op == 32
+				id = if (requested) Dom.u32(b, $at) else 0
+				$at = $at + (if (requested) 4 else 0)
+				kind = Dom.byte(b, $at).to_u16() + Dom.byte(b, $at + 1).to_u16().shl_wrap(8)
+				$at = $at + 2
+				progress_ms = if (requested) Dom.u32(b, $at) else 0
+				$at = $at + (if (requested) 4 else 0)
+				count = Dom.u32(b, $at).to_u64()
+				$at = $at + 4
+				if kind == 0 or count > 192 or (progress_ms != 0 and progress_ms < 16) {
+					crash "contract: invalid service command header"
+				}
+				var $tokens = []
+				while $tokens.len() < count {
+					token = Dom.u64(b, $at)
+					kind_byte = token.shr_wrap(16).to_u8_wrap()
+					if kind_byte != 1 and kind_byte != 2 and kind_byte != 4 {
+						crash "contract: unknown platform handle kind"
+					}
+					$tokens = $tokens.append(token)
+					$at = $at + 8
+				}
+				(payload, end) = Dom.raw(b, $at)
+				$at = end
+				$fx = $fx.append(if (requested) ServiceAsk({ id, kind, progress_ms, tokens: $tokens, payload }) else ServiceCommand({ kind, tokens: $tokens, payload }))
 			} else if op == 25 {
 				on = Dom.byte(b, $at)
 				if on > 1 {

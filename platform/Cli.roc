@@ -71,6 +71,17 @@ Cli := [].{
 	## those Roc has released since the last call.
 	live_files! : () => U64
 
+	## Mint up to the requested number of save-target handles. The runner
+	## associates each returned token with its model entry before delivery.
+	mint_targets! : U64 => List(Box(U64))
+
+	## Count target handles still owned by Roc, excluding retired slots.
+	live_targets! : () => U64
+
+	## Reclaim retired slots after interpreting the batch and applying effects.
+	## The runner removes its model entries for the returned tokens.
+	released_targets! : () => List(U64)
+
 	## The SHA-256 digest of `bytes` (32 bytes), as the browser's WebCrypto
 	## computes it for a file's digest, so a spec gets the same digest in
 	## both runners.

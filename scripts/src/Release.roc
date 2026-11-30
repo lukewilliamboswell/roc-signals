@@ -39,11 +39,11 @@ Release := [].{
 
 	## The platform files a bundle carries, relative to `platform/`.
 	bundle_files : List(Str)
-	bundle_files = ["main.roc", "Base64.roc", "Engine.roc", "Layout.roc", "Port.roc", "PortJson.roc", "Url.roc", "Web.roc", "Wire.roc", "Worker.roc", "MarkupLiteral.roc", "Clipboard.roc", "WebCrypto.roc", "Html.roc", "Svg.roc", "Order.roc", "Protocol.roc", "ProtocolFacts.roc", "Effects.roc", "Files.roc", "Hosted.roc", "Cli.roc", "SpecRunner.roc", "PicturePage.roc", "Scm.roc", "Dom.roc", "JsonOut.roc", "host/crypto.zig", "host/crypto_result.zig", "host/crypto_abi.zig", "targets/wasm32/host.wasm"].concat(PlatformTest.spec_inputs).concat(SpecSuite.runtime_files)
+	bundle_files = ["main.roc", "Base64.roc", "Engine.roc", "Layout.roc", "Port.roc", "PortJson.roc", "Url.roc", "Web.roc", "Wire.roc", "Worker.roc", "MarkupLiteral.roc", "Clipboard.roc", "WebCrypto.roc", "WebServiceWire.roc", "Html.roc", "Svg.roc", "Order.roc", "Protocol.roc", "ProtocolFacts.roc", "Effects.roc", "Files.roc", "Hosted.roc", "Cli.roc", "SpecRunner.roc", "PicturePage.roc", "Scm.roc", "Dom.roc", "JsonOut.roc", "host/crypto.zig", "host/crypto_result.zig", "host/crypto_abi.zig", "targets/wasm32/host.wasm"].concat(PlatformTest.spec_inputs).concat(SpecSuite.runtime_files)
 
 	## The production package's pure source closure, relative to engine/.
 	engine_files : List(Str)
-	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "Layout", "MarkupAdvice", "Port", "PortJson", "PortJsonBody", "PortRegistry", "ReadyIndex", "Reconcile", "Seq", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "Worker", "WorkerCodec"].map(|name| "${name}.roc")
+	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "Layout", "MarkupAdvice", "Port", "PortJson", "PortJsonBody", "PortRegistry", "ReadyIndex", "Reconcile", "Seq", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "Worker", "WorkerCodec"].map(|name| "${name}.roc")
 
 	engine_bundle! : SpecSuite.Options, Str => Try(Str, _)
 	engine_bundle! = |o, out| {

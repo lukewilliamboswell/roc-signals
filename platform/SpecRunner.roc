@@ -123,6 +123,7 @@ SpecRunner := [].{
 	PendingKind : [
 		HttpRequest,
 		TimerRequest,
+		ServiceRequest(Dom.ServiceAsk),
 
 		## A worker job, as its request describes it. The `spec` command runs
 		## it in a child process (`Io.work!`), which serves its hosted
@@ -781,6 +782,7 @@ SpecRunner := [].{
 			ReadRequest(_) => Err("effect occurrence ${n.to_str()} is a file read, not a worker job")
 			UploadRequest(_) => Err("effect occurrence ${n.to_str()} is an upload, not a worker job")
 			CryptoRequest(_) => Err("crypto is not a worker job")
+			ServiceRequest(_) => Err("a Web service is not a worker job")
 			DigestRequest(_) => Err("effect occurrence ${n.to_str()} is a digest, not a worker job")
 			UrlRequest(_) => Err("effect occurrence ${n.to_str()} is a file URL, not a worker job")
 			PortRequest({ port, .. }) => Err("effect occurrence ${n.to_str()} is a call on port ${JsonOut.quote(port)}, not a worker job")
@@ -1019,6 +1021,11 @@ SpecRunner := [].{
 					(0, Some(current)) if generation == current => { ..b, opportunity: None }
 					_ => { ..b, deferred_error: "startup: opportunity command does not name a fresh registration or its current cancellation" }
 				}
+				ServiceAsk(service) => {
+					id = service.id
+					{ ..b, pending: b.pending.append({ id, url: "service", body: "", kind: ServiceRequest(service) }), issued: b.issued.append(id) }
+				}
+				ServiceCommand(command) => { ..b, deferred_error: "no native executor for Web service command ${command.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
 				Http(id, method, url, _, body, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
@@ -1842,6 +1849,7 @@ SpecRunner := [].{
 		p = b.pending.find_first(|q| q.id == id) ? |_| "effect occurrence ${n.to_str()} is not pending (cancelled or done)"
 		rest = b.pending.keep_if(|q| q.id != id)
 		match p.kind {
+			ServiceRequest(service) => return Err("run-effect needs the native executor for Web service ${service.kind.to_str()}")
 			TimerRequest => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.put_u64([5], b.env.now_ms.to_u64_wrap())))
 			WorkRequest(_) => return Err("run-effect ${n.to_str()} runs a worker job, which needs the spec command's host for its effects")
 			ReadRequest({ mode, file, max_bytes }) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.read_result(b, mode, file, max_bytes)))
@@ -4778,7 +4786,7 @@ SpecRunner := [].{
 	## The host services a replay uses: running a worker job in a child
 	## process, minting and counting file handles in the host's heap, and
 	## digesting bytes, and a monotonic clock for observation deadlines.
-	Host : { now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
+	Host : { now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
 
 	## The settle oracle evaluates readers speculatively. Mute only that
 	## evaluation and restore output before reporting either result. Real
@@ -5311,7 +5319,7 @@ SpecRunner := [].{
 						}
 					HttpRequest | UploadRequest(_) | FetchRequest => (RunEffect(n), staged(SpecRunner.http_answer(bk, p.url, v)))
 					PortRequest({ port, timeout_ms, .. }) => (AnswerPort({ occurrence: n, answer: SpecRunner.port_answer(bk, port, timeout_ms, v) }), s)
-					TimerRequest | ReadRequest(_) | UrlRequest(_) | DigestRequest(_) | CryptoRequest(_) => (RunEffect(n), s)
+					ServiceRequest(_) | TimerRequest | ReadRequest(_) | UrlRequest(_) | DigestRequest(_) | CryptoRequest(_) => (RunEffect(n), s)
 				}
 				s2 = SpecRunner.step!(program, host, at, op)?
 				kind = match (p.kind, op) {
@@ -5456,7 +5464,7 @@ SpecRunner := [].{
 	## went to (`Target`), the payload, the handles an event carrying files
 	## held, and the work it did (`SpecRunner.round_trip_work`), which each
 	## replay of it must repeat.
-	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), ServiceHandles(List(Box(U64))), Keys(List(U8))], work : List(U64) }
+	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), ServiceHandles(List(U8)), Keys(List(U8))], work : List(U64) }
 
 	## What a recorded call went to, named so that a later cycle finds the
 	## same thing under the ids that cycle gave it. An event goes to the
@@ -5561,13 +5569,13 @@ SpecRunner := [].{
 				target = SpecRunner.target_of(recorded.dom, live(recorded.inst), node, handler)
 				(inst, cmds, w) = (program.handles)(recorded.inst, buf, wbuf, node, handler, payload, handles)
 				after = SpecRunner.round_trip_work(w)
-				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: ServiceHandles(handles), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
+				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap())), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
 			ingress: |recorded, buf, wbuf, phase, payload, handles| {
 				(inst, cmds, w) = (program.ingress)(recorded.inst, buf, wbuf, phase, payload, handles)
 				after = SpecRunner.round_trip_work(w)
-				next = { ..recorded, inst, calls: recorded.calls.append({ target: ProgramIngress(phase), payload, files: Files(handles), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
+				next = { ..recorded, inst, calls: recorded.calls.append({ target: ProgramIngress(phase), payload, files: ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap())), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
 			settled: |r| settled(r.inst),
@@ -5743,14 +5751,29 @@ SpecRunner := [].{
 					Keys(recipe) => SpecRunner.recreate_key!(host, recipe)?
 					_ => []
 				}
+				var $service_handles = []
+				match call.files {
+					ServiceHandles(kinds) => {
+						_ = (host.released_targets!)()
+						for kind in kinds {
+							minted = match kind {
+								1 => (host.mint_files!)(1)
+								4 => (host.mint_targets!)(1)
+								_ => return Err("soak cannot replay a service handle of kind ${kind.to_str()}")
+							}
+							$service_handles = $service_handles.append(minted.first() ? |_| "soak could not mint a fresh service handle")
+						}
+					}
+					_ => {}
+				}
 				(next, cmds, w) = match call.files {
 					Event => (program.event)($inst, $buf, $wbuf, node, handler, payload)
 					Keys(_) => (program.key)($inst, $buf, $wbuf, node, handler, call.payload, key_handles)
-					ServiceHandles(handles) => (program.handles)($inst, $buf, $wbuf, node, handler, payload, handles)
-					Files(handles) => match call.target {
-						ProgramIngress(phase) => (program.ingress)($inst, $buf, $wbuf, phase, payload, handles)
-						_ => (program.files)($inst, $buf, $wbuf, node, handler, call.payload, handles)
+					ServiceHandles(_) => match call.target {
+						ProgramIngress(phase) => (program.ingress)($inst, $buf, $wbuf, phase, payload, $service_handles)
+						_ => (program.handles)($inst, $buf, $wbuf, node, handler, payload, $service_handles)
 					}
+					Files(handles) => (program.files)($inst, $buf, $wbuf, node, handler, call.payload, handles)
 				}
 				after_allocations = (host.live_allocations!)()
 				after_bytes = (host.live_bytes!)()
@@ -5854,7 +5877,7 @@ SpecRunner := [].{
 
 	## The host services the `spec` command uses, passed in by the test
 	## program (the test platform's `Cli`), so this package stays pure.
-	Io : { read_file! : Str => List(U8), stdout! : Str => {}, stderr! : Str => {}, now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
+	Io : { read_file! : Str => List(U8), stdout! : Str => {}, stderr! : Str => {}, now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
 
 	## Bounded diagnostic rendering is best effort only in an existing failure
 	## report. A renderer refusal remains visible instead of masking stale state.
@@ -6321,7 +6344,7 @@ SpecRunner := [].{
 						(io.stdout!)("${JsonOut.render(Scm.to_json(id, spec))}\n")
 					}
 					Ok(spec) => {
-						host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
+						host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
 						outcome = match opts.soak {
 							NoSoak => SpecRunner.run!(program, host, spec)
 							Soak(soak) =>
@@ -6413,7 +6436,7 @@ SpecRunner := [].{
 				return 2
 			}
 		}
-		host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
+		host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
 		inputs = Box.box({ program, host, read_file!: io.read_file!, paths })
 		t0 = (io.now_ns!)()
 		allocations = (io.live_allocations!)()

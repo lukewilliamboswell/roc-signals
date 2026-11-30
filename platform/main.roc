@@ -51,10 +51,13 @@ platform ""
 		"roc_test_live_bytes": Cli.live_bytes!,
 		"roc_test_live_files": Cli.live_files!,
 		"roc_test_live_keys": Cli.live_keys!,
+		"roc_test_live_targets": Cli.live_targets!,
 		"roc_test_mint_files": Cli.mint_files!,
+		"roc_test_mint_targets": Cli.mint_targets!,
 		"roc_test_mute_dbg": Cli.mute_dbg!,
 		"roc_test_now_ns": Cli.now_ns!,
 		"roc_test_read_file": Cli.read_file!,
+		"roc_test_released_targets": Cli.released_targets!,
 		"roc_test_sha256": Cli.sha256!,
 		"roc_test_stderr": Cli.stderr!,
 		"roc_test_stdout": Cli.stdout!,
@@ -232,4 +235,4 @@ drop_for_host = |_boxed, _buf, _wbuf| {}
 ## The native spec runner: `SpecRunner.main!` over this app's `main`, with
 ## the native host's file and output services.
 spec_main_for_host! : List(Str) => I32
-spec_main_for_host! = |args| SpecRunner.main!(EngineHost.driver(main), { read_file!: Cli.read_file!, stdout!: Cli.stdout!, stderr!: Cli.stderr!, now_ns!: Cli.now_ns!, work!: Cli.work!, mint_files!: Cli.mint_files!, live_files!: Cli.live_files!, sha256!: Cli.sha256!, crypto!: Cli.crypto!, hold_key!: Cli.hold_key!, live_keys!: Cli.live_keys!, live_allocations!: Cli.live_allocations!, live_bytes!: Cli.live_bytes!, mute_dbg!: Cli.mute_dbg! }, args)
+spec_main_for_host! = |args| SpecRunner.main!(EngineHost.driver(main), { read_file!: Cli.read_file!, stdout!: Cli.stdout!, stderr!: Cli.stderr!, now_ns!: Cli.now_ns!, work!: Cli.work!, mint_files!: Cli.mint_files!, live_files!: Cli.live_files!, mint_targets!: Cli.mint_targets!, live_targets!: Cli.live_targets!, released_targets!: Cli.released_targets!, sha256!: Cli.sha256!, crypto!: Cli.crypto!, hold_key!: Cli.hold_key!, live_keys!: Cli.live_keys!, live_allocations!: Cli.live_allocations!, live_bytes!: Cli.live_bytes!, mute_dbg!: Cli.mute_dbg! }, args)
