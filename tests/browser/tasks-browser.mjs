@@ -27,7 +27,7 @@
 //   (ResourceLimit), a download with no room is TooLarge, and the page
 //   keeps the files it held.
 // - A download becomes a file without the page's memory holding it, and a
-//   task reads it; `File.save` starts a real download.
+//   task reads it; `File.download` starts a real download.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -348,6 +348,7 @@ async function open(options = {}) {
       11, 5, 0, 0, 0, 1, 0, 0, 0, 0,
       13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 100, 105, 118,
       14, 1, 0, 0, 0, 0,
+      15, 5, 0, 0, 0, 0, 0, 0, 128, 0,
     ]);
     const other = (await WebAssembly.instantiate(module, pageImports(module))).exports;
     other.boot_keys();
@@ -464,7 +465,7 @@ async function open(options = {}) {
   await ctx.close();
 }
 
-// File.save starts a real download of the file's bytes under its name.
+// File.download starts a real download of the file's bytes under its name.
 {
   const { page, ctx } = await open();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tasks-save-"));
@@ -482,7 +483,7 @@ async function open(options = {}) {
   // The file can be on disk before the browser's notice that the download
   // began has been delivered, so wait for both.
   while (!(begun.length > 0 && fs.existsSync(target) && fs.readFileSync(target, "utf8") === "XXXXX") && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 50));
-  check("File.save downloads the file's bytes under its name", { begun, bytes: fs.existsSync(target) ? fs.readFileSync(target, "utf8") : null }, { begun: ["s.txt.upper"], bytes: "XXXXX" });
+  check("File.download downloads the file's bytes under its name", { begun, bytes: fs.existsSync(target) ? fs.readFileSync(target, "utf8") : null }, { begun: ["s.txt.upper"], bytes: "XXXXX" });
   fs.rmSync(dir, { recursive: true, force: true });
   await ctx.close();
 }

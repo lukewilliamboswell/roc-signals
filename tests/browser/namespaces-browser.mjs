@@ -242,7 +242,7 @@ try {
     }
     const wrapper = document.createElementNS(svg, "s:foreignObject"); document.body.append(wrapper);
     const measured = fresh(wrapper); measured.rt.mount();
-    const expectedRoot = [13, ...word(1 + text("s").length + text("foreignObject").length), 1, ...text("s"), ...text("foreignObject"), ...section(14, [0])];
+    const expectedRoot = [13, ...word(1 + text("s").length + text("foreignObject").length), 1, ...text("s"), ...text("foreignObject"), ...section(14, [0]), ...section(15, [typeof window.showOpenFilePicker === "function" && typeof window.showSaveFilePicker === "function" ? 1 : 0, ...word(8 << 20)])];
     check("boot carries the actual wrapper URI prefix and exact local in engine-only section13", JSON.stringify(measured.boot.slice(-expectedRoot.length)) === JSON.stringify(expectedRoot));
     measured.rt.unmount(); wrapper.remove();
     runtime.unmount(); root.remove();

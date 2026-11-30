@@ -54,7 +54,7 @@ try {
     const owned=new Uint8Array(Array.from({length:16},(_,i)=>i));
     const f=capture({now:()=>{reads++;return min;},seed:()=>owned,languages:()=>["", "é".repeat(32)],timeZone:days=>{daysSeen=days;return {name:"x",from_ms:1n,until_ms:1n,offsets:[{from_ms:1n,minutes:-2147483648}]};}});
     const parts=sections(f.boot);
-    check("boot sections are ordered and carry exact signed I64 and owned seed bytes", [...parts.keys()].join()==="1,2,3,4,6,7,8,9,10,11,13,14" && parts.get(14).length===1 && parts.get(14)[0]===0 && new DataView(parts.get(7).buffer).getBigInt64(0,true)===min && parts.get(8).every((b,i)=>b===i) && reads===1 && daysSeen===366);
+    check("boot sections are ordered and carry exact signed I64 and owned seed bytes", [...parts.keys()].join()==="1,2,3,4,6,7,8,9,10,11,13,14,15" && parts.get(14).length===1 && parts.get(14)[0]===0 && new DataView(parts.get(7).buffer).getBigInt64(0,true)===min && parts.get(8).every((b,i)=>b===i) && reads===1 && daysSeen===366);
     check("injected point zone need not contain mount time", !f.runtime.poisoned && parts.get(10).length===37);
     f.close();
     let defaultReads=0;
@@ -90,7 +90,7 @@ try {
     let broken=false;
     const failing=capture({now:()=>{if(broken)throw Error("clock failed");return 0n;}});broken=true;failing.runtime.perform({op:"interval",id:6,ms:1});await new Promise(resolve=>setTimeout(resolve,15));
     check("a failing callback reader contains the instance and cancels interval",failing.runtime.poisoned?.class==="executor"&&failing.runtime.live.size===0&&failing.delivered.length===0);failing.close();
-    // The real decoder must reject malformed data before stale-result routing.
+    // Exercise malformed clock answers on a live timer in the real decoder.
     const module=await WebAssembly.compile(await(await fetch("app.wasm")).arrayBuffer());
     const fresh=async()=> (await WebAssembly.instantiate(module,pageImports(module))).exports;
     const baseFixture=capture(); const base=sections(baseFixture.boot); baseFixture.close();
@@ -98,8 +98,17 @@ try {
     const stage=(x,bytes)=>{const ptr=x.payload_reserve(bytes.length);new Uint8Array(x.memory.buffer,ptr,bytes.length).set(bytes);};
     const bad=[ [7,new Uint8Array(7)], [7,new Uint8Array(9)], [8,new Uint8Array(15)], [8,new Uint8Array(17)], [9,u32(0)], [9,join([u32(17),...Array(17).fill(str("en"))])], [9,join([u32(1),str("x".repeat(65))])], [9,join([u32(1),u32(1),new Uint8Array([255])])], [10,join([str("UTC"),i64(1n),i64(0n),u32(1),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(1),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(2),i64(0n),u32(0),i64(0n),u32(1)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(2),i64(0n),u32(0),i64(2n),u32(1)])], [10,join([str("x".repeat(65)),i64(0n),i64(1n),u32(1),i64(0n),u32(0)])] ];
     for(const [tag,body] of bad){const x=await fresh();x.boot_keys();stage(x,boot(new Map([[tag,body]])));let rejected=false;try{x.init();}catch{const msg=new TextDecoder().decode(new Uint8Array(x.memory.buffer,x.err_ptr(),x.err_len()));rejected=x.fault()===1&&msg.includes(`section ${tag}`);}check(`real boot decoder rejects malformed section ${tag} (${body.length} bytes)`,rejected);}
-    for(const payload of [new Uint8Array([5]),new Uint8Array([5,0]),new Uint8Array(10).fill(5),join([new Uint8Array([5]),i64(min)]),join([new Uint8Array([5]),i64(max)])]){
-      const x=await fresh();x.boot_keys();stage(x,boot(new Map()));x.init();stage(x,payload);let accepted=true;try{x.event(0xffffffff,999999);}catch{accepted=false;}check(`Fired payload length ${payload.length} ${payload.length===9?"accepts signed timestamp":"is rejected"}`,payload.length===9?accepted:!accepted&&x.fault()===1);if(accepted)x.drop();
+    for (const payload of [new Uint8Array(), new Uint8Array(1), new Uint8Array(9), i64(min), i64(max)]) {
+      const x = await fresh();
+      x.boot_keys();
+      stage(x, boot(new Map([[1, str("/#environment")]])));
+      x.init();
+      x.handles_begin(0);
+      stage(x, join([new Uint8Array([32, 1, 5, 0]), u32(0), u32(payload.length), payload]));
+      let accepted = true;
+      try { x.event_handles(0xffffffff, 1); } catch { accepted = false; }
+      check(`Fired payload length ${payload.length} ${payload.length === 8 ? "accepts signed timestamp" : "is rejected"}`, payload.length === 8 ? accepted : !accepted && x.fault() === 1);
+      if (accepted) x.drop();
     }
     return out;
   });

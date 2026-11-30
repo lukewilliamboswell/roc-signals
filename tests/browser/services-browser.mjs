@@ -87,7 +87,7 @@ async function open(prelude = "") {
     const section = (tag, body) => join([new Uint8Array([tag]), u32(body.length), body]);
     const i64 = (value) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigInt64(0, value, true); return b; };
     const utc = { name: "UTC", from_ms: -(1n << 63n), until_ms: (1n << 63n) - 1n, offsets: [{ from_ms: -(1n << 63n), minutes: 0 }] };
-    const facts = [section(7, i64(0n)), section(8, new Uint8Array(16)), section(9, join([u32(1), str("en-US")])), section(10, join([str("UTC"), i64(utc.from_ms), i64(utc.until_ms), u32(1), i64(utc.from_ms), u32(0)])), section(11, new Uint8Array([1, 0, 0, 0, 0])), section(13, join([new Uint8Array([0]), str(""), str("div")])), section(14, new Uint8Array([0]))];
+    const facts = [section(7, i64(0n)), section(8, new Uint8Array(16)), section(9, join([u32(1), str("en-US")])), section(10, join([str("UTC"), i64(utc.from_ms), i64(utc.until_ms), u32(1), i64(utc.from_ms), u32(0)])), section(11, new Uint8Array([1, 0, 0, 0, 0])), section(13, join([new Uint8Array([0]), str(""), str("div")])), section(14, new Uint8Array([0])), section(15, join([new Uint8Array([0]), u32(8 << 20)]))];
     const bootBytes = (url = "/", storage = [1, 0, 0, 0, 0]) => join([section(1, str(url)), section(2, new Uint8Array(storage)), section(3, new Uint8Array([1])), section(4, new Uint8Array([1])), section(6, new Uint8Array()), ...facts]);
     // Malformed boot bytes: a section header that runs past the end.
     const x1 = await fresh();
@@ -125,13 +125,23 @@ async function open(prelude = "") {
     const work = (x) => Array.from(new Uint8Array(x.memory.buffer, x.work_ptr(), x.work_len()));
     out.emptyDefault = JSON.stringify([batch(x3), work(x3)]) === JSON.stringify([batch(explicit), work(explicit)]);
     explicit.drop();
-    const p3 = x3.payload_reserve(2);
-    new Uint8Array(x3.memory.buffer, p3, 2).set([3, 0xff]);
+    x3.drop();
+    const utf8 = await fresh();
+    utf8.boot_keys();
+    const storageBoot = bootBytes("/#storage");
+    const storagePtr = utf8.payload_reserve(storageBoot.length);
+    new Uint8Array(utf8.memory.buffer, storagePtr, storageBoot.length).set(storageBoot);
+    utf8.init();
+    // A live storage subscription receives a nonterminal generic answer.
+    const invalidText = new Uint8Array([32, 0, 3, 0, 0, 0, 0, 0, 1, 0, 0, 0, 255]);
+    utf8.handles_begin(0);
+    const p3 = utf8.payload_reserve(invalidText.length);
+    new Uint8Array(utf8.memory.buffer, p3, invalidText.length).set(invalidText);
     try {
-      x3.event(0xffffffff, 1);
+      utf8.event_handles(0xffffffff, 1);
       out.utf8 = "accepted";
     } catch (_) {
-      out.utf8 = [x3.fault(), text(x3)];
+      out.utf8 = [utf8.fault(), text(utf8)];
     }
     // A row template with 256 children: a resource limit, not a wrap.
     const x4 = await fresh();
@@ -150,14 +160,16 @@ async function open(prelude = "") {
     out.sections = [];
     const location = section(1, str("/")), storage = section(2, new Uint8Array([1, 0, 0, 0, 0])), online = section(3, new Uint8Array([1])), visible = section(4, new Uint8Array([1]));
     const cases = [
-      [join([section(99, new Uint8Array()), storage, online, visible]), 1],
-      [join([location, location, storage, online, visible]), 2],
-      [join([location, online, storage, visible]), 2],
-      [join([location, storage, online]), 4],
-      [join([section(1, new Uint8Array([3, 0, 0, 0, 65])), storage, online, visible]), 1],
-      [join([section(1, join([str("/"), new Uint8Array([0])])), storage, online, visible]), 1],
-      [join([location, section(2, join([new Uint8Array([0]), u32(1), str("saved"), str("x")])), online, visible]), 2],
+      [join([section(0, new Uint8Array()), storage, online, visible, ...facts]), 1],
+      [join([location, location, storage, online, visible, ...facts]), 1],
+      [join([location, online, storage, visible, ...facts]), 2],
+      [join([location, storage, online, ...facts]), 4],
+      [join([section(1, new Uint8Array([3, 0, 0, 0, 65])), storage, online, visible, ...facts]), 1],
+      [join([section(1, join([str("/"), new Uint8Array([0])])), storage, online, visible, ...facts]), 1],
+      [join([location, section(2, join([new Uint8Array([0]), u32(1), str("saved"), str("x")])), online, visible, ...facts]), 2],
       [join([location, section(2, join([new Uint8Array([1]), u32(1), str("undeclared"), str("x")])), online, visible, section(6, new Uint8Array()), ...facts]), 2],
+      [join([location, storage, online, visible, section(6, new Uint8Array()), ...facts.slice(0, -1)]), 15],
+      [join([location, storage, online, visible, section(6, new Uint8Array()), ...facts.slice(0, -1), section(15, join([new Uint8Array([2]), u32(0)]))]), 15],
     ];
     for (const [bytes, tag] of cases) {
       const x = await fresh(); x.boot_keys();
@@ -197,9 +209,9 @@ async function open(prelude = "") {
   check("truncated boot bytes: contract fault names a section", raw.boot[0] === 1 && raw.boot[1].startsWith("contract: boot section"), true);
   check("unknown boot section: contract fault", raw.flags[0] === 1 && raw.flags[1].includes("section"), true);
   check("empty boot bytes match all defaults including URL /", raw.emptyDefault, true);
-  check("non-UTF-8 effect result: contract fault", raw.utf8, [1, "contract: effect result text is not UTF-8"]);
+  check("non-UTF-8 effect result: contract fault", raw.utf8, [1, "contract: the Web service result is not UTF-8"]);
   check("a row template with 256 children: resource_limit fault", raw.wide, [2, "resource_limit: a row template's children of one element is 256; the template encoding allows at most 255"]);
-  check("every malformed section is a named contract fault", raw.sections, Array(8).fill(true));
+  check("every malformed section is a named contract fault", raw.sections, Array(10).fill(true));
   check("runtime stages exactly the declared boot sections", raw.layout, raw.expectedLayout);
   check("unreadable declarations refuse mount before init", raw.declarations, Array(8).fill(true));
   await ctx.close();
