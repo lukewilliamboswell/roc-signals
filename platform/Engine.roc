@@ -1,8 +1,11 @@
+import FileType
 import engine.Engine as SharedEngine
 import Layout
 import Web
 
 ## The Web platform’s Engine API forwards to the shared engine package.
+import Handoff as HandoffCore
+
 Engine := [].{
 
 	## Validated names are owned by the public Web module; these aliases keep
@@ -1330,6 +1333,38 @@ Engine := [].{
 	## it cannot sample the browser's live Boot or share mounted instance state.
 	program_startup_store : ProgramProps, Entries(route), (route -> Store(st, h)), (route -> Elem(StoreRoot(st))) -> Program(st)
 	program_startup_store = SharedEngine.program_startup_store
+
+	## Configure whether a browser can start multiple installed windows.
+	HandoffProps : HandoffCore.Props
+
+	## The checked catalogue of the file and link handoffs this app handles.
+	Handoffs(kind) : HandoffCore.Catalogue(kind)
+
+	## A file or link declaration in the catalogue.
+	HandoffKind(kind) : HandoffCore.Kind(kind)
+
+	## One handed-over file selection or link, with typed external failures.
+	Handoff(kind) : HandoffCore.Value(kind)
+	FileRefusal : HandoffCore.FileRefusal
+	LinkError : HandoffCore.LinkError
+
+	## Live handoffs reach the store after the initial frame commits. An empty
+	## AtStart is delivered when the app starts without handed-over work.
+	Handed(kind) : HandoffCore.Handed(kind)
+
+	## Build the catalogue before mounting the program. Each kind value and
+	## name must be unique, and file extensions cannot overlap between kinds.
+	handoffs : HandoffProps, List(HandoffKind(kind)) -> Handoffs(kind)
+		where [kind.is_eq : kind, kind -> Bool, kind.to_hash : kind, Hasher -> Hasher]
+	handoffs = HandoffCore.catalogue
+
+	## Declare an installed file handoff and the fixed path its launch opens.
+	open_files : { kind : kind, name : Str, types : List(FileType), entry : EntryPath } -> HandoffKind(kind)
+	open_files = HandoffCore.open_files
+
+	## Declare an installed web+ scheme and the fixed path its launch opens.
+	open_links : { kind : kind, name : Str, scheme : Str, entry : EntryPath } -> HandoffKind(kind)
+	open_links = HandoffCore.open_links
 
 	## The [Program] for an app that needs no boot data: mount `view()` with the
 	## default in-flight bound of 32.

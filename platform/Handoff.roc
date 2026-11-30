@@ -1,0 +1,264 @@
+import engine.Engine
+import engine.EngineHost
+import FileInternal
+import FileType
+
+## Web launch declarations and the platform's root ingress decoder.
+Handoff := [].{
+
+	## How the installed app handles launches. Single asks the browser to
+	## deliver to an existing client. Multiple permits opening new clients.
+	Props := { instances : [Single, Multiple] ?? Single }
+
+	## The app's declared file and link handoffs, checked once at construction.
+	Catalogue(kind) :: { kinds : List(Kind(kind)), bytes : List(U8) }
+
+	## One addressable handoff kind. Use open_files or open_links to declare it.
+	Kind(kind) :: { kind : kind, name : Str, entry : Engine.EntryPath, form : Form }
+
+	## A file handoff can deliver some files with an explicit refusal count.
+	FileRefusal : { handle_limit : U64, unreadable : U64 }
+
+	## Why a launched link does not supply a URL.
+	LinkError : [TooLong({ bytes : U64, limit : U64 }), InvalidUrl]
+
+	## The files or link delivered for one kind in the app's catalogue.
+	Value(kind) : [
+		Files({ kind : kind, files : List(FileInternal.File), refused : FileRefusal }),
+		Link({ kind : kind, url : Try(Str, LinkError) }),
+	]
+
+	## AtStart is sent once after the committed frame, including when empty.
+	## Later delivers one occurrence. Neither is replayed on reload or recovery.
+	Handed(kind) : [AtStart(List(Value(kind))), Later(Value(kind))]
+
+	## Register a file handoff with a stable name and the fixed path to open
+	## on a cold launch. The handler can check each File for a SaveTarget.
+	open_files : { kind : kind, name : Str, types : List(FileType), entry : Engine.EntryPath } -> Kind(kind)
+	open_files = |{ kind, name, types, entry }| {
+		check_name(name)
+		if types.is_empty() or types.len() > 16 {
+			crash "contract: file handoff ${Str.inspect(name)} needs 1 to 16 file types"
+		}
+		Kind.({ kind, name, entry, form: Files(types) })
+	}
+
+	## Register a Web protocol handoff for web+scheme. The handler receives
+	## the application URL with the registration prefix removed.
+	open_links : { kind : kind, name : Str, scheme : Str, entry : Engine.EntryPath } -> Kind(kind)
+	open_links = |{ kind, name, scheme, entry }| {
+		check_name(name)
+		letters = scheme.to_utf8()
+		if letters.is_empty() or letters.len() > 32 or !letters.all(is_letter) or scheme.starts_with("web") or scheme.starts_with("ms") or ["http", "https", "file", "data", "javascript", "blob"].contains(scheme) {
+			crash "contract: link handoff ${Str.inspect(name)} needs a permitted lowercase ASCII scheme"
+		}
+		Kind.({ kind, name, entry, form: Link(scheme) })
+	}
+
+	## Check the bounded catalogue. Kind values, names and link schemes are
+	## unique. An extension may appear in several types belonging to one kind.
+	catalogue : Props, List(Kind(kind)) -> Catalogue(kind)
+		where [kind.is_eq : kind, kind -> Bool, kind.to_hash : kind, Hasher -> Hasher]
+	catalogue = |Props.({ instances }), kinds| {
+		if kinds.is_empty() or kinds.len() > 16 {
+			crash "contract: a handoff catalogue needs 1 to 16 kinds"
+		}
+		var $values = Dict.empty()
+		var $names = Dict.empty()
+		var $schemes = Dict.empty()
+		var $suffixes = Dict.empty()
+		var $bytes = put_u32([if (instances == Single) 0 else 1], kinds.len().to_u32_wrap())
+		for Kind.({ kind, name, entry, form }) in kinds {
+			if $values.contains(kind) or $names.contains(name) {
+				crash "contract: duplicate kind value or name at handoff ${Str.inspect(name)}"
+			}
+			$values = $values.insert(kind, {})
+			$names = $names.insert(name, {})
+			path = entry.text()
+			match form {
+				Files(types) => {
+					$bytes = put_u32(put_str(put_str($bytes.append(1), name), path), types.len().to_u32_wrap())
+					for file_type in types {
+						extensions = file_type.extensions()
+						$bytes = put_u32(put_str(put_str($bytes, file_type.label()), file_type.mime()), extensions.len().to_u32_wrap())
+						for suffix in extensions {
+							match $suffixes.get(suffix) {
+								Ok(owner) if owner != name => crash "contract: file extension ${Str.inspect(suffix)} belongs to handoffs ${Str.inspect(owner)} and ${Str.inspect(name)}"
+								_ => {}
+							}
+							$suffixes = $suffixes.insert(suffix, name)
+							$bytes = put_str($bytes, suffix)
+						}
+					}
+				}
+				Link(scheme) => {
+					if $schemes.contains(scheme) {
+						crash "contract: duplicate link scheme ${Str.inspect(scheme)} at handoff ${Str.inspect(name)}"
+					}
+					$schemes = $schemes.insert(scheme, {})
+					$bytes = put_str(put_str(put_str($bytes.append(2), name), path), scheme)
+				}
+			}
+		}
+		if $bytes.len() > 65536 {
+			crash "contract: handoff catalogue exceeds 65536 bytes"
+		}
+		Catalogue.({ kinds, bytes: $bytes })
+	}
+
+	## Attach the bounded section and the sole store-scoped ingress receiver.
+	## Entry validation occurs in the engine while constructing the program.
+	attach : Engine.Program(Engine.Stored(tag, st)), Catalogue(kind), Engine.HandlerOf(Engine.StoreRoot(Engine.Stored(tag, st)), Handed(kind)) -> Engine.Program(Engine.Stored(tag, st))
+	attach = |program, Catalogue.({ kinds, bytes }), handler| {
+		entries = kinds.map(|Kind.({ entry, .. })| entry)
+		declared = EngineHost.with_declaration(program, { section: 16, bytes, entries })
+		EngineHost.with_root_ingress(declared, { expect_initial: True, decode: |phase, record, handles| decode(kinds, phase, record, handles), handler })
+	}
+
+	## The empty required Web declaration for a module with no receiver.
+	empty_declaration : List(U8)
+	empty_declaration = [0, 0, 0, 0, 0]
+}
+
+Form : [Files(List(FileType)), Link(Str)]
+
+is_letter : U8 -> Bool
+is_letter = |byte| byte >= 'a' and byte <= 'z'
+
+check_name : Str -> {}
+check_name = |name| {
+	bytes = name.to_utf8()
+	if bytes.is_empty() or bytes.len() > 32 or !bytes.all(|byte| is_letter(byte) or (byte >= '0' and byte <= '9') or byte == '-') {
+		crash "contract: a handoff name needs 1 to 32 lowercase ASCII letters, digits or hyphens, got ${Str.inspect(name)}"
+	}
+	{}
+}
+
+put_u32 : List(U8), U32 -> List(U8)
+put_u32 = |bytes, value| bytes.append(value.to_u8_wrap()).append(value.shr_wrap(8).to_u8_wrap()).append(value.shr_wrap(16).to_u8_wrap()).append(value.shr_wrap(24).to_u8_wrap())
+
+put_str : List(U8), Str -> List(U8)
+put_str = |bytes, value| put_u32(bytes, value.count_utf8_bytes().to_u32_wrap()).concat(value.to_utf8())
+
+read_u32 : List(U8) -> Try(U32, Str)
+read_u32 = |bytes| match bytes {
+	[a, b, c, d, ..] => Ok(a.to_u32() + b.to_u32().shl_wrap(8) + c.to_u32().shl_wrap(16) + d.to_u32().shl_wrap(24))
+	_ => Err("truncated handoff integer")
+}
+
+read_u64 : List(U8) -> Try(U64, Str)
+read_u64 = |bytes| {
+	low = read_u32(bytes)?.to_u64()
+	high = read_u32(bytes.drop_first(4))?.to_u64()
+	Ok(low + high.shl_wrap(32))
+}
+
+decode : List(Handoff.Kind(kind)), EngineHost.IngressPhase, List(U8), List(EngineHost.HostHandle) -> Try(Handoff.Handed(kind), Str)
+decode = |kinds, phase, record, handles| {
+	count = read_u32(record)?.to_u64()
+	if count > 4096 or (phase == Later and count != 1) {
+		return Err("invalid number of handoffs for ingress phase")
+	}
+	var $bytes = record.drop_first(4)
+	var $handles = handles
+	var $values = []
+	while $values.len() < count {
+		index = read_u32($bytes)?.to_u64()
+		Handoff.Kind.({ kind, form, .. }) = kinds.get(index) ? |_| "undeclared handoff kind"
+		tag = $bytes.get(4) ? |_| "missing handoff form"
+		tail = $bytes.drop_first(5)
+		match (tag, form) {
+			(1, Files(_)) => {
+				minted = read_u32(tail)?.to_u64()
+				handle_limit = read_u32(tail.drop_first(4))?.to_u64()
+				unreadable = read_u32(tail.drop_first(8))?.to_u64()
+				if minted > 64 or minted + handle_limit + unreadable == 0 {
+					return Err("invalid file handoff count")
+				}
+				decoded = FileInternal.take_snapshots({ count: minted, bytes: tail.drop_first(12), handles: $handles })?
+				$bytes = decoded.bytes
+				$handles = decoded.handles
+				$values = $values.append(Files({ kind, files: decoded.files, refused: { handle_limit, unreadable } }))
+			}
+			(2, Link(scheme)) => {
+				{ url, rest } = decode_link(scheme, tail)?
+				$bytes = rest
+				$values = $values.append(Link({ kind, url }))
+			}
+			_ => return Err("handoff form differs from its declaration")
+		}
+	}
+	if !$bytes.is_empty() or !$handles.is_empty() {
+		return Err("trailing handoff bytes or handles")
+	}
+	match phase {
+		Initial => Ok(AtStart($values))
+		Later => match $values {
+			[value] => Ok(Later(value))
+			_ => Err("later ingress needs one handoff")
+		}
+	}
+}
+
+decode_link : Str, List(U8) -> Try({ url : Try(Str, Handoff.LinkError), rest : List(U8) }, Str)
+decode_link = |scheme, record| match record {
+	[0, .. as tail] => {
+		length = read_u32(tail)?.to_u64()
+		if length > 8192 or length > tail.len() - 4 {
+			return Err("invalid link handoff byte length")
+		}
+		url = Str.from_utf8(tail.sublist({ start: 4, len: length })) ? |_| "invalid handoff link UTF-8"
+		if !url.starts_with("${scheme}:") {
+			return Err("handoff link scheme differs from its declaration")
+		}
+		Ok({ url: Ok(url), rest: tail.drop_first(4 + length) })
+	}
+	[1, .. as tail] => {
+		bytes = read_u64(tail)?
+		limit = read_u64(tail.drop_first(8))?
+		if limit != 8192 or bytes <= limit {
+			return Err("invalid link handoff refusal")
+		}
+		Ok({ url: Err(TooLong({ bytes, limit })), rest: tail.drop_first(16) })
+	}
+	[2, .. as rest] => Ok({ url: Err(InvalidUrl), rest })
+	_ => Err("unknown link handoff outcome")
+}
+
+## File and link kinds can use the same checked cold entry. Distinct MIME
+## entries carry the complete FileType, including native-picker exclusions.
+expect {
+	project = FileType.make({ label: "Project", mime: "application/project", extensions: [".project-data"] })?
+	Handoff.Catalogue.({ bytes, .. }) = Handoff.catalogue(
+		{},
+		[
+			Handoff.open_files({ kind: Project, name: "project", types: [project], entry: "/open" }),
+			Handoff.open_links({ kind: Deep, name: "deep", scheme: "example", entry: "/open" }),
+		],
+	)
+	prefix = [0, 2, 0, 0, 0, 1]
+	files = put_str(put_u32(put_str(put_str(put_u32(put_str(put_str(prefix, "project"), "/open"), 1), "Project"), "application/project"), 1), ".project-data")
+	bytes == put_str(put_str(put_str(files.append(2), "deep"), "/open"), "example")
+}
+
+## Empty initial delivery and a later link have different payload shapes.
+## Neither phase accepts trailing bytes or the wrong number of occurrences.
+expect {
+	kind = Handoff.open_links({ kind: Link, name: "deep", scheme: "example", entry: "/open" })
+	empty = [0, 0, 0, 0]
+	link = put_str([1, 0, 0, 0, 0, 0, 0, 0, 2, 0], "example:open")
+	first = decode([kind], Initial, empty, [])?
+	later = decode([kind], Later, link, [])?
+	[
+		match first {
+			AtStart([]) => True
+			_ => False
+		},
+		match later {
+			Later(Link({ kind: Link, url: Ok("example:open") })) => True
+			_ => False
+		},
+		decode([kind], Later, empty, []).is_err(),
+		decode([kind], Initial, empty.append(0), []).is_err(),
+	] == [True, True, True, True]
+}
