@@ -1,6 +1,7 @@
 import Protocol
 import Dom
 import Scm
+import Handoff
 import JsonOut
 import PicturePage
 
@@ -5927,14 +5928,48 @@ SpecRunner := [].{
 
 	## Keep the picture command separate from spec-selection options. An exact
 	## mode consumes no spec files and cannot accidentally run a soak or walk.
-	prerender_args : List(Str) -> Try([Specs, StartupCatalogue, PicturePath(Str), Picture({ url : Str, template : Str, build_token : [Unstamped, BuildToken(Str)] })], Str)
+	prerender_args : List(Str) -> Try([Specs, StartupCatalogue, HandoffManifest, PicturePath(Str), Picture({ url : Str, template : Str, build_token : [Unstamped, BuildToken(Str)] })], Str)
 	prerender_args = |args| match args {
 		["--startup-catalogue"] => Ok(StartupCatalogue)
+		["--handoff-manifest"] => Ok(HandoffManifest)
 		["--picture-path", url] if !url.starts_with("--") => Ok(PicturePath(url))
 		["--prerender", url, "--template", template] if !url.starts_with("--") and !template.starts_with("--") => Ok(Picture({ url, template, build_token: Unstamped }))
 		["--prerender", url, "--template", template, "--build-token", token] if !url.starts_with("--") and !template.starts_with("--") and SpecRunner.is_build_token(token) => Ok(Picture({ url, template, build_token: BuildToken(token) }))
-		_ if args.contains("--prerender") or args.contains("--template") or args.contains("--picture-path") or args.contains("--startup-catalogue") or args.contains("--build-token") => Err("use RUNNER --startup-catalogue, RUNNER --prerender URL --template FILE [--build-token TOKEN], or RUNNER --picture-path URL, with no spec or other mode options")
+		_ if args.contains("--prerender") or args.contains("--template") or args.contains("--picture-path") or args.contains("--startup-catalogue") or args.contains("--handoff-manifest") or args.contains("--build-token") => Err("use RUNNER --startup-catalogue, RUNNER --prerender URL --template FILE [--build-token TOKEN], RUNNER --picture-path URL, or RUNNER --handoff-manifest, with no spec or other mode options")
 		_ => Ok(Specs)
+	}
+
+	## Inspect section 16 in the producer's normal declaration stream without
+	## initializing an app or deriving an entry from user data.
+	handoff_manifest : List(U8) -> Try(Str, Str)
+	handoff_manifest = |declarations| {
+		var $at = 0
+		var $body = []
+		var $seen = False
+		while $at < declarations.len() {
+			tag = declarations.get($at) ? |_| "short declaration tag"
+			length = (SpecRunner.get_u32(declarations, $at + 1) ? |_| "short declaration length").to_u64()
+			body_at = $at + 5
+			if length > declarations.len() - body_at {
+				return Err("short declaration body")
+			}
+			if tag == 16 {
+				if $seen {
+					return Err("duplicate handoff declaration section")
+				}
+				$seen = True
+				$body = declarations.sublist({ start: body_at, len: length })
+			}
+			$at = body_at + length
+		}
+		if !$seen {
+			return Ok("")
+		}
+		handoff_data = Handoff.read_declaration($body)?
+		match Handoff.manifest(handoff_data) {
+			Manifest(json) => Ok(json)
+			Absent => Ok("")
+		}
 	}
 
 	## Build receipts are bounded ASCII tokens, never HTML or script fragments.
@@ -6110,7 +6145,7 @@ SpecRunner := [].{
 	## The runner’s command synopsis names its ordinary, recorded, generated
 	## and grammar modes without changing the executable spec vocabulary.
 	usage : Str
-	usage = "usage: RUNNER [--filter GLOB] [--emit-steps] FILE.scm...\n       RUNNER --soak CYCLES [--warm N] FILE.scm...\n       RUNNER --walk STEPS [--seed N] FILE.scm...\n       RUNNER --check-suite FILE.scm...\n       RUNNER --grammar\n       RUNNER --startup-catalogue\n       RUNNER --prerender URL --template FILE [--build-token TOKEN]\n       RUNNER --picture-path URL\n"
+	usage = "usage: RUNNER [--filter GLOB] [--emit-steps] FILE.scm...\n       RUNNER --soak CYCLES [--warm N] FILE.scm...\n       RUNNER --walk STEPS [--seed N] FILE.scm...\n       RUNNER --check-suite FILE.scm...\n       RUNNER --grammar\n       RUNNER --startup-catalogue\n       RUNNER --handoff-manifest\n       RUNNER --prerender URL --template FILE [--build-token TOKEN]\n       RUNNER --picture-path URL\n"
 
 	## The number after an option, as a count.
 	count_arg : List(Str), U64, Str -> Try(U64, Str)
@@ -6326,6 +6361,16 @@ SpecRunner := [].{
 						(io.stderr!)("${problem}\n")
 						return 1
 					}
+				}
+			}
+			Ok(HandoffManifest) => match SpecRunner.handoff_manifest((program.keys)()) {
+				Ok(json) => {
+					(io.stdout!)(json)
+					return 0
+				}
+				Err(reason) => {
+					(io.stderr!)("handoff manifest: ${reason}\n")
+					return 1
 				}
 			}
 			Ok(PicturePath(url)) => {

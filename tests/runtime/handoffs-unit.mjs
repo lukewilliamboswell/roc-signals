@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { browserHandoffs, handoffLink, handoffManifest, readHandoffCatalogue } from "../../platform/handoffs.mjs";
+import { browserHandoffs, handoffLink, readHandoffCatalogue } from "../../platform/handoffs.mjs";
 
 function browser(href, type = "navigate") {
   let deliver;
@@ -63,14 +63,15 @@ function read(fields) {
   const take = () => fields[index++];
   return readHandoffCatalogue({ remaining: () => fields.length - index, u8: take, u32: take, str: take });
 }
-assert.deepEqual(handoffManifest(read(fixture)), {
-  file_handlers: [{
-    action: "/open?roc-handoff=project",
-    accept: { "application/example+json": [".example", ".example-backup"] },
-    launch_type: "single-client",
-  }],
-  protocol_handlers: [{ protocol: "web+example", url: "/open?roc-link=deep&u=%s" }],
-  launch_handler: { client_mode: "focus-existing" },
+assert.deepEqual(read(fixture), {
+  instances: 0,
+  kinds: [
+    { form: 1, name: "project", entry: "/open", types: [
+      { label: "Project", mime: "application/example+json", extensions: [".example"] },
+      { label: "Project backup", mime: "application/example+json", extensions: [".example-backup"] },
+    ] },
+    { form: 2, name: "deep", entry: "/open", scheme: "example" },
+  ],
 });
 assert.throws(() => read([0, 2, 2, "same", "/", "first", 2, "same", "/", "second"]), /duplicate handoff name/);
 assert.throws(() => read([1, 1, 2, "kind", "/", "https"]), /handoff link scheme/);

@@ -52,13 +52,14 @@ Dist :: [].{
 		inputs = Project.stamps!()?
 		Path.create_all!(Path.utf8(".signals/build"))?
 		# Refuse an ineligible default build before paying for a shipping module.
+		runner = Dist.picture_runner!()?
+		manifest = Dist.handoff_manifest!(runner)?
 		plan = if options.no_prerender {
 			Plain
 		} else {
-			runner = Dist.picture_runner!()?
 			annotated = options.pictures.is_empty()
 			urls = if (annotated) Dist.catalogue!(runner)?.entries else options.pictures
-			Pictures({ runner, annotated, routes: Dist.picture_routes!(runner, urls)? })
+			Pictures({ annotated, routes: Dist.picture_routes!(runner, urls)? })
 		}
 		version = Compiler.version!()?
 		Stdout.line!("Building the app with `roc build --opt=size`, which takes longer than a development build...")?
@@ -101,7 +102,8 @@ Dist :: [].{
 			Path.delete_all!(Path.utf8(staging))?
 		}
 		Path.create_all!(Path.utf8(staging))?
-		resources = assets.map(|a| { ..a, path: "${directory}/${a.path}" }).concat($public)
+		manifest_assets = if (manifest.is_empty()) [] else [{ path: "roc-handoffs.webmanifest", bytes: manifest.to_utf8() }]
+		resources = assets.map(|a| { ..a, path: "${directory}/${a.path}" }).concat($public).concat(manifest_assets)
 		Dist.validate_outputs(resources)?
 		for file in resources {
 			Dist.stage_file!(
@@ -112,7 +114,8 @@ Dist :: [].{
 		written = resources.map(|file| { path: file.path, bytes: file.bytes.len() })
 		pages = match plan {
 			Plain => {
-				page = { path: "index.html", bytes: Dist.rewrite(template, { names: assets.map(|a| a.path), directory }).to_utf8() }
+				plain = Dist.rewrite(template, { names: assets.map(|a| a.path), directory })
+				page = { path: "index.html", bytes: Dist.handoff_page(plain, { enabled: !manifest.is_empty(), prefix: "", directory }).to_utf8() }
 				Dist.validate_outputs([{ ..page, bytes: [] }].concat(resources))?
 				Dist.stage_file!(
 					page,
@@ -120,7 +123,7 @@ Dist :: [].{
 				)?
 				[{ path: page.path, bytes: page.bytes.len() }]
 			}
-			Pictures({ runner, annotated, routes }) => Dist.stage_pictures!(routes, { staging, names: assets.map(|a| a.path), directory, reserved: resources.map(|file| file.path), template, build_token: Dist.hash(assets), program: runner, annotated })?
+			Pictures({ annotated, routes }) => Dist.stage_pictures!(routes, { staging, names: assets.map(|a| a.path), directory, reserved: resources.map(|file| file.path), template, build_token: Dist.hash(assets), program: runner, annotated, handoffs: !manifest.is_empty() })?
 		}
 		all_outputs = pages.concat(written)
 		# Native and Wasm builds must describe one unchanged project. Reuse the
@@ -187,6 +190,33 @@ Dist :: [].{
 		Ok(catalogue)
 	}
 
+	## Ask the native build for the installed app metadata from its compiled
+	## declarations. An empty result means there are no handoff kinds.
+	handoff_manifest! : Str => Try(Str, _)
+	handoff_manifest! = |program| {
+		output = Cmd.new(OsStr.from_str(program)).args([OsStr.from_str("--handoff-manifest")]).stdout(Capture).stderr(Capture).output_limit(MaxBytes(262144)).run!() ? |_| PictureRunnerFailed({ url: "handoff manifest", reason: "could not inspect the compiled declaration" })
+		if output.status != Exited(0) {
+			return Err(PictureFailed({ url: "handoff manifest", report: Str.from_utf8_lossy(output.stderr_bytes) }))
+		}
+		Str.from_utf8(output.stdout_bytes).map_err(|_| PictureResponseInvalid("handoff manifest"))
+	}
+
+	## Register the early browser consumer next to the generated manifest link.
+	## Only the host template is edited, before the Roc renderer builds a page.
+	handoff_page : Str, { enabled : Bool, prefix : Str, directory : Str } -> Str
+	handoff_page = |host, { enabled, prefix, directory }| {
+		if !enabled {
+			return host
+		}
+		link = "<link rel=\"manifest\" href=\"${prefix}roc-handoffs.webmanifest\">"
+		loader = "<script type=\"module\">import { captureBrowserHandoffs } from \"./${prefix}${directory}/handoffs.mjs\"; captureBrowserHandoffs(window);</script>"
+		if host.contains("<head>") {
+			host.replace_first("<head>", "<head>${link}${loader}")
+		} else {
+			"${link}${loader}${host}"
+		}
+	}
+
 	## Project the complete route catalogue before paying for a shipping module.
 	## The native parser owns URL semantics; this tool checks output collisions.
 	picture_routes! : Str, List(Str) => Try(List({ path : Str, url : Str }), _)
@@ -221,8 +251,8 @@ Dist :: [].{
 
 	## Run one real native app mount for each projected route. All responses are
 	## captured and validated before the existing dist directory is touched.
-	stage_pictures! : List({ path : Str, url : Str }), { staging : Str, names : List(Str), directory : Str, reserved : List(Str), template : Str, build_token : Str, program : Str, annotated : Bool } => Try(List({ path : Str, bytes : U64 }), _)
-	stage_pictures! = |routes, { staging, names, directory, reserved, template, build_token, program, annotated }| {
+	stage_pictures! : List({ path : Str, url : Str }), { staging : Str, names : List(Str), directory : Str, reserved : List(Str), template : Str, build_token : Str, program : Str, annotated : Bool, handoffs : Bool } => Try(List({ path : Str, bytes : U64 }), _)
+	stage_pictures! = |routes, { staging, names, directory, reserved, template, build_token, program, annotated, handoffs }| {
 		Dist.validate_outputs(reserved.map(|path| { path, bytes: [] }).concat(routes.map(|route| { path: route.path, bytes: [] })))?
 		var $written = []
 		projected = ".signals/build/picture-template.html"
@@ -235,7 +265,7 @@ Dist :: [].{
 			projection = if annotated {
 				Dist.rewrite_startup(template, { names, directory: "${prefix}${directory}", build_token })?
 			} else Dist.rewrite(template, { names, directory: "${prefix}${directory}" })
-			Path.write_utf8!(Path.utf8(projected), projection)?
+			Path.write_utf8!(Path.utf8(projected), Dist.handoff_page(projection, { enabled: handoffs, prefix, directory }))?
 			arguments = ["--prerender", url, "--template", projected].concat(if (annotated) ["--build-token", build_token] else [])
 			output = Cmd.new(OsStr.from_str(program)).args(arguments.map(OsStr.from_str)).stdout(Capture).stderr(Capture).output_limit(MaxBytes(134217728)).run!() ? |problem| PictureRunnerFailed({
 				url,

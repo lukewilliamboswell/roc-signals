@@ -26,7 +26,7 @@ export function readHandoffCatalogue(reader) {
         const label = reader.str(), mime = reader.str(), countExtensions = reader.u32();
         const labelBytes = encoder.encode(label).length;
         if (labelBytes < 1 || labelBytes > 128 || /[\u0000-\u001f]/.test(label)) throw new Error("invalid handoff file type label");
-        if (!/^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/.test(mime) || mime.length > 128) throw new Error("invalid handoff MIME type");
+        if (!/^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/.test(mime) || mime.length > 128 || mime.split("/").includes("*")) throw new Error("invalid handoff MIME type");
         if (countExtensions < 1 || countExtensions > 32) throw new Error("invalid handoff extension count");
         const extensions = [];
         for (let extensionIndex = 0; extensionIndex < countExtensions; extensionIndex += 1) {
@@ -49,27 +49,6 @@ export function readHandoffCatalogue(reader) {
     } else throw new Error("unknown handoff kind form");
   }
   return { instances, kinds };
-}
-
-// The action URL is derived from the same catalogue that identifies incoming
-// launches. Several kinds can deliberately use one cold frame.
-export function handoffManifest({ instances, kinds }) {
-  const file_handlers = [], protocol_handlers = [];
-  for (const kind of kinds) {
-    if (kind.form === 1) {
-      const byMime = new Map();
-      for (const { mime, extensions } of kind.types) {
-        const suffixes = byMime.get(mime) ?? new Set();
-        for (const extension of extensions) suffixes.add(extension);
-        byMime.set(mime, suffixes);
-      }
-      const accept = Object.fromEntries([...byMime].map(([mime, suffixes]) => [mime, [...suffixes]]));
-      file_handlers.push({ action: `${kind.entry}?roc-handoff=${kind.name}`, accept, launch_type: "single-client" });
-    } else {
-      protocol_handlers.push({ protocol: `web+${kind.scheme}`, url: `${kind.entry}?roc-link=${kind.name}&u=%s` });
-    }
-  }
-  return { file_handlers, protocol_handlers, launch_handler: { client_mode: instances === 0 ? "focus-existing" : "navigate-new" } };
 }
 
 // The launch handler only translates browser facts. The runtime chooses
@@ -141,6 +120,18 @@ export function browserHandoffs(win, { bound = 4096, fileLimit = 64 } = {}) {
       return () => { stopped = true; waiting = []; consumer = null; };
     },
   };
+}
+
+// The generated loader can start capturing before the Wasm module is fetched.
+const prepared = new WeakMap();
+export function captureBrowserHandoffs(win) {
+  if (!prepared.has(win)) prepared.set(win, browserHandoffs(win));
+}
+
+export function takeBrowserHandoffs(win) {
+  const source = prepared.get(win);
+  prepared.delete(win);
+  return source;
 }
 
 // The browser supplies a registered web+ URL. Remove the exact registration

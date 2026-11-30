@@ -2,6 +2,7 @@ import engine.Engine
 import engine.EngineHost
 import FileInternal
 import FileType
+import JsonOut
 
 ## Web launch declarations and the platform's root ingress decoder.
 Handoff := [].{
@@ -118,6 +119,116 @@ Handoff := [].{
 	## The empty required Web declaration for a module with no receiver.
 	empty_declaration : List(U8)
 	empty_declaration = [0, 0, 0, 0, 0]
+
+	## Metadata retained by the spec runner and build tooling. Typed app kind
+	## values never leave Roc. Manifest actions and native steps use the names.
+	Declared : { instances : [Single, Multiple], kinds : List({ name : Str, entry : Engine.EntryPath, form : Form }) }
+
+	## Read one bounded section body without constructing or mounting the app.
+	read_declaration : List(U8) -> Try(Declared, Str)
+	read_declaration = |body| {
+		if body.len() > 65536 {
+			return Err("handoff catalogue exceeds 65536 bytes")
+		}
+		instances = match body.first() {
+			Ok(0) => Single
+			Ok(1) => Multiple
+			_ => return Err("invalid handoff instance mode")
+		}
+		count = read_u32(body.drop_first(1))?.to_u64()
+		if count > 16 {
+			return Err("invalid handoff kind count")
+		}
+		var $kinds = []
+		var $tail = body.drop_first(5)
+		while $kinds.len() < count {
+			tag = $tail.first() ? |_| "truncated handoff declaration"
+			called = read_str($tail.drop_first(1))?
+			path = read_str(called.rest)?
+			entry = Engine.EntryPath.from_str(path.text) ? |InvalidEntryPath(reason)| reason
+			check_name(called.text)
+			if $kinds.any(|kind| kind.name == called.text) {
+				return Err("duplicate name in handoff declaration")
+			}
+			decoded = match tag {
+				1 => {
+					types = read_types(path.rest)?
+					{ form: Files(types.types), rest: types.rest }
+				}
+				2 => {
+					scheme = read_str(path.rest)?
+					{ form: Link(scheme.text), rest: scheme.rest }
+				}
+				_ => return Err("unknown form in handoff declaration")
+			}
+			$tail = decoded.rest
+			$kinds = $kinds.append({ name: called.text, entry, form: decoded.form })
+		}
+		if !$tail.is_empty() {
+			return Err("trailing handoff declaration bytes")
+		}
+		Ok({ instances, kinds: $kinds })
+	}
+
+	## Turn the declaration into a Web App Manifest. Absence of handoff kinds
+	## leaves manifest ownership with the app's existing build assets.
+	manifest : Declared -> [Absent, Manifest(Str)]
+	manifest = |{ instances, kinds }| {
+		start = kinds.first() ?? return Absent
+		files = kinds.keep_oks(
+			|{ name, entry, form }| match form {
+				Files(types) => {
+					accept = types.fold(
+						[],
+						|by_mime, file_type| {
+							mime = file_type.mime()
+							match by_mime.find_first_index(|row| row.mime == mime) {
+								Ok(index) => {
+									row = by_mime.get(index) ?? crash "internal: handoff manifest MIME row disappeared"
+									extensions = file_type.extensions().fold(row.extensions, |prior, suffix| if (prior.contains(suffix)) prior else prior.append(suffix))
+									by_mime.set(index, { mime, extensions }) ?? crash "internal: handoff manifest MIME row disappeared"
+								}
+								Err(_) => by_mime.append({ mime, extensions: file_type.extensions() })
+							}
+						},
+					)
+					Ok(
+						Object([
+							JsonOut.field("action", Text("${entry.text()}?roc-handoff=${name}")),
+							JsonOut.field("accept", Object(accept.map(|row| JsonOut.field(row.mime, Array(row.extensions.map(|extension| Text(extension))))))),
+							JsonOut.field("launch_type", Text("single-client")),
+						]),
+					)
+				}
+				_ => Err(NotFiles)
+			},
+		)
+		protocols = kinds.keep_oks(
+			|{ name, entry, form }| match form {
+				Link(scheme) => Ok(
+					Object([
+						JsonOut.field("protocol", Text("web+${scheme}")),
+						JsonOut.field("url", Text("${entry.text()}?roc-link=${name}&u=%s")),
+					]),
+				)
+				_ => Err(NotLink)
+			},
+		)
+		Manifest(
+			JsonOut.render(
+				Object([
+					JsonOut.field("name", Text(start.name)),
+					JsonOut.field("display", Text("standalone")),
+					JsonOut.field("scope", Text("/")),
+					JsonOut.field("start_url", Text(start.entry.text())),
+					JsonOut.field("file_handlers", Array(files)),
+					JsonOut.field("protocol_handlers", Array(protocols)),
+					JsonOut.field("launch_handler", Object([JsonOut.field("client_mode", Text(if (instances == Single) "focus-existing" else "navigate-new"))])),
+				]),
+			),
+		)
+	}
+
 }
 
 Form : [Files(List(FileType)), Link(Str)]
@@ -151,6 +262,44 @@ read_u64 = |bytes| {
 	low = read_u32(bytes)?.to_u64()
 	high = read_u32(bytes.drop_first(4))?.to_u64()
 	Ok(low + high.shl_wrap(32))
+}
+
+read_str : List(U8) -> Try({ text : Str, rest : List(U8) }, Str)
+read_str = |bytes| {
+	count = read_u32(bytes)?.to_u64()
+	if count > bytes.len() - 4 {
+		return Err("truncated handoff text")
+	}
+	text = Str.from_utf8(bytes.sublist({ start: 4, len: count })) ? |_| "invalid handoff UTF-8"
+	Ok({ text, rest: bytes.drop_first(4 + count) })
+}
+
+read_types : List(U8) -> Try({ types : List(FileType), rest : List(U8) }, Str)
+read_types = |bytes| {
+	count = read_u32(bytes)?.to_u64()
+	if count < 1 or count > 16 {
+		return Err("invalid handoff file type count")
+	}
+	var $tail = bytes.drop_first(4)
+	var $types = []
+	while $types.len() < count {
+		label = read_str($tail)?
+		mime = read_str(label.rest)?
+		extension_count = read_u32(mime.rest)?.to_u64()
+		if extension_count < 1 or extension_count > 32 {
+			return Err("invalid handoff file extension count")
+		}
+		$tail = mime.rest.drop_first(4)
+		var $extensions = []
+		while $extensions.len() < extension_count {
+			extension = read_str($tail)?
+			$extensions = $extensions.append(extension.text)
+			$tail = extension.rest
+		}
+		kind = FileType.make({ label: label.text, mime: mime.text, extensions: $extensions }) ? |InvalidFileType(reason)| reason
+		$types = $types.append(kind)
+	}
+	Ok({ types: $types, rest: $tail })
 }
 
 decode : List(Handoff.Kind(kind)), EngineHost.IngressPhase, List(U8), List(EngineHost.HostHandle) -> Try(Handoff.Handed(kind), Str)
@@ -261,4 +410,11 @@ expect {
 		decode([kind], Later, empty, []).is_err(),
 		decode([kind], Initial, empty.append(0), []).is_err(),
 	] == [True, True, True, True]
+}
+
+## Build metadata and runtime delivery use the same declared URL and kind.
+expect {
+	data = put_str(put_str(put_str([1, 1, 0, 0, 0, 2], "deep"), "/open"), "example")
+	catalogue = Handoff.read_declaration(data)?
+	Handoff.manifest(catalogue) == Manifest("{\"name\":\"deep\",\"display\":\"standalone\",\"scope\":\"/\",\"start_url\":\"/open\",\"file_handlers\":[],\"protocol_handlers\":[{\"protocol\":\"web+example\",\"url\":\"/open?roc-link=deep&u=%s\"}],\"launch_handler\":{\"client_mode\":\"navigate-new\"}}")
 }

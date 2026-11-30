@@ -1,5 +1,5 @@
 import { StartupFrame } from "./startup.mjs";
-import { browserHandoffs, handoffLink, readHandoffCatalogue } from "./handoffs.mjs";
+import { browserHandoffs, handoffLink, readHandoffCatalogue, takeBrowserHandoffs } from "./handoffs.mjs";
 import { FILE_OPEN, FILE_REPLACE, FILE_SAVE_AS, FileService, decodeFileRequest, encodeSnapshots } from "./file-service.mjs";
 import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, checkedSeed, browserSeed, checkedZone, probeTimeZone } from "./environment.mjs";
 
@@ -3828,7 +3828,7 @@ export class RocEngineRuntime {
       this.startupProfile = boot.startup;
       this.handoffCatalogue = boot.handoffs;
       if (boot.handoffs.kinds.length) {
-        const source = this.handoffSource ?? browserHandoffs(this.win);
+        const source = this.handoffSource ?? takeBrowserHandoffs(this.win) ?? browserHandoffs(this.win);
         this.handoffs = { source, stop: null, pending: [], head: 0, open: false, running: false, held: new Set(), delivered: null };
         if (!this.handoffInitialTaken) source.prepare?.();
       }
