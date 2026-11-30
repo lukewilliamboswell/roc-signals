@@ -442,7 +442,7 @@ Targets := [].{
 	## a table's rows has shown under Boxy (`--specialize=no`, the default
 	## of the development and shipping builds) and not in a specialized
 	## build, so each must pass in every lowering an app may ship
-	## (roc-lang/roc#TBD-boxy-cross-module).
+	## (roc-lang/roc#13624).
 	lowered_suites : List({ suite : Str, builds : List({ label : Str, flags : List(Str) }) })
 	lowered_suites = [
 		{

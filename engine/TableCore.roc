@@ -276,7 +276,7 @@ TableCore := [].{
 ## generic function outside the root module that read a field of the table
 ## (`table.rows.get(key)`) and then passed the table on to be written lost
 ## its unique hold on the rows, so each keyed write from an app copied every
-## row and a fold of writes was quadratic (roc-lang/roc#TBD-boxy-cross-module).
+## row and a fold of writes was quadratic (roc-lang/roc#13624).
 ## A destructuring statement left the dictionaries shared until the function
 ## returned, so the parts come from `match` (destructure-sharing). The
 ## changes take the key with `contains` and `insert`, not `Dict.update`,
