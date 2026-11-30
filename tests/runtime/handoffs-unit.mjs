@@ -91,3 +91,8 @@ assert.deepEqual(read(fixture), {
 });
 assert.throws(() => read([0, 2, 2, "same", "/", "first", 2, "same", "/", "second"]), /duplicate handoff name/);
 assert.throws(() => read([1, 1, 2, "kind", "/", "https"]), /handoff link scheme/);
+
+assert.throws(() => read([0, 1, 2, "kind\n", "/", "example"]), /handoff name/);
+assert.throws(() => read([0, 1, 2, "kind", "/", "example\n"]), /handoff link scheme/);
+assert.throws(() => read([0, 1, 1, "kind", "/", 1, "Kind", "text/plain\n", 1, ".txt"]), /MIME type/);
+assert.throws(() => read([0, 1, 1, "kind", "/", 1, "Kind", "text/plain", 1, ".txt\n"]), /extension/);

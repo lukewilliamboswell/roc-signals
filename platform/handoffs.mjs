@@ -1,3 +1,5 @@
+import { readFileType } from "./file-service.mjs";
+
 // A Web handoff catalogue is section 16 of the module's declarations.
 // This reader is used before init, so a malformed catalogue cannot partly
 // register a receiver or determine the cold frame.
@@ -13,7 +15,7 @@ export function readHandoffCatalogue(reader) {
   const encoder = new TextEncoder();
   for (let index = 0; index < count; index += 1) {
     const form = reader.u8(), name = reader.str(), entry = reader.str();
-    if (!/^[a-z0-9-]{1,32}$/.test(name) || names.has(name)) throw new Error("invalid or duplicate handoff name");
+    if (!name || name.length > 32 || /[^a-z0-9-]/.test(name) || names.has(name)) throw new Error("invalid or duplicate handoff name");
     if (!entry.startsWith("/") || entry.startsWith("//") || /[?#\\\u0000-\u0020]/.test(entry) || encoder.encode(entry).length > 2048) {
       throw new Error("invalid handoff entry");
     }
@@ -23,25 +25,17 @@ export function readHandoffCatalogue(reader) {
       if (countTypes < 1 || countTypes > 16) throw new Error("invalid handoff file type count");
       const types = [];
       for (let typeIndex = 0; typeIndex < countTypes; typeIndex += 1) {
-        const label = reader.str(), mime = reader.str(), countExtensions = reader.u32();
-        const labelBytes = encoder.encode(label).length;
-        if (labelBytes < 1 || labelBytes > 128 || /[\u0000-\u001f]/.test(label)) throw new Error("invalid handoff file type label");
-        if (!/^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/.test(mime) || mime.length > 128 || mime.split("/").includes("*")) throw new Error("invalid handoff MIME type");
-        if (countExtensions < 1 || countExtensions > 32) throw new Error("invalid handoff extension count");
-        const extensions = [];
-        for (let extensionIndex = 0; extensionIndex < countExtensions; extensionIndex += 1) {
-          const extension = reader.str();
-          if (!/^\.[a-z0-9_-]{1,31}$/.test(extension) || extensions.includes(extension)) throw new Error("invalid or duplicate file extension");
+        const type = readFileType(reader);
+        for (const extension of type.extensions) {
           if (suffixOwners.has(extension) && suffixOwners.get(extension) !== name) throw new Error("file extension belongs to two handoff kinds");
           suffixOwners.set(extension, name);
-          extensions.push(extension);
         }
-        types.push({ label, mime, extensions });
+        types.push(type);
       }
       kinds.push({ form, name, entry, types });
     } else if (form === 2) {
       const scheme = reader.str();
-      if (!/^[a-z]{1,32}$/.test(scheme) || /^(?:web|ms)/.test(scheme) || ["http", "https", "file", "data", "javascript", "blob"].includes(scheme) || schemes.has(scheme)) {
+      if (!scheme || scheme.length > 32 || /[^a-z]/.test(scheme) || /^(?:web|ms)/.test(scheme) || ["http", "https", "file", "data", "javascript", "blob"].includes(scheme) || schemes.has(scheme)) {
         throw new Error("invalid or duplicate handoff link scheme");
       }
       schemes.add(scheme);

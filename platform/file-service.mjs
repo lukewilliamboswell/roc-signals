@@ -72,6 +72,29 @@ export function encodeSnapshots(snapshots, overflow = () => result("snapshotUnav
   return { tag: tags.snapshots, parts, resources, overflow };
 }
 
+// Both pickers and handoff declarations carry the same checked descriptor.
+// The native picker can subsequently map it to the browser's narrower hints.
+export function readFileType(reader) {
+  const label = reader.str(), mime = reader.str(), count = reader.u32();
+  if (!label || label.length > 128 || /[\x00-\x1f]/.test(label) || encoder.encode(label).length > 128) {
+    throw new Error("invalid file type descriptor label");
+  }
+  const tokens = mime.length <= 128 ? mime.split("/") : [];
+  if (tokens.length !== 2 || tokens.some(token => !token || token === "*" || /[^a-z0-9!#$%&'*+.^_`|~-]/.test(token))) {
+    throw new Error("invalid file type descriptor MIME type");
+  }
+  if (count < 1 || count > 32) throw new Error("invalid file type descriptor extension count");
+  const extensions = [];
+  for (let index = 0; index < count; index += 1) {
+    const extension = reader.str();
+    if (extension[0] !== "." || extension.length < 2 || extension.length > 32 || /[^a-z0-9_-]/.test(extension.slice(1)) || extensions.includes(extension)) {
+      throw new Error("invalid or duplicate file type extension");
+    }
+    extensions.push(extension);
+  }
+  return { label, mime, extensions };
+}
+
 // Preflight validates framing without retaining any Wasm memory. Actual
 // requests own the inline bytes that an async picker or writer will use.
 export function decodeFileRequest(kind, payload, handleCount, { preflight = false, maxSaveBytes = LIMIT } = {}) {
@@ -95,26 +118,10 @@ export function decodeFileRequest(kind, payload, handleCount, { preflight = fals
     const start = take(size);
     return decoder.decode(payload.subarray(start, start + size));
   };
+  const word = () => view.getUint32(take(4), true);
   const types = () => {
-    const count = view.getUint32(take(4), true);
-    const accepted = [];
-    for (let index = 0; index < count; index += 1) {
-      const label = text(), mime = text();
-      const size = view.getUint32(take(4), true);
-      const tokens = mime.length <= 128 ? mime.split("/") : [];
-      if (!label || label.length > 128 || /[\x00-\x1f]/.test(label) || encoder.encode(label).length > 128 ||
-          tokens.length !== 2 || tokens.some(token => !token || token === "*" || /[^a-z0-9!#$%&'*+.^_`|~-]/.test(token)) ||
-          size < 1 || size > 32) throw new Error("invalid file service descriptor");
-      const extensions = [];
-      for (let suffix = 0; suffix < size; suffix += 1) {
-        const extension = text();
-        if (extension[0] !== "." || extension.length < 2 || extension.length > 32 || /[^a-z0-9_-]/.test(extension.slice(1)) || extensions.includes(extension)) {
-          throw new Error("invalid file service extension");
-        }
-        extensions.push(extension);
-      }
-      accepted.push({ label, mime, extensions });
-    }
+    const count = word(), accepted = [], reader = { str: text, u32: word };
+    for (let index = 0; index < count; index += 1) accepted.push(readFileType(reader));
     return accepted;
   };
   const contents = () => {
