@@ -265,7 +265,7 @@ SpecSuite := [].{
 		lowering = if o.nightly == "nightly-2026-11-24-ff5e544" and target == "wasm32" and main == "tests/apps/write-scaling/main.roc" {
 			["--specialize=yes"]
 		} else {
-			CompilerProfile.app_lowering(o.nightly, main)
+			CompilerProfile.app_lowering(o.nightly, main, { target, opt: actual })
 		}
 		{ program: o.compiler, args: build_args.concat(lowering).concat(CompilerProfile.build_cache(o.nightly).flags), cwd: o.root }
 	}

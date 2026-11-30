@@ -27,3 +27,12 @@ console.log("compiler profiles: exact-version scope, effective mode and explicit
 assert.deepEqual(appLowering("nightly-2026-11-27-f79ae91", "examples/log-explorer/main.roc"), ["--specialize=yes"]);
 assert.deepEqual(appLowering("nightly-2026-11-27-f79ae91", "examples/counter/main.roc"), []);
 assert.deepEqual(appLowering("nightly-2026-11-28-future", "examples/log-explorer/main.roc"), []);
+
+for (const main of ["tests/apps/workers/main.roc", "tests/apps/deep-payload/main.roc"]) {
+  const compiler = "nightly-2026-11-27-f79ae91";
+  const dev = { target: "wasm32", opt: "dev" };
+  assert.deepEqual(appLowering(compiler, main, dev), ["--specialize=yes"]);
+  assert.deepEqual(appLowering(compiler, main, { ...dev, opt: "size" }), []);
+  assert.deepEqual(appLowering(compiler, main, { ...dev, target: "arm64mac" }), []);
+  assert.deepEqual(appLowering("nightly-next", main, dev), []);
+}

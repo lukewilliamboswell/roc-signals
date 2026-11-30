@@ -31,7 +31,9 @@ export function buildCache(compiler) {
 }
 
 
-export function appLowering(compiler, main) {
-  const row = rows.find(row => row.compiler === compiler && row.target === "app-lowering" && row.requested === main);
+export function appLowering(compiler, main, { target, opt } = {}) {
+  const wasmDev = target === "wasm32" && opt === "dev";
+  const row = rows.find(row => row.compiler === compiler && row.requested === main &&
+    (row.target === "app-lowering" || wasmDev && row.target === "wasm-dev-lowering"));
   return row ? [row.effective] : [];
 }

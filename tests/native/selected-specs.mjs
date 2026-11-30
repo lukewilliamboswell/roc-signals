@@ -69,9 +69,10 @@ for (const app of ["examples/log-explorer", "examples/kanban-board", "tests/apps
   const runner = path.join(dir, `runner${options.exe}`);
   const wasm = path.join(dir, "app.wasm");
   const main = `${app}/main.roc`;
-  const flags = [...cache.flags, ...appLowering(compiler, main)];
-  run(options.roc, ["build", ...flags, "--opt=dev", `--target=${options.target}`, main, `--output=${runner}`]);
-  run(options.roc, ["build", ...flags, `--opt=${effective}`, "--target=wasm32", main, `--output=${wasm}`]);
+  const nativeFlags = appLowering(compiler, main, { target: options.target, opt: "dev" });
+  const wasmFlags = appLowering(compiler, main, { target: "wasm32", opt: effective });
+  run(options.roc, ["build", ...cache.flags, ...nativeFlags, "--opt=dev", `--target=${options.target}`, main, `--output=${runner}`]);
+  run(options.roc, ["build", ...cache.flags, ...wasmFlags, `--opt=${effective}`, "--target=wasm32", main, `--output=${wasm}`]);
   for (const args of [["--check-suite", ...specs], specs]) records(run(runner, args), ids, "roc-signals/spec-result/v2");
   const steps = run(runner, ["--emit-steps", ...specs]);
   records(steps, ids, null);

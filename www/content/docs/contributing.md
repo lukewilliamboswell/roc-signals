@@ -1072,6 +1072,11 @@ for this nightly, selected by the `app-build` row in
 `cli/compiler-profiles.tsv`. Raw commands on this nightly may also need
 `--no-cache`. The same optimization modes and behavior checks still run.
 
+On that nightly, Boxy development Wasm can exhaust V8's native call stack
+while encoding recursive worker values. The repository builds the `workers`
+and `deep-payload` fixtures with `--specialize=yes` for development Wasm.
+Their native and shipping builds keep the usual flags. [Roc’s V8 Boxy stack report](https://github.com/roc-lang/roc/issues/12778)
+
 A spec a compiler defect keeps from passing is skipped the same way, and
 only through `scripts/src/CompilerSkips.roc`: each entry names the app, the
 spec, the runner and build it skips in (Chrome on the development Wasm build
