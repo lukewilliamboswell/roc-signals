@@ -1736,6 +1736,16 @@ Engine := [].{
 		commands.len()
 	}
 
+	## Internal lowering shared with the platform-facing EngineHost namespace.
+	ProgramBuilder := [].{
+
+		raw_store : Core.MountProps, { start : List(U8) -> Store(st, h), view : List(U8) -> Elem(StoreRoot(st)) } -> Program(st)
+		raw_store = |cfg, { start, view }| Core.program_raw(cfg, |bytes| { start: start(bytes).s.initial(), view: view(bytes) })
+
+		startup_store : Core.MountProps, Entries(route), { check : List(U8) -> {}, start : route -> Store(st, h), view : route -> Elem(StoreRoot(st)) } -> Program(st)
+		startup_store = |cfg, catalogue, { check, start, view }| Core.program_startup_raw(cfg, catalogue, { check, start: |route| start(route).s.initial(), view })
+	}
+
 	## A worker task or preparation for `Program.with_workers`. Make one with
 	## a typed task's or preparation's `registration` (see `Worker`).
 	Registration : Core.Registration

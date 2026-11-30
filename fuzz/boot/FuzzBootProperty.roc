@@ -20,7 +20,7 @@ test = |bytes| {
 			Err(_) => {}
 			Ok(mounted) => {
 				boot = mounted.boot
-				if !bytes.is_empty() and Core.write_mount(boot, mounted.root) != bytes {
+				if !bytes.is_empty() and Core.write_startup_mount(boot, mounted.root, mounted.startup) != bytes {
 					crash "boot decoder accepted a noncanonical encoding"
 				}
 				if (!boot.storage_available and !boot.storage.is_empty()) or (!boot.session_available and !boot.session.is_empty()) {

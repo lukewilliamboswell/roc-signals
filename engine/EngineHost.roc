@@ -105,6 +105,46 @@ EngineHost := [].{
 	with_root_ingress : Engine.Program(Engine.Stored(tag, st)), { expect_initial : Bool, decode : (IngressPhase, List(U8), List(Services.HostHandle) -> Try(payload, Str)), handler : Engine.HandlerOf(Engine.StoreRoot(Engine.Stored(tag, st)), payload) } -> Engine.Program(Engine.Stored(tag, st))
 	with_root_ingress = |program, { expect_initial, decode, handler }| Core.with_root_ingress(program, { expect_initial, decode, handler: HandlerCore.unwrap(handler) })
 
+	## Attach a bounded immutable section to a program's declaration bytes.
+	## Tags 13 and 14 belong to the engine. Duplicate tags and bodies longer
+	## than 65,536 bytes are contract errors. Fixed startup catalogues must
+	## declare every entry path the section references.
+	with_declaration : Engine.Program(st), { section : U8, bytes : List(U8), entries : List(Engine.EntryPath) } -> Engine.Program(st)
+	with_declaration = Core.with_declaration
+
+	## The identity measured for the mount container.
+	MountRoot : Core.MountRoot
+
+	## Engine-owned startup facts. A concrete bind consumes an entry index;
+	## a fresh profile can supply an index or an exact pathname for selection.
+	StartupBoot : Core.StartupBoot
+
+	## Decode the core mount sections, leaving the platform's sections opaque.
+	read_boot_raw : List(U8) -> Try({ adapter : List(U8), root : MountRoot, startup : StartupBoot }, Str)
+	read_boot_raw = Core.read_boot_raw
+
+	## Engine options shared by legacy and fixed startup. Platform inputs are
+	## declared separately and arrive as the adapter's owned byte sections.
+	ProgramProps : Core.MountProps
+
+	## Construct a store-less legacy view from the platform's own boot bytes.
+	program_raw : ProgramProps, (List(U8) -> Engine.Elem(Engine.Root)) -> Engine.Program({})
+	program_raw = |props, view| Core.program_raw(props, |bytes| { start: Core.no_store, view: view(bytes) })
+
+	## Construct a legacy view and store from the platform's own boot bytes.
+	program_raw_store : ProgramProps, { start : List(U8) -> Engine.Store(st, h), view : List(U8) -> Engine.Elem(Engine.StoreRoot(st)) } -> Engine.Program(st)
+	program_raw_store = Engine.ProgramBuilder.raw_store
+
+	## Construct a deterministic first frame. The platform validates its boot
+	## bytes at the boundary; the app view receives only the typed entry route.
+	program_startup : ProgramProps, Engine.Entries(route), { check : List(U8) -> {}, view : route -> Engine.Elem(Engine.Root) } -> Engine.Program({})
+	program_startup = |props, entries, { check, view }| Core.program_startup_raw(props, entries, { check, view, start: |_| Core.no_store })
+
+	## Construct a deterministic first frame and a fresh store from the typed
+	## entry route, after the platform validates its boot bytes.
+	program_startup_store : ProgramProps, Engine.Entries(route), { check : List(U8) -> {}, start : route -> Engine.Store(st, h), view : route -> Engine.Elem(Engine.StoreRoot(st)) } -> Engine.Program(st)
+	program_startup_store = Engine.ProgramBuilder.startup_store
+
 	## Bind the host's ingress to the app's program without mounting it.
 	driver : Engine.Program(st) -> Driver(st)
 	driver = Core.driver

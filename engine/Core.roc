@@ -2576,59 +2576,68 @@ Core := [].{
 	default_mount_root : MountRoot
 	default_mount_root = { namespace: Html, prefix: Unprefixed, local: "div" }
 
-	## Decode engine-only root facts beside the app environment. Nonempty boot
-	## must end in section13; every body is consumed and the root is bounded
-	## before text decoding. Existing roots need not be reconstructible by an
-	## element factory: these are measured identity facts, not creation requests.
-	read_mount : List(U8), List(Str) -> Try({ boot : Boot, root : MountRoot, startup : StartupBoot }, Str)
-	read_mount = |bytes, queries| {
+	## Extract the two engine-owned sections from the bounded, ordered mount
+	## framing. Other sections reach the platform in their original encoding.
+	## An empty boot is the driver defaults, with no implicit platform facts.
+	read_boot_raw : List(U8) -> Try({ adapter : List(U8), root : MountRoot, startup : StartupBoot }, Str)
+	read_boot_raw = |bytes| {
 		if bytes.is_empty() {
-			return Ok({ boot: Core.read_environment([], queries)?, root: Core.default_mount_root, startup: Legacy })
+			return Ok({ adapter: [], root: Core.default_mount_root, startup: Legacy })
 		}
-		var $boot = Core.read_environment([], queries)?
 		var $at = 0.U64
-		for section in boot_sections(queries) {
-			context = "contract: boot section ${section.tag.to_str()} (${section.name})"
-			if $at == bytes.len() {
-				return Err("${context} missing section")
+		var $before_root = 0.U64
+		var $after_startup = 0.U64
+		var $previous = 0.U8
+		var $root = Core.default_mount_root
+		var $startup = Legacy
+		while $at < bytes.len() {
+			tag = bytes.get($at) ? |_| "contract: missing boot section tag"
+			context = match tag {
+				13 => "contract: boot section 13 (mount-root)"
+				14 => "contract: boot section 14 (startup)"
+				_ => "contract: boot section ${tag.to_str()}"
 			}
-			tag = bytes.get($at) ? |_| "${context} missing tag"
-			if tag != section.tag {
-				return Err("${context} expected tag ${section.tag.to_str()}, got ${tag.to_str()} (unknown, repeated or out-of-order section)")
+			if $at != 0 and tag <= $previous {
+				return Err("${context} repeated or out of order")
 			}
-			length = boot_u32(bytes, $at + 1) ? |reason| "${context} ${reason}"
+			length = (boot_u32(bytes, $at + 1) ? |reason| "${context} ${reason}").to_u64()
 			start = $at + 5
-			if start > bytes.len() or length.to_u64() > bytes.len() - start {
+			if length > bytes.len() - start {
 				return Err("${context} truncated body")
 			}
-			$boot = (section.read)($boot, bytes.sublist({ start, len: length.to_u64() })) ? |reason| "${context} ${reason}"
-			$at = start + length.to_u64()
+			end = start + length
+			if tag == 13 {
+				if length > 65_536 {
+					return Err("${context} exceeds 65536 bytes")
+				}
+				$root = read_mount_root(bytes.sublist({ start, len: length })) ? |reason| "${context} ${reason}"
+				$before_root = $at
+			} else if tag == 14 {
+				if $previous != 13 {
+					return Err("contract: boot section 13 (mount-root) is missing")
+				}
+				$startup = read_startup_boot(bytes.sublist({ start, len: length })) ? |reason| "${context} ${reason}"
+				$after_startup = end
+			}
+			$previous = tag
+			$at = end
 		}
-		context = "contract: boot section 13 (mount-root)"
-		if bytes.get($at) != Ok(13) {
-			return Err("${context} missing, unknown, repeated or out-of-order section")
+		if $after_startup == 0 {
+			return Err("contract: boot section 14 (startup) is missing")
 		}
-		length = boot_u32(bytes, $at + 1) ? |reason| "${context} ${reason}"
-		if length > 65_536 {
-			return Err("${context} exceeds 65536 bytes")
+		prefix = bytes.take_first($before_root)
+		adapter = if ($after_startup == bytes.len()) prefix else prefix.concat(bytes.drop_first($after_startup))
+		Ok({ adapter, root: $root, startup: $startup })
+	}
+
+	## Read the existing Web boot format on top of the opaque platform sections.
+	read_mount : List(U8), List(Str) -> Try({ boot : Boot, root : MountRoot, startup : StartupBoot }, Str)
+	read_mount = |bytes, queries| {
+		{ adapter, root, startup } = Core.read_boot_raw(bytes)?
+		if !bytes.is_empty() and adapter.is_empty() {
+			return Err("contract: boot section 1 (location) missing section")
 		}
-		start = $at + 5
-		if start > bytes.len() or length.to_u64() > bytes.len() - start {
-			return Err("${context} truncated body")
-		}
-		root = read_mount_root(bytes.sublist({ start, len: length.to_u64() })) ? |reason| "${context} ${reason}"
-		next_section = start + length.to_u64()
-		startup_context = "contract: boot section 14 (startup)"
-		if bytes.get(next_section) != Ok(14) {
-			return Err("${startup_context} missing, unknown, repeated or out-of-order section")
-		}
-		startup_length = boot_u32(bytes, next_section + 1) ? |reason| "${startup_context} ${reason}"
-		body_start = next_section + 5
-		if body_start > bytes.len() or startup_length.to_u64() > bytes.len() - body_start or body_start + startup_length.to_u64() != bytes.len() {
-			return Err("${startup_context} truncated body or trailing bytes")
-		}
-		startup = read_startup_boot(bytes.sublist({ start: body_start, len: startup_length.to_u64() })) ? |reason| "${startup_context} ${reason}"
-		Ok({ boot: $boot, root, startup })
+		Ok({ boot: Core.read_environment(adapter, queries)?, root, startup })
 	}
 
 	## Private startup framing is separate from app-visible Boot. A concrete
@@ -3288,7 +3297,6 @@ Core := [].{
 	## request or port result as the contract error it is, so its module
 	## carries no port codec (design.md, "Ports").
 	##
-	## - `table` writes the port table after the boot keys;
 	## - `check` is the end-of-turn use check of one request;
 	## - `write` puts a turn's port requests (the `Port` entries of its
 	##   [TurnEnd] list) into its batch, each where it was issued;
@@ -3296,7 +3304,6 @@ Core := [].{
 	## - `ends` says whether a result ends a subscription.
 	Ports : {
 		decls : List(PortDecl),
-		table : List(U8), List(PortDecl) -> List(U8),
 		check : List(PortDecl), PortAt -> {},
 		write : Tx, List(TurnEnd) -> Tx,
 		decode : List(U8), List(Blob) -> Result,
@@ -3581,10 +3588,21 @@ Core := [].{
 		{ ..app_program, ingress: Receive(receiver) }
 	}
 
+	## Attach one immutable platform section at construction. Declaration
+	## references may share a path but each must be present in a fixed catalogue.
+	with_declaration : Program(st), { section : U8, bytes : List(U8), entries : List(EntryRoutes.Path) } -> Program(st)
+	with_declaration = |app_program, declaration| {
+		match check_declaration(app_program.startup, app_program.sections, declaration) {
+			Ok(_) => {}
+			Err(reason) => crash "contract: program declaration ${reason}"
+		}
+		{ ..app_program, sections: app_program.sections.append({ section: declaration.section, bytes: declaration.bytes }) }
+	}
+
 	Program(st) :: {
 		version : U32,
 		startup : StartupProfile,
-		keys : () -> List(U8),
+		sections : List(Declaration),
 		ingress : RootIngress(st),
 		init : Catalogue, RootIngress(st), List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
@@ -3594,8 +3612,6 @@ Core := [].{
 		worker_names : List(Str),
 		ports : Ports,
 		media : List(Str),
-		zone_days : U16,
-		session_keys : List(Str),
 	}.{
 
 		## Declare the ports the program's effect sites use (see
@@ -3607,7 +3623,10 @@ Core := [].{
 		## here, or for a declared port as another shape, is a contract error
 		## naming the port and the site.
 		with_ports : Program(st), List(PortDecl) -> Program(st)
-		with_ports = |p, decls| { ..p, ports: ports_of(ports_checked(p.ports.decls.concat(decls))) }
+		with_ports = |p, decls| {
+			checked = ports_checked(p.ports.decls.concat(decls))
+			{ ..p, ports: ports_of(checked), sections: p.sections.map(|section| if (section.section == 5) { section: 5, bytes: port_table(checked) } else section) }
+		}
 
 		## Add worker tasks to the program's catalogue, so its effect sites can
 		## issue `Work` requests for them. The page's instance and every worker
@@ -3655,13 +3674,11 @@ Core := [].{
 		tasks = p.worker_names
 		ports = p.ports
 		media = p.media
-		keys = p.keys
-		zone_days = p.zone_days
-		session_keys = p.session_keys
+		sections = p.sections.append({ section: 14, bytes: startup_declaration(p.startup) })
 		{
 			version: p.version,
 			tasks,
-			keys: || put_section(put_section(put_section(put_media_table((ports.table)(keys(), ports.decls), media), 10, [zone_days.to_u8_wrap(), zone_days.shr_zf_wrap(8).to_u8_wrap()]), 11, session_keys.fold(put_u32([], session_keys.len().to_u32_wrap()), put_str)), 14, startup_declaration(p.startup)),
+			keys: || encode_declarations(sections),
 			init: |boot| init({ workers: tasks, ports, media }, p.ingress, boot),
 			event: p.event,
 			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
@@ -3848,8 +3865,34 @@ Core := [].{
 		Core.program_profile(cfg, Deterministic(facts), |input| start(EntryRoutes.at(entry_catalogue, input.entry)), |input| view(EntryRoutes.at(entry_catalogue, input.entry)), |url| EntryRoutes.select(entry_catalogue, url).map_err(|UnknownEntry(path)| "contract: no declared initial entry for ${Str.inspect(path)} and no fallback"))
 	}
 
-	## One pure program boundary for legacy and deterministic initialization.
-	## The private entry input never reaches an application's Boot callback.
+	## The generic engine limit. Adapters attach their own declarations.
+	MountProps := { max_inflight : U64 ?? 32 }
+
+	## An adapter's first-frame builder receives only its boot sections.
+	## These bytes are moved into the mount description construction.
+	program_raw : MountProps, (List(U8) -> { start : Start(st), view : Elem(Root(st)) }) -> Program(st)
+	program_raw = |cfg, build| mount_program({
+		max_inflight: cfg.max_inflight,
+		profile: Legacy,
+		select_entry: |_| Ok(0),
+		build: |input| build(input.bytes),
+	})
+
+	## Platform construction validates its opaque boot before the fixed-route
+	## callbacks run. Neither the callbacks nor the catalogue see live facts.
+	program_startup_raw : MountProps, EntryRoutes.Catalogue(route), { check : List(U8) -> {}, start : route -> Start(st), view : route -> Elem(Root(st)) } -> Program(st)
+	program_startup_raw = |cfg, entry_catalogue, { check, start, view }| mount_program({
+		max_inflight: cfg.max_inflight,
+		profile: Deterministic(EntryRoutes.facts(entry_catalogue)),
+		select_entry: |pathname| EntryRoutes.select(entry_catalogue, pathname).map_err(|UnknownEntry(path)| "contract: no declared initial entry for ${Str.inspect(path)} and no fallback"),
+		build: |input| {
+			check(input.bytes)
+			route = EntryRoutes.at(entry_catalogue, input.entry)
+			{ start: start(route), view: view(route) }
+		},
+	})
+
+	## Web startup wrapper pending the platform's use of the raw constructors.
 	program_profile : ProgramProps, StartupProfile, ({ boot : Boot, entry : U32 } -> Start(st)), ({ boot : Boot, entry : U32 } -> Elem(Root(st))), (Str -> Try(U32, Str)) -> Program(st)
 	program_profile = |cfg, profile, start, view, select_entry| {
 		if cfg.zone_days > 7305 {
@@ -3859,55 +3902,98 @@ Core := [].{
 			Ok(queries) => queries
 			Err(message) => crash message
 		}
+		base = mount_program({
+			max_inflight: cfg.max_inflight,
+			profile,
+			select_entry,
+			build: |{ bytes, entry }| {
+				boot = read_web_boot(cfg, bytes, media)
+				{ start: start({ boot, entry }), view: view({ boot, entry }) }
+			},
+		})
+		{
+			..base,
+			sections: [
+				{ section: 2, bytes: declaration_names(cfg.storage_keys) },
+				{ section: 5, bytes: put_u32([], 0) },
+				{ section: 6, bytes: declaration_names(media) },
+				{ section: 10, bytes: [cfg.zone_days.to_u8_wrap(), cfg.zone_days.shr_zf_wrap(8).to_u8_wrap()] },
+				{ section: 11, bytes: declaration_names(cfg.session_keys) },
+			],
+			event: result_event(
+				|programs, payload| {
+					res = decode_res_with(payload, programs.ports.decode, media)
+					match res {
+						Environment(facts) => {
+							check_boot_keys(facts, cfg.storage_keys) ?? crash "contract: environment snapshot has an undeclared storage key"
+							if facts.session.any(|(key, _)| !cfg.session_keys.contains(key)) {
+								crash "contract: environment snapshot has an undeclared session key"
+							}
+						}
+						_ => {}
+					}
+					res
+				},
+			),
+			media,
+		}
+	}
+}
+
+read_web_boot : Core.ProgramProps, List(U8), List(Str) -> Core.Boot
+read_web_boot = |cfg, bytes, media| {
+	facts = match Core.read_environment(bytes, media) {
+		Ok(value) => value
+		Err(message) => crash message
+	}
+	match check_boot_keys(facts, cfg.storage_keys) {
+		Ok(_) => {}
+		Err(message) => crash message
+	}
+	for (key, _) in facts.session {
+		if !cfg.session_keys.contains(key) {
+			crash "contract: boot section 11 (session-storage) pair for undeclared key ${Str.inspect(key)}"
+		}
+	}
+	facts
+}
+
+## The engine chooses mount identity and entry before the platform builds a
+## view. The raw builder never receives its own copy of the catalogue or root.
+mount_program : { max_inflight : U64, profile : Core.StartupProfile, select_entry : Str -> Try(U32, Str), build : { bytes : List(U8), entry : U32 } -> { start : Core.Start(st), view : Core.Elem(Core.Root(st)) } } -> Core.Program(st)
+mount_program = |{ max_inflight, profile, select_entry, build }| {
+	Core.Program.(
 		{
 			version: Core.protocol_version,
 			startup: profile,
-			keys: || {
-				declarations = [
-					{
-						tag: 2.U8,
-						write: || {
-							var $body = put_u32([], cfg.storage_keys.len().to_u32_wrap())
-							for key in cfg.storage_keys {
-								$body = put_str($body, key)
-							}
-							$body
-						},
-					},
-				]
-				declarations.fold([], |bytes, section| put_section(bytes, section.tag, (section.write)()))
-			},
+			sections: [],
 			ingress: NoIngress,
 			init: |names, ingress, boot| {
-				mounted = match Core.read_mount(boot, names.media) {
+				empty = boot.is_empty()
+				mounted = match Core.read_boot_raw(boot) {
 					Ok(value) => value
 					Err(message) => crash message
-				}
-				b = mounted.boot
-				match check_boot_keys(b, cfg.storage_keys) {
-					Ok(_) => {}
-					Err(message) => crash message
-				}
-				for (key, _) in b.session {
-					if !cfg.session_keys.contains(key) {
-						crash "contract: boot section 11 (session-storage) pair for undeclared key \"${key}\""
-					}
 				}
 				match profile {
 					Legacy => {
 						if mounted.startup != Legacy {
 							crash "contract: a legacy program cannot bind an annotated startup frame"
 						}
-						input = { boot: b, entry: 0 }
-						finish(mount_initial(cfg.max_inflight, names, start(input), view(input), enclosing_root(mounted.root), None, ingress), [], [])
+						{ start, view } = build({ bytes: mounted.adapter, entry: 0 })
+						finish(mount_initial(max_inflight, names, start, view, enclosing_root(mounted.root), None, ingress), [], [])
 					}
 					Deterministic(facts) => {
-						selected = if (boot.is_empty()) { mode: 0.U8, entry: 0.U32 } else match mounted.startup {
+						selected = if (empty) { mode: 0.U8, entry: 0.U32 } else match mounted.startup {
 							Legacy => crash "contract: deterministic startup needs boot section 14 profile 1"
 							Fixed(value) => value
-							FreshPath(pathname) => { mode: 0, entry: select_entry(pathname) ?? crash "contract: no declared initial entry matches the pathname" }
+							FreshPath(pathname) => {
+								match select_entry(pathname) {
+									Ok(entry) => { mode: 0, entry }
+									Err(message) => crash message
+								}
+							}
 						}
-						actual_root = if (boot.is_empty()) facts.root else mounted.root
+						actual_root = if (empty) facts.root else mounted.root
 						if namespace_uri(actual_root.namespace) != namespace_uri(facts.root.namespace) or actual_root.prefix != facts.root.prefix or actual_root.local != facts.root.local {
 							crash "contract: actual mount root differs from the declared startup root"
 						}
@@ -3922,59 +4008,52 @@ Core := [].{
 								crash "contract: ${root_problem} on declared mount root"
 							}
 						}
-						input = { boot: b, entry }
-						finish(mount_initial(cfg.max_inflight, names, start(input), view(input), enclosing_root(actual_root), Some({ mode: selected.mode, entry }), ingress), [], [])
+						{ start, view } = build({ bytes: mounted.adapter, entry })
+						finish(mount_initial(max_inflight, names, start, view, enclosing_root(actual_root), Some({ mode: selected.mode, entry }), ingress), [], [])
 					}
 				}
 			},
-			event: |inst, buf, wbuf, node, handler, payload| {
-				App.(AppBody.({ store, root, tx, programs })) = inst
-				if node == fx_node and handler == 0 and payload == [254] {
-					if !tx.fx.startup.pending {
-						crash "contract: bootstrap acknowledgement is not pending"
-					}
-					pending = App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
-					return finish(complete_startup(pending), [], wbuf)
-				}
-				if tx.fx.startup.pending {
-					crash "contract: bootstrap acknowledgement required before ordinary ingress"
-				}
-				{ cmds: _, next, free, routes, work, paths, site_free, observations, fx } = tx
-				fresh = App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx }, programs })
-				if node == fx_node and handler == 0 and payload.first() == Ok(255) {
-					if payload.len() != 9 {
-						crash "contract: placeholder opportunity needs exactly one generation"
-					}
-					return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), [], wbuf)
-				}
-				if node == fx_node {
-					if payload.first() == Ok(26) {
-						finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
-					} else if payload.first() == Ok(32) {
-						finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
-					} else {
-						res = decode_res_with(payload, programs.ports.decode, media)
-						match res {
-							Environment(facts) => {
-								check_boot_keys(facts, cfg.storage_keys) ?? crash "contract: environment snapshot has an undeclared storage key"
-								if facts.session.any(|(key, _)| !cfg.session_keys.contains(key)) {
-									crash "contract: environment snapshot has an undeclared session key"
-								}
-							}
-							_ => {}
-						}
-						finish(Core.result(fresh, handler, res), [], wbuf)
-					}
-				} else {
-					finish(deliver(fresh, node, handler, Ev(payload)), [], wbuf)
-				}
-			},
+			event: result_event(|programs, payload| decode_res_with(payload, programs.ports.decode, [])),
 			workers: [],
 			worker_names: [],
 			ports: no_ports,
-			media,
-			zone_days: cfg.zone_days,
-			session_keys: cfg.session_keys,
+			media: [],
+		},
+	)
+}
+
+result_event : (Catalogue, List(U8) -> Core.Result) -> (Core.App(st), List(U8), List(U8), U32, U32, List(U8) -> (Core.App(st), List(U8), List(U8)))
+result_event = |decode| {
+	|inst, buf, wbuf, node, handler, payload| {
+		Core.App.(AppBody.({ store, root, tx, programs })) = inst
+		if node == fx_node and handler == 0 and payload == [254] {
+			if !tx.fx.startup.pending {
+				crash "contract: bootstrap acknowledgement is not pending"
+			}
+			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
+			return finish(complete_startup(pending), [], wbuf)
+		}
+		if tx.fx.startup.pending {
+			crash "contract: bootstrap acknowledgement required before ordinary ingress"
+		}
+		{ cmds: _, next, free, routes, work, paths, site_free, observations, fx } = tx
+		fresh = Core.App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx }, programs })
+		if node == fx_node and handler == 0 and payload.first() == Ok(255) {
+			if payload.len() != 9 {
+				crash "contract: placeholder opportunity needs exactly one generation"
+			}
+			return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), [], wbuf)
+		}
+		if node == fx_node {
+			if payload.first() == Ok(26) {
+				finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
+			} else if payload.first() == Ok(32) {
+				finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
+			} else {
+				finish(Core.result(fresh, handler, decode(programs, payload)), [], wbuf)
+			}
+		} else {
+			finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
 		}
 	}
 }
@@ -8585,21 +8664,19 @@ ports_checked = |decls| match Core.port_catalogue(decls) {
 	Err(message) => crash message
 }
 
-## Append declaration section 5, the port catalogue (design.md, Appendix B):
-## `nports:u32 (name:str kind:u8 delivery:u8 bound:u32)*`.
-put_port_table : List(U8), List(PortDecl) -> List(U8)
-put_port_table = |keys, decls| {
+## Body of declaration section 5 (Web wire protocol, Appendix B).
+port_table : List(PortDecl) -> List(U8)
+port_table = |decls| {
 	var $b = put_u32([], decls.len().to_u32_wrap())
 	for d in decls {
 		$b = put_u32(put_str($b, d.name).append(d.kind).append(d.delivery), d.bound)
 	}
-	put_section(keys, 5, $b)
+	$b
 }
 
-## Media follows ports in the common section order; its query order is also
-## the order of the flags read from boot section 6.
-put_media_table : List(U8), List(Str) -> List(U8)
-put_media_table = |bytes, queries| put_section(bytes, 6, queries.fold(put_u32([], queries.len().to_u32_wrap()), |body, query| put_str(body, query)))
+## The Web's name catalogues have a common counted UTF-8 representation.
+declaration_names : List(Str) -> List(U8)
+declaration_names = |names| names.fold(put_u32([], names.len().to_u32_wrap()), put_str)
 
 ## A port's shape as its declaration numbers it.
 port_kind_name : U8 -> Str
@@ -8809,7 +8886,6 @@ decode_held_res = |b, handles| {
 ports_of : List(PortDecl) -> Ports
 ports_of = |decls| {
 	decls,
-	table: put_port_table,
 	check: check_port,
 	write: write_ports,
 	decode: decode_port_res,
@@ -8822,7 +8898,6 @@ ports_of = |decls| {
 no_ports : Ports
 no_ports = {
 	decls: [],
-	table: |keys, _| put_section(keys, 5, put_u32([], 0)),
 	check: |_, { req, path, .. }| crash "contract: port \"${port_name(req)}\" is not declared; add it to its module's record of ports (site ${show_path(path)})",
 	write: |tx, _| tx,
 	decode: |_, _| crash "contract: a port result (effect result tag 14 or 15) reached an app that declares no ports",
@@ -11611,7 +11686,7 @@ expect {
 expect {
 	location = put_section([], 1, put_str([], "/"))
 	local = put_section([], 2, put_u32([1], 0))
-	actual = [Core.read_boot([9]), Core.read_boot(location.concat(location)), Core.read_boot(local), Core.read_boot(location)]
+	actual = [Core.read_environment([9], []), Core.read_environment(location.concat(location), []), Core.read_environment(local, []), Core.read_environment(location, [])]
 	actual == [
 		Err("contract: boot section 1 (location) expected tag 1, got 9 (unknown, repeated or out-of-order section)"),
 		Err("contract: boot section 2 (local-storage) expected tag 2, got 1 (unknown, repeated or out-of-order section)"),
@@ -11622,7 +11697,7 @@ expect {
 
 ## Lengths, UTF-8 and trailing bytes are checked inside their owning section.
 expect {
-	actual = [Core.read_boot([1]), Core.read_boot([1, 9, 0, 0, 0]), Core.read_boot(put_section([], 1, put_str([], "/").append(0))), Core.read_boot(put_section([], 1, [1, 0, 0, 0, 255]))]
+	actual = [Core.read_environment([1], []), Core.read_environment([1, 9, 0, 0, 0], []), Core.read_environment(put_section([], 1, put_str([], "/").append(0)), []), Core.read_environment(put_section([], 1, [1, 0, 0, 0, 255]), [])]
 	actual == [
 		Err("contract: boot section 1 (location) truncated length"),
 		Err("contract: boot section 1 (location) truncated body"),
@@ -11649,7 +11724,7 @@ expect {
 expect {
 	program = Core.driver(Core.program_boot({ storage_keys: ["theme", "theme"] }, |_| Core.text("")))
 	keys = put_str(put_str(put_u32([], 2), "theme"), "theme")
-	(program.keys)() == put_section(put_section(put_section(put_media_table(put_section(put_section([], 2, keys), 5, put_u32([], 0)), []), 10, [110, 1]), 11, put_u32([], 0)), 14, [0])
+	(program.keys)() == put_section(put_section(put_section(put_section(put_section(put_section([], 2, keys), 5, put_u32([], 0)), 6, put_u32([], 0)), 10, [110, 1]), 11, put_u32([], 0)), 14, [0])
 }
 
 ## A storage declaration and every port shape retain their bodies inside
@@ -11666,7 +11741,7 @@ expect {
 	command = put_u32(put_str(put_u32([], 3), "command").concat([1, 0]), 0)
 	call_bytes = put_u32(put_str(command, "call").concat([2, 0]), 0)
 	ports = put_u32(put_str(call_bytes, "updates").concat([3, 1]), 3)
-	(program.keys)() == put_section(put_section(put_section(put_media_table(put_section(put_section([], 2, keys), 5, ports), []), 10, [110, 1]), 11, put_u32([], 0)), 14, [0])
+	(program.keys)() == put_section(put_section(put_section(put_section(put_section(put_section([], 2, keys), 5, ports), 6, put_u32([], 0)), 10, [110, 1]), 11, put_u32([], 0)), 14, [0])
 }
 
 ## Pointer bytes retain the browser's button, modifier and zone facts without
@@ -13173,6 +13248,39 @@ read_startup_boot = |bytes| match bytes {
 	_ => Err("invalid profile, mode, length or trailing bytes")
 }
 
+Declaration : { section : U8, bytes : List(U8) }
+
+## Validate authored attachment metadata before the declaration can be retained.
+check_declaration : Core.StartupProfile, List(Declaration), { section : U8, bytes : List(U8), entries : List(EntryRoutes.Path) } -> Try({}, Str)
+check_declaration = |startup, held, { section, bytes, entries }| {
+	if section == 13 or section == 14 {
+		return Err("section ${section.to_str()} is reserved for engine boot or startup")
+	}
+	if held.any(|existing| existing.section == section) {
+		return Err("section ${section.to_str()} is already attached")
+	}
+	if bytes.len() > 65_536 {
+		return Err("section ${section.to_str()} exceeds 65536 bytes")
+	}
+	match startup {
+		Legacy => {}
+		Deterministic({ paths, .. }) => {
+			for entry in entries {
+				if !paths.contains(entry.text()) {
+					return Err("section ${section.to_str()} refers to undeclared entry ${Str.inspect(entry.text())}")
+				}
+			}
+		}
+	}
+	Ok({})
+}
+
+## The order of attachment does not alter the declarations a host reads.
+encode_declarations : List(Declaration) -> List(U8)
+encode_declarations = |sections| sections
+	.sort_with(|left, right| if (left.section < right.section) Before else if (left.section > right.section) After else Same)
+	.fold([], |bytes, section| put_section(bytes, section.section, section.bytes))
+
 ## Only paths/root/fallback cross as declarations; no route value or live Boot
 ## is serialized. The root and path byte budgets bound this metadata section.
 startup_declaration : Core.StartupProfile -> List(U8)
@@ -13339,4 +13447,73 @@ expect {
 	read_startup_boot(fresh) == Ok(FreshPath("/tasks")) and
 		read_startup_boot(bound) == Ok(Fixed({ mode: 1, entry: 2 })) and
 			[prefix, fresh.drop_last(1), fresh.append(0), put_str(prefix, "/tasks?q=live"), put_str(put_u32([1, 1], 0xffffffff), "/tasks")].all(|record| read_startup_boot(record).is_err())
+}
+
+## Attachment order does not affect transport order. Shared valid entry paths
+## are legal, and duplicate, reserved, oversized and missing references fail
+## before a program can hold them.
+expect {
+	path = EntryRoutes.Path.from_str("/open")?
+	absent = EntryRoutes.Path.from_str("/absent")?
+	profile = Deterministic({ paths: ["/open"], fallback: None, root: Core.default_mount_root })
+	attached = [{ section: 15, bytes: [5] }]
+	valid = { section: 16, bytes: [6], entries: [path, path] }
+	checks = [
+		check_declaration(profile, attached, valid),
+		check_declaration(profile, attached, { ..valid, section: 13 }),
+		check_declaration(profile, attached, { ..valid, section: 14 }),
+		check_declaration(profile, attached, { ..valid, section: 15 }),
+		check_declaration(profile, attached, { ..valid, bytes: List.repeat(0, 65_537) }),
+		check_declaration(profile, attached, { ..valid, entries: [absent] }),
+	]
+	actual = checks.map(|checked| checked.is_ok())
+	actual == [True, False, False, False, False, False] and
+		encode_declarations([{ section: 16, bytes: [6] }, { section: 1, bytes: [] }].concat(attached)) ==
+			put_section(put_section(put_section([], 1, []), 15, [5]), 16, [6])
+}
+
+## The engine cares only about structural framing and its own sections. An
+## adapter receives unknown bodies either side unchanged, including empty
+## bodies and bytes that would be invalid text in the platform's codec.
+expect {
+	before = put_section([], 4, [])
+	tail = put_section([], 15, [255, 127, 0])
+	root = put_expanded_name([], Html, Unprefixed, "div")
+	core = put_section(put_section([], 13, root), 14, [0])
+	mixed = before.concat(core).concat(tail)
+	actual = {
+		valid: Core.read_boot_raw(mixed)?,
+		core: Core.read_boot_raw(core)?,
+		bad: [before, mixed.drop_last(1), before.concat(core).concat(before)].all(|bytes| Core.read_boot_raw(bytes).is_err()),
+	}
+	actual == {
+		valid: { adapter: before.concat(tail), root: Core.default_mount_root, startup: Legacy },
+		core: { adapter: [], root: Core.default_mount_root, startup: Legacy },
+		bad: True,
+	}
+}
+
+## An ordinary click may settle between bootstrap acknowledgement and Initial.
+## Root occurrences then update the same cell in order and count as full turns.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	cell = store.cells()
+	entries = EntryRoutes.make({}, [{ path: EntryRoutes.Path.from_str("/")?, route: {} }])
+	view = |_| Core.element("button", [Core.on("click", Core.store_handler(|_| [cell.update(|value| value + 1)]))], [Core.text_s(cell.signal().map(|value| value.to_str()))])
+	plain = Core.program_startup_raw({}, entries, { check: |_| {}, start: |_| store.initial(), view })
+	receiver = {
+		expect_initial: True,
+		decode: |phase, record, handles| match (phase, record, handles) {
+			(Initial, [increment], []) | (Later, [increment], []) => Ok(increment.to_u64())
+			_ => Err("one byte and no handles required")
+		},
+		handler: Core.store_handler(|increment| [cell.update(|value| value + increment)]),
+	}
+	driver = Core.driver(Core.with_root_ingress(plain, receiver))
+	(cold, _, _) = (driver.init)([])
+	(committed, _, _) = (driver.event)(cold, [], [], fx_node, 0, [254])
+	(clicked, _, _) = (driver.event)(committed, [], [], 1, 0, [])
+	(first, _, _) = (driver.ingress)(clicked, [], [], 0, [5], [])
+	(later, _, _) = (driver.ingress)(first, [], [], 1, [7], [])
+	{ value: (cell.get)(Core.split(later).0), turns: Core.work_counters(later).get(w_turns)?, dirty: Core.work_counters(later).get(w_dirty_roots)?, settled: Core.settled(later).is_ok() } == { value: 13, turns: 3, dirty: 3, settled: True }
 }
