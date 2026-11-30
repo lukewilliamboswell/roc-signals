@@ -1,5 +1,6 @@
 import Core
 import Engine
+import Services
 
 ## Turn entry points for a platform that supplies its own host. Pass
 ## wire records for the declared protocol version and apply the returned
@@ -11,6 +12,40 @@ EngineHost := [].{
 
 	## The site tree, separate from the store while a platform holds its opaque box.
 	Sites(st) : Core.Sites(st)
+
+	## One reference-counted handle minted by the platform's host.
+	HostHandle : Services.HostHandle
+
+	## Move a minted resource box into the platform's typed decoder.
+	handle_from_box : Box(U64) -> HostHandle
+	handle_from_box = Services.from_box
+
+	## Lifecycle policy the engine evaluates before a service is admitted.
+	ServicePolicy : Services.Policy
+
+	## One service answer or the reason the engine refused to admit it.
+	ServiceOutcome : Services.Outcome
+
+	## Construct a typed request. Its data crosses the host boundary only
+	## after admission, and its reader stays with the request's owning scope.
+	service_ask : Services.RequestData, (ServiceOutcome -> Try(output, error)) -> Engine.Ask(output, error)
+	service_ask = |data, read| Core.make_ask(
+		ServiceRequest(Services.request(data)),
+		|raw_result| match raw_result {
+			ServiceResult(result) => read(Services.outcome(result))
+			Refused => read(Refused)
+			_ => crash "contract: a platform request received an unrelated effect result"
+		},
+	)
+
+	## Construct a command that crosses the host boundary without admission
+	## or a result. The host keeps its tokens valid through the batch.
+	service_command : Services.CommandData -> Engine.Command
+	service_command = |data| ServiceCommand(Services.command(data))
+
+	## Install a platform-declared listener kind with a typed payload decoder.
+	on_handles : { event : Engine.EventType, kind : U8, policy : Engine.Policy, decode : (List(U8), List(HostHandle) -> Try(p, Str)) }, Engine.HandlerOf(ctx, p) -> Engine.Attr(ctx)
+	on_handles = Engine.on_handles_adapter
 
 	## A worker's prepared state, held by a worker instance between jobs.
 	Kept : Core.Kept
@@ -53,6 +88,7 @@ EngineHost := [].{
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		key : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
+		handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		settled : App(st) -> Try({}, { cmds : List(U8), note : Str }),
 		live : App(st) -> List(U32),
 	}

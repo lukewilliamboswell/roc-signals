@@ -4,6 +4,7 @@ import Layout
 import TableCore
 import EntryRoutes
 import SignalCore
+import Services
 
 ## The authoring API of the roc-signals web platform: the reactive engine as an
 ## app sees it.
@@ -1036,7 +1037,19 @@ Engine := [].{
 	##
 	## `Crypto` carries the closed cryptographic operations. Prefer the typed
 	## `WebCrypto` asks; these operations are scoped and keep keys opaque.
+	## Opaque service data produced by a typed platform request.
+	ServiceRequest : Services.Request
+
+	## An unawaited operation produced by a typed platform command.
+	ServiceCommand : Services.Command
+
+	## An opaque platform result delivered to the request's reader.
+	ServiceResult : Services.Result
+
 	Request : [
+		ServiceRequest(ServiceRequest),
+		ServiceCommand(ServiceCommand),
+
 		## `timeout_ms` 0 = no timeout; capped at `max_timeout_ms`.
 		Http({ method : Method, url : Str, headers : List((Str, Str)), body : Str, timeout_ms : U32, cache : Cache, credentials : Credentials }),
 		EnvironmentSnapshot,
@@ -1118,6 +1131,7 @@ Engine := [].{
 	## and a value written as a tag (`Title("Inbox")`), or built by
 	## `File.save` or a port command's `send`, fits a list of either type.
 	Command : [
+		ServiceCommand(ServiceCommand),
 		Push(Str),
 		Replace(Str),
 		Title(Str),
@@ -1159,7 +1173,7 @@ Engine := [].{
 	## sent, or a response whose body is a file
 	## (`Fetched`). Cryptography answers with a `CryptoKey`, `CryptoBytes`,
 	## `CryptoSealed` or typed `CryptoFailed`; use WebCrypto to read them.
-	Result : [Environment(Boot), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Matches(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
+	Result : [ServiceResult(ServiceResult), Environment(Boot), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Matches(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
 
 	## A port message as it crosses: JSON text, the byte blocks its
 	## `{"$bytes":N}` markers name and the files its `{"$file":N}` markers
@@ -1732,6 +1746,11 @@ Engine := [].{
 	## see `Html.file_input`.
 	on_files : [Change, Drop, Paste], FilesHandler(ctx) -> Attr(ctx)
 	on_files = |ev, { h }| Core.on_files(ev, h)
+
+	## Attach a typed platform event decoder. The Web authoring wrapper
+	## exposes its own event constructors, which choose the wire kind.
+	on_handles_adapter : { event : EventType, kind : U8, policy : Policy, decode : (List(U8), List(Services.HostHandle) -> Try(p, Str)) }, HandlerOf(ctx, p) -> Attr(ctx)
+	on_handles_adapter = |{ event, kind, policy, decode }, { h }| Core.on_handles({ event: event.text(), kind, policy, decode }, h)
 
 	## What the host drives: an app built with `program` or `program_boot`, bound
 	## as the app's `main`. The platform mounts it with the boot data and runs one

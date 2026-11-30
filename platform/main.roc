@@ -26,6 +26,7 @@ platform ""
 		"roc_engine_event": event_for_host,
 		"roc_engine_files": files_for_host,
 		"roc_engine_forget": forget_for_host,
+		"roc_engine_handles": handles_for_host,
 		"roc_engine_init": init_for_host,
 		"roc_engine_key": key_for_host,
 		"roc_engine_keys": keys_for_host,
@@ -173,6 +174,14 @@ key_for_host = |boxed, buf, wbuf, node, handler, payload, handles| {
 files_for_host : Handle, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> Step
 files_for_host = |boxed, buf, wbuf, node, handler, record, blobs| {
 	(next, cmds, work) = (EngineHost.driver(main).files)(release(boxed), buf, wbuf, node, handler, record, blobs)
+	{ cmds, state: hold(next), work }
+}
+
+## Move staged boxes into a platform DOM event or an ordinary service
+## result turn. Roc takes ownership of every listed box, even on a stale route.
+handles_for_host : Handle, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> Step
+handles_for_host = |boxed, buf, wbuf, node, handler, record, handles| {
+	(next, cmds, work) = (EngineHost.driver(main).handles)(release(boxed), buf, wbuf, node, handler, record, handles)
 	{ cmds, state: hold(next), work }
 }
 

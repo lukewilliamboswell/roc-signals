@@ -27,8 +27,9 @@ FxCore :: [].{
 	## An admitted request in flight: its id, the site path its results
 	## route to (an orphan's adopter once it is adopted), whether it is a
 	## subscription (a result does not retire it) and whether it asked for
-	## transfer progress.
-	Live : { id : U32, path : List(U32), sub : Bool, progress : Bool }
+	## transfer progress. A nonzero exclusive key is held until this entry
+	## leaves the table, including across adoption.
+	Live : { id : U32, path : List(U32), sub : Bool, progress : Bool, exclusive : U64 }
 
 	## A follow-up waiting for its turn: a refusal (an id of the request
 	## space) or a `Self` (an id of the follow-up space), the path it is
@@ -113,16 +114,28 @@ FxCore :: [].{
 	follow_up : FollowUps(res), Queued(res) -> FollowUps(res)
 	follow_up = |{ entries, waiting }, entry| { entries: entries.append(entry), waiting: waiting.insert(entry.id, {}) }
 
-	## Admit an awaited request at `path`, or refuse it when the table holds
-	## `max`: a refused request takes the next id but no slot, counts
-	## `refused`, and its `refusal` result is queued as a follow-up to
-	## `path`. An admitted one counts `issued`; its caller emits its `FX`.
-	admit : Life(res), { path : List(U32), sub : Bool, progress : Bool }, res -> (Admission, Life(res))
-	admit = |{ next: id, inner, live, queue, max, counts }, { path, sub, progress }, refusal| {
-		if live.len() >= max {
-			(Refused(id), { next: id + 1, inner, live, queue: FxCore.follow_up(queue, { id, path, res: refusal }), max, counts: { ..counts, refused: counts.refused + 1 } })
-		} else {
-			(Admitted(id), { next: id + 1, inner, live: live.append({ id, path, sub, progress }), queue, max, counts: { ..counts, issued: counts.issued + 1 } })
+	## Admit a request unless it has a local refusal, a live request holds
+	## its nonzero exclusive key, or the in-flight table is full, in that
+	## order. Every refusal takes an id and queues its result without a slot.
+	## The site has already checked its policy before calling this function.
+	admit : Life(res), { path : List(U32), sub : Bool, progress : Bool, exclusive : U64, local : [None, Refuse(res)], busy : res, full : res } -> (Admission, Life(res))
+	admit = |{ next: id, inner, live, queue, max, counts }, { path, sub, progress, exclusive, local, busy, full }| {
+		refusal = match local {
+			Refuse(_) => local
+			None => if exclusive != 0 and live.any(|entry| entry.exclusive == exclusive) {
+				Refuse(busy)
+			} else if live.len() >= max {
+				Refuse(full)
+			} else {
+				None
+			}
+		}
+		match refusal {
+			Refuse(res) => {
+				(refused, rest) = FxCore.refuse({ next: id, inner, live, queue, max, counts }, path, res)
+				(Refused(refused), rest)
+			}
+			None => (Admitted(id), { next: id + 1, inner, live: live.append({ id, path, sub, progress, exclusive }), queue, max, counts: { ..counts, issued: counts.issued + 1 } })
 		}
 	}
 
@@ -255,8 +268,8 @@ FxCore :: [].{
 ## at it the id is taken with no slot and the refusal queued.
 expect {
 	life = { ..FxCore.empty({}), max: 1 }
-	(first, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False }, "refused")
-	(second, l2) = FxCore.admit(l1, { path: [1], sub: False, progress: False }, "refused")
+	(first, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
+	(second, l2) = FxCore.admit(l1, { path: [1], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
 	first == Admitted(1) and second == Refused(2) and l2.live.map(|l| l.id) == [1] and l2.queue.entries.map(|q| q.id) == [2] and l2.counts.issued == 1 and l2.counts.refused == 1 and l2.next == 3
 }
 
@@ -264,8 +277,8 @@ expect {
 ## nothing; each is counted once.
 expect {
 	life = { ..FxCore.empty({}), max: 1 }
-	(_, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False }, "refused")
-	(_, l2) = FxCore.admit(l1, { path: [0], sub: False, progress: False }, "refused")
+	(_, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
+	(_, l2) = FxCore.admit(l1, { path: [0], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
 	(a, l3) = FxCore.give_up(l2, 1)
 	(b, l4) = FxCore.give_up(l3, 2)
 	(c, l5) = FxCore.give_up(l4, 1)
@@ -275,7 +288,7 @@ expect {
 ## A subscription's message keeps its id; a message that ends it, or a
 ## one-shot result, retires it; a later result is stale.
 expect {
-	(_, l1) = FxCore.admit(FxCore.empty({}), { path: [3], sub: True, progress: False }, "refused")
+	(_, l1) = FxCore.admit(FxCore.empty({}), { path: [3], sub: True, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
 	(r1, l2) = FxCore.arrive(l1, 1, Final({ ends: False }))
 	(r2, l3) = FxCore.arrive(l2, 1, Final({ ends: True }))
 	(r3, l4) = FxCore.arrive(l3, 1, Final({ ends: False }))

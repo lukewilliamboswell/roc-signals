@@ -6,6 +6,7 @@ import Layout
 import TableCore exposing [Table]
 import Sig
 import FxCore
+import Services
 import View
 import Reconcile
 import MarkupAdvice
@@ -1669,7 +1670,19 @@ Core := [].{
 	## `FileUrl` or `FileFailed`. Like a timer these belong to their site.
 	## `Upload` is an HTTP request whose body is a file (`File.upload`): it is
 	## answered and kept as `Http` is.
+	## Opaque service data produced by a typed platform request.
+	ServiceRequest : Services.Request
+
+	## An unawaited operation produced by a typed platform command.
+	ServiceCommand : Services.Command
+
+	## An opaque platform result delivered to the request's reader.
+	ServiceResult : Services.Result
+
 	Request : [
+		ServiceRequest(ServiceRequest),
+		ServiceCommand(ServiceCommand),
+
 		## `timeout_ms` 0 = no timeout; capped at `max_timeout_ms`.
 		Http({ method : Web.Method, url : Str, headers : List((Str, Str)), body : Str, timeout_ms : U32, cache : Cache, credentials : Credentials }),
 		EnvironmentSnapshot,
@@ -1748,6 +1761,7 @@ Core := [].{
 	## asks for one does not compile. Each tag carries what the tag of the
 	## same name in [Request] carries.
 	Command : [
+		ServiceCommand(ServiceCommand),
 		Push(Str),
 		Replace(Str),
 		Title(Str),
@@ -1822,7 +1836,7 @@ Core := [].{
 	## (`FileFailed`), or a port's answer or message (`PortAnswer`) or why
 	## there is none (`PortFailed`), or a response whose body is a file
 	## (`Fetched`).
-	Result : [Environment(Boot), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Matches(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
+	Result : [ServiceResult(ServiceResult), Environment(Boot), CryptoKey(CryptoKey), CryptoBytes(List(U8)), CryptoSealed({ iv : List(U8), ciphertext : List(U8) }), CryptoFailed(CryptoError), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Matches(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
 
 	## A port message as it crosses: JSON text, the byte blocks its
 	## `{"$bytes":N}` markers name, and the files its `{"$file":N}` markers
@@ -2236,7 +2250,7 @@ Core := [].{
 			|env, args, tx| {
 				a = (v.read)(env)
 				cfg = { v, plan: |_, value| hold_asks(value, plan(value)), step: |_, old, value, path| hold_asks(value, replanned(plan)(old, value, path)), react: held_reaction(react), path: args.path, only: Every }
-				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, (cfg.plan)(env, a), [], progress_interval(cfg.react))
+				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan((cfg.plan)(env, a), { site: Latest, path: args.path }), [], progress_interval(cfg.react))
 				(latest_inst(cfg, a, owned), eff_mask(v), t1)
 			},
 		),
@@ -2275,7 +2289,7 @@ Core := [].{
 					depth = Sig.layer(args.depth)
 					a = (input.read)(env)
 					s = (cfg.pending)(cfg.init, a)
-					(t1, owned) = issue(count_evals(tx, 1), args.path, planned(a), [])
+					(t1, owned) = issue(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), [])
 					elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
 					(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, t1)
 					reads = block.reads.bitwise_or(eff_mask(input))
@@ -3210,6 +3224,25 @@ Core := [].{
 		handler,
 	)
 
+	## A platform-owned DOM event decodes only after the route finds its live
+	## handler. Construction sites appear on diagnostics, as for core kinds.
+	on_handles : { event : Str, kind : U8, policy : Policy, decode : (List(U8), List(Services.HostHandle) -> Try(p, Str)) }, HandlerOf(ctx, p) -> Attr(ctx)
+	on_handles = |{ event: event_name, kind, policy, decode }, handler| attach_kind(
+		event_name,
+		{
+			code: kind,
+			decode: |payload, site| match payload {
+				HandleEvent(record, handles) => match decode(record, handles) {
+					Ok(value) => value
+					Err(reason) => crash "contract: malformed platform event at site ${show_path(site)}: ${reason}"
+				}
+				_ => crash "contract: event payload does not match the platform event kind at site ${show_path(site)}"
+			},
+		},
+		policy_bits(policy),
+		handler,
+	)
+
 	## A mounted engine instance owns its store as plain data beside its site
 	## tree and turn state. No site captures the store. The host
 	## holds it between calls through [Program]; test platforms and harnesses drive
@@ -3353,11 +3386,7 @@ Core := [].{
 		# A subscription stays live until it is cancelled, unless its
 		# JavaScript ended it (a port's `Closed` or `Threw`).
 		ended = (programs.ports.ends)(res)
-		(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Final({ ends: ended })))
-		match route {
-			Deliver({ path, live }) => drain(turn(App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(Final(res, live))))
-			Stale | Unasked(_) => App.(AppBody.{ store, root, tx: tx1, programs })
-		}
+		final_result(App.(AppBody.{ store, root, tx, programs }), { id, res, ended })
 	}
 
 	## Deliver a sampled transfer through its live request’s owning path without
@@ -3569,6 +3598,22 @@ Core := [].{
 		}
 	}
 
+	## The host gives a platform event or service result its staged boxes.
+	## A service result uses the effect node, so both enter ordinary routing.
+	handle_ingress : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	handle_ingress = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, node, handler, record, boxes| {
+		if tx.fx.startup.pending {
+			crash "contract: bootstrap acknowledgement required before platform event ingress"
+		}
+		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
+		handles = boxes.map(Services.from_box)
+		if node == fx_node {
+			finish(deliver_service(fresh, { id: handler, record, handles }), [], wbuf)
+		} else {
+			finish(deliver(fresh, node, handler, HandleEvent(record, handles)), [], wbuf)
+		}
+	}
+
 	## For the platform's hosts and test harnesses: the entry points of a
 	## [Program], as the page's host calls them. A worker instance's entries
 	## are `work!`, `work_prepare!` and `work_ask!`. `settled` is the settle
@@ -3577,7 +3622,7 @@ Core := [].{
 	## `tasks` contains registered worker catalogue names, including preparation
 	## owners. It is bounded immutable metadata, not executable-job evidence;
 	## reading it initializes no instance and retains no application state.
-	driver : Program(st) -> { version : U32, tasks : List(Str), keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), key : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
+	driver : Program(st) -> { version : U32, tasks : List(Str), keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), key : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
 	driver = |p| {
 		init = p.init
 		tasks = p.worker_names
@@ -3627,6 +3672,7 @@ Core := [].{
 					finish(Core.event_files(fresh, node, handler, record, handles), [], wbuf)
 				}
 			},
+			handles: Core.handle_ingress,
 			settled: Core.settled,
 			live: Core.fx_live,
 		}
@@ -3870,6 +3916,8 @@ Core := [].{
 				if node == fx_node {
 					if payload.first() == Ok(26) {
 						finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
+					} else if payload.first() == Ok(32) {
+						finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
 					} else {
 						res = decode_res_with(payload, programs.ports.decode, media)
 						match res {
@@ -3957,7 +4005,7 @@ Mount(ctx) := [Mount((ctx, Args, Tx -> (Inst(ctx), U128, Tx)))]
 ## the written layers below it (`Sig.at_state`). Each of them joined that
 ## pass if the pass reached its site; the walk refreshes, at its own site,
 ## each one the pass did not reach, and stops at the deepest of them.
-Payload : [Ev(List(U8)), Files(List(U8), List(Core.Blob)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
+Payload : [Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Files(List(U8), List(Core.Blob)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
 
 ## Whether a payload is a `Settle` walk, and if so whether it names a
 ## layer below index `depth`, so that it goes on past the state site there.
@@ -4611,6 +4659,9 @@ observed_text = |observation| match observation {
 }
 
 ## Command encoding.
+put_u16 : List(U8), U16 -> List(U8)
+put_u16 = |buf, v| buf.append(v.to_u8_wrap()).append(v.shr_zf_wrap(8).to_u8_wrap())
+
 put_u32 : List(U8), U32 -> List(U8)
 put_u32 = |buf, v| buf.append(v.to_u8_wrap()).append(v.shr_zf_wrap(8).to_u8_wrap()).append(v.shr_zf_wrap(16).to_u8_wrap()).append(v.shr_zf_wrap(24).to_u8_wrap())
 
@@ -9000,6 +9051,24 @@ held_reaction = |reaction| {
 	}
 }
 
+## Apply the lifecycle's retirement decision before reaching the owner.
+final_result : App(st), { id : U32, res : Result, ended : Bool } -> App(st)
+final_result = |Core.App.(AppBody.({ store, root, tx, programs })), { id, res, ended }| {
+	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Final({ ends: ended })))
+	match route {
+		Deliver({ path, live }) => drain(turn(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(Final(res, live))))
+		Stale | Unasked(_) => Core.App.(AppBody.{ store, root, tx: tx1, programs })
+	}
+}
+
+deliver_service : App(st), { id : U32, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
+deliver_service = |inst, { id, record, handles }| {
+	match Services.read_answer(record, handles) {
+		Ok({ ended, answer }) => final_result(inst, { id, res: ServiceResult(Services.result(Answered(answer))), ended })
+		Err(reason) => crash "contract: malformed service result for request ${id.to_str()}: ${Str.inspect(reason)}"
+	}
+}
+
 ## Internal input for a request’s ordinary turn. A final result carries the
 ## liveness decision already made at ingress; progress keeps the id live.
 EffectInput : [Final(Result, Bool), Progress(Core.Transfer)]
@@ -9029,6 +9098,7 @@ progress_interval = |reaction| match reaction.progress {
 
 supports_progress : Request -> Bool
 supports_progress = |request| match request {
+	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == OneShotWithProgress
 	Http(_) | Upload(_) | Fetch(_) => True
 	_ => False
 }
@@ -9095,22 +9165,35 @@ accepts_result = |only, id| match only {
 issue_effect : EffectCfg(ctx, a, h), { tx : Tx, planned : List(Planned(h)), owned : List(Owned(h)) } -> (EffectCfg(ctx, a, h), Tx, List(Owned(h)))
 issue_effect = |cfg, { tx, planned, owned }| {
 	previous = owned.len()
-	match cfg.only {
-		Every => {}
-		Current(_) => {
-			for request in planned {
-				if is_sub(request.request) {
-					crash "contract: keep_current cannot issue a subscription at site ${show_path(cfg.path)}; use watch_latest to stop an older subscription"
-				}
-			}
-		}
+	approved = match cfg.only {
+		Every => planned
+		Current(_) => check_site_plan(planned, { site: Current, path: cfg.path })
 	}
-	(next, issued) = issue_progress(tx, cfg.path, planned, owned, progress_interval(cfg.react))
+	(next, issued) = issue_progress(tx, cfg.path, approved, owned, progress_interval(cfg.react))
 	only = match cfg.only {
 		Every => Every
 		Current({ question, .. }) => Current({ ids: issued.drop_first(previous).fold(Dict.empty(), |ids, entry| ids.insert(entry.id, {})), question })
 	}
 	({ ..cfg, only }, next, issued)
+}
+
+## Check every entry before the site mutates the table, including at a zero
+## cap or when the platform already supplied a local refusal.
+check_site_plan : List(Planned(h)), { site : [Latest, Current], path : List(U32) } -> List(Planned(h))
+check_site_plan = |planned, { site, path }| {
+	for ask in planned {
+		problem = match ask.request {
+			ServiceRequest(sent) => Services.site_problem(site, Services.request_data(sent).policy)
+			_ => if (site == Current and is_sub(ask.request)) CurrentSubscription else Allowed
+		}
+		match problem {
+			Allowed => {}
+			SupersedeForbidden => crash "contract: service request forbids supersession at site ${show_path(path)}"
+			CurrentForbidden => crash "contract: service request forbids keep_current at site ${show_path(path)}"
+			CurrentSubscription => crash "contract: keep_current cannot issue a subscription at site ${show_path(path)}; use watch_latest to stop an older subscription"
+		}
+	}
+	planned
 }
 
 ## Move the policy out before mutating its index. Keeping the old cfg beside
@@ -9159,6 +9242,7 @@ fx_count = |tx, k| with_life(
 
 is_sub : Request -> Bool
 is_sub = |req| match req {
+	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == Subscription
 	Interval(_) => True
 	Popstate => True
 	OnlineChanges => True
@@ -9192,6 +9276,7 @@ expect {
 ## request itself.
 is_kept : Request -> Bool
 is_kept = |req| match req {
+	ServiceRequest(sent) => Services.request_data(sent).policy.dispose == Keep
 	Http(_) => True
 	Upload(_) => True
 	StorageGet(_) => True
@@ -9247,6 +9332,11 @@ expect {
 ## request's is written at the end of its turn instead (see [PortAt]).
 put_req : List(U8), U32, Request, U32 -> List(U8)
 put_req = |c, id, req, progress_ms| match req {
+	ServiceRequest(sent) => {
+		{ kind, payload, handles, policy, .. } = Services.request_data(sent)
+		header = put_u32(put_u16(put_u32(c.append(32), id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
+		put_service_body(header, { payload, handles })
+	}
 	PortCall(_) | PortSubscribe(_) => c
 	_ => put_fx_progress(c, id, req, progress_ms)
 }
@@ -9302,6 +9392,18 @@ put_fx_progress = |c, id, req, progress_ms| {
 		}
 		_ => crash "not an awaited request"
 	}
+}
+
+## Both service opcodes end with a token list and a length-prefixed byte
+## list. Values that exceed the wire width fail before changing the batch.
+put_service_body : List(U8), { payload : List(U8), handles : List(Services.HostHandle) } -> List(U8)
+put_service_body = |head, { payload, handles }| {
+	if handles.len() > 0xffffffff or payload.len() > 0xffffffff {
+		crash "contract: service operands exceed wire width"
+	}
+	tokens = handles.fold(put_u32(head, handles.len().to_u32_wrap()), |bytes, handle| put_u64(bytes, handle.token()))
+	body = put_u32(tokens, payload.len().to_u32_wrap())
+	if (payload.is_empty()) body else body.concat(payload)
 }
 
 ## Encode crypto operands independently of the oracle. Lengths are checked
@@ -9386,7 +9488,21 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 		Ok(_) => {}
 		Err(message) => crash "${message} (site ${show_path(path)})"
 	}
-	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req) }, Refused))
+	{ exclusive, local, busy } = match req {
+		ServiceRequest(sent) => {
+			data = Services.request_data(sent)
+			{
+				exclusive: data.policy.exclusive,
+				local: match data.local_refusal {
+					None => None
+					Refused(reason) => Refuse(ServiceResult(Services.result(LocalRefused(reason))))
+				},
+				busy: ServiceResult(Services.result(Busy)),
+			}
+		}
+		_ => { exclusive: 0, local: None, busy: Refused }
+	}
+	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, local, busy, full: Refused }))
 	# A port request's bytes are written at the end of the turn, at the
 	# offset its `FX` would take, or nowhere when it was refused.
 	match admission {
@@ -9518,6 +9634,11 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 				}
 				$tx = t1
 				$owned = $owned.append({ id, sub: False, keep: on_dispose == Keep, a, at })
+			}
+			ServiceCommand(sent) => {
+				{ kind, payload, handles } = Services.command_data(sent)
+				{ cmds, next, free, routes, work, paths, site_free, observations, fx } = $tx
+				$tx = { cmds: put_service_body(put_u16(cmds.append(33), kind), { payload, handles }), next, free, routes, work, paths, site_free, observations, fx }
 			}
 			Save({ file, name }) => {
 				# Opcode 20 is not counted by opcode: index 20 of the work
@@ -9786,6 +9907,7 @@ cleanup_inst = |name, v, plan| Inst(
 ## so a command added there without an arm here does not compile.
 command_request : Command -> Request
 command_request = |command| match command {
+	ServiceCommand(sent) => ServiceCommand(sent)
 	Push(url) => Push(url)
 	Replace(url) => Replace(url)
 	Title(text) => Title(text)
@@ -9925,7 +10047,8 @@ latest_inst = |cfg0, last0, owned0| {
 						if a == last {
 							(latest_inst(cfg, last, owned), Done, t1)
 						} else {
-							(t2, owned2) = issue_progress(fx_supersede(t1, owned), cfg.path, (cfg.plan)(env, a), [], progress_interval(cfg.react))
+							next_plan = check_site_plan((cfg.plan)(env, a), { site: Latest, path: cfg.path })
+							(t2, owned2) = issue_progress(fx_supersede(t1, owned), cfg.path, next_plan, [], progress_interval(cfg.react))
 							(latest_inst(cfg, a, owned2), Done, t2)
 						}
 					}
@@ -10070,7 +10193,8 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 							# Supersede, start the layer for the new input and issue,
 							# all before the block below reads the layer.
 							s2 = (rc.pending)(s, a)
-							(t2, owned2) = issue(fx_supersede(t1, owned), rc.path, (rc.plan)(a), [])
+							next_plan = check_site_plan((rc.plan)(a), { site: Latest, path: rc.path })
+							(t2, owned2) = issue(fx_supersede(t1, owned), rc.path, next_plan, [])
 							if s2 == s {
 								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, pass, t2)
 								(resource_inst(rc, a, s2, owned2, b3), Done, t3)
