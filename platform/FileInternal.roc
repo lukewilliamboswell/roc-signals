@@ -1,9 +1,9 @@
 import engine.Engine
 import engine.EngineHost
-import engine.Web
 import engine.WorkerCodec
 import FileCapabilities
 import FileType
+import Web
 import WebServiceWire
 
 ## Web file handles and their request/answer boundary. The app's Engine

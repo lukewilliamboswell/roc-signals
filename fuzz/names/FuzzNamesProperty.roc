@@ -1,6 +1,6 @@
 import star.Fuzz
-import engine.Web
 import pf.Dom
+import pf.Web
 import NameModel
 import NameCorpus
 import NamespaceModel
