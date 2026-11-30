@@ -255,6 +255,8 @@ roc signals.roc build --no-prerender
 
 A default build refuses an ineligible app instead of silently omitting its
 first pages. `--no-prerender` creates the page through ordinary runtime mounting.
+Both build modes need a native spec target for the build machine to inspect the
+compiled handoff declaration. Apps with handoffs get an installation manifest.
 Legacy apps can still request replacement-only pictures with `--picture URL...`;
 those old pictures retain their inert-then-replace behavior.
 

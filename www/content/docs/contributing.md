@@ -537,6 +537,9 @@ The production workflow is `roc signals.roc build` from an app directory. It
 reads the compiled finite entry catalogue and stages all annotated pages with
 shared immutable assets. `--no-prerender` is the explicit plain-page path for a
 legacy or custom loader; legacy `--picture URL...` remains replacement-only.
+Every mode builds a native runner to inspect the handoff declaration without
+initializing the app. Handoff apps publish the manifest and an early launch
+consumer in their generated HTML.
 The original template's exact quoted `app.wasm`/`./app.wasm` loader reference
 receives `?roc-build=<asset hash>` before rendering; app-emitted markup and
 reserved annotations are never searched or rewritten. The native producer
