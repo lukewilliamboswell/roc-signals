@@ -3563,7 +3563,12 @@ set_row_route = |{ cmds, next, free, routes, work, paths, site_free, observation
 	while $r.len() <= id.to_u64() {
 		$r = $r.append(NoRoute)
 	}
-	{ cmds, next, free, routes: $r.set(id.to_u64(), RowOf(site, slot)) ?? $r, work, paths, site_free, observations, fx }
+	# The loop above makes `id` an index of `$r`, so `set` cannot fail. A
+	# fallback naming `$r` keeps it live across `set`, which must then copy
+	# every route; only a specialized build, which sees through the call,
+	# avoided that, and under Boxy (`--specialize=no`) each row a site
+	# placed copied the routes, so a mount was quadratic.
+	{ cmds, next, free, routes: $r.set(id.to_u64(), RowOf(site, slot)) ?? crash "internal: row route", work, paths, site_free, observations, fx }
 }
 
 ## Allocate an each-site id (template id).
