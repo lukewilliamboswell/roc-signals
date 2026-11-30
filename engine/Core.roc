@@ -4,6 +4,7 @@ import ReadyIndex
 import Spelling
 import Layout
 import TableCore exposing [Table]
+import OrderedTableCore exposing [OrderedTable]
 import Sig
 import FxCore
 import Services
@@ -505,6 +506,40 @@ Core := [].{
 			},
 			restart: |t| wrap(TableCore.kept(unwrap(init), TableCore.mark(TableCore.begin_changes(unwrap(t))))),
 			tables: |base, get, modify| [{ cell: base, ready: |w| TableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(TableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(TableCore.finish_changes(unwrap(t)))) }],
+		}
+	}
+
+	## The description of one cell holding an [OrderedTable], starting at
+	## `start`: `table_of` for a table whose keys keep the order the app
+	## placed them in. Its lens guards its changes exactly as a table's,
+	## through the same phase, identity and count (`OrderedTableCore`
+	## delegates them to the table it holds), so a `set` of another ordered
+	## table, a reset and an old copy are whole rewrites, and the root rearms
+	## it at the end of each turn that wrote it. It is written out beside
+	## `table_of` rather than shared through a record of functions, so the
+	## modifier of a plain table keeps the exact shape the compiler writes in
+	## place (see `table_of`).
+	ordered_table_of : OrderedTable(k, v), (OrderedTable(k, v) -> wrapped), (wrapped -> OrderedTable(k, v)) -> Cells(whole, wrapped, Cell(whole, wrapped))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_table_of = |start, wrap, unwrap| {
+		init = wrap(start)
+		{
+			init,
+			count: 1,
+			make: |base, get, modify| {
+				cell: base,
+				get,
+				modify: |w, f| modify(
+					w,
+					|t| {
+						began = OrderedTableCore.begin_changes(unwrap(t))
+						before = OrderedTableCore.mark(began)
+						wrap(OrderedTableCore.kept(unwrap(f(wrap(began))), before))
+					},
+				),
+			},
+			restart: |t| wrap(OrderedTableCore.kept(unwrap(init), OrderedTableCore.mark(OrderedTableCore.begin_changes(unwrap(t))))),
+			tables: |base, get, modify| [{ cell: base, ready: |w| OrderedTableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(OrderedTableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(OrderedTableCore.finish_changes(unwrap(t)))) }],
 		}
 	}
 
@@ -9031,6 +9066,33 @@ expect {
 	}
 }
 
+## An ordered table cell is a table cell: a pure turn records its rows and
+## its order, the next turn can undo both from the inverse it reads, the
+## root's rearming leaves it ready, and a `set` of another ordered table is
+## a whole rewrite.
+expect {
+	start = OrderedTable.from_list([{ key: 1.U64, row: "a" }, { key: 2, row: "b" }, { key: 3, row: "c" }])?
+	store = Core.store_of({}, { steps: Core.ordered_table_of(start, |t| t, |t| t), note: Core.cell(0.U64) }.Core.Cells)
+	cells = store.cells()
+	moved = store.after([cells.steps.update(|table| table.move(3, First).insert_at(4, "d", After(1)).update(2, |row| "${row}!"))])
+	undo = moved.read(cells.steps).inverse()?
+	undone = moved.after([cells.steps.update(|table| table.apply(undo))])
+	replaced = undone.after([cells.steps.set(start)])
+	keys = |table| table.to_list().map(|e| e.key)
+	actual = {
+		moved: keys(moved.read(cells.steps)),
+		row: moved.read(cells.steps).get(2)?,
+		changed: match moved.read(cells.steps).changes() {
+			Keyed(record) => record.len()
+			Rewritten => 999
+		},
+		undone: undone.read(cells.steps).to_list(),
+		ready: OrderedTableCore.is_ready(undone.read(cells.steps)),
+		replaced: replaced.read(cells.steps).changes() == Rewritten,
+	}
+	actual == { moved: [3, 1, 4, 2], row: "b!", changed: 3, undone: start.to_list(), ready: True, replaced: True }
+}
+
 ## A reset and its refinements are one pure turn. The rewrite remains whole
 ## through the refinements; a later keyed writing turn starts its own record.
 expect {
@@ -9324,7 +9386,16 @@ expect {
 	store = Core.store_of({}, { items: Core.table(start), focus: Core.cell(Unselected) }.Cells)
 	cells = store.cells()
 	focused = Core.keyed_maybe(cells.focus.signal(), "focus", "")
-	named = Core.keyed(cells.focus.signal().map(|held| match held { Selected(key) => key.to_str(), Unselected => "" }), "focus", "")
+	named = Core.keyed(
+		cells.focus.signal().map(
+			|held| match held {
+				Selected(key) => key.to_str()
+				Unselected => ""
+			},
+		),
+		"focus",
+		"",
+	)
 	decide = |payload| match payload {
 		"two" => [cells.focus.set(Selected(2))]
 		"three" => [cells.focus.set(Selected(3))]

@@ -257,13 +257,64 @@ TableCore := [].{
 	## write adds one to the count and a whole rewrite stores the count after
 	## the mark.
 	kept : Table(k, v), { id : U64, start : U64, version : U64 } -> Table(k, v)
-	kept = |table, before|
+	kept = |table, before| TableCore.judge(table, before).table
+
+	## For the engine: `kept`, and whether it kept the changes (`Own`) or
+	## stored the table as a whole rewrite (`Rewritten`). An ordered table
+	## keeps its order's changes beside the rows' and drops them with these.
+	judge : Table(k, v), { id : U64, start : U64, version : U64 } -> { table : Table(k, v), how : [Own, Rewritten] }
+	judge = |table, before|
 		if table.id == before.id and table.start == before.start and table.phase == Writing {
-			{ ..table, phase: Writing }
+			{ table: { ..table, phase: Writing }, how: Own }
 		} else {
 			{ rows, .. } = table
-			{ rows, record: Dict.empty(), whole: Rewritten, version: before.version + 1, start: before.start, id: before.id, phase: Writing }
+			{ table: { rows, record: Dict.empty(), whole: Rewritten, version: before.version + 1, start: before.start, id: before.id, phase: Writing }, how: Rewritten }
 		}
+
+	## For the engine: record `key`'s row as written without changing it, as
+	## a write of the row would (its first earlier row, one more version).
+	## An ordered table notes a key it moves: the move changes no row, and
+	## the key is one the turn wrote. A key the table does not hold leaves it
+	## as it was.
+	note : Table(k, v), k -> Table(k, v)
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	note = |table, key| match table {
+		{ rows, record, whole, version: now, start, id, phase } => match rows.get(key) {
+			Err(_) => { rows, record, whole, version: now, start, id, phase }
+			Ok(row) => {
+				next_record = match whole {
+					Rewritten => record
+					Keyed => if (record.contains(key)) record else record.insert(key, Was(row))
+				}
+				{ rows, record: next_record, whole, version: now + 1, start, id, phase }
+			}
+		}
+	}
+
+	## For the engine: `remove`, also answering the row it removed, which an
+	## ordered table keeps to undo the removal in place.
+	pop : Table(k, v), k -> { table : Table(k, v), row : Try(v, [Missing]) }
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	pop = |table, key| match table {
+		{ rows, record, whole, version: now, start, id, phase } => match rows.get(key) {
+			Err(_) => { table: { rows, record, whole, version: now, start, id, phase }, row: Err(Missing) }
+			Ok(row) => {
+				next_record = match whole {
+					Rewritten => record
+					Keyed => if (record.contains(key)) record else record.insert(key, Was(row))
+				}
+				{ table: { rows: drop_key(rows, key), record: next_record, whole, version: now + 1, start, id, phase }, row: Ok(row) }
+			}
+		}
+	}
+
+	## For the engine: the same table with its changes taken as a whole
+	## rewrite, as `update_all` leaves them, at the same version. An ordered
+	## table collapses a turn whose order changes outgrow their bound.
+	forget : Table(k, v) -> Table(k, v)
+	forget = |table| match table {
+		{ rows, record, version: now, start, id, phase, .. } => { rows, record: if (record.is_empty()) record else Dict.empty(), whole: Rewritten, version: now, start, id, phase }
+	}
 }
 
 ## Look `key` up and let `decide` choose the write: `Keep` leaves the table

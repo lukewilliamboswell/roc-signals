@@ -3,6 +3,7 @@ import Core
 import Web
 import Layout
 import TableCore
+import OrderedTableCore
 import EntryRoutes
 import SignalCore
 import Services
@@ -396,6 +397,183 @@ Engine := [].{
 	table : Table(k, v) -> Cells(whole, Table(k, v), Cell(whole, Table(k, v)))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	table = |{ t }| { d: Core.table_of(t, outer, inner).map(wrap_cell) }
+
+	## Where a row goes in an [OrderedTable]: first, last, or just before or
+	## just after the row of another key.
+	Place(k) : [First, Last, Before(k), After(k)]
+
+	## One write of an ordered table, as `OrderedTable.inverse` gives it and
+	## `OrderedTable.apply` replays it: `Put` replaces a held key's row where
+	## it is or inserts an absent key at its place, `Move` moves a held key,
+	## `Remove` removes one.
+	OrderedWrite(k, v) : [Put(k, v, Place(k)), Move(k, Place(k)), Remove(k)]
+
+	## Keyed rows in the order the user placed them: a to-do list ordered by
+	## hand, the cards of a column, the steps of a plan, an outline. Each row
+	## is found by its key, as in a [Table], and also has a place: a write
+	## names the row it moves and where it goes (`Before(key)`, `After(key)`,
+	## `First`, `Last`), so moving one row writes one row, never every row's
+	## rank. Draw it with `ordered_view` or `ordered_view_where`.
+	##
+	## A write that cannot apply leaves the table as it was and records
+	## nothing: a key it already holds for `insert_at`, a key it does not hold
+	## for `move`, `replace`, `update` and `remove`, an anchor it does not
+	## hold, a row anchored at itself, and a move to where the row already
+	## is. An earlier write of the same event may have removed the row or the
+	## anchor, which no app can avoid; a decision that must tell the user
+	## reads the table first. A table of rows sorted by a field the user does
+	## not choose is a [Table] drawn through a `table_view`.
+	OrderedTable(k, v) :: { t : OrderedTableCore.OrderedTable(k, v) }.{
+
+		## Build an ordered table from keyed rows, in the order given, or
+		## `Err(DuplicateKey(key))` naming the first key two rows share. As
+		## with `Table.from_list`, a top-level constant that crashes on `Err`
+		## makes a repeated key in the program a compile error, and writing
+		## the table into its cell (`steps.set(table)`) is a whole rewrite.
+		from_list : List({ key : k, row : v }) -> Try(OrderedTable(k, v), [DuplicateKey(k)])
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		from_list = |keyed_rows| match OrderedTableCore.OrderedTable.from_list(keyed_rows) {
+			Ok(built) => Ok({ t: built })
+			Err(DuplicateKey(key)) => Err(DuplicateKey(key))
+		}
+
+		## An ordered table with no rows.
+		empty : {} -> OrderedTable(k, v)
+		empty = |_| { t: OrderedTableCore.OrderedTable.empty({}) }
+
+		## The number of rows.
+		len : OrderedTable(k, v) -> U64
+		len = |{ t }| t.len()
+
+		## The row at a key, or `Missing`.
+		get : OrderedTable(k, v), k -> Try(v, [Missing])
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		get = |{ t }, key| t.get(key)
+
+		## Whether a key has a row.
+		contains : OrderedTable(k, v), k -> Bool
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		contains = |{ t }, key| t.contains(key)
+
+		## The row at a position, counting from 0, with its key. Finding a
+		## position costs the table's chunk count, not its rows.
+		at : OrderedTable(k, v), U64 -> Try({ key : k, row : v }, [OutOfBounds])
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		at = |{ t }, index| t.at(index)
+
+		## The position of a key's row, counting from 0.
+		index_of : OrderedTable(k, v), k -> Try(U64, [Missing])
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		index_of = |{ t }, key| t.index_of(key)
+
+		## The first row, with its key.
+		first : OrderedTable(k, v) -> Try({ key : k, row : v }, [Empty])
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		first = |{ t }| t.first()
+
+		## The last row, with its key.
+		last : OrderedTable(k, v) -> Try({ key : k, row : v }, [Empty])
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		last = |{ t }| t.last()
+
+		## The keys just before and just after a key's row: what a "move up"
+		## or "move down" decision reads (`Before(before)`, `After(after)`).
+		neighbours : OrderedTable(k, v), k -> Try({ before : Try(k, [First]), after : Try(k, [Last]) }, [Missing])
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		neighbours = |{ t }, key| t.neighbours(key)
+
+		## The `count` rows from position `start`, in order, with their keys.
+		slice : OrderedTable(k, v), Window -> List({ key : k, row : v })
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		slice = |{ t }, window| t.slice(window)
+
+		## Visit every row in order, carrying an accumulated result.
+		fold : OrderedTable(k, v), state, (state, k, v -> state) -> state
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		fold = |{ t }, initial, step| t.fold(initial, step)
+
+		## Every row with its key, in order.
+		to_list : OrderedTable(k, v) -> List({ key : k, row : v })
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		to_list = |{ t }| t.to_list()
+
+		## Add a row at a key the table does not hold, at a place. A key it
+		## holds, or an anchor it does not, leaves the table as it was.
+		insert_at : OrderedTable(k, v), k, v, Place(k) -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		insert_at = |{ t }, key, row, place| { t: t.insert_at(key, row, place) }
+
+		## Replace a held key's row where it is, or add an absent key at a
+		## place.
+		put_at : OrderedTable(k, v), k, v, Place(k) -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		put_at = |{ t }, key, row, place| { t: t.put_at(key, row, place) }
+
+		## Replace a held key's row, keeping its place. A missing key leaves
+		## the table as it was.
+		replace : OrderedTable(k, v), k, v -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		replace = |{ t }, key, row| { t: t.replace(key, row) }
+
+		## Change a held key's row with a pure function, keeping its place. A
+		## missing key leaves the table as it was.
+		update : OrderedTable(k, v), k, (v -> v) -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		update = |{ t }, key, change| { t: t.update(key, change) }
+
+		## Move a held key's row to a place, keeping its row: a drawn row of
+		## it moves with its state. A missing key or anchor, the key as its
+		## own anchor, and the place the row already has leave the table as
+		## it was.
+		move : OrderedTable(k, v), k, Place(k) -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		move = |{ t }, key, place| { t: t.move(key, place) }
+
+		## Remove a held key's row. A missing key leaves the table as it was.
+		remove : OrderedTable(k, v), k -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		remove = |{ t }, key| { t: t.remove(key) }
+
+		## Change every row with a pure function, keeping the order. This is
+		## a whole rewrite: every view of the table draws its window again.
+		update_all : OrderedTable(k, v), (k, v -> v) -> OrderedTable(k, v)
+		update_all = |{ t }, change| { t: t.update_all(change) }
+
+		## The last writing turn's keys (rows written, added, removed or
+		## moved), each with its row before the turn first wrote it, or
+		## `Rewritten`. Unrelated turns keep them; the next writing turn
+		## replaces them.
+		changes : OrderedTable(k, v) -> [Keyed(Dict(k, [Absent, Was(v)])), Rewritten]
+		changes = |{ t }| t.changes()
+
+		## The writes that undo the last writing turn, its rows and its order
+		## alike, or `Rewritten` for a whole rewrite or a turn whose order
+		## changes outgrew their bound (more than one per eight rows of the
+		## table, beyond 64). A later event's decision reads it before writing
+		## and applies it to undo that turn.
+		inverse : OrderedTable(k, v) -> Try(List(OrderedWrite(k, v)), [Rewritten])
+		inverse = |{ t }| t.inverse()
+
+		## Apply writes in list order, recording each.
+		apply : OrderedTable(k, v), List(OrderedWrite(k, v)) -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		apply = |{ t }, writes| { t: t.apply(writes) }
+	}
+
+	## The description of one cell holding an [OrderedTable], starting at
+	## `start`. Its cell is an ordinary [Cell] whose writes are the table's
+	## own operations, recorded as a table's are, so `ordered_view` draws
+	## its window from the rows and places a turn wrote:
+	##
+	## ```
+	## Engine.handle_by(key, |id, _| [steps.update(|table| table.move(id, First))])
+	## ```
+	##
+	## A write that leaves another table in the cell (a `set` of a new one,
+	## a copy kept from earlier, a reset) is a whole rewrite.
+	ordered_table : OrderedTable(k, v) -> Cells(whole, OrderedTable(k, v), Cell(whole, OrderedTable(k, v)))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_table = |{ t }| { d: Core.ordered_table_of(t, ordered_outer, ordered_inner).map(wrap_cell) }
 
 	## The primitive form of a table-view plan: keep selects rows, sort gives
 	## their placement values, and compare orders those values. Prefer sort_by
@@ -1527,6 +1705,25 @@ inner = |table| match table {
 ## Wrap the uniquely held representation without retaining another reference.
 outer : TableCore.Table(k, v) -> Engine.Table(k, v)
 outer = |table| { t: table }
+
+## Move the public ordered table's representation into the engine, as
+## `inner` does for a table.
+ordered_inner : Engine.OrderedTable(k, v) -> OrderedTableCore.OrderedTable(k, v)
+ordered_inner = |table| match table {
+	{ t } => t
+}
+
+## Wrap the uniquely held representation without retaining another reference.
+ordered_outer : OrderedTableCore.OrderedTable(k, v) -> Engine.OrderedTable(k, v)
+ordered_outer = |table| { t: table }
+
+## Adapt a generated lens for an ordered view, as `inner_cell` does.
+ordered_inner_cell : Core.Cell(st, Engine.OrderedTable(k, v)) -> Core.Cell(st, OrderedTableCore.OrderedTable(k, v))
+ordered_inner_cell = |c| {
+	cell: c.cell,
+	get: |st| ordered_inner((c.get)(st)),
+	modify: |st, change| (c.modify)(st, |held| ordered_outer(change(ordered_inner(held)))),
+}
 
 ## Adapt a generated lens for a table view. Each modifier moves the wrapper
 ## into its representation and back, so a row update retains unique ownership.
