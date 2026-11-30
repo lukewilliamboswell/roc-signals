@@ -6486,7 +6486,7 @@ export class RocEngineRuntime {
     at += 4;
     if (nfiles !== held.length) throw new ContractFault("contract: port message file count differs from its handles");
     for (let i = 0; i < nfiles; i += 1) {
-      const start = tokenAt(dv, 0, at), len = tokenAt(dv, 0, at + 8);
+      const start = Number(dv.getBigUint64(at, true)), len = Number(dv.getBigUint64(at + 8, true));
       if (!Number.isSafeInteger(start + len)) throw new ContractFault("contract: unrepresentable port file range");
       if (!dry) {
         const file = held[i];
