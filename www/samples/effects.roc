@@ -88,8 +88,8 @@ commands : State(Ctx, Model) -> List(Elem(Ctx))
 commands = |model| {
 	query = model.signal().map(|m| m.query)
 	[
-		Engine.watch(query, |q| [Engine.command(Title(if (q.is_empty()) "Search" else "Search: ${q}"))], Engine.ignore({})),
-		Engine.watch_changes(query, |q| [Engine.command(StorageSet("query", q))], Engine.ignore({})),
+		Engine.watch(query, |q| [Engine.command(Engine.title(if (q.is_empty()) "Search" else "Search: ${q}"))], Engine.ignore({})),
+		Engine.watch_changes(query, |q| [Engine.command(Engine.storage_set(Local, { key: "query", value: q }))], Engine.ignore({})),
 	]
 }
 
@@ -103,7 +103,7 @@ go = |m, url| { ..m, url, nav: m.nav.post(url) }
 
 routing : State(Ctx, Model) -> List(Elem(Ctx))
 routing = |model| [
-	Engine.on_post(model.signal().map(|m| m.nav), |url| [Engine.command(Push(url))], Engine.ignore({})),
+	Engine.on_post(model.signal().map(|m| m.nav), |url| [Engine.command(Engine.push(url))], Engine.ignore({})),
 	Html.button("Settings", [], model.update(|m| go(m, "/settings"))),
 	Engine.watch(
 		Engine.const({}),
@@ -165,7 +165,7 @@ search_box = |model| {
 ## list of `Engine.Command`: a request that awaits a result does not compile
 ## there.
 leaving : State(Ctx, Model) -> Elem(Ctx)
-leaving = |model| Engine.on_cleanup("restore title", model.signal(), |_| [Title("Search")])
+leaving = |model| Engine.on_cleanup("restore title", model.signal(), |_| [Engine.title("Search")])
 
 # endregion cleanup
 
@@ -221,7 +221,7 @@ restore_scroll = |signal| Engine.on_cleanup("restore page position", signal, |_|
 ## the failure subscription also hears refused writes to local storage.
 drafts : State(Ctx, Model) -> List(Elem(Ctx))
 drafts = |model| [
-	Engine.on_post_by(model.signal().map(|m| m.drafts), model.signal().map(|m| m.query), |query, _| [Engine.command(SessionStorageSet("query.draft", query))], Engine.ignore({})),
+	Engine.on_post_by(model.signal().map(|m| m.drafts), model.signal().map(|m| m.query), |query, _| [Engine.command(Engine.storage_set(Session, { key: "query.draft", value: query }))], Engine.ignore({})),
 	Engine.watch(
 		Engine.const({}),
 		|_| [Engine.storage_write_failures({})],

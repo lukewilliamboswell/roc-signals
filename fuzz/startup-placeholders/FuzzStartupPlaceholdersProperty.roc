@@ -1,7 +1,8 @@
-import fz.Fuzz
-import pf.Core
+import star.Fuzz
+import star.Star
+import engine.Core
 import pf.Dom
-import pf.EntryRoutes
+import engine.EntryRoutes
 import Reference
 
 Input : { initial : U8, mode : U8, events : List(U8) }
@@ -338,7 +339,7 @@ picture = |dom, index| {
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	Fuzz.expect_no_leaks!(|| run(input))
+	Star.expect_no_leaks!(|| run(input))
 	Fuzz.keep
 }
 

@@ -11,6 +11,6 @@
     (run-effect 3)
     (expect-text (test-id "preview") "{\"name\":\"Ada\",\"age\":\"36\"}\n{\"name\":\"Alan\",\"age\":\"\"}\n")
     (click (role button :name "Save"))
-    (expect-saved 1 "people.jsonl" "{\"name\":\"Ada\",\"age\":\"36\"}\n{\"name\":\"Alan\",\"age\":\"\"}\n")
+    (expect-download 1 "people.jsonl" "{\"name\":\"Ada\",\"age\":\"36\"}\n{\"name\":\"Alan\",\"age\":\"\"}\n")
   )
 )

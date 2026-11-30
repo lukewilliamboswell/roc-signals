@@ -21,6 +21,27 @@ CompilerProfile :: [].{
 			Err(_) => given.requested
 		}
 
+	## The flags and notice for the app build cache on this exact compiler.
+	build_cache : Str -> { flags : List(Str), notice : Str }
+	build_cache = |compiler| match rows.find_first(|row| row.compiler == compiler and row.target == "app-build" and row.requested == "cache") {
+		Ok(row) => { flags: [row.effective], notice: "SKIP cached app builds on ${compiler}: ${row.issue}; using ${row.effective}." }
+		Err(_) => { flags: [], notice: "" }
+	}
+
+	## Lowering flags for affected fixtures. On the pinned nightly, the
+	## development worker codec fixtures reach V8's stack limit in Boxy while
+	## encoding recursive output, before the codec can refuse it at depth 128.
+	## Specialization preserves that test on the same optimization profile.
+	## Related V8 Boxy stack report: https://github.com/roc-lang/roc/issues/12778.
+	app_lowering : Str, Str, { target : Str, opt : Str } -> List(Str)
+	app_lowering = |compiler, main, profile| {
+		wasm_dev = profile.target == "wasm32" and profile.opt == "dev"
+		match rows.find_first(|row| row.compiler == compiler and row.requested == main and (row.target == "app-lowering" or (wasm_dev and row.target == "wasm-dev-lowering"))) {
+			Ok(row) => [row.effective]
+			Err(_) => []
+		}
+	}
+
 	## Name the unavailable profile and the actual one before compiling. This
 	## skips a compiler profile, never a story, assertion or worker operation.
 	notice : { compiler : Str, target : Str, requested : Str } -> Str
@@ -87,4 +108,17 @@ expect {
 		CompilerProfile.effective({ ..given, compiler: "nightly-2026-11-19-future" }) == "speed" and
 			["arm64mac", "x64musl", "x64mac", "x64win"].all(|target| CompilerProfile.effective({ ..given, target }) == "speed") and
 				CompilerProfile.notice(given) == "SKIP native-fuzz --opt=speed on nightly-2026-11-18-a520eed: https://github.com/roc-lang/roc/issues/13197; using --opt=size, with every behavior check retained."
+}
+
+## Both recursive worker fixtures retain the native and shipping build flags.
+expect {
+	compiler = "nightly-2026-11-27-f79ae91"
+	["tests/apps/workers/main.roc", "tests/apps/deep-payload/main.roc"].all(
+		|main| [
+			CompilerProfile.app_lowering(compiler, main, { target: "wasm32", opt: "dev" }),
+			CompilerProfile.app_lowering(compiler, main, { target: "wasm32", opt: "size" }),
+			CompilerProfile.app_lowering(compiler, main, { target: "arm64mac", opt: "dev" }),
+			CompilerProfile.app_lowering("nightly-next", main, { target: "wasm32", opt: "dev" }),
+		] == [["--specialize=yes"], [], [], []],
+	)
 }

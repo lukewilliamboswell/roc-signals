@@ -24,3 +24,16 @@ export function profileNotice(given) {
   const row = rows.find(row => row.compiler === given.compiler && row.target === given.target && row.requested === given.requested);
   return !row || row.effective === given.requested ? "" : `SKIP ${given.target} --opt=${given.requested} on ${given.compiler}: ${row.issue}; using --opt=${row.effective}, with every behavior check retained.`;
 }
+
+export function buildCache(compiler) {
+  const row = rows.find(row => row.compiler === compiler && row.target === "app-build" && row.requested === "cache");
+  return row ? { flags: [row.effective], notice: `SKIP cached app builds on ${compiler}: ${row.issue}; using ${row.effective}.` } : { flags: [], notice: "" };
+}
+
+
+export function appLowering(compiler, main, { target, opt } = {}) {
+  const wasmDev = target === "wasm32" && opt === "dev";
+  const row = rows.find(row => row.compiler === compiler && row.requested === main &&
+    (row.target === "app-lowering" || wasmDev && row.target === "wasm-dev-lowering"));
+  return row ? [row.effective] : [];
+}

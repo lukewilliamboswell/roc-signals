@@ -1,5 +1,5 @@
 //! The Wasm host of the web platform, whose engine is Roc code
-//! (`platform/Core.roc`, behind the authoring API in `platform/Engine.roc`).
+//! (`engine/Core.roc`, behind the authoring API in `platform/Engine.roc`).
 //!
 //! The host owns exactly three things between calls: one opaque
 //! `Box(App)` (wrapped as `Box(Iter(App))` until roc-lang/roc#12953 is
@@ -40,8 +40,8 @@ extern fn roc_engine_keys() callconv(.c) RocList;
 extern fn roc_engine_init(boot: RocList) callconv(.c) Step;
 extern fn roc_engine_event(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, payload: RocList) callconv(.c) Step;
 extern fn roc_engine_drop(state: *anyopaque, buf: RocList, wbuf: RocList) callconv(.c) void;
-extern fn roc_engine_files(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, blobs: RocList) callconv(.c) Step;
-extern fn roc_engine_key(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, keys: RocList) callconv(.c) Step;
+extern fn roc_engine_handles(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, handles: RocList) callconv(.c) Step;
+extern fn roc_engine_ingress(state: *anyopaque, buf: RocList, wbuf: RocList, phase: u8, record: RocList, handles: RocList) callconv(.c) Step;
 extern fn roc_engine_work(payload: RocList, handles: RocList) callconv(.c) RocList;
 
 var state: ?*anyopaque = null;
@@ -172,20 +172,22 @@ export fn roc_alloc(size: usize, align_arg: usize) callconv(.c) *anyopaque {
 }
 
 export fn roc_dealloc(ptr: *anyopaque, align_arg: usize) callconv(.c) void {
-    switch (key_heap.route(ptr)) {
-        .not_owned => {},
-        .retired => return,
-        .corrupt => corruptHandle(),
+    if (!retireHandle(ptr)) _ = freeRaw(ptr, align_arg);
+}
+
+fn retireHandle(ptr: *anyopaque) bool {
+    inline for (.{ &blobs, &key_heap, &save_targets }) |heap| {
+        switch (heap.route(ptr)) {
+            .not_owned => {},
+            .retired => return true,
+            .corrupt => corruptHandle(),
+        }
     }
-    switch (blobs.route(ptr)) {
-        .not_owned => _ = freeRaw(ptr, align_arg),
-        .retired => return,
-        .corrupt => corruptHandle(),
-    }
+    return false;
 }
 
 export fn roc_realloc(ptr: *anyopaque, size: usize, align_arg: usize) callconv(.c) *anyopaque {
-    if (blobs.contains(ptr) or key_heap.contains(ptr)) corruptHandle();
+    if (blobs.contains(ptr) or key_heap.contains(ptr) or save_targets.contains(ptr)) corruptHandle();
     const user: [*]u8 = @ptrCast(ptr);
     const header: *const Header = @ptrFromInt(@intFromPtr(user) - @sizeOf(Header));
     const copied = @min(header.requested, size);
@@ -233,10 +235,10 @@ fn poison(class: u32) noreturn {
     cmds = RocList.empty;
     work = RocList.empty;
     pending_payload = RocList.empty;
-    pending_blobs = RocList.empty;
-    pending_keys = RocList.empty;
+    pending_handles = RocList.empty;
     blobs.abandon(nothing);
     key_heap.abandon(nothing);
+    save_targets.abandon(nothing);
     state = null;
     held = null;
     @trap();
@@ -264,7 +266,7 @@ fn outOfMemory(size: usize) noreturn {
 // one way it can say something that is not a command. The text of each `dbg`
 // a call ran is kept in `dbg.zig`'s buffer, in static storage, until the next
 // call into Roc, or the next staging of a payload (`payload_reserve`) or of
-// handles (`files_stage`), clears it: the runtime reads it after the call
+// handles (`handles_stage`), clears it: the runtime reads it after the call
 // returns, or after it trapped, since a trap leaves the buffer as it was.
 
 /// The `dbg` text of the last call into Roc: 4096 bytes of entries, one
@@ -280,7 +282,7 @@ export fn roc_dbg(bytes: [*]const u8, len: usize) callconv(.c) void {
 /// The address of the last call's `dbg` text: `dropped:u32`, then each entry
 /// as `len:u32 kept:u32 text:kept`. It stays readable after the call returns
 /// or traps, until the next call into Roc or the next `payload_reserve` or
-/// `files_stage` clears it, so the runtime reads it before staging anything
+/// `handles_stage` clears it, so the runtime reads it before staging anything
 /// for the next call. Static storage: it never allocates, and answers when
 /// the instance is poisoned.
 export fn dbg_ptr() callconv(.c) usize {
@@ -427,7 +429,7 @@ export fn event(node: u32, handler: u32) callconv(.c) u32 {
 }
 
 /// Run one worker job (design.md, "Workers" and Appendix B). The staged
-/// payload, `name:str input:rest`, and the handles `files_stage` minted for
+/// payload, `name:str input:rest`, and the handles `handles_stage` minted for
 /// the job's files, in the request's order, move into Roc, which runs the
 /// catalogue's task of that name; its answer, `n:u32 (token:u64)*
 /// output:rest`, takes the command buffer's slot and stays readable through
@@ -437,7 +439,7 @@ export fn event(node: u32, handler: u32) callconv(.c) u32 {
 /// answer belongs to the host until the next call; the handles the answer
 /// names are released by Roc when the call returns (retired, not freed), so
 /// their tokens still resolve until the worker script drains
-/// `files_released`. The task may call the hosted effects below for the
+/// `handles_released`. The task may call the hosted effects below for the
 /// length of the call. A mounted instance (the page's) never runs a job:
 /// calling it there is a contract fault, and so is a crash in the job (an
 /// unknown name or an undecodable payload is a `contract:` crash), which
@@ -448,10 +450,9 @@ fn runWork() callconv(.c) void {
     if (fault_class == 0) dbg.clear();
     refuseIfWorkOnPage("work");
     const payload = pending_payload;
-    const handles = pending_blobs;
+    const handles = takePendingHandles();
     const previous = cmds;
     pending_payload = RocList.empty;
-    pending_blobs = RocList.empty;
     cmds = RocList.empty;
     releaseList(previous);
     in_task = true;
@@ -517,7 +518,7 @@ fn forgetHeld() void {
 
 /// Prepare and keep a state (design.md, Appendix B): the state held before
 /// is released first, so an instance never holds two, then the staged
-/// payload, `prep:str init:rest`, and the handles `files_stage` minted for
+/// payload, `prep:str init:rest`, and the handles `handles_stage` minted for
 /// the preparation's files move into Roc, which runs that preparation and
 /// returns the state the host keeps. The previous job's answer is released
 /// too; a prepare has none. Refuses like `work` when an engine state is
@@ -533,9 +534,8 @@ export fn prepare() callconv(.c) void {
     cmds = RocList.empty;
     releaseList(previous);
     const payload = pending_payload;
-    const handles = pending_blobs;
+    const handles = takePendingHandles();
     pending_payload = RocList.empty;
-    pending_blobs = RocList.empty;
     in_task = true;
     held = roc_engine_prepare(payload, handles);
     in_task = false;
@@ -556,9 +556,8 @@ export fn ask() callconv(.c) void {
     cmds = RocList.empty;
     releaseList(previous);
     const payload = pending_payload;
-    const handles = pending_blobs;
+    const handles = takePendingHandles();
     pending_payload = RocList.empty;
-    pending_blobs = RocList.empty;
     in_task = true;
     const step = roc_engine_ask(owned, payload, handles);
     in_task = false;
@@ -585,196 +584,163 @@ export fn forget() callconv(.c) void {
 // heap, and Roc's reference count decides when the app is done with it. A
 // handle whose last reference went is retired, not freed: its token stays
 // valid until the runtime has performed the batch's effects (which may still
-// name it) and then drains the released list with `files_released`.
+// name it) and then drains the released list with `handles_released`.
 
-/// The most file handles live at once in one instance (design.md,
-/// "Boundedness"). Files an event carries beyond the free slots are refused.
+/// The bound applies independently to each heap. The list staged for a
+/// turn has room for at most the sum of those bounds.
 const max_files: usize = 64;
+const max_keys: usize = 64;
+const max_targets: usize = 64;
+const max_handles = max_files + max_keys + max_targets;
 
 var blobs: resources.Heap(.blob, max_files, void) = .{};
-
-/// The handles minted for the next `event_files`, as a Roc
-/// `List(Box(U64))` the host owns until the call moves it into Roc.
-var pending_blobs: RocList = RocList.empty;
-
-/// The tokens of the staged handles, then of the released ones, for
-/// JavaScript to read (`files_tokens`).
-var tokens: [max_files]u64 = @splat(0);
-
-/// Mint up to `n` handles for the next `event_files`, as many as there are
-/// free slots: returns how many, their tokens readable at `files_tokens()`.
-/// Handles staged before and never delivered are released first, so at most
-/// one staged set exists. JavaScript must re-read `memory.buffer` after this
-/// call.
-export fn files_stage(n: u32) callconv(.c) u32 {
-    refuseIfPoisoned();
-    dbg.clear();
-    dropPendingBlobs();
-    dropPendingKeys();
-    const want = @min(@as(usize, n), max_files - blobs.live_count);
-    if (want == 0) return 0;
-    // A list of box pointers, each element the address of a handle's payload.
-    const elems: [*]usize = @ptrCast(@alignCast(refcountedList(want, @sizeOf(usize))));
-    for (0..want) |i| {
-        const payload = blobs.mint({}) orelse unreachable;
-        elems[i] = @intFromPtr(payload);
-        tokens[i] = payload.*;
-    }
-    pending_blobs = .{ .ptr = @ptrCast(elems), .len = want, .cap = want << 1 };
-    return @intCast(want);
-}
-
-/// Release staged handles no call took: nothing in Roc refers to them yet,
-/// so the host retires them itself.
-fn dropPendingBlobs() void {
-    const p = pending_blobs.ptr orelse return;
-    const elems: [*]usize = @ptrCast(@alignCast(p));
-    for (0..pending_blobs.len) |i| _ = blobs.route(@ptrFromInt(elems[i] - 8));
-    _ = freeRaw(p - 2 * @sizeOf(usize), @alignOf(usize));
-    pending_blobs = RocList.empty;
-}
-
-/// Where `files_stage` and `files_released` leave their tokens.
-export fn files_tokens() callconv(.c) usize {
-    return @intFromPtr(&tokens);
-}
-
-/// A files-kind event (design.md, Appendix B): the staged payload is the
-/// event's file record and the staged handles its files, in order; both move
-/// into Roc for one turn, like `event`.
-export fn event_files(node: u32, handler: u32) callconv(.c) u32 {
-    refuseIfPoisoned();
-    dbg.clear();
-    const owned = state orelse @trap();
-    const buf = cmds;
-    const wbuf = work;
-    const record = pending_payload;
-    const staged = pending_blobs;
-    state = null;
-    cmds = RocList.empty;
-    work = RocList.empty;
-    pending_payload = RocList.empty;
-    pending_blobs = RocList.empty;
-    const step = roc_engine_files(owned, buf, wbuf, node, handler, record, staged);
-    state = step.state;
-    cmds = step.cmds;
-    work = step.work;
-    return @intFromBool(dbg.used != 0);
-}
-
-/// After JavaScript has applied a batch and performed its effects: free the
-/// slots of the handles Roc released and return how many, their tokens
-/// readable at `files_tokens()`, so the runtime lets their `Blob`s go.
-export fn files_released() callconv(.c) u32 {
-    if (fault_class != 0) return 0;
-    var n: usize = 0;
-    var token: u64 = 0;
-    while (n < max_files and blobs.releaseOne(&token, nothing)) : (n += 1) tokens[n] = token;
-    return @intCast(n);
-}
-
-// ---------------------------------------------------------------------------
-// Non-extractable crypto keys use a separate typed heap. Like files, Roc owns
-// their Box(U64) references; JS releases the browser key only after effects.
-
-/// The most key handles live at once in one instance (design.md,
-/// "Boundedness"). Derivation beyond the free slots answers Refused.
-const max_keys: usize = 64;
-
 var key_heap: resources.Heap(.key, max_keys, void) = .{};
+var save_targets: resources.Heap(.save_target, max_targets, void) = .{};
 
-/// The handles minted for the next `event_key`, as a Roc
-/// `List(Box(U64))` the host owns until the call moves it into Roc.
-var pending_keys: RocList = RocList.empty;
+/// The host owns this List(Box(U64)) until it moves into one Roc call.
+var pending_handles: RocList = RocList.empty;
+/// The last stage or release call's tokens, readable until the next one.
+var handle_tokens: [max_handles]u64 = @splat(0);
 
-/// The tokens of the staged handles, then of the released ones, for
-/// JavaScript to read (`keys_tokens`).
-var key_tokens: [max_keys]u64 = @splat(0);
-
-/// Mint up to `n` handles for the next `event_key`, as many as there are
-/// free slots: returns how many, their tokens readable at `keys_tokens()`.
-/// Handles staged before and never delivered are released first, so at most
-/// one staged set exists. JavaScript must re-read `memory.buffer` after this
-/// call.
-export fn keys_stage(n: u32) callconv(.c) u32 {
+/// Start staging at most capacity handles, retiring any undelivered set.
+export fn handles_begin(capacity: u32) callconv(.c) void {
     refuseIfPoisoned();
     dbg.clear();
-    dropPendingKeys();
-    dropPendingBlobs();
-    const want = @min(@as(usize, n), max_keys - key_heap.live_count);
-    if (want == 0) return 0;
-    // A list of box pointers, each element the address of a handle's payload.
-    const elems: [*]usize = @ptrCast(@alignCast(refcountedList(want, @sizeOf(usize))));
+    dropPendingHandles();
+    if (capacity > max_handles) badHandleStage();
+    if (capacity == 0) return;
+    const data = refcountedList(capacity, @sizeOf(usize));
+    const elems: [*]usize = @ptrCast(@alignCast(data));
+    (elems - 2)[0] = 0;
+    pending_handles = .{ .ptr = data, .len = 0, .cap = @as(usize, capacity) << 1 };
+}
+
+/// Append at most n handles of the requested kind in delivery order. Read
+/// the minted tokens using handles_tokens before making another call that
+/// stages or releases handles, and refresh memory.buffer after this call.
+export fn handles_stage(kind: u32, n: u32) callconv(.c) u32 {
+    refuseIfPoisoned();
+    dbg.clear();
+    return switch (kind) {
+        @backingInt(resources.Kind.blob) => stageHandles(&blobs, n),
+        @backingInt(resources.Kind.key) => stageHandles(&key_heap, n),
+        @backingInt(resources.Kind.save_target) => stageHandles(&save_targets, n),
+        else => badHandleStage(),
+    };
+}
+
+fn stageHandles(heap: anytype, n: usize) u32 {
+    if (n > (pending_handles.cap >> 1) - pending_handles.len) badHandleStage();
+    if (n == 0) return 0;
+    const elems: [*]usize = @ptrCast(@alignCast(pending_handles.ptr orelse unreachable));
     var minted: usize = 0;
-    while (minted < want) : (minted += 1) {
-        // A generation-exhausted slot stays unavailable: refusing a key is
-        // preferable to wrapping its token or aliasing an earlier lifetime.
-        const payload = key_heap.mint({}) orelse break;
-        elems[minted] = @intFromPtr(payload);
-        key_tokens[minted] = payload.*;
+    while (minted < n) : (minted += 1) {
+        const payload = heap.mint({}) orelse break;
+        elems[pending_handles.len + minted] = @intFromPtr(payload);
+        handle_tokens[minted] = payload.*;
     }
-    if (minted == 0) {
-        _ = freeRaw(@as([*]u8, @ptrCast(elems)) - 2 * @sizeOf(usize), @alignOf(usize));
-        return 0;
-    }
-    (elems - 2)[0] = minted;
-    pending_keys = .{ .ptr = @ptrCast(elems), .len = minted, .cap = want << 1 };
+    pending_handles.len += minted;
+    (elems - 2)[0] = pending_handles.len;
     return @intCast(minted);
 }
 
-/// Release staged handles no call took: nothing in Roc refers to them yet,
-/// so the host retires them itself.
-fn dropPendingKeys() void {
-    const p = pending_keys.ptr orelse return;
-    const elems: [*]usize = @ptrCast(@alignCast(p));
-    for (0..pending_keys.len) |i| _ = key_heap.route(@ptrFromInt(elems[i] - 8));
-    _ = freeRaw(p - 2 * @sizeOf(usize), @alignOf(usize));
-    pending_keys = RocList.empty;
+fn badHandleStage() noreturn {
+    const msg = "contract: invalid handle staging kind or capacity";
+    keepError(msg.ptr, msg.len);
+    poison(1);
 }
 
-/// Where `keys_stage` and `keys_released` leave their tokens.
-export fn keys_tokens() callconv(.c) usize {
-    return @intFromPtr(&key_tokens);
+fn dropPendingHandles() void {
+    const data = pending_handles.ptr orelse return;
+    const elems: [*]usize = @ptrCast(@alignCast(data));
+    for (elems[0..pending_handles.len]) |payload| {
+        if (!retireHandle(@ptrFromInt(payload - 8))) corruptHandle();
+    }
+    _ = freeRaw(data - 2 * @sizeOf(usize), @alignOf(usize));
+    pending_handles = RocList.empty;
 }
 
-/// A derived-key result (design.md, Appendix B): the staged payload is tag
-/// 27 alone and the staged set holds exactly one key handle. Both move
-/// into Roc for one turn, like `event`.
-export fn event_key(node: u32, handler: u32) callconv(.c) u32 {
+fn takePendingHandles() RocList {
+    if (pending_handles.len == 0) dropPendingHandles();
+    const staged = pending_handles;
+    pending_handles = RocList.empty;
+    return staged;
+}
+
+/// Address of the tokens from the last handles_stage or handles_released.
+export fn handles_tokens() callconv(.c) usize {
+    return @intFromPtr(&handle_tokens);
+}
+
+/// Free retired slots after the batch and its effects. The runtime releases
+/// the objects named by the resulting tokens.
+export fn handles_released(kind: u32) callconv(.c) u32 {
+    if (fault_class != 0) return 0;
+    return switch (kind) {
+        @backingInt(resources.Kind.blob) => releaseHandles(&blobs),
+        @backingInt(resources.Kind.key) => releaseHandles(&key_heap),
+        @backingInt(resources.Kind.save_target) => releaseHandles(&save_targets),
+        else => badHandleStage(),
+    };
+}
+
+fn releaseHandles(heap: anytype) u32 {
+    var len: usize = 0;
+    while (heap.releaseOne(&handle_tokens[len], nothing)) : (len += 1) {}
+    return @intCast(len);
+}
+
+const HandleEvent = enum { generic, ingress };
+
+fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
     refuseIfPoisoned();
     dbg.clear();
     const owned = state orelse @trap();
     const buf = cmds;
     const wbuf = work;
     const record = pending_payload;
-    const staged = pending_keys;
+    const staged = takePendingHandles();
     state = null;
     cmds = RocList.empty;
     work = RocList.empty;
     pending_payload = RocList.empty;
-    pending_keys = RocList.empty;
-    const step = roc_engine_key(owned, buf, wbuf, node, handler, record, staged);
+    const step = switch (kind) {
+        .generic => roc_engine_handles(owned, buf, wbuf, address, handler, record, staged),
+        .ingress => roc_engine_ingress(owned, buf, wbuf, @intCast(address), record, staged),
+    };
     state = step.state;
     cmds = step.cmds;
     work = step.work;
     return @intFromBool(dbg.used != 0);
 }
 
-/// After JavaScript has applied a batch and performed its effects: free the
-/// slots of the handles Roc released and return how many, their tokens
-/// readable at `keys_tokens()`, so the runtime lets their `CryptoKey`s go.
-export fn keys_released() callconv(.c) u32 {
-    if (fault_class != 0) return 0;
-    var n: usize = 0;
-    var token: u64 = 0;
-    while (n < max_keys and key_heap.releaseOne(&token, nothing)) : (n += 1) key_tokens[n] = token;
-    return @intCast(n);
+/// Deliver staged bytes and handles to a platform event decoder.
+export fn event_handles(node: u32, handler: u32) callconv(.c) u32 {
+    return callHandles(.generic, node, handler);
+}
+
+/// Deliver one service result to its request id.
+export fn event_service(handler: u32) callconv(.c) u32 {
+    return callHandles(.generic, 0xffffffff, handler);
+}
+
+/// Deliver one root ingress occurrence, moving the staged record and handles
+/// to Roc. Roc checks the phase and startup barrier before running the turn.
+export fn ingress(phase: u32) callconv(.c) u32 {
+    refuseIfPoisoned();
+    if (phase > 255) {
+        dbg.clear();
+        const msg = "contract: invalid phase at program root ingress";
+        keepError(msg.ptr, msg.len);
+        poison(1);
+    }
+    return callHandles(.ingress, phase, 0);
 }
 
 // ---------------------------------------------------------------------------
 // Hosted effects (design.md, "Workers"). A worker instance runs a job with
 // `work()` (or `prepare()` and `ask()`): the job's files are handles the
-// worker script staged with `files_stage`, in the request's order, and the
+// worker script staged with `handles_stage`, in the request's order, and the
 // task calls the platform's hosted effects on them (`roc_task_*`, below).
 // Each hosted effect is performed by an import of the worker script, which
 // holds the browser objects behind the tokens; the host only checks that a
@@ -844,7 +810,7 @@ fn hostedSize(token: u64) callconv(.c) u64 {
 
 /// `Hosted.mint!`: a fresh handle in this instance's blob heap, refcount 1,
 /// owned by Roc. Its last release retires the slot; the worker script lets
-/// go of the object behind it when it drains `files_released` after the
+/// go of the object behind it when it drains `handles_released` after the
 /// job. A job that holds more handles than the heap has is a
 /// resource-limit fault.
 fn hostedMint() callconv(.c) *u64 {
@@ -906,8 +872,7 @@ export fn drop() callconv(.c) void {
     if (fault_class == 0) dbg.clear();
     if (fault_class != 0 or state == null) return;
     dropPending();
-    dropPendingBlobs();
-    dropPendingKeys();
+    dropPendingHandles();
     const owned = state orelse @trap();
     const buf = cmds;
     const wbuf = work;
@@ -926,7 +891,7 @@ export fn cmd_len() callconv(.c) usize {
 }
 
 /// The engine's work record after the last call, readable until the next
-/// `event`, `event_files`, `event_key` or `drop` (0 and 0 before mount).
+/// `event`, a handle event, `ingress` or `drop` (0 and 0 before mount).
 export fn work_ptr() callconv(.c) usize {
     return if (work.ptr) |p| @intFromPtr(p) else 0;
 }
@@ -949,6 +914,7 @@ export fn metric(index: u32) callconv(.c) u64 {
     if (index == 6) return blobs.live_count;
     if (index == 7) return key_heap.live_count;
     if (index == 8) return @intFromBool(held != null);
+    if (index == 9) return save_targets.live_count;
     if (index >= work_base and index < 100) return workCounter(index - work_base);
     return if (index < counters.len) counters[index] else 0;
 }

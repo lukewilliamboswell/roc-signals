@@ -43,10 +43,10 @@ try {
     window.__layoutFixture = (options = {}) => {
       const root = document.createElement("main"); document.body.append(root);
       const memory = new WebAssembly.Memory({ initial: 2 }); let length = 0;
-      const exports = { memory, cmd_ptr: () => 0, cmd_len: () => length, keys_released: () => 0, files_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
+      const exports = { memory, cmd_ptr: () => 0, cmd_len: () => length, handles_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
       const rt = new RocEngineRuntime(exports, root, options);
       __bindProtocolFixture(rt);
-      const calls = []; rt.deliver = (node, handler, bytes) => calls.push({ node, handler, bytes: typeof bytes === "string" ? bytes : [...bytes] });
+      const calls = []; rt.deliver = (node, handler, bytes) => calls.push({ node, handler, bytes: typeof bytes === "string" ? bytes : [...(bytes.serviceAnswer?.original ?? bytes)] });
       const raw = (...parts) => { const bytes = join([0], ...parts); if (bytes.length > memory.buffer.byteLength) memory.grow(Math.ceil((bytes.length - memory.buffer.byteLength) / 65536)); new Uint8Array(memory.buffer).set(bytes); length = bytes.length; rt.busy = true; try { rt.apply(); } finally { rt.busy = false; length = 0; } rt.drainQueue(); };
       const elem = (id, parent, tag) => join([8], u32(id), u32(parent), u32(0), [0], str(""), str(tag), [0]);
       const attr = (id, name, value) => join([9], u32(id), [3], str(""), str(name), [1], str(value));
@@ -73,7 +73,7 @@ try {
       let staged = null, initialized = false;
       const declarations = declarationOverride ?? join(section(2, u32(0)), section(5, u32(0)), section(6, join(u32(queries.length), ...queries.map(str))), section(10, new Uint8Array([110, 1])), section(11, u32(0)), __protocolFixtureSection);
       new Uint8Array(memory.buffer).set(declarations);
-      const exports = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => PROTOCOL_VERSION, boot_keys: () => {}, cmd_ptr: () => 0, cmd_len: () => initialized ? 0 : declarations.length, keys_released: () => 0, files_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {},
+      const exports = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => PROTOCOL_VERSION, boot_keys: () => {}, cmd_ptr: () => 0, cmd_len: () => initialized ? 0 : declarations.length, handles_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {},
         payload_reserve: (length) => { staged = { start: 65536, length }; return staged.start; }, init: () => { initialized = true; return 0; } };
       const root = document.createElement("div"); document.body.append(root);
       const rt = new RocEngineRuntime(exports, root, { manualEffects: true, environment });
@@ -192,7 +192,8 @@ try {
     const query = new EventTarget(); query.matches = false;
     const f = __layoutFixture({ manualEffects: true, environment: { matchMedia: () => query } });
     f.rt.mediaQueries = ["q"];
-    f.raw(f.join([13], f.u32(7), [16], f.str("q")));
+    const operands = f.str("q");
+    f.raw(f.join([32], f.u32(7), [16, 0], f.u32(0), f.u32(0), f.u32(operands.length), operands));
     query.matches = true; query.dispatchEvent(new Event("change")); f.rt.releaseReports();
     f.raw(f.join([14], f.u32(7)));
     query.matches = false; query.dispatchEvent(new Event("change")); f.rt.releaseReports();

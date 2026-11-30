@@ -161,6 +161,11 @@ TableApp := [Todos].{
 		keys.fold(table, |acc, key| acc.update(key, |todo| { ..todo, title: "${todo.title}!" }))
 	}
 
+	## Declare both visibility tags at construction while Roc cannot infer
+	## the pair from the later writes (https://github.com/roc-lang/roc/issues/13620).
+	display_cell : () -> Engine.Cells(whole, [Hidden, Shown], Engine.Cell(whole, [Hidden, Shown]))
+	display_cell = || Engine.cell(Hidden)
+
 	description = {
 		items: {
 			todos: Engine.table(Table.empty({})),
@@ -169,10 +174,10 @@ TableApp := [Todos].{
 		shadow: Engine.table(Table.empty({})),
 		listing: Engine.cell({ show: Open, order: ByQty }),
 		window: Engine.cell({ start: 0.U64, count: 30.U64 }),
-		late: Engine.cell(Hidden),
-		few: Engine.cell(Hidden),
-		paged: Engine.cell(Hidden),
-		scrolled: Engine.cell(Hidden),
+		late: TableApp.display_cell(),
+		few: TableApp.display_cell(),
+		paged: TableApp.display_cell(),
+		scrolled: TableApp.display_cell(),
 		scroll_window: Engine.cell({ start: 0.U64, count: 5.U64 }),
 		scroll_position: Engine.cell({ top: 0.U32, left: 0.U32, turns: 0.U64 }),
 		scroll_loaded: Engine.cell(100.U64),
@@ -248,7 +253,7 @@ TableApp := [Todos].{
 	## quantity with three ways to raise it, a remove button, and a count
 	## of marks the row keeps in a state of its own. Its text is
 	## `key:quantity:marks`.
-	row : Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Todo) -> Elem(Engine.Row(ctx, U64))
+	row : Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Todo) -> Elem(Engine.ViewRow(ctx, U64))
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	row = |key, todo| {
 		named = |what| key.map(|k| "${what} ${k.to_str()}")
@@ -290,7 +295,7 @@ TableApp := [Todos].{
 	## reports its progress; and it reads its row with `watch`, whose
 	## reaction reads the row again when the answer arrives. Each reaction
 	## appends to the `saved` log.
-	saving : Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Todo) -> Elem(Engine.Row(ctx, U64))
+	saving : Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Todo) -> Elem(Engine.ViewRow(ctx, U64))
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	saving = |key, todo| {
 		saved = TableApp.cells.saved
@@ -310,7 +315,7 @@ TableApp := [Todos].{
 	}
 
 	## A list of `todos` named `name`: the window `window` of `listing`.
-	list : Str, Signal(ctx, Listing), Signal(ctx, Engine.Window), (Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Todo) -> Elem(Engine.Row(ctx, U64))) -> Elem(ctx)
+	list : Str, Signal(ctx, Listing), Signal(ctx, Engine.Window), (Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Todo) -> Elem(Engine.ViewRow(ctx, U64))) -> Elem(ctx)
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	list = |name, listing, window, template| Html.ul(
 		[Engine.test_id(name)],

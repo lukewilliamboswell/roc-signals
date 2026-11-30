@@ -178,8 +178,8 @@ or the ask's typed failure inside `Err`.
 | `call.ask(input)`, `subscription.ask(input)` | The declared port output or message; `Port.Error` |
 | `Engine.again({})` | `{}` in a follow-up turn |
 
-Commands such as `Title`, `Push`, `Replace`, storage writes, focus, scrolling,
-file saves and port sends await no result. Put one in a typed plan with
+Commands such as `Engine.title`, `Engine.push`, `Engine.replace`, storage writes,
+focus, scrolling, downloads and port sends await no result. Put one in a typed plan with
 `Engine.command(command)`. Cleanup plans still return `List(Command)`.
 
 `Engine.ask_of(protocol, input)` adapts a request/result protocol once, when
@@ -445,18 +445,18 @@ comparing two potentially large documents.
 
 {{ sample(file="effects.roc", region="session") }}
 
-`SessionStorageSet` and `SessionStorageRemove` are commands, like their
-local counterparts. A successful write adds no result turn. A write that
-cannot persist warns in the console; mount `StorageWriteFailures` when the
-app must tell its reader. Each failure arrives in a separate turn, one
-task after its batch, as `StorageFailed({ store, key, reason })`. A full
+Build a command with `Engine.storage_set` or `Engine.storage_remove` and
+choose `Session` or `Local`. A successful write adds no result turn. A
+write that cannot persist warns in the console. Subscribe with
+`Engine.storage_write_failures` to receive each failure’s `store`, `key`
+and `reason` in a separate turn, one task after its batch. A full
 store reports `Quota`; an unavailable one reports `Unavailable`. Handle
 `Refused` too: that means the subscription could not take an in-flight slot,
 so it will report no failed writes.
 
-`StorageChanges(key)` subscribes to another document's writes to a local
+`Engine.storage_changes(key)` subscribes to another document's writes to a local
 key. A `storage` event captures its `newValue` immediately, or `Missing`
-for removal, `clear()` or a value Roc text cannot hold. These are reports: several waiting writes to
+for removal, `clear()` or a value Roc text cannot hold. The subscription reads these as `Removed` or `Set(value)`. These are reports, so several waiting writes to
 one subscription replace its queued value in place. A `clear()` reports
 `Missing` to every subscription. This document's own writes never echo,
 and session storage has no cross-tab subscription.
@@ -870,9 +870,9 @@ asks for one does not compile.
 
 {{ sample(file="effects.roc", region="cleanup") }}
 
-A command written as a tag (`Title("Search")`) fits a list of commands and
-a list of requests alike, and so does one built by `File.save` or by a port
-command's `send`. A function of your own that builds a command for a
+A command built by `Engine.title`, `File.download` or a port command’s
+`send` fits a cleanup plan. Use `Engine.command` to add it to a typed effect
+plan. A function of your own that builds a command for a
 cleanup returns `Engine.Command`, and a plan written as a named function
 returns `List(Engine.Command)`.
 

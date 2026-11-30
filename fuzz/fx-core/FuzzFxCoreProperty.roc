@@ -1,5 +1,5 @@
-import fz.Fuzz
-import pf.FxCore
+import star.Fuzz
+import engine.FxCore
 
 ## The request lifecycle (`FxCore`) against a model of it, with no engine in
 ## the loop. Bytes drive admissions, refusals, `Self` follow-ups, give-ups,
@@ -11,8 +11,9 @@ import pf.FxCore
 ## request's fate. After every step:
 ##
 ## - the in-flight table never holds more than the cap, and an admission is
-##   refused exactly when the model's table is full (`capHolds`,
-##   `refusalExactlyAtCap`);
+##   refused for a local refusal, a busy key, or a full table, in that order;
+## - nonzero exclusive keys are unique among live requests and follow the
+##   request across adoptions until its retirement or cancellation;
 ## - every id the model knows is in the table exactly when its fate is live,
 ##   among the waiting follow-ups exactly when it is queued, never both
 ##   (`fatesAgree`);
@@ -28,16 +29,16 @@ import pf.FxCore
 ##   least 4096 (the depth and breadth bounds).
 
 ## What a queued follow-up carries: its kind and the model's nonce for it.
-Res : { kind : [Refusal, Again], nonce : U32 }
+Res : { kind : [Full, Busy, Local, Again], nonce : U32 }
 
 Fate : [Live, Waiting, Retired, Cancelled, Dropped, Ran]
 
 ## A request or follow-up the model has minted. `holder` is the nonce of
 ## the path its results route to (`[holder]`).
-Known : { id : U32, nonce : U32, sub : Bool, progress : Bool, holder : U32, fate : Fate }
+Known : { id : U32, nonce : U32, sub : Bool, progress : Bool, exclusive : U64, holder : U32, fate : Fate }
 
 ## A queued follow-up with the depth the model gave it when it was queued.
-Waiting : { id : U32, depth : U64, nonce : U32, holder : U32, kind : [Refusal, Again] }
+Waiting : { id : U32, depth : U64, nonce : U32, holder : U32, kind : [Full, Busy, Local, Again] }
 
 M : {
 	max : U64,
@@ -140,6 +141,16 @@ check_counts = |{ life, m }, what| {
 	if life.live.map(|l| l.id) != m.live {
 		fail("${what}: in flight ${Str.inspect(life.live.map(|l| l.id))}, model ${Str.inspect(m.live)}")
 	}
+	var $held = Dict.empty()
+	for entry in life.live {
+		known = m.known.get(entry.id) ?? fail("live request is absent from model")
+		if entry.exclusive != known.exclusive or (entry.exclusive != 0 and $held.contains(entry.exclusive)) {
+			fail("${what}: live id ${entry.id.to_str()} has incorrect exclusive key ${entry.exclusive.to_str()}")
+		}
+		if entry.exclusive != 0 {
+			$held = $held.insert(entry.exclusive, {})
+		}
+	}
 	if life.queue.waiting.len() != waiting_count(m) {
 		fail("${what}: ${life.queue.waiting.len().to_str()} follow-ups waiting, model ${waiting_count(m).to_str()}")
 	}
@@ -179,24 +190,48 @@ check_law = |{ life, m }, what| {
 	{}
 }
 
-## One admission at `depth` (0 outside a drain): the model refuses exactly
-## at its own cap.
-admit : S, { sub : Bool, progress : Bool, depth : U64 } -> S
-admit = |{ life, m }, { sub, progress, depth }| {
+## Decode the admission separately from the model's decision. Low bits
+## retain the existing delivery shape, middle bits choose a key and the
+## top bit asks for a local refusal.
+admit : S, { encoded : U8, depth : U64 } -> S
+admit = |{ life, m }, { encoded, depth }| {
 	holder = m.nonce
-	(got, life2) = FxCore.admit(life, { path: [holder], sub, progress }, { kind: Refusal, nonce: holder })
+	sub = encoded % 2 == 1
+	progress = encoded % 4 >= 2
+	exclusive = ((encoded // 4) % 3).to_u64()
+	local = encoded >= 128
+	(got, life2) = FxCore.admit(
+		life,
+		{
+			path: [holder],
+			sub,
+			progress,
+			exclusive,
+			local: if (local) Refuse({ kind: Local, nonce: holder }) else None,
+			busy: { kind: Busy, nonce: holder },
+			full: { kind: Full, nonce: holder },
+		},
+	)
 	id = m.next
-	full = m.live.len() >= m.max
-	want = if (full) Refused(id) else Admitted(id)
-	if got != want {
-		fail("admit: ${Str.inspect(got)}, model ${Str.inspect(want)} (${m.live.len().to_str()} in flight, cap ${m.max.to_str()})")
-	}
-	known = { id, nonce: holder, sub, progress, holder, fate: if (full) Waiting else Live }
-	m2 = { ..m, next: id + 1, nonce: holder + 1, known: m.known.insert(id, known) }
-	m3 = if full {
-		{ ..m2, refused: m2.refused + 1, queue: m2.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Refusal }) }
+	busy = exclusive != 0 and m.known.values().any(|entry| entry.fate == Live and entry.exclusive == exclusive)
+	reason = if local {
+		Some(Local)
+	} else if busy {
+		Some(Busy)
+	} else if m.issued - m.cancelled - m.retired == m.max {
+		Some(Full)
 	} else {
-		{ ..m2, issued: m2.issued + 1, live: m2.live.append(id) }
+		None
+	}
+	want = if (reason == None) Admitted(id) else Refused(id)
+	if got != want {
+		fail("admit: ${Str.inspect(got)}, model ${Str.inspect(want)} with reason ${Str.inspect(reason)}")
+	}
+	known = { id, nonce: holder, sub, progress, exclusive, holder, fate: if (reason == None) Live else Waiting }
+	m2 = { ..m, next: id + 1, nonce: holder + 1, known: m.known.insert(id, known) }
+	m3 = match reason {
+		Some(kind) => { ..m2, refused: m2.refused + 1, queue: m2.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind }) }
+		None => { ..m2, issued: m2.issued + 1, live: m2.live.append(id) }
 	}
 	{ life: life2, m: m3 }
 }
@@ -204,12 +239,12 @@ admit = |{ life, m }, { sub, progress, depth }| {
 refuse : S, U64 -> S
 refuse = |{ life, m }, depth| {
 	holder = m.nonce
-	(got, life2) = FxCore.refuse(life, [holder], { kind: Refusal, nonce: holder })
+	(got, life2) = FxCore.refuse(life, [holder], { kind: Local, nonce: holder })
 	if got != m.next {
 		fail("refuse: id ${got.to_str()}, model ${m.next.to_str()}")
 	}
 	id = m.next
-	{ life: life2, m: { ..m, next: id + 1, nonce: holder + 1, refused: m.refused + 1, known: m.known.insert(id, { id, nonce: holder, sub: False, progress: False, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Refusal }) } }
+	{ life: life2, m: { ..m, next: id + 1, nonce: holder + 1, refused: m.refused + 1, known: m.known.insert(id, { id, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Local }) } }
 }
 
 follow : S, U64 -> S
@@ -220,7 +255,7 @@ follow = |{ life, m }, depth| {
 		fail("follow: id ${got.to_str()}, model ${m.inner.to_str()}")
 	}
 	id = m.inner
-	{ life: life2, m: { ..m, inner: id + 1, nonce: holder + 1, known: m.known.insert(id, { id, nonce: holder, sub: False, progress: False, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Again }) } }
+	{ life: life2, m: { ..m, inner: id + 1, nonce: holder + 1, known: m.known.insert(id, { id, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Again }) } }
 }
 
 ## Pick an id for a give-up: one in flight, one waiting, or any minted.
@@ -404,7 +439,7 @@ drain = |s0, { fan, budget, bytes, at }| {
 							$deepest = if (head.depth > $deepest) head.depth else $deepest
 							$d = d
 							# The follow-up's turn: its site counts it delivered.
-							m2 = set_fate({ ..m1, delivered: m1.delivered + 1, ran_refusals: if (head.kind == Refusal) m1.ran_refusals + 1 else m1.ran_refusals }, head.id, Ran)
+							m2 = set_fate({ ..m1, delivered: m1.delivered + 1, ran_refusals: if (head.kind != Again) m1.ran_refusals + 1 else m1.ran_refusals }, head.id, Ran)
 							var $t = { life: FxCore.count(l, Delivered), m: m2 }
 							if budget == 255 or $runs < budget {
 								var $k = 0.U64
@@ -419,7 +454,7 @@ drain = |s0, { fan, budget, bytes, at }| {
 									$at = $at + 1
 									arg = bytes.get($at) ?? 0
 									$t = match b % 6 {
-										0 => admit($t, { sub: arg % 2 == 1, progress: arg % 4 >= 2, depth: head.depth })
+										0 => admit($t, { encoded: arg, depth: head.depth })
 										1 => refuse($t, head.depth)
 										2 => follow($t, head.depth)
 										3 => give_up($t, pick_given($t.m, arg))
@@ -488,7 +523,7 @@ run = |{ cap, ops }| {
 		what = "step ${($i // 2).to_str()} (op ${(op % 9).to_str()} ${arg.to_str()})"
 		match op % 9 {
 			0 => {
-				$s = admit(s, { sub: arg % 2 == 1, progress: arg % 4 >= 2, depth: 0 })
+				$s = admit(s, { encoded: arg, depth: 0 })
 			}
 			1 => {
 				$s = refuse(s, 0)
@@ -572,6 +607,9 @@ fuzz_target = Fuzz.target_with({
 		example("fan-too-broad", { cap: 0, ops: [2, 0, 7, 254] }),
 		# Follow-ups whose turns admit, refuse and give up, at depths 1 to 3.
 		example("nested-turns", { cap: 2, ops: [0, 0, 2, 0, 1, 0, 7, 10, 0, 0, 1, 0, 3, 1, 2, 0, 0, 1, 5, 0] }),
+		# Full table and identical key: local wins first, then Busy. Adoption
+		# preserves the lease and final delivery frees it.
+		example("exclusive-across-adoption", { cap: 1, ops: [0, 4, 4, 1, 0, 136, 0, 4, 7, 0, 5, 0, 0, 4] }),
 		# Cap 0: every admission is refused and its follow-up runs.
 		example("cap-zero", { cap: 0, ops: [0, 0, 0, 1, 7, 0, 5, 1, 5, 5] }),
 	],

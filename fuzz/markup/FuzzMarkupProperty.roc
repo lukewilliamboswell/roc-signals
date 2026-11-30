@@ -1,8 +1,9 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import parser.Markup
-import pf.Core
+import engine.Core
 import pf.Dom
-import pf.Engine
+import engine.Engine
 import pf.MarkupLiteral
 import pf.Html
 import parser.Html as ParsedHtml
@@ -131,7 +132,7 @@ picture = |dom, index| {
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	Fuzz.expect_no_leaks!(|| run(input))
+	Star.expect_no_leaks!(|| run(input))
 	Fuzz.keep
 }
 
@@ -146,7 +147,7 @@ fixed = [
 ]
 
 ## The same histories also run as a pure preflight; this does not replace the
-## optimized roc-fuzz replay's allocation and leak assertions.
+## optimized roc-star replay's allocation and leak assertions.
 expect {
 	for case in fixed {
 		run(case.input)

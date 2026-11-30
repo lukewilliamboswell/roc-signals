@@ -122,12 +122,12 @@ try {
     const {RocEngineRuntime,PROTOCOL_VERSION}=await import('/runtime.mjs');
     const word=n=>[n&255,n>>>8&255,n>>>16&255,n>>>24];
     const part=(tag,bytes)=>[tag,...word(bytes.length),...bytes];
-    const declarations=new Uint8Array([...part(2,word(0)),...part(5,word(0)),...part(6,word(0)),...part(10,[110,1]),...part(11,word(0)),...section,...part(14,[0])]);
+    const declarations=new Uint8Array([...part(2,word(0)),...part(5,word(0)),...part(6,word(0)),...part(10,[110,1]),...part(11,word(0)),...section,...part(14,[0]),...part(16,[0,...word(0)])]);
     let logs=[],errors=0;console.log=line=>logs.push(line);console.error=()=>errors++;
     const make=(bootTrap=false)=>{
       const memory=new WebAssembly.Memory({initial:2});let length=0,debugLength=0,reads=0;
       const put=text=>{const bytes=[...new TextEncoder().encode(text)];const encoded=[...word(0),...word(bytes.length),...word(bytes.length),...bytes];new Uint8Array(memory.buffer).set(encoded,8192);debugLength=encoded.length;};
-      const x={memory,protocol_version:()=>PROTOCOL_VERSION,boot_keys(){put('declarations');if(bootTrap)throw Error('keys trap');new Uint8Array(memory.buffer).set(declarations);length=declarations.length;},payload_reserve:()=>65536,cmd_ptr:()=>0,cmd_len:()=>length,init(){debugLength=0;length=0;return 0;},event(){debugLength=0;return 0;},event_files(){debugLength=0;return 0;},keys_released: () => 0, files_released:()=>0,work_len:()=>0,fault:()=>0,metric:()=>0n,drop(){},dbg_len(){reads++;return debugLength;},dbg_ptr:()=>8192};
+      const x={memory,protocol_version:()=>PROTOCOL_VERSION,boot_keys(){put('declarations');if(bootTrap)throw Error('keys trap');new Uint8Array(memory.buffer).set(declarations);length=declarations.length;},payload_reserve:()=>65536,cmd_ptr:()=>0,cmd_len:()=>length,init(){debugLength=0;length=0;return 0;},event(){debugLength=0;return 0;},event_handles(){debugLength=0;return 0;},handles_released:()=>0,work_len:()=>0,fault:()=>0,metric:()=>0n,drop(){},dbg_len(){reads++;return debugLength;},dbg_ptr:()=>8192};
       const root=document.createElement('div');document.body.append(root);
       const rt=new RocEngineRuntime(x,root,{manualEffects:true});return {x,rt,put,reads:()=>reads};
     };

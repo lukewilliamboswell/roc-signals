@@ -17,7 +17,7 @@
 //     by reference), and `maxOutputBytes` bounds what the job appends to
 //     its builders; `task` (the task's name) is sent only when
 //     `userTiming` asked for a `roc:work.compute` measure here. The worker
-//     mints a handle for each object in its instance (`files_stage`),
+//     mints a handle for each object in its instance (`handles_stage`),
 //     stages the payload and calls the instance's `work()` export, during
 //     which the task's hosted effects call the imports below: reading a
 //     range of a file with FileReaderSync, and building files from parts.
@@ -59,10 +59,10 @@ let sendDbg = true;
 // them at 1024 (observers and DevTools traces have already seen them).
 let measures = 0;
 
-// What this instance's handles name, by token (a Number): a file,
+// What this instance's handles name, by its full-width token: a file,
 // { blob, name, type }, or a builder, { parts, name, type, open, expired }.
 // A token's entry goes when the instance's host releases the handle
-// (`files_released`, drained after each call), so a builder's parts go
+// (`handles_released`, drained after each call), so a builder's parts go
 // with the job that made them, finished or not, a file a prepared state
 // keeps stays as long as the state does, and a terminated worker takes
 // everything with it.
@@ -102,7 +102,7 @@ const taskImports = {
   // Read a range of a file straight into `dst`, which the host allocated.
   // 1 when it read exactly `len` bytes, 0 when the browser could not.
   js_file_read(token, start, len, dst) {
-    const entry = held.get(Number(token));
+    const entry = held.get(BigInt.asUintN(64, token));
     if (entry === undefined || entry.blob === undefined) return 0;
     try {
       const from = Number(start);
@@ -115,24 +115,24 @@ const taskImports = {
     }
   },
   js_file_size(token) {
-    const entry = held.get(Number(token));
+    const entry = held.get(BigInt.asUintN(64, token));
     return BigInt(entry !== undefined && entry.blob !== undefined ? entry.blob.size : 0);
   },
   js_builder_open(token, namePtr, nameLen, mimePtr, mimeLen, from, start, len) {
     const parts = [];
     if (from !== 0n) {
-      const source = held.get(Number(from));
+      const source = held.get(BigInt.asUintN(64, from));
       if (source === undefined || source.blob === undefined) return 2;
       const s = Number(start);
       parts.push(source.blob.slice(s, s + Number(len)));
     }
-    held.set(Number(token), { parts, name: readText(namePtr, nameLen), type: readText(mimePtr, mimeLen), open: true, expired: false });
-    opened.push(Number(token));
+    held.set(BigInt.asUintN(64, token), { parts, name: readText(namePtr, nameLen), type: readText(mimePtr, mimeLen), open: true, expired: false });
+    opened.push(BigInt.asUintN(64, token));
     return 0;
   },
   // The one copy of a written byte: out of linear memory into a part.
   js_builder_append(token, src, len) {
-    const b = held.get(Number(token));
+    const b = held.get(BigInt.asUintN(64, token));
     const no = refusal(b);
     if (no !== 0) return no;
     if (len > outputLeft) return 1;
@@ -141,10 +141,10 @@ const taskImports = {
     return 0;
   },
   js_builder_append_file(token, file, start, len) {
-    const b = held.get(Number(token));
+    const b = held.get(BigInt.asUintN(64, token));
     const no = refusal(b);
     if (no !== 0) return no;
-    const f = held.get(Number(file));
+    const f = held.get(BigInt.asUintN(64, file));
     if (f === undefined || f.blob === undefined) return 2;
     const s = Number(start);
     b.parts.push(f.blob.slice(s, s + Number(len)));
@@ -153,10 +153,10 @@ const taskImports = {
   // Compose the parts into one immutable Blob (constant time; the parts are
   // referenced) behind the fresh handle `file`.
   js_builder_finish(token, file) {
-    const b = held.get(Number(token));
+    const b = held.get(BigInt.asUintN(64, token));
     const no = refusal(b);
     if (no !== 0) return no;
-    held.set(Number(file), { blob: new Blob(b.parts, { type: b.type }), name: b.name, type: b.type });
+    held.set(BigInt.asUintN(64, file), { blob: new Blob(b.parts, { type: b.type }), name: b.name, type: b.type });
     b.open = false;
     b.parts = [];
     return 0;
@@ -205,25 +205,27 @@ function closeOpened() {
 // files, the builders it opened and the files of its answer, which were
 // posted first; after "forget", what the state held.
 function drainReleased(x) {
-  const n = x.files_released();
+  const n = x.handles_released(1);
   if (n === 0) return;
-  const dv = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
-  for (let i = 0; i < n; i += 1) held.delete(dv.getUint32(8 * i, true) + dv.getUint32(8 * i + 4, true) * 0x100000000);
+  const dv = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
+  for (let i = 0; i < n; i += 1) held.delete(dv.getBigUint64(8 * i, true));
 }
 
 // Mint a handle for each object in the instance, for the next call.
 function stageObjects(x, objects) {
-  const n = x.files_stage(objects.length);
+  const requested = Math.min(64, objects.length);
+  x.handles_begin(requested);
+  const n = x.handles_stage(1, requested);
   if (n < objects.length) {
-    x.files_stage(0);
+    x.handles_begin(0);
     // The instance has no room for the job's files: a resource limit of
     // the job, which the page answers lost with that class.
     throw { code: 2, message: `resource_limit: a job was sent ${objects.length} files and its instance has room for ${n}` };
   }
-  const tokens = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
+  const tokens = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
   for (let i = 0; i < n; i += 1) {
     const o = objects[i];
-    held.set(tokens.getUint32(8 * i, true) + tokens.getUint32(8 * i + 4, true) * 0x100000000, { blob: o, name: o.name ?? "", type: o.type ?? "" });
+    held.set(tokens.getBigUint64(8 * i, true), { blob: o, name: o.name ?? "", type: o.type ?? "" });
   }
 }
 
@@ -271,7 +273,7 @@ function runJob(x, m) {
   const out = [];
   for (let i = 0; i < count; i += 1) {
     const at = 4 + 8 * i;
-    const entry = held.get(dv.getUint32(at, true) + dv.getUint32(at + 4, true) * 0x100000000);
+    const entry = held.get(dv.getBigUint64(at, true));
     if (entry === undefined || entry.blob === undefined) throw new Error("a job's answer names a handle that is not a file");
     out.push({ blob: entry.blob, name: entry.name, type: entry.type });
   }
@@ -280,7 +282,7 @@ function runJob(x, m) {
   return { output, objects: out, call, ret, prepareMs, dbg: jobDbg };
 }
 
-const PROTOCOL_VERSION = 23;
+const PROTOCOL_VERSION = 24;
 
 async function start(module, version) {
   if (version !== PROTOCOL_VERSION) throw new Error(`page runtime protocol ${version} is not the protocol ${PROTOCOL_VERSION} this worker implements`);

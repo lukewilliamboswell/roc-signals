@@ -198,23 +198,24 @@ async function open(options = {}) {
     // as Roc lays out a list of refcounted values, so Roc frees exactly what
     // the host allocated.
     const before = [Number(x.metric(4)), Number(x.metric(5))];
-    const minted = x.files_stage(2);
+    const stage = count => { x.handles_begin(count); return x.handles_stage(1, count); };
+    const minted = stage(2);
     const staged = window.__live();
     // A record for two files, delivered to a node id nothing holds.
     const rec = new Uint8Array([2, 0, 0, 0, 0, 0, 0, 0, ...[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 97, 0, 0, 0, 0], ...[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 98, 0, 0, 0, 0]]);
     const p = x.payload_reserve(rec.length);
     new Uint8Array(x.memory.buffer, p, rec.length).set(rec);
-    x.event_files(4000000, 0);
+    x.event_handles(4000000, 0);
     // Retired, not yet drained: still counted until the runtime drains.
     const retired = window.__live();
-    const released = x.files_released();
+    const released = x.handles_released(1);
     const after = window.__live();
     const balance = [Number(x.metric(4)), Number(x.metric(5))];
-    const again = x.files_stage(3);
-    const restaged = x.files_stage(1);
-    const freed = x.files_released();
-    x.files_stage(0);
-    const last = x.files_released();
+    const again = stage(3);
+    const restaged = stage(1);
+    const freed = x.handles_released(1);
+    stage(0);
+    const last = x.handles_released(1);
     return { minted, staged, retired, released, after, again, restaged, freed, last, end: window.__live(), before, balance };
   });
   check("an event for no node releases its handles", [r.minted, r.staged, r.retired, r.released, r.after], [2, 2, 2, 2, 0]);

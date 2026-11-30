@@ -14,7 +14,7 @@ The native spec runner (`platform/main.roc` built for `x64musl`) links
 `libcompiler_rt.a` from Zig's runtime sources. `scripts/src/PlatformTest.roc`
 builds a static PIE probe with the pinned Zig, copies the exact link inputs
 selected by Zig into `platform/targets/x64musl/`, and ships those inputs in the
-platform release bundle. They are not taken from a roc-fuzz release. The source
+platform release bundle. They are not taken from a roc-star release. The source
 notices accompany the Zig distribution, including its `LICENSE` (MIT License)
 and `lib/libc/musl/COPYRIGHT`.
 
@@ -73,7 +73,7 @@ These are fetched by the compiler when the fuzz targets or the scripts under
 `scripts/` are built, and are not part of the platform bundle, the examples
 archive or the site:
 
-- [roc-fuzz 0.6.2](https://github.com/lukewilliamboswell/roc-fuzz/releases/tag/0.6.2),
+- [roc-star 0.9.0-rc1](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.9.0-rc1),
   the platform of every fuzz target. Copyright (c) 2023 Brendan Hansknecht,
   Copyright (c) 2026 Luke Boswell; MIT License.
 - [basic-cli 0.28.1](https://github.com/roc-lang/basic-cli/releases/tag/0.28.1),

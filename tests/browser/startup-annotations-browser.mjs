@@ -181,8 +181,10 @@ try {
     const section = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
     const htmlName = local => [0, ...text(''), ...text(local)];
     const startupDeclaration = [1, ...htmlName('div'), ...word(3), ...text('/'), ...text('/a/'), ...text('/b/'), ...word(0xffffffff)];
-    const declarations = [...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolSection, ...section(14, startupDeclaration)];
-    const coldGet = [13, ...word(9), 2, ...text('example')];
+    const handoffDeclaration = section(16, [0, ...word(0)]);
+    const declarations = [...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolSection, ...section(14, startupDeclaration), ...handoffDeclaration];
+    const key = text('example');
+    const coldGet = [32, ...word(9), 2, 0, ...word(0), ...word(0), ...word(key.length), ...key];
     const batch = [0, 28, 1, ...word(2),
       8, ...word(1), ...word(0), ...word(0), ...htmlName('p'), 0,
       10, ...word(2), ...word(1), ...word(0), ...text('ab'),
@@ -192,13 +194,15 @@ try {
       ...coldGet, 29];
     const f = fixture(), memory = new WebAssembly.Memory({ initial: 4 }); let length = 0; const calls = [], effects = [];
     const write = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; };
-    const host = { memory, protocol_version: () => 23, dbg_len: () => 0, dbg_ptr: () => 0,
+    const host = { memory, protocol_version: () => 24, dbg_len: () => 0, dbg_ptr: () => 0,
       boot_keys() { write(declarations); }, cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 200000,
       init() { calls.push('init'); write(batch); return 0; },
+      handles_begin() {},
+      event_service(handler) { calls.push([handler, new DataView(memory.buffer).getUint16(200002, true)]); write([]); return 0; },
       event(node, handler) { const payload = new Uint8Array(memory.buffer, 200000, 1)[0]; calls.push([handler, payload]); write(handler === 0 && payload === 254 ? [0, 30] : []); return 0; },
-      keys_released: () => 0, files_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
+      handles_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
     };
-    const neutralDeclarations = [...section(2, [...word(1), ...text('example')]), ...section(5, word(0)), ...section(6, [...word(1), ...text('(color)')]), ...section(10, [0, 0]), ...section(11, [...word(1), ...text('draft')]), ...protocolSection, ...section(14, startupDeclaration)];
+    const neutralDeclarations = [...section(2, [...word(1), ...text('example')]), ...section(5, word(0)), ...section(6, [...word(1), ...text('(color)')]), ...section(10, [0, 0]), ...section(11, [...word(1), ...text('draft')]), ...protocolSection, ...section(14, startupDeclaration), ...handoffDeclaration];
     const domOnly = batch.slice(0, -coldGet.length - 1);
     const throwingCounts = { local: 0, session: 0, localRead: 0, sessionRead: 0, online: 0, visible: 0, matchMedia: 0, now: 0, seed: 0, languages: 0, timeZone: 0 };
     const throwingEnvironment = Object.fromEntries(['online', 'visible', 'matchMedia', 'now', 'seed', 'languages', 'timeZone'].map(key => [key, () => { throwingCounts[key]++; throw new Error('deliberately unavailable ' + key); }]));
@@ -207,11 +211,13 @@ try {
       if (key === 'sessionStorage') { throwingCounts.session++; return { getItem() { throwingCounts.sessionRead++; return 'session'; } }; }
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
+    const environmentAsk = [32, ...word(77), 22, 0, ...word(0), ...word(0), ...word(0)];
+    const service = (kind, body) => [33, kind, 0, ...word(0), ...word(body.length), ...body];
     const neutral = fixture();
     const neutralHost = { ...host, boot_keys() { write(neutralDeclarations); }, init() { write([...domOnly, 29]); return 0; } };
     const neutralRuntime = new RocEngineRuntime(neutralHost, neutral.root, { window: lazyWindow, environment: throwingEnvironment, startupBuildToken: 'build', manualEffects: true }); neutralRuntime.mount();
     check('deterministic bootstrap reads no live environment or storage service', !neutralRuntime.poisoned && Object.values(throwingCounts).every(count => count === 0));
-    write([0, 13, ...word(77), 22]); neutralRuntime.apply(); await new Promise(resolve => setTimeout(resolve, 0));
+    write([0, ...environmentAsk]); neutralRuntime.apply(); await new Promise(resolve => setTimeout(resolve, 0));
     check('only a later snapshot reaches throwing readers and classifies their fault', neutralRuntime.poisoned?.class === 'executor' && throwingCounts.now === 1 && throwingCounts.localRead === 1 && throwingCounts.sessionRead === 1);
     neutralRuntime.unmount(); neutral.root.remove(); calls.length = 0;
     const sampled = fixture(), reads = { now: 0, seed: 0, languages: 0, timeZone: 0, online: 0, visible: 0, matchMedia: 0 };
@@ -220,22 +226,21 @@ try {
     const counted = (key, value) => () => { reads[key]++; return value; };
     const environment = { now: counted('now', 42n), seed: counted('seed', new Uint8Array(16).fill(7)), languages: counted('languages', ['en-NZ']), timeZone: counted('timeZone', { name: 'UTC', from_ms: -(1n << 63n), until_ms: (1n << 63n) - 1n, offsets: [{ from_ms: -(1n << 63n), minutes: 0 }] }), online: counted('online', false), visible: counted('visible', true), matchMedia: counted('matchMedia', { matches: true, addEventListener() {}, removeEventListener() {} }) };
     const originalLocation = location.pathname + location.search + location.hash; let snapshotPayload = null, reserved = 0;
-    const sampledHost = { ...host, boot_keys() { write(neutralDeclarations); }, payload_reserve(length) { reserved = length; return 200000; }, init() { write([...domOnly, 13, ...word(77), 22, 16, 1, ...text('example'), ...text('cold'), 29]); return 0; }, event(_node, handler) {
-      if (handler === 0) write([0, 16, 1, ...text('example'), ...text('ack'), 15, 2, ...text('/after-ack?query#fragment'), 30]);
-      else { snapshotPayload = new Uint8Array(memory.buffer, 200000, reserved).slice(); write([]); }
-      return 0;
-    } };
+    const sampledHost = { ...host, boot_keys() { write(neutralDeclarations); }, payload_reserve(length) { reserved = length; return 200000; }, init() { write([...domOnly, ...environmentAsk, ...service(103, [...text('example'), ...text('cold')]), 29]); return 0; },
+      handles_begin() {},
+      event_service() { snapshotPayload = new Uint8Array(memory.buffer, 200000, reserved).slice(); write([]); return 0; },
+      event() { write([0, ...service(103, [...text('example'), ...text('ack')]), ...service(101, text('/after-ack?query#fragment')), 30]); return 0; } };
     const sampledRuntime = new RocEngineRuntime(sampledHost, sampled.root, { environment, storage: store(localValues), sessionStorage: store(sessionValues), startupBuildToken: 'build', manualEffects: true }); sampledRuntime.mount();
     check('snapshot stays unsampled through cold and acknowledgement batches', !sampledRuntime.poisoned && Object.values(reads).every(count => count === 0) && localValues.get('example') === 'ack');
     await new Promise(resolve => setTimeout(resolve, 0));
-    const sections = new Map(); let payloadAt = 1;
+    const sections = new Map(); let payloadAt = 12;
     while (payloadAt < snapshotPayload.length) { const tag = snapshotPayload[payloadAt], length = new DataView(snapshotPayload.buffer).getUint32(payloadAt + 1, true); sections.set(tag, snapshotPayload.slice(payloadAt + 5, payloadAt + 5 + length)); payloadAt += 5 + length; }
     const stringAt = (bytes, at) => { const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, true); return { text: new TextDecoder().decode(bytes.subarray(at + 4, at + 4 + length)), next: at + 4 + length }; };
     const localSection = sections.get(2), localKey = stringAt(localSection, 5), localValue = stringAt(localSection, localKey.next);
-    check('snapshot callback sees cold and acknowledgement writes and current history', snapshotPayload[0] === 31 && stringAt(sections.get(1), 0).text === '/after-ack?query#fragment' && localKey.text === 'example' && localValue.text === 'ack' && !sections.has(13) && !sections.has(14) && Object.values(reads).every(count => count === 1));
+    check('snapshot callback sees cold and acknowledgement writes and current history', snapshotPayload[0] === 32 && snapshotPayload[2] === 31 && stringAt(sections.get(1), 0).text === '/after-ack?query#fragment' && localKey.text === 'example' && localValue.text === 'ack' && !sections.has(13) && !sections.has(14) && Object.values(reads).every(count => count === 1));
     sampledRuntime.unmount(); sampled.root.remove(); history.replaceState(null, '', originalLocation);
     const legacyRoot = document.createElement('div'); document.body.append(legacyRoot);
-    const legacyDeclarations = [...declarations.slice(0, declarations.length - 5 - startupDeclaration.length), ...section(14, [0])];
+    const legacyDeclarations = [...declarations.slice(0, declarations.length - 5 - startupDeclaration.length - handoffDeclaration.length), ...section(14, [0]), ...handoffDeclaration];
     const legacyHost = { ...host, boot_keys() { write(legacyDeclarations); }, init() { write([0, 31, 1, 1, 0, 0, 0, 0, 0, 0, 0]); return 0; } };
     const legacyRuntime = new RocEngineRuntime(legacyHost, legacyRoot, { manualEffects: true }); legacyRuntime.mount();
     check('ordinary legacy construction can register placeholder opportunities', !legacyRuntime.poisoned && legacyRuntime.opportunity?.generation === 1n && legacyRuntime.startupPhase === 'plain');
@@ -250,6 +255,7 @@ try {
       check('marked batches cancel opportunities before their deferred DOM update', legacyRuntime.opportunity === null && legacyRuntime.pendingTransition !== null && legacyRuntime.queue.length === 0);
       transitionUpdate();
       write([1, 8, ...word(99), ...word(0), ...word(0), ...htmlName('div'), 0, 31, 1, 2, 0, 0, 0, 0, 0, 0, 0, 24, ...word(0)]); legacyRuntime.busy = true; legacyRuntime.apply();
+      if (legacyRuntime.poisoned) throw new Error(legacyRuntime.poisoned.message);
       const beforeOpportunity = calls.length; legacyRuntime.runOpportunity();
       check('early transition opportunity callbacks wait behind the busy ingress barrier', legacyRuntime.opportunity?.generation === 2n && legacyRuntime.queue.length === 1 && calls.length === beforeOpportunity && legacyRoot.childNodes.length === 0);
       transitionUpdate();
@@ -266,7 +272,7 @@ try {
     check('a cancellation frame without a registration is a protocol error', repeatedCancel?.message.includes('no matching registration') && legacyRuntime.opportunity === null && legacyRuntime.opportunityGeneration === 3n);
     legacyRuntime.unmount(); legacyRoot.remove(); calls.length = 0;
     const runtime = new RocEngineRuntime(host, f.root, { startupBuildToken: 'build', manualEffects: true });
-    runtime.perform = effect => { effects.push(effect.op); runtime.result(9, new Uint8Array([4])); };
+    runtime.perform = effect => { effects.push(effect.op); runtime.serviceRoutes.set(effect.id, effect.serviceKind); runtime.result(9, new Uint8Array([4])); };
     runtime.mount();
     check('whole runtime binds native nodes and accepts a quiet acknowledgement', !runtime.poisoned && runtime.startupPhase === 'complete' && runtime.lookup(1) === f.p && runtime.lookup(5) === f.video);
     check('synchronous cold answers wait behind private acknowledgement', JSON.stringify(calls) === JSON.stringify(['init', [0, 254], [9, 4]]) && effects.join() === 'get');
@@ -335,7 +341,7 @@ try {
     const instantiate = WebAssembly.instantiate;
     try { WebAssembly.instantiate = async () => ({ exports: freshHost }); await failedRuntime.recover(); }
     finally { WebAssembly.instantiate = instantiate; }
-    check('explicit recovery creates a fresh frame at the same catalogue entry', !failedRuntime.poisoned && failedRuntime.startupEntry === 2 && failedRuntime.lookup(1) !== broken.p && JSON.stringify(recoveredBoot.slice(-11)) === JSON.stringify([14, 6, 0, 0, 0, 1, 0, 2, 0, 0, 0]));
+    check('explicit recovery creates a fresh frame at the same catalogue entry', !failedRuntime.poisoned && failedRuntime.startupEntry === 2 && failedRuntime.lookup(1) !== broken.p && JSON.stringify(recoveredBoot.slice(-21, -10)) === JSON.stringify([14, 6, 0, 0, 0, 1, 0, 2, 0, 0, 0]));
     check('recovery restores its fault gate before cold focus effects', !broken.root.hasAttribute('inert') && document.activeElement === failedRuntime.lookup(1));
     failedRuntime.unmount(); broken.root.remove();
     const rowRoot = document.createElement('div'); rowRoot.setAttribute('data-roc-frame', '1:2:build');
@@ -414,7 +420,7 @@ try {
       ['duplicate route paths', [1, ...htmlName('div'), ...word(2), ...text('/'), ...text('/'), ...word(0xffffffff)]],
       ['invalid fallback entry', [1, ...htmlName('div'), ...word(1), ...text('/'), ...word(2)]],
     ]) {
-      write([...declarations.slice(0, declarations.length - 5 - startupDeclaration.length), ...section(14, body)]);
+      write([...declarations.slice(0, declarations.length - 5 - startupDeclaration.length - handoffDeclaration.length), ...section(14, body), ...handoffDeclaration]);
       const x = { ...host, boot_keys() {} }; let error = null;
       try { readDeclarations(x); } catch (caught) { error = caught; }
       check(name, error?.message.includes('section 14'));

@@ -1,5 +1,6 @@
 import pf.Engine exposing [Elem, File, In, Root, State]
 import pf.Html
+import PickerApp
 
 ## File effects test app: operations on a file the user gave the app, run
 ## where the file lives, and reads that bring its bytes into the page.
@@ -300,5 +301,6 @@ FileEffectsApp := [].{
 	}
 
 	program : Engine.Program
-	program = Engine.program(|| Engine.state({ files: [], read: Skip, panel: Bool.False, send: Skip, send_panel: Bool.False, panel_sent: "nothing sent", progress: "none", progress_sent: "idle", progress_pick: Skip, digest: Skip, show: Skip }, |st| FileEffectsApp.view(st)))
+	program = Engine.program(|| Html.div("file-services", [Engine.state({ files: [], read: Skip, panel: Bool.False, send: Skip, send_panel: Bool.False, panel_sent: "nothing sent", progress: "none", progress_sent: "idle", progress_pick: Skip, digest: Skip, show: Skip }, |st| FileEffectsApp.view(st)), PickerApp.view({})]))
+		.with_workers([PickerApp.copy_task.registration()])
 }

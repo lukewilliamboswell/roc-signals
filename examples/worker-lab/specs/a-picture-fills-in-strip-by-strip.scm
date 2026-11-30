@@ -41,7 +41,7 @@
     (expect-interval 100 0)
     (expect-files 4)
     (click (role button :name "Save picture"))
-    (expect-saves 1)
+    (expect-downloads 1)
     (click (role button :name "Reset"))
     (expect-files 0)
     (expect-text (test-id "picture") "Choose \"Draw the Mandelbrot set\" and press Start.")

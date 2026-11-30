@@ -3,7 +3,7 @@ app [main!] {
 	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
 	http: "https://github.com/roc-lang/http/releases/download/1.0.0/6ZUwqYhCS8PU9Mo6MF7oV82ET2o7KYb57CLKDq4cq4sS.tar.zst",
 	parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/6.0.0-rc.5/822J9njyNR1vgyX1KG4ck496dBx3AnLfvn2zHXn15Ksw.tar.zst",
-	roc: "nightly-2026-11-24-ff5e544",
+	roc: "nightly-2026-11-27-f79ae91",
 }
 
 import cli.OsStr
@@ -111,7 +111,7 @@ main! = |raw_args| {
 		$run,
 		"formatting",
 		|| {
-			sources = check!({ program: o.compiler, args: ["fmt", "--check", "platform", "examples", "tests/apps", "tests/fixtures", "fuzz", "www/samples", "cli", "benchmarks/js-framework-benchmark/roc-signals-keyed/app"].concat(Targets.suite_builds(Targets.fuzz_targets).map(|suite| suite.main)), cwd: "." }, "roc fmt --check")?
+			sources = check!({ program: o.compiler, args: ["fmt", "--check", "engine", "platform", "examples", "tests/apps", "tests/fixtures", "fuzz", "www/samples", "cli", "benchmarks/js-framework-benchmark/roc-signals-keyed/app"], cwd: "." }, "roc fmt --check")?
 			scripts = check!({ program: o.tooling, args: ["fmt", "--check", "scripts"], cwd: "." }, "roc-stable fmt --check scripts")?
 			Ok(sources.concat(scripts))
 		},
@@ -138,7 +138,7 @@ main! = |raw_args| {
 		"platform expects",
 		|| {
 			shipped = check!({ program: o.compiler, args: ["test", "platform/main.roc"], cwd: "." }, "roc test platform/main.roc")?
-			engine = check!({ program: o.compiler, args: ["test", "platform/main-fuzz.roc"], cwd: "." }, "roc test platform/main-fuzz.roc")?
+			engine = check!({ program: o.compiler, args: ["test", "engine/main-fuzz.roc"], cwd: "." }, "roc test engine/main-fuzz.roc")?
 			tool = check!({ program: o.compiler, args: ["test", "cli/main.roc"], cwd: "." }, "roc test cli/main.roc")?
 			Ok(shipped.concat(engine).concat(tool))
 		},
@@ -511,35 +511,38 @@ expect options(["--part", "two"]) == Err(Unknown("--part two"))
 expect options(["--part"]) == Err(Unknown("--part"))
 expect options(["--without-fuzz", "--without-fuzz"]) == Err(Unknown("--without-fuzz"))
 
-## Both platform roots must fetch the same internal dependencies. A drift
-## would give the oracle/fuzz package a different codec from shipped apps.
+## Production and fuzzing must use the same published formats and parser.
 platform_packages! : Str => Try(List(Str), _)
 platform_packages! = |root| {
-	platform_source = Path.read_utf8!(Path.utf8("${root}/platform/main.roc"))?
-	package_source = Path.read_utf8!(Path.utf8("${root}/platform/main-fuzz.roc"))?
-	platform_dependencies = ApiSurface.dependencies(platform_source)?
-	package_dependencies = ApiSurface.dependencies(package_source)?
-	Ok(
-		["parser", "unicode", "cbor"].fold(
-			[],
-			|problems, name| {
-				platform_urls = platform_dependencies.keep_if(|dependency| dependency.name == name).map(|dependency| dependency.url)
-				package_urls = package_dependencies.keep_if(|dependency| dependency.name == name).map(|dependency| dependency.url)
-				if platform_urls.len() == 1 and platform_urls == package_urls {
-					problems
-				} else {
-					problems.append("platform roots must declare the same single ${name} dependency")
-				}
-			},
-		),
-	)
+	web = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("${root}/platform/main.roc"))?)?
+	web_fuzz = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("${root}/platform/main-fuzz.roc"))?)?
+	engine = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("${root}/engine/main.roc"))?)?
+	engine_fuzz = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("${root}/engine/main-fuzz.roc"))?)?
+	urls = |deps, name| deps.keep_if(|dep| dep.name == name).map(|dep| dep.url)
+	var $problems = []
+	for name in ["parser", "unicode", "cbor"] {
+		declared = urls(web, name)
+		if declared.len() != 1 or declared != urls(web_fuzz, name) {
+			$problems = $problems.append("Web platform roots must declare the same single ${name} dependency")
+		}
+	}
+	for name in ["parser", "cbor"] {
+		declared = urls(engine, name)
+		if declared.len() != 1 or declared != urls(engine_fuzz, name) or declared != urls(web, name) {
+			$problems = $problems.append("engine and Web roots must declare the same single ${name} dependency")
+		}
+	}
+	if urls(web, "engine") != ["../engine/main.roc"] or urls(web_fuzz, "engine") != ["../engine/main-fuzz.roc"] {
+		$problems = $problems.append("the Web platform roots must declare the local production and fuzz engine roots respectively")
+	}
+	Ok($problems)
 }
 
 ## Every script root's `expect`s, and those of the modules it imports, run:
 ## each root under `scripts/` is tested with the tooling compiler, so a
 ## root added later is tested with no other edit. A root that imports the
 ## platform package is a driver of the platform's own tests, which
-## `roc test platform/main-fuzz.roc` runs; testing it would run them again
+## the platform and engine package tests run; testing it would run them again
 ## under the tooling compiler, so it is not tested, and an `expect` of its
 ## own is a problem instead of a test that never runs.
 script_tests! : SpecSuite.Options => Try(List(Str), _)
@@ -557,7 +560,7 @@ script_tests! = |o| {
 ## package yet declare `expect`s of their own.
 script_test_plan : List({ path : Str, text : Str }) -> { test : List(Str), problems : List(Str) }
 script_test_plan = |roots| {
-	drives_platform = |text| text.split_on("\n").take_first(10).any(|line| line.contains("\"../platform/main"))
+	drives_platform = |text| text.split_on("\n").take_first(10).any(|line| line.contains("\"../platform/main") or line.contains("\"../engine/main"))
 	own_expects = |text| text.split_on("\n").any(|line| line.starts_with("expect"))
 	{
 		test: roots.keep_if(|r| !drives_platform(r.text)).map(|r| r.path),

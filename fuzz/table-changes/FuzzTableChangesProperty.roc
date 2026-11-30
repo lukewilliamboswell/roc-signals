@@ -1,7 +1,8 @@
-import fz.Fuzz
-import pf.Core
-import pf.TableCore exposing [Table]
-import pf.View
+import star.Fuzz
+import star.Star
+import engine.Core
+import engine.TableCore exposing [Table]
+import engine.View
 import ChangeVectors
 
 ## A table's changes, held to a model of what they must say: bytes decode
@@ -753,9 +754,9 @@ Input : { mode : U8, events : List(U8) }
 test! : Input => Fuzz.Outcome
 test! = |{ mode, events }| {
 	if mode == 1 and events.is_empty() {
-		Fuzz.expect_no_leaks!(|| series(200))
+		Star.expect_no_leaks!(|| series(200))
 	} else if mode == 2 and events.len() == 1 {
-		Fuzz.expect_no_leaks!(
+		Star.expect_no_leaks!(
 			|| {
 				# A declared example names its vector by index; an explored input
 				# may name any number, counted round the list.
@@ -768,7 +769,7 @@ test! = |{ mode, events }| {
 			},
 		)
 	} else {
-		Fuzz.expect_no_leaks!(|| run(steps_of(events)))
+		Star.expect_no_leaks!(|| run(steps_of(events)))
 	}
 	Fuzz.keep
 }

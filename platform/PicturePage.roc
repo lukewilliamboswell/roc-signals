@@ -1,7 +1,7 @@
-import MarkupAdvice
+import engine.MarkupAdvice
 import Dom
 import Scm
-import Url
+import engine.Url
 import parser.Html as ParsedHtml
 import parser.Markup
 

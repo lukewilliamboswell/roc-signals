@@ -112,7 +112,7 @@ NotesApp := [].{
 				# The notes, written back to local storage whenever they change.
 				Engine.when(
 					AppStore.cells.ready.signal(),
-					|| Engine.watch_changes(AppStore.cells.board.signal().map(|b| Notes.encode_notes(b.notes)), |text| [Engine.command(StorageSet(Notes.notes_key, text))], Engine.ignore({})),
+					|| Engine.watch_changes(AppStore.cells.board.signal().map(|b| Notes.encode_notes(b.notes)), |text| [Engine.command(Engine.storage_set(Local, { key: Notes.notes_key, value: text }))], Engine.ignore({})),
 					|| Html.div("hidden", []),
 				),
 			],

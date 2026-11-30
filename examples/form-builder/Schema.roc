@@ -1,4 +1,4 @@
-import pf.Engine exposing [Cell, Elem, Row, Signal, State, Table]
+import pf.Engine exposing [Cell, Elem, Signal, State, Table, ViewRow]
 import Form
 
 ## The form's schema as a store holds it: the fields as a table by number,
@@ -55,7 +55,7 @@ Schema := [].{
 	## One row for each field, in the form's order: a view of the fields'
 	## table. `template` is handed the field's number and its row. A form
 	## is short and drawn whole, so the view draws every row.
-	each_field : Cell(st, Fields), (Signal(Row(ctx, U64), U64), State(Row(ctx, U64), Form.Field) -> Elem(Row(ctx, U64))) -> Elem(ctx)
+	each_field : Cell(st, Fields), (Signal(ViewRow(ctx, U64), U64), State(ViewRow(ctx, U64), Form.Field) -> Elem(ViewRow(ctx, U64))) -> Elem(ctx)
 		where [ctx.store : () -> Engine.Reach(ctx, st)]
 	each_field = |fields, template| Engine.table_view(
 		fields,

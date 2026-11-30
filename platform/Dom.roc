@@ -1,4 +1,4 @@
-import Spelling
+import engine.Spelling
 import Base64
 import Protocol
 import parser.Html as MarkupHtml
@@ -1081,8 +1081,8 @@ Dom := [].{
 	HttpOptions : { cache : Str, credentials : Str, progress_ms : U32 }
 
 	## Validate the closed policy bytes, including upload’s fixed default cache.
-	http_options : List(U8), U64, Bool -> HttpOptions
-	http_options = |bytes, at, upload| {
+	http_options : List(U8), U64, U32, Bool -> HttpOptions
+	http_options = |bytes, at, progress_ms, upload| {
 		cache_code = Dom.byte(bytes, at)
 		if upload and cache_code != 1 {
 			crash "invalid HTTP cache policy"
@@ -1090,12 +1090,18 @@ Dom := [].{
 		cache = (Protocol.http_cache.find_first(|row| row.code == cache_code) ?? crash "invalid HTTP cache policy").name
 		credentials_code = Dom.byte(bytes, at + 1)
 		credentials = (Protocol.http_credentials.find_first(|row| row.code == credentials_code) ?? crash "invalid HTTP credentials policy").name
-		progress_ms = Dom.u32(bytes, at + 2)
 		if progress_ms > 0 and progress_ms < 16 {
 			crash "invalid HTTP progress interval"
 		}
 		{ cache, credentials, progress_ms }
 	}
+
+	## An adapter request has an engine id and a progress interval. Its
+	## payload and ordered tokens still belong to its platform service.
+	ServiceAsk : { id : U32, kind : U16, progress_ms : U32, tokens : List(U64), payload : List(U8) }
+
+	## Fire-and-forget service data uses the same body without a request id.
+	ServiceCommand : { kind : U16, tokens : List(U64), payload : List(U8) }
 
 	## An effect command, decoded independently of the engine.
 	FxCmd : [
@@ -1105,6 +1111,8 @@ Dom := [].{
 		StartupComplete,
 		Opportunity({ action : U8, generation : U64 }),
 		Environment(U32),
+		ServiceAsk(ServiceAsk),
+		ServiceCommand(ServiceCommand),
 		Http(U32, Str, Str, List((Str, Str)), Str, U32, HttpOptions),
 		Get(U32, Str),
 		SessionGet(U32, Str),
@@ -1121,7 +1129,7 @@ Dom := [].{
 		VisibilitySub(U32),
 		MediaSub(U32, Str),
 
-		## A worker job (`FX` kind 8): its id, then its task's name, input
+		## A worker job (service kind 8): its id, then its task's name, input
 		## bytes, the files it names (each a handle's token and a range of its
 		## file), timeout (ms, 0 none), cancel policy (1 stop, 2 finish) and,
 		## for a preparation's task, the preparation and where its input lies.
@@ -1152,41 +1160,270 @@ Dom := [].{
 		## A URL that shows a file's range: id and the file.
 		FileUrl(U32, { token : U64, start : U64, len : U64 }),
 
-		## A port command (`PORT`): the port and its message.
+		## A port command (service kind 107): the port and its message.
 		PortSend(Str, PortMsg),
 
-		## A port command that was not sent (`UNSENT`): the port. Its one
+		## A port command that was not sent (service kind 108): the port. Its one
 		## reason is a message nested past the port format's bound.
 		PortUnsent(Str),
 
-		## A port call (`FX` kind 9): id, port, message and timeout (ms, 0
+		## A port call (service kind 9): id, port, message and timeout (ms, 0
 		## none).
 		PortCall(U32, Str, PortMsg, U32),
 
-		## A port subscription (`FX` kind 10): id, port and message.
+		## A port subscription (service kind 10): id, port and message.
 		PortListen(U32, Str, PortMsg),
 
-		## An HTTP request whose body becomes a file (`FX` kind 15): id,
+		## An HTTP request whose body becomes a file (service kind 15): id,
 		## method, URL, headers and timeout (ms, 0 none).
 		Fetch(U32, Str, Str, List((Str, Str)), U32, HttpOptions),
 
-		## A file's range saved as a download (`SAVE`), and the name it is
+		## A file's range saved as a download (service command kind 63), and the name it is
 		## saved under.
 		Save({ token : U64, start : U64, len : U64 }, Str),
 	]
+
+	## Decode the Web operands that use the shared browser services. The
+	## generic envelope has already checked token framing.
+	web_service_ask : ServiceAsk -> FxCmd
+	web_service_ask = |request| {
+		{ id, kind, progress_ms, tokens, payload } = request
+		if progress_ms != 0 and ![1, 12, 15].contains(kind) {
+			crash "contract: this Web service does not report progress"
+		}
+		typed = match kind {
+			1 | 12 | 15 => {
+				(method, first) = Dom.str(payload, 0)
+				(url, second) = Dom.str(payload, first)
+				count = Dom.u32(payload, second).to_u64()
+				var $at = second + 4
+				var $headers = []
+				while $headers.len() < count {
+					(name, next) = Dom.str(payload, $at)
+					(value, rest) = Dom.str(payload, next)
+					$headers = $headers.append((name, value))
+					$at = rest
+				}
+				start = $at
+				file = if (kind == 12) Dom.service_file(tokens, payload, start) else { token: 0, start: 0, len: 0 }
+				(body, after_body) = if kind == 1 {
+					Dom.str(payload, start)
+				} else {
+					("", if (kind == 12) start + 16 else start)
+				}
+				Dom.service_end(payload, after_body + 6)
+				timeout = Dom.u32(payload, after_body)
+				options = Dom.http_options(payload, after_body + 4, progress_ms, kind == 12)
+				match kind {
+					1 => Http(id, method, url, $headers, body, timeout, options)
+					12 => Upload(id, method, url, $headers, file, timeout, options)
+					_ => Fetch(id, method, url, $headers, timeout, options)
+				}
+			}
+			9 | 10 => {
+				(port, at) = Dom.str(payload, 0)
+				(msg, after_msg) = Dom.port_msg(payload, at, tokens)
+				if kind == 9 {
+					Dom.service_end(payload, after_msg + 4)
+					PortCall(id, port, msg, Dom.u32(payload, after_msg))
+				} else {
+					Dom.service_end(payload, after_msg)
+					PortListen(id, port, msg)
+				}
+			}
+			2 | 16 | 17 | 18 => {
+				(key, next) = Dom.str(payload, 0)
+				Dom.service_end(payload, next)
+				match kind {
+					2 => Get(id, key)
+					16 => MediaSub(id, key)
+					17 => SessionGet(id, key)
+					_ => StorageSub(id, key)
+				}
+			}
+			3 | 4 => {
+				Dom.service_end(payload, 4)
+				delay = Dom.u32(payload, 0)
+				if delay > 2147483647 or (kind == 4 and delay == 0) {
+					crash "contract: invalid timer or interval delay"
+				}
+				if (kind == 3) Timer(id, delay) else Interval(id, delay)
+			}
+			5 | 6 | 7 | 20 | 22 => {
+				Dom.service_end(payload, 0)
+				match kind {
+					5 => Pop(id)
+					6 => OnlineSub(id)
+					7 => VisibilitySub(id)
+					20 => StorageFailures(id)
+					_ => Environment(id)
+				}
+			}
+			8 => {
+				(task, a1) = Dom.str(payload, 0)
+				(input, a2) = Dom.raw(payload, a1)
+				count = Dom.u32(payload, a2).to_u64()
+				if count != tokens.len() {
+					crash "contract: a worker request's file count does not match its handles"
+				}
+				var $at = a2 + 4
+				var $files = []
+				for token in tokens {
+					if token.shr_wrap(16).to_u8_wrap() != 1 {
+						crash "contract: worker requests take Blob handles"
+					}
+					$files = $files.append({ token, start: Dom.u64(payload, $at), len: Dom.u64(payload, $at + 8) })
+					$at = $at + 16
+				}
+				timeout_ms = Dom.u32(payload, $at)
+				cancel = Dom.byte(payload, $at + 4)
+				profile = Dom.byte(payload, $at + 5)
+				$at = $at + 6
+				if cancel < 1 or cancel > 2 or timeout_ms > 600000 or profile > 1 {
+					crash "contract: invalid worker timeout or policy"
+				}
+				prepared = if profile == 0 {
+					Unprepared
+				} else {
+					(name, from) = Dom.str(payload, $at)
+					input_len = Dom.u32(payload, from).to_u64()
+					input_files = Dom.u32(payload, from + 4).to_u64()
+					if input_len > input.len() or input_files > count {
+						crash "contract: invalid worker preparation operands"
+					}
+					$at = from + 8
+					Prepared({ name, input_len, input_files })
+				}
+				Dom.service_end(payload, $at)
+				Work(id, { task, input, files: $files, timeout_ms, cancel, prepared })
+			}
+			11 => {
+				Dom.service_end(payload, 25)
+				mode = Dom.byte(payload, 0)
+				if mode != 1 and mode != 2 {
+					crash "contract: invalid file read mode"
+				}
+				FileRead(id, mode, Dom.service_file(tokens, payload, 1), Dom.u64(payload, 17))
+			}
+			13 => {
+				Dom.service_end(payload, 17)
+				if Dom.byte(payload, 0) != 1 {
+					crash "contract: invalid file digest algorithm"
+				}
+				Digest(id, 1, Dom.service_file(tokens, payload, 1))
+			}
+			14 => {
+				Dom.service_end(payload, 16)
+				FileUrl(id, Dom.service_file(tokens, payload, 0))
+			}
+			21 => {
+				action = Dom.byte(payload, 0)
+				if action == 3 or action == 4 {
+					match tokens {
+						[key] if key.shr_wrap(16).to_u8_wrap() == 2 => return Crypto(id, Dom.append_service_token([action], key).concat(payload.drop_first(1)))
+						_ => crash "contract: crypto encryption and decryption need one key handle"
+					}
+				}
+				if !tokens.is_empty() {
+					crash "contract: this crypto operation takes no key handle"
+				}
+				if action != 1 and action != 2 and action != 5 {
+					crash "contract: unknown crypto operation"
+				}
+				Crypto(id, payload)
+			}
+			19 => {
+				(text, flag_at) = Dom.str(payload, 0)
+				tag = Dom.byte(payload, flag_at)
+				if tag == 0 {
+					Dom.service_end(payload, flag_at + 1)
+					Clipboard(id, { text, html: Plain })
+				} else if tag == 1 {
+					(html, end) = Dom.str(payload, flag_at + 1)
+					Dom.service_end(payload, end)
+					Clipboard(id, { text, html: Html(html) })
+				} else {
+					crash "contract: invalid clipboard HTML flag"
+				}
+			}
+			_ => return ServiceAsk(request)
+		}
+		if ![8, 9, 10, 11, 12, 13, 14].contains(kind) and !tokens.is_empty() {
+			crash "contract: this Web service takes no handles"
+		}
+		typed
+	}
+
+	## The native crypto host's operand record names the captured key token.
+	append_service_token : List(U8), U64 -> List(U8)
+	append_service_token = |head, token| {
+		var $encoded = head
+		for index in (0.U64).until(8) {
+			$encoded = $encoded.append(token.shr_wrap((index * 8).to_u8_wrap()).to_u8_wrap())
+		}
+		$encoded
+	}
+
+	## Decode fire-and-forget Web commands without changing batch ordering.
+	web_service_command : ServiceCommand -> FxCmd
+	web_service_command = |command| {
+		{ kind, tokens, payload } = command
+		if kind == 63 {
+			file = Dom.service_file(tokens, payload, 0)
+			(name, end) = Dom.str(payload, 16)
+			Dom.service_end(payload, end)
+			return Save(file, name)
+		}
+		if kind == 107 {
+			(port, at) = Dom.str(payload, 0)
+			(msg, end) = Dom.port_msg(payload, at, tokens)
+			Dom.service_end(payload, end)
+			return PortSend(port, msg)
+		}
+		if kind < 100 or kind > 108 or kind == 107 or !tokens.is_empty() {
+			crash "contract: invalid Web command kind or handles"
+		}
+		(text, at) = Dom.str(payload, 0)
+		if kind == 103 or kind == 105 {
+			(value, end) = Dom.str(payload, at)
+			Dom.service_end(payload, end)
+			return if (kind == 103) Set(text, value) else SessionSet(text, value)
+		}
+		Dom.service_end(payload, at)
+		match kind {
+			100 => Push(text)
+			101 => Replace(text)
+			102 => Title(text)
+			104 => Remove(text)
+			106 => SessionRemove(text)
+			108 => PortUnsent(text)
+			_ => crash "internal: a checked Web command kind has no decoder"
+		}
+	}
+
+	## A service's one Blob and its payload range.
+	service_file : List(U64), List(U8), U64 -> { token : U64, start : U64, len : U64 }
+	service_file = |tokens, payload, at| match tokens {
+		[token] if token.shr_wrap(16).to_u8_wrap() == 1 => { token, start: Dom.u64(payload, at), len: Dom.u64(payload, at + 8) }
+		_ => crash "contract: a file service needs exactly one Blob handle"
+	}
+
+	## Check that a decoded service operand consumed its entire framed payload.
+	service_end : List(U8), U64 -> {}
+	service_end = |payload, at| if (at == payload.len()) {} else crash "contract: incorrect Web service payload length"
 
 	## A port message as the wire carries it: JSON text, the byte blocks its
 	## bytes markers name, and the handles and ranges of the files its file
 	## markers name.
 	PortMsg : { json : Str, blobs : List(List(U8)), files : List({ token : U64, start : U64, len : U64 }) }
 
-	## A worker job as `FX` kind 8 describes it (see [FxCmd]'s `Work`).
+	## A worker job as service kind 8 describes it (see [FxCmd]'s `Work`).
 	WorkJob : { task : Str, input : List(U8), files : List({ token : U64, start : U64, len : U64 }), timeout_ms : U32, cancel : U8, prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })] }
 
-	## A port message at `at`: `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32
-	## (token:u64 start:u64 len:u64)*`, and where it ends.
-	port_msg : List(U8), U64 -> (PortMsg, U64)
-	port_msg = |b, at| {
+	## A port message at `at` and where it ends. The service envelope owns
+	## the Blob tokens, in the same order as the message's file ranges.
+	port_msg : List(U8), U64, List(U64) -> (PortMsg, U64)
+	port_msg = |b, at, tokens| {
 		(json, a1) = Dom.str(b, at)
 		nblobs = Dom.u32(b, a1).to_u64()
 		var $a = a1 + 4
@@ -1199,9 +1436,15 @@ Dom := [].{
 		nfiles = Dom.u32(b, $a).to_u64()
 		$a = $a + 4
 		var $files = []
-		while $files.len() < nfiles {
-			$files = $files.append({ token: Dom.u64(b, $a), start: Dom.u64(b, $a + 8), len: Dom.u64(b, $a + 16) })
-			$a = $a + 24
+		if tokens.len() != nfiles {
+			crash "contract: port message file count differs from its handles"
+		}
+		for token in tokens {
+			if token.shr_wrap(16).to_u8_wrap() != 1 {
+				crash "contract: a port message expects Blob handles"
+			}
+			$files = $files.append({ token, start: Dom.u64(b, $a), len: Dom.u64(b, $a + 8) })
+			$a = $a + 16
 		}
 		({ json, blobs: $blobs, files: $files }, $a)
 	}
@@ -1490,216 +1733,9 @@ Dom := [].{
 				$at = next
 				$written = $written.append(i)
 				$d = Dom.set_text_on($d, i, t)
-			} else if op == 13 {
-				id = Dom.u32(b, $at)
-				kind = Dom.byte(b, $at + 4)
-				$at = $at + 5
-				if kind == 1 {
-					(method, a1) = Dom.str(b, $at)
-					(url, a2) = Dom.str(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $hs = []
-					var $a = a2 + 4
-					var $k = 0.U64
-					while $k < n {
-						(hk, h1) = Dom.str(b, $a)
-						(hv, h2) = Dom.str(b, h1)
-						$hs = $hs.append((hk, hv))
-						$a = h2
-						$k = $k + 1
-					}
-					(body, a3) = Dom.str(b, $a)
-					timeout = Dom.u32(b, a3)
-					$at = a3 + 10
-					$fx = $fx.append(Http(id, method, url, $hs, body, timeout, Dom.http_options(b, a3 + 4, False)))
-				} else if kind == 2 {
-					(key, a1) = Dom.str(b, $at)
-					$at = a1
-					$fx = $fx.append(Get(id, key))
-				} else if kind == 3 {
-					$fx = $fx.append(Timer(id, Dom.u32(b, $at)))
-					$at = $at + 4
-				} else if kind == 4 {
-					$fx = $fx.append(Interval(id, Dom.u32(b, $at)))
-					$at = $at + 4
-				} else if kind == 5 {
-					$fx = $fx.append(Pop(id))
-				} else if kind == 6 {
-					$fx = $fx.append(OnlineSub(id))
-				} else if kind == 7 {
-					$fx = $fx.append(VisibilitySub(id))
-				} else if kind == 8 {
-					(task, a1) = Dom.str(b, $at)
-					(input, a2) = Dom.raw(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $refs = []
-					var $r = a2 + 4
-					while $refs.len() < n {
-						$refs = $refs.append({ token: Dom.u64(b, $r), start: Dom.u64(b, $r + 8), len: Dom.u64(b, $r + 16) })
-						$r = $r + 24
-					}
-					timeout_ms = Dom.u32(b, $r)
-					cancel = b.get($r + 4) ?? crash "truncated work request"
-					flag = b.get($r + 5) ?? crash "truncated work request"
-					if cancel < 1 or cancel > 2 {
-						crash "work request cancel policy ${cancel.to_str()} is not 1 or 2"
-					}
-					$at = $r + 6
-					# A preparation's task names its preparation and where the
-					# preparation's input lies at the start of `input`.
-					prepared = if flag == 1 {
-						(name, a3) = Dom.str(b, $at)
-						input_len = Dom.u32(b, a3).to_u64()
-						input_files = Dom.u32(b, a3 + 4).to_u64()
-						if input_len > input.len() or input_files > n {
-							crash "malformed preparation operands for worker task \"${task}\""
-						}
-						$at = a3 + 8
-						Prepared({ name, input_len, input_files })
-					} else if flag == 0 {
-						Unprepared
-					} else {
-						crash "work request flag ${flag.to_str()} is not 0 or 1"
-					}
-					$fx = $fx.append(Work(id, { task, input, files: $refs, timeout_ms, cancel, prepared }))
-				} else if kind == 11 {
-					mode = Dom.byte(b, $at)
-					if mode != 1 and mode != 2 {
-						crash "unknown file read mode ${mode.to_str()}"
-					}
-					$fx = $fx.append(FileRead(id, mode, Dom.file_ref(b, $at + 1), Dom.u64(b, $at + 25)))
-					$at = $at + 33
-				} else if kind == 12 {
-					(method, a1) = Dom.str(b, $at)
-					(url, a2) = Dom.str(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $hs = []
-					var $a = a2 + 4
-					while $hs.len() < n {
-						(hk, h1) = Dom.str(b, $a)
-						(hv, h2) = Dom.str(b, h1)
-						$hs = $hs.append((hk, hv))
-						$a = h2
-					}
-					$fx = $fx.append(Upload(id, method, url, $hs, Dom.file_ref(b, $a), Dom.u32(b, $a + 24), Dom.http_options(b, $a + 28, True)))
-					$at = $a + 34
-				} else if kind == 13 {
-					algorithm = Dom.byte(b, $at)
-					if algorithm != 1 {
-						crash "unknown digest algorithm ${algorithm.to_str()}"
-					}
-					$fx = $fx.append(Digest(id, algorithm, Dom.file_ref(b, $at + 1)))
-					$at = $at + 25
-				} else if kind == 14 {
-					$fx = $fx.append(FileUrl(id, Dom.file_ref(b, $at)))
-					$at = $at + 24
-				} else if kind == 9 {
-					(port, a1) = Dom.str(b, $at)
-					(msg, a2) = Dom.port_msg(b, a1)
-					$fx = $fx.append(PortCall(id, port, msg, Dom.u32(b, a2)))
-					$at = a2 + 4
-				} else if kind == 10 {
-					(port, a1) = Dom.str(b, $at)
-					(msg, a2) = Dom.port_msg(b, a1)
-					$fx = $fx.append(PortListen(id, port, msg))
-					$at = a2
-				} else if kind == 17 or kind == 18 {
-					(key, next) = Dom.str(b, $at)
-					$at = next
-					$fx = $fx.append(if (kind == 17) SessionGet(id, key) else StorageSub(id, key))
-				} else if kind == 22 {
-					$fx = $fx.append(Environment(id))
-				} else if kind == 21 {
-					crypto_start = $at
-					crypto_op = Dom.byte(b, $at)
-					$at = $at + 1
-					if crypto_op == 1 {
-						_ = Dom.u64(b, $at)
-						$at = $at + 8
-					} else if crypto_op == 2 {
-						hash = Dom.byte(b, $at)
-						if hash != 1 and hash != 3 {
-							crash "unknown PBKDF2 hash"
-						}
-						_ = Dom.u32(b, $at + 1)
-						(_, password_end) = Dom.str(b, $at + 5)
-						(_, salt_end) = Dom.raw(b, password_end)
-						$at = salt_end
-					} else if crypto_op == 3 or crypto_op == 4 {
-						_ = Dom.u64(b, $at)
-						$at = $at + 8
-						if crypto_op == 4 {
-							(_, iv_end) = Dom.raw(b, $at)
-							$at = iv_end
-						}
-						(_, input_end) = Dom.raw(b, $at)
-						(_, associated_end) = Dom.raw(b, input_end)
-						$at = associated_end
-					} else if crypto_op == 5 {
-						hash = Dom.byte(b, $at)
-						if hash < 1 or hash > 3 {
-							crash "unknown crypto digest hash"
-						}
-						(_, input_end) = Dom.raw(b, $at + 1)
-						$at = input_end
-					} else {
-						crash "unknown crypto operation"
-					}
-					$fx = $fx.append(Crypto(id, b.sublist({ start: crypto_start, len: $at - crypto_start })))
-				} else if kind == 20 {
-					$fx = $fx.append(StorageFailures(id))
-				} else if kind == 19 {
-					(text, next) = Dom.str(b, $at)
-					flag = Dom.byte(b, next)
-					$at = next + 1
-					html = if (flag == 0) Plain else if flag == 1 {
-						(markup, end) = Dom.str(b, $at)
-						$at = end
-						Html(markup)
-					} else crash "executor: invalid ClipboardWrite representation flag"
-					$fx = $fx.append(Clipboard(id, { text, html }))
-				} else if kind == 16 {
-					(query, next) = Dom.str(b, $at)
-					$at = next
-					$fx = $fx.append(MediaSub(id, query))
-				} else if kind == 15 {
-					(method, a1) = Dom.str(b, $at)
-					(url, a2) = Dom.str(b, a1)
-					n = Dom.u32(b, a2).to_u64()
-					var $hs = []
-					var $a = a2 + 4
-					while $hs.len() < n {
-						(hk, h1) = Dom.str(b, $a)
-						(hv, h2) = Dom.str(b, h1)
-						$hs = $hs.append((hk, hv))
-						$a = h2
-					}
-					$fx = $fx.append(Fetch(id, method, url, $hs, Dom.u32(b, $a), Dom.http_options(b, $a + 4, False)))
-					$at = $a + 10
-				} else {
-					crash "unknown effect kind ${kind.to_str()}"
-				}
 			} else if op == 14 {
 				$fx = $fx.append(Cancel(Dom.u32(b, $at)))
 				$at = $at + 4
-			} else if op == 15 {
-				mode = Dom.byte(b, $at)
-				(url, a1) = Dom.str(b, $at + 1)
-				$at = a1
-				$fx = $fx.append(if (mode == 1) Push(url) else if (mode == 2) Replace(url) else crash "unknown nav mode")
-			} else if op == 16 {
-				mode = Dom.byte(b, $at)
-				(key, a1) = Dom.str(b, $at + 1)
-				if mode == 1 or mode == 3 {
-					(v, a2) = Dom.str(b, a1)
-					$at = a2
-					$fx = $fx.append(if (mode == 1) Set(key, v) else SessionSet(key, v))
-				} else if mode == 2 or mode == 4 {
-					$at = a1
-					$fx = $fx.append(if (mode == 2) Remove(key) else SessionRemove(key))
-				} else {
-					crash "unknown store op"
-				}
 			} else if op == 18 {
 				mode = Dom.byte(b, $at)
 				ref_node = Dom.u32(b, $at + 1)
@@ -1729,27 +1765,6 @@ Dom := [].{
 					crash "executor: unknown REF mode ${mode.to_str()}"
 				}
 				$fx = $fx.append(Ref({ node: ref_node, target: target_index, action }))
-			} else if op == 17 {
-				(t, a1) = Dom.str(b, $at)
-				$at = a1
-				$fx = $fx.append(Title(t))
-			} else if op == 19 {
-				(port, a1) = Dom.str(b, $at)
-				(msg, a2) = Dom.port_msg(b, a1)
-				$at = a2
-				$fx = $fx.append(PortSend(port, msg))
-			} else if op == 27 {
-				(port, a1) = Dom.str(b, $at)
-				if Dom.byte(b, a1) != 1 {
-					crash "executor: UNSENT needs reason 1"
-				}
-				$at = a1 + 1
-				$fx = $fx.append(PortUnsent(port))
-			} else if op == 20 {
-				file = Dom.file_ref(b, $at)
-				(name, a1) = Dom.str(b, $at + 24)
-				$at = a1
-				$fx = $fx.append(Save(file, name))
 			} else if op == 28 {
 				if intent != 1 or flags != 0 {
 					crash "executor: STARTUP must begin an unmarked cold batch"
@@ -1774,6 +1789,32 @@ Dom := [].{
 				}
 				$at = $at + 9
 				$fx = $fx.append(Opportunity({ action, generation }))
+			} else if op == 32 or op == 33 {
+				requested = op == 32
+				id = if (requested) Dom.u32(b, $at) else 0
+				$at = $at + (if (requested) 4 else 0)
+				kind = Dom.byte(b, $at).to_u16() + Dom.byte(b, $at + 1).to_u16().shl_wrap(8)
+				$at = $at + 2
+				progress_ms = if (requested) Dom.u32(b, $at) else 0
+				$at = $at + (if (requested) 4 else 0)
+				count = Dom.u32(b, $at).to_u64()
+				$at = $at + 4
+				if kind == 0 or count > 192 or (progress_ms != 0 and progress_ms < 16) {
+					crash "contract: invalid service command header"
+				}
+				var $tokens = []
+				while $tokens.len() < count {
+					token = Dom.u64(b, $at)
+					kind_byte = token.shr_wrap(16).to_u8_wrap()
+					if kind_byte != 1 and kind_byte != 2 and kind_byte != 4 {
+						crash "contract: unknown platform handle kind"
+					}
+					$tokens = $tokens.append(token)
+					$at = $at + 8
+				}
+				(payload, end) = Dom.raw(b, $at)
+				$at = end
+				$fx = $fx.append(if (requested) ServiceAsk({ id, kind, progress_ms, tokens: $tokens, payload }) else ServiceCommand({ kind, tokens: $tokens, payload }))
 			} else if op == 25 {
 				on = Dom.byte(b, $at)
 				if on > 1 {
@@ -1808,11 +1849,6 @@ Dom := [].{
 		}
 		{ dom: $d, ops: $ops, fx: $fx, written: $written, values: $values, next: $at }
 	}
-
-	## A file's handle token and range on the wire, `token:u64 start:u64
-	## len:u64`, at `at`.
-	file_ref : List(U8), U64 -> { token : U64, start : U64, len : U64 }
-	file_ref = |b, at| { token: Dom.u64(b, at), start: Dom.u64(b, at + 8), len: Dom.u64(b, at + 16) }
 
 	## The engine's work record (design.md, Appendix B): `count:u32
 	## (counter:u64)*count`, then `n:u32 (name:str runs:u64)*`. Decoded here,
@@ -3747,9 +3783,9 @@ expect {
 ## Private startup records are independently decoded without consuming an
 ## awaited slot; quiet acknowledgement batches retain valid framing.
 expect {
-	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 13, 9, 0, 0, 0, 22, 29])
+	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 32, 9, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29])
 	committed = Dom.apply_full(cold.dom, [0, 31, 1, 1, 0, 0, 0, 0, 0, 0, 0, 30])
-	cold.fx == [Startup({ mode: 0, entry: 2 }), Environment(9), StartupAck] and committed.fx == [Opportunity({ action: 1, generation: 1 }), StartupComplete] and cold.dom.nodes.len() == 1
+	cold.fx == [Startup({ mode: 0, entry: 2 }), ServiceAsk({ id: 9, kind: 22, progress_ms: 0, tokens: [], payload: [] }), StartupAck] and committed.fx == [Opportunity({ action: 1, generation: 1 }), StartupComplete] and cold.dom.nodes.len() == 1
 }
 
 ## Binding validates the complete deterministic plan while retaining the

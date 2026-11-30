@@ -59,7 +59,8 @@ save.
 ## Handles and effects
 
 A file crosses between the page and a job as a handle: the job's `File`
-names the same browser file, through a handle of the worker's own. What a
+names the same browser snapshot through a handle of the worker's own. A
+worker receives read access, even when the page holds a save target. What a
 job can do with one:
 
 | Effect | What it does |
@@ -118,9 +119,9 @@ strip's header, appended by reference. That job copies the header and
 nothing else. Every strip it is sent is a file it holds, so a composition
 of more than 63 files meets the bound of 64 files and builders a job holds.
 
-## Saving
+## Downloading
 
-`File.save(file, {})` is a command that saves the file as a download under
+`File.download(file, {})` is a command that saves the file as a download under
 its own name, or another with `{ name: Named("report.tsv") }`. The browser
 decides where it goes, usually the downloads folder without asking, and
 nothing comes back.
@@ -133,7 +134,8 @@ command in that same turn, inside the browser's click listener, so the browser s
 the user's gesture. A save issued later, from a job's answer for example,
 runs without one: Chrome starts the first such download but may hold back a
 second one, or ask the user first. Let the user press a button when the file
-is ready. Choosing where to save (a save dialog) is not built yet.
+is ready. Use a [save request](@/docs/files.md#open-and-save-from-a-button)
+when the app needs a chosen entry or a typed write result.
 
 ## Downloading into a file
 
@@ -194,8 +196,7 @@ These are not built yet:
 - a file the app can change in place, kept between sessions (an
   origin-private file);
 - output larger than the output bound, which a builder backed by such a
-  file would allow;
-- a save dialog.
+  file would allow.
 
 ## Testing
 
@@ -207,7 +208,6 @@ effects read the spec's files, and `lose-work`, `time-out-work` and
 bytes the job built in both runners, so a later read, digest or save gives
 the same bytes. `(max-output-bytes N)` in a spec's setup sets the output
 bound, a `File.fetch` takes the staged `stub-http` answer as its body, and
-`expect-saved` asserts a save's name and contents (neither runner downloads
-anything):
+`expect-download` checks the download log for the file’s name and contents:
 
 {{ sample(file="tasks/specs/convert.scm", syntax="scheme") }}

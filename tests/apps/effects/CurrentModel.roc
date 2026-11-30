@@ -1,5 +1,6 @@
-import pf.Core
+import engine.Core
 import pf.Dom
+import pf.Engine
 import pf.SpecRunner
 
 ## An independent step-number oracle for keep_current. The implementation's
@@ -12,7 +13,7 @@ CurrentModel := [].{
 
 Answer : [Answered({ slot : U64, status : U64 }), Follow]
 
-Failure : { slot : U64, reason : Core.HttpFailure }
+Failure : { slot : U64, reason : Engine.HttpFailure }
 
 S : { question : U64, shown : Bool, answered : U64, progress : U64 }
 
@@ -40,16 +41,16 @@ M : {
 }
 
 http_ask : { question : U64, slot : U64 } -> Core.Ask(Answer, Failure)
-http_ask = |{ question, slot }| Core.http({ url: "/keep/${question.to_str()}/${slot.to_str()}" })
+http_ask = |{ question, slot }| Engine.http({ url: "/keep/${question.to_str()}/${slot.to_str()}" })
 	.map_ok(|response| Answered({ slot, status: response.status.to_u64() }))
 	.map_err(|reason| { slot, reason })
 
 plan : U64 -> List(Core.Ask(Answer, Failure))
 plan = |question| match question {
-	1 => [Core.command(Replace("/keep/2")), Core.again({}).map_ok(|_| Follow), Core.again({}).map_ok(|_| Follow)]
+	1 => [Core.command(Engine.replace("/keep/2")), Core.again({}).map_ok(|_| Follow), Core.again({}).map_ok(|_| Follow)]
 	2 => [http_ask({ question, slot: 0 }), http_ask({ question, slot: 1 })]
 	3 => [http_ask({ question, slot: 0 })]
-	4 => [Core.command(Title("commands only"))]
+	4 => [Core.command(Engine.title("commands only"))]
 	_ => []
 }
 
@@ -226,8 +227,10 @@ run_sequence = |bytes| {
 			if op == 3 {
 				# Wrong-kind data for a withheld result proves its stored typed
 				# reader is not evaluated, not merely that its write is ignored.
-				result = if (allowed) Http({ status: status.to_u16_wrap(), headers: [], body: "answer" }) else FileBytes([7])
-				(Core.result($engine, id, result), answer(m, { id, status }))
+				result = if allowed {
+					[32.U8, 1, 1, 0, 0, 0, 0, 0, 12, 0, 0, 0, status.to_u8_wrap(), status.shr_zf_wrap(8).to_u8_wrap(), 0, 0, 0, 0].concat("answer".to_utf8())
+				} else [32, 1, 16, 0, 0, 0, 0, 0, 1, 0, 0, 0, 7]
+				(Core.receive_service($engine, id, result), answer(m, { id, status }))
 			} else {
 				(Core.progress($engine, id, { direction: Receiving, done: byte.to_u64(), total: Unknown }), report(m, { id, done: byte.to_u64() }))
 			}
@@ -246,7 +249,14 @@ run_sequence = |bytes| {
 			(Core.event($engine, route.node, route.handler, payload), changed)
 		}
 		(taken, commands) = Core.take_cmds(engine, [])
-		(dom, _, effects) = Dom.apply_fx($dom, commands)
+		(dom, _, raw_effects) = Dom.apply_fx($dom, commands)
+		effects = raw_effects.map(
+			|command| match command {
+				ServiceCommand(service) => Dom.web_service_command(service)
+				ServiceAsk(request) => Dom.web_service_ask(request)
+				_ => command
+			},
+		)
 		settled = settle(next)
 		check(taken, { dom, effects, model: settled })
 		if $withheld and Core.evals(taken) != before_evaluations {

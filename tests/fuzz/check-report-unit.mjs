@@ -1,5 +1,5 @@
 // Transport/failure contracts only: these synthetic reports never count as
-// actual roc-fuzz replays. Real profiles are compared separately after builds.
+// actual roc-star replays. Real profiles are compared separately after builds.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,7 +22,7 @@ function fixture({ profile = "fixed-examples-plain", empty = false, large = fals
   fs.writeFileSync(path.join(directory, "entry.roc"), "unit fixture, never compiled");
   fs.writeFileSync(path.join(directory, "build.log"), "synthetic compiler log");
   fs.writeFileSync(path.join(directory, "check.log"), "demo: passed (synthetic)");
-  const prepared = { format: "roc-fuzz-examples/1", examples: empty ? [] : [{ name: "utf8", revision: "1", bytes: "λ" }, { name: "bytes", revision: "1", bytes: [0, 255] }] };
+  const prepared = { format: "roc-star-examples/1", examples: empty ? [] : [{ name: "utf8", revision: "1", bytes: "λ" }, { name: "bytes", revision: "1", bytes: [0, 255] }] };
   const examples = prepared.examples.map((declaration, index) => {
     const input = typeof declaration.bytes === "string" ? Buffer.from(declaration.bytes) : Buffer.from(declaration.bytes);
     const inputFile = path.join(reportDir, `example-${index}.bin`); fs.writeFileSync(inputFile, input);
@@ -36,12 +36,12 @@ function fixture({ profile = "fixed-examples-plain", empty = false, large = fals
       exit_live_bytes: baseline * 128, peak_live_bytes: baseline * 128 + input.length,
     });
     const observations = [{ id: 1, parent_id: 0, name: "$property", occurrence: 1, complete: true, stats }];
-    const diagnostics = { format: "roc-fuzz-trace/1", metric_version: "roc-fuzz-allocations/1", metric_valid: true, trace_rules_valid: true, trace_rules_passed: true, capture_complete: true, complete: true, regions: observations, rules: [], events: [{ kind: "begin", sequence: 1 }, { kind: "end", sequence: 2 }], gap: null };
-    const worker = { format: "roc-fuzz-worker/1", metric_version: "roc-fuzz-allocations/1", accepted: true, metric_valid: true, trace_rules_passed: true, capture_complete: true, observations, diagnostics };
+    const diagnostics = { format: "roc-star-trace/1", metric_version: "roc-star-allocations/1", metric_valid: true, trace_rules_valid: true, trace_rules_passed: true, capture_complete: true, complete: true, regions: observations, rules: [], events: [{ kind: "begin", sequence: 1 }, { kind: "end", sequence: 2 }], gap: null };
+    const worker = { format: "roc-star-worker/1", metric_version: "roc-star-allocations/1", accepted: true, metric_valid: true, trace_rules_passed: true, capture_complete: true, observations, diagnostics };
     write(path.join(reportDir, `example-${index}.json`), worker);
     return { name: declaration.name, revision: declaration.revision, input_sha256: crypto.createHash("sha256").update(input).digest("hex"), input_path: inputFile, outcome: "passed", termination: { exit_code: 0, signal: null, timed_out: false }, finding_kind: null, metric_valid: true, trace_rules_passed: true, capture_complete: true, observations, diagnostics };
   });
-  const report = { format: "roc-fuzz-quality/1", metric_version: "roc-fuzz-allocations/1", target: "demo", host_target: host, profile, command: "check", outcome: "passed", baseline_status: "unbaselined", error_message: null, examples, preparation: { status: "passed", termination: { exit_code: 0, signal: null, timed_out: false }, finding_kind: null, error_message: null }, exploration: { status: "not_requested", attempted: 0, accepted: 0, rejected: 0, termination: null, finding_kind: null }, configuration: { invocation_deadline_ms: 1800000, campaign_deadline_ms: null, leak_detection: true, detailed_capture: true, corpus: null, exploration_options: [] } };
+  const report = { format: "roc-star-quality/2", metric_version: "roc-star-allocations/1", target: "demo", host_target: host, profile, command: "check", outcome: "passed", baseline_status: "unbaselined", error_message: null, examples, preparation: { status: "passed", termination: { exit_code: 0, signal: null, timed_out: false }, finding_kind: null, error_message: null }, exploration: { status: "not_requested", attempted: 0, accepted: 0, rejected: 0, termination: null, finding_kind: null }, configuration: { invocation_deadline_ms: 1800000, campaign_deadline_ms: null, leak_detection: true, detailed_capture: true, corpus: null, exploration_options: [], performance_options: [] } };
   write(path.join(reportDir, "report.json"), report); write(path.join(reportDir, "prepared-examples.json"), prepared);
   return { directory, reportDir, binary, report, prepared, options: { reportDir, target: "demo", profile, binary, exitCode: 0, hostTarget: host } };
 }
@@ -53,7 +53,11 @@ async function refused(label, mutate, expected, fixtureOptions) {
 function cli(test, overrides = {}) {
   const options = { ...test.options, ...overrides };
   const entry = overrides.entry ?? "entry.roc";
-  if (entry !== "entry.roc") fs.copyFileSync(path.join(test.directory, "entry.roc"), path.join(test.directory, entry));
+  if (entry !== "entry.roc") {
+    const source = path.join(test.directory, entry);
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.copyFileSync(path.join(test.directory, "entry.roc"), source);
+  }
   return spawnSync(process.execPath, [helper,
     "--report-dir", options.reportDir, "--target", options.target, "--profile", options.profile,
     "--binary", options.binary, "--check-exit", String(options.exitCode), "--build-exit", String(overrides.buildExit ?? 0),
@@ -65,6 +69,10 @@ function cli(test, overrides = {}) {
 try {
   const plain = await validateReport(fixture().options), covered = await validateReport(fixture({ profile: "default" }).options);
   assert.equal(compareProfiles(covered, plain).fixed_examples, 2); checks++;
+  const improved = fixture();
+  improved.report.baseline_status = "improved";
+  write(path.join(improved.reportDir, "report.json"), improved.report);
+  assert.equal((await validateReport(improved.options)).fixed_examples, 2); checks++;
   const empty = await validateReport(fixture({ empty: true }).options); assert.equal(empty.fixed_examples, 0); checks++;
   for (const baseline of [3, 17, 111]) {
     const retained = await validateReport(fixture({ baseline }).options);
@@ -93,7 +101,7 @@ try {
     const outer = example.observations[0];
     const extra = [[2, 1, "same", 1], [3, 2, "same", 1], [4, 1, "other", 1], [5, 1, "same", 2], [6, 4, "same", 1]];
     example.observations.push(...extra.map(([id, parent_id, name, occurrence]) => ({ ...structuredClone(outer), id, parent_id, name, occurrence })));
-    write(path.join(siblings.reportDir, `example-${index}.json`), { format: "roc-fuzz-worker/1", metric_version: "roc-fuzz-allocations/1", accepted: true, metric_valid: true, trace_rules_passed: true, capture_complete: true, observations: example.observations, diagnostics: example.diagnostics });
+    write(path.join(siblings.reportDir, `example-${index}.json`), { format: "roc-star-worker/1", metric_version: "roc-star-allocations/1", accepted: true, metric_valid: true, trace_rules_passed: true, capture_complete: true, observations: example.observations, diagnostics: example.diagnostics });
   }
   write(path.join(siblings.reportDir, "report.json"), siblings.report);
   await validateReport(siblings.options); checks++;
@@ -109,7 +117,9 @@ try {
     ["wrong profile", t => { t.report.profile = "default"; }],
     ["wrong host", t => { t.report.host_target = "other"; }],
     ["wrong schema", t => { t.report.format = "future"; }],
-    ["baseline changed", t => { t.report.baseline_status = "changed"; }],
+    ["baseline changed", t => { t.report.baseline_status = "baseline_changed"; }],
+    ["baseline exceeded", t => { t.report.baseline_status = "exceeded"; }],
+    ["performance options on fixed replays", t => { t.report.configuration.performance_options = ["max-allocs=0"]; }],
     ["preparation failure", t => { t.report.preparation.status = "failed"; }],
     ["preparation signal", t => { t.report.preparation.termination.signal = 9; }],
     ["preparation timeout", t => { t.report.preparation.termination.timed_out = true; }],
@@ -174,18 +184,19 @@ try {
     if (expected === 0) assert.equal(validation.build.optimizer, "size");
     checks++;
   }
-  const affected = { compilerVersion: "nightly-2026-11-24-ff5e544", entry: "FuzzRendering.roc" };
-  for (const [overrides, status] of [
-    [{ ...affected, compilerFlags: ["--specialize=no"] }, 0],
-    [affected, 1],
-    [{ ...affected, entry: "FuzzLifecycle.roc", compilerFlags: ["--specialize=no"] }, 0],
-    [{ ...affected, entry: "FuzzLifecycle.roc" }, 1],
-    [{ ...affected, entry: "entry.roc", compilerFlags: ["--specialize=no"] }, 1],
-    [{ ...affected, compilerVersion: "unit-test", compilerFlags: ["--specialize=no"] }, 1],
-  ]) {
-    const result = cli(fixture(), overrides);
-    assert.equal(result.status, status, result.stderr);
-    checks++;
+  for (const compilerVersion of ["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"]) {
+    for (const [overrides, status] of [
+      [{ entry: "fuzz/suites/FuzzRendering.roc", compilerFlags: ["--specialize=no"] }, 0],
+      [{ entry: "fuzz/suites/FuzzRendering.roc" }, 1],
+      [{ entry: "fuzz/suites/FuzzLifecycle.roc", compilerFlags: ["--specialize=no"] }, 0],
+      [{ entry: "fuzz/suites/FuzzLifecycle.roc" }, 1],
+      [{ entry: "entry.roc", compilerFlags: ["--specialize=no"] }, 1],
+      [{ entry: "fuzz/suites/FuzzRendering.roc", compilerVersion: "unit-test", compilerFlags: ["--specialize=no"] }, 1],
+    ]) {
+      const result = cli(fixture(), { compilerVersion, ...overrides });
+      assert.equal(result.status, status, result.stderr);
+      checks++;
+    }
   }
   console.log(`Fixed-report transport contracts: ${checks} checks passed (no Roc compiler or property replay)`);
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

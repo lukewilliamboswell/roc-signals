@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Route
 
 ## Conduit's decoded route model, independent of URL encoding and the platform.

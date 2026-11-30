@@ -1,4 +1,4 @@
-import pf.Engine exposing [Attr, Elem, Handler, Row, Signal, State]
+import pf.Engine exposing [Attr, Elem, Handler, Signal, State, ViewRow]
 import pf.Html
 import ReadingList
 import BookStorage
@@ -147,7 +147,7 @@ shelf_button = |counted, { label, showing }|
 ## One book, a row of the list: its title and author, its shelf, and what
 ## can be done with it. The row reads its own book, so a move to another
 ## shelf re-evaluates this row and no other.
-book : Signal(Row(ctx, Str), Str), State(Row(ctx, Str), BookStorage.Book) -> Elem(Row(ctx, Str))
+book : Signal(ViewRow(ctx, Str), Str), State(ViewRow(ctx, Str), BookStorage.Book) -> Elem(ViewRow(ctx, Str))
 	where [ctx.store : () -> Engine.Reach(ctx, _)]
 book = |id, row| {
 	held = row.signal()

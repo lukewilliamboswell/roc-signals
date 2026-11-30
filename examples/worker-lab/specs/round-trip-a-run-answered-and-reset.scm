@@ -32,7 +32,7 @@
     (run-effect 15)
     (expect-visible (test-id "picture-image"))
     (click (role button :name "Save picture"))
-    (expect-saves 1)
+    (expect-downloads 1)
     (click (role button :name "Reset"))
     ; No `expect-files 0` here: a soak records the answers that carried
     ; files with their handles, so it holds them while it runs. The spec

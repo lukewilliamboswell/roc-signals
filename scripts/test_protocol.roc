@@ -1,14 +1,17 @@
 #!/usr/bin/env roc-stable
 app [main!] {
 	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+	engine: "../engine/main-fuzz.roc",
 	parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/6.0.0-rc.5/822J9njyNR1vgyX1KG4ck496dBx3AnLfvn2zHXn15Ksw.tar.zst",
 	pf: "../platform/main-fuzz.roc",
-	roc: "nightly-2026-11-24-ff5e544",
+	roc: "nightly-2026-11-27-f79ae91",
 }
 
 import cli.Path
-import pf.Core
+import engine.Core
+import pf.FileInternal
 import pf.Protocol
+import pf.WebServiceWire
 import src/ApiSurface
 import src/Proc
 import src/UnionShape
@@ -17,7 +20,26 @@ import src/ProtocolEvidence
 ## Check authored protocol rows without generating architectural authority.
 ## Both package roots must declare identical, published internal dependencies.
 main! = |_args| {
-	producer = Core.protocol_evidence()
+	observed = Core.protocol_evidence()
+	producer = {
+		properties: observed.properties,
+		policies: observed.policies,
+		namespaces: observed.namespaces,
+		template_nodes: observed.template_nodes,
+		child_containers: observed.child_containers,
+		kinds: observed.kinds.append({ code: FileInternal.event_kind, name: "FILES" }).sort_with(|a, b| if (a.code < b.code) Before else if (a.code > b.code) After else Same),
+		http_cache: [
+			{ cache: Default, name: "default" },
+			{ cache: NoStore, name: "no-store" },
+			{ cache: Reload, name: "reload" },
+			{ cache: NoCache, name: "no-cache" },
+			{ cache: ForceCache, name: "force-cache" },
+		].map(|{ cache, name }| { code: WebServiceWire.request_policy([], { timeout: Unlimited, cache, credentials: SameOrigin }).get(4) ?? crash "internal: protocol cache byte", name }),
+		http_credentials: [
+			{ credentials: SameOrigin, name: "same-origin" },
+			{ credentials: Include, name: "include" },
+		].map(|{ credentials, name }| { code: WebServiceWire.request_policy([], { timeout: Unlimited, cache: Default, credentials }).get(5) ?? crash "internal: protocol credentials byte", name }),
+	}
 	consumer = { ..consumer_vocabulary, kinds: Protocol.kinds.map(|row| { code: row.code, name: row.name }) }
 	if !ProtocolEvidence.mutations_rejected(producer, consumer) {
 		return Err(ProducerVocabularyMismatch({ producer, consumer }))
@@ -59,7 +81,7 @@ main! = |_args| {
 		return Err(VersionMismatch)
 	}
 	# Appendix A's request, command and result unions are the engine's.
-	engine = Path.read_utf8!(Path.utf8("platform/Engine.roc"))?
+	engine = Path.read_utf8!(Path.utf8("engine/Engine.roc"))?
 	surface = design.split_on("## Appendix A: API Surface").get(1) ?? return Err(MissingAppendix)
 	surface_a = surface.split_on("## Appendix B: Wire Protocol").first() ?? surface
 	for union in ["Request", "Command", "Result"] {
@@ -70,8 +92,8 @@ main! = |_args| {
 			return Err(AppendixADiffers({ union, differences }))
 		}
 	}
-	page_dependencies = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("platform/main.roc"))?)?
-	fuzz_dependencies = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("platform/main-fuzz.roc"))?)?
+	page_dependencies = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("platform/main.roc"))?)?.drop_if(|entry| entry.name == "engine")
+	fuzz_dependencies = ApiSurface.dependencies(Path.read_utf8!(Path.utf8("platform/main-fuzz.roc"))?)?.drop_if(|entry| entry.name == "engine")
 	if page_dependencies.fold(Dict.empty(), |out, item| out.insert(item.name, item.url)) != fuzz_dependencies.fold(Dict.empty(), |out, item| out.insert(item.name, item.url)) {
 		return Err(PackageRootsDiffer(page_dependencies, fuzz_dependencies))
 	}

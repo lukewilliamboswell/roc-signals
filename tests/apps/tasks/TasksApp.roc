@@ -362,8 +362,8 @@ TasksApp := [].{
 				Engine.watch_changes(
 					v.map(|s| s.save),
 					|save| match save {
-						Save(f, "", _) => [Engine.command(File.save(f, {}))]
-						Save(f, name, _) => [Engine.command(File.save(f, { name: Named(name) }))]
+						Save(f, "", _) => [Engine.command(File.download(f, {}))]
+						Save(f, name, _) => [Engine.command(File.download(f, { name: Named(name) }))]
 						Idle => []
 					},
 					Engine.ignore({}),

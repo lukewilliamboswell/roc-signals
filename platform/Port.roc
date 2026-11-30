@@ -1,5 +1,8 @@
-import Core
-import Engine exposing [Elem, In, Signal]
+import engine.EngineHost
+import FileInternal
+import PortWire
+import WebServiceWire
+import engine.Engine exposing [Elem, In, Signal]
 import PortJson
 import PortRegistry
 
@@ -25,7 +28,7 @@ import PortRegistry
 ## Values cross as JSON in the `PortJson` format, derived from their types:
 ## the JavaScript receives and answers plain data (objects, arrays, strings,
 ## numbers, booleans and `null`), with `Wire.Bytes` as a `Uint8Array` and an
-## `Engine.File` as the browser's own `File`, carried beside the text rather
+## `FileInternal.File` as the browser's own `File`, carried beside the text rather
 ## than encoded in it. Anything a port's JavaScript answers is checked
 ## against the type the app expects; an answer that does not fit is the
 ## typed `Undecodable` error, never a crash. A value whose containers nest
@@ -144,7 +147,7 @@ Port := [].{
 		encode_bytes = |_, _bytes, walk| PortRegistry.reject(walk)
 
 		## Reject File payloads: a port value carries its declared message type.
-		encode_file : Registering, Engine.File, Walk -> Try(Walk, [])
+		encode_file : Registering, FileInternal.File, Walk -> Try(Walk, [])
 		encode_file = |_, _file, walk| PortRegistry.reject(walk)
 	}
 
@@ -158,7 +161,7 @@ Port := [].{
 	## nested records. The catalogue permits at most 64 ports, unique names
 	## of 1 to 128 UTF-8 bytes, and Every bounds of 1 to 1024. Invalid records
 	## are contract errors here, at compile time for a top-level constant.
-	registrations : ports -> List(Engine.PortRegistration)
+	registrations : ports -> List(PortRegistry.Registration)
 		where [ports.encoder_for : Registering -> (ports, Walk -> Try(Walk, []))]
 	registrations = |ports| match PortRegistry.collect(ports, Registering.Records) {
 		Ok(declarations) => declarations
@@ -191,11 +194,11 @@ Port := [].{
 	## is all that matters (a revision number, a status); `Every(n)` keeps up
 	## to `n` (1 to 1024) in order, and the JavaScript's `emit` returns
 	## `false` and takes nothing beyond them.
-	Delivery : Engine.PortDelivery
+	Delivery : PortRegistry.Delivery
 
 	## A port that sends an `output` to JavaScript and expects nothing back.
 	## Make one with `command`.
-	Command(output) :: { name : Str, encode : (output -> Try(Engine.PortMessage, [TooDeep])) }.{
+	Command(output) :: { name : Str, encode : (output -> Try(PortJson.Message, [TooDeep])) }.{
 
 		## A command that sends `value`, for an effect site's plan or the
 		## plan of an `on_cleanup`: its type is the one tag it returns, so
@@ -205,10 +208,13 @@ Port := [].{
 		## there is reported to the console and the page's `onPortFault`;
 		## the app learns nothing of it. A value nested past the bound is not
 		## sent, and is reported the same way.
-		send : Command(output), output -> [PortCommand({ port : Str, message : Engine.PortMessage, refusal : [None, TooDeep] })]
+		send : Command(output), output -> [ServiceCommand(Engine.ServiceCommand)]
 		send = |p, value| match (p.encode)(value) {
-			Ok(sent) => PortCommand({ port: p.name, message: sent, refusal: None })
-			Err(TooDeep) => PortCommand({ port: p.name, message: unsent, refusal: TooDeep })
+			Ok(message) => {
+				sent = PortWire.sent(p.name, message)
+				EngineHost.service_command({ kind: PortWire.command, payload: sent.payload, handles: sent.handles })
+			}
+			Err(TooDeep) => EngineHost.service_command({ kind: PortWire.unsent, payload: WebServiceWire.put_str([], p.name), handles: [] })
 		}
 
 		## The name its JavaScript handler and runtime monitor use.
@@ -220,16 +226,30 @@ Port := [].{
 		## It is not for apps to call: `Port.registrations` reaches it through
 		## derivation, which needs it as a public method of the port's type.
 		encoder_for : Registering -> (Command(output), Walk -> Try(Walk, []))
-		encoder_for = |_format| |p, walk| Ok(PortRegistry.append(walk, Core.port_declaration(p.name, Command)))
+		encoder_for = |_format| |p, walk| Ok(PortRegistry.append(walk, PortRegistry.declaration(p.name, Command)))
 	}
 
 	## A port that sends an `input` to JavaScript and awaits one `output`.
 	## Make one with `call`.
-	Call(input, output) :: { name : Str, timeout_ms : U32, encode : (input -> Try(Engine.PortMessage, [TooDeep])), decode : (Engine.PortMessage -> Try(output, Str)) }.{
+	Call(input, output) :: { name : Str, timeout_ms : U32, encode : (input -> Try(PortJson.Message, [TooDeep])), decode : (PortJson.Message -> Try(output, Str)) }.{
 
 		## Ask the call and retain its declared result reader with this input.
 		ask : Call(input, output), input -> Engine.Ask(output, Error)
-		ask = |port, input| Engine.ask_of(port, input)
+		ask = |port, input| {
+			port_name = port.name
+			decode = port.decode
+			encoded = port_payload(port_name, (port.encode)(input))
+			EngineHost.service_ask(
+				{
+					kind: PortWire.call,
+					payload: WebServiceWire.put_u32(encoded.payload, port.timeout_ms),
+					handles: encoded.handles,
+					policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 },
+					local_refusal: encoded.refusal,
+				},
+				|outcome| answer_of(port_name, decode, outcome),
+			)
+		}
 
 		## The raw request that calls JavaScript with `value`, for the asker
 		## protocol and pure tests. The value is encoded now; `ask` retains
@@ -237,16 +257,13 @@ Port := [].{
 		## nested past the bound is not sent: the request is refused, and its
 		## result is `TooDeep`.
 		request : Call(input, output), input -> Engine.Request
-		request = |p, value| match (p.encode)(value) {
-			Ok(sent) => PortCall({ port: p.name, message: sent, timeout_ms: p.timeout_ms, refusal: None })
-			Err(TooDeep) => PortCall({ port: p.name, message: unsent, timeout_ms: p.timeout_ms, refusal: TooDeep })
-		}
+		request = |port, input| port.ask(input).sent()
 
 		## Read a raw result through the call's declared protocol: JavaScript's
 		## answer as an `output`, or why there is none. A result
 		## that is not from a port request is a contract error.
 		result : Call(input, output), Engine.Result -> Try(output, Error)
-		result = |p, res| answer_of(p.name, p.decode, res)
+		result = |p, res| answer_of(p.name, p.decode, as_service(p.name, res))
 
 		## The name its JavaScript handler and runtime monitor use.
 		name : Call(input, output) -> Str
@@ -257,17 +274,31 @@ Port := [].{
 		## It is not for apps to call: `Port.registrations` reaches it through
 		## derivation, which needs it as a public method of the port's type.
 		encoder_for : Registering -> (Call(input, output), Walk -> Try(Walk, []))
-		encoder_for = |_format| |p, walk| Ok(PortRegistry.append(walk, Core.port_declaration(p.name, Call)))
+		encoder_for = |_format| |p, walk| Ok(PortRegistry.append(walk, PortRegistry.declaration(p.name, Call)))
 	}
 
 	## A port that sends an `arg` to JavaScript once and receives any number
 	## of `msg`s. Make one with `subscription`.
-	Subscription(arg, msg) :: { name : Str, delivery : Delivery, encode : (arg -> Try(Engine.PortMessage, [TooDeep])), decode : (Engine.PortMessage -> Try(msg, Str)) }.{
+	Subscription(arg, msg) :: { name : Str, delivery : Delivery, encode : (arg -> Try(PortJson.Message, [TooDeep])), decode : (PortJson.Message -> Try(msg, Str)) }.{
 
 		## Subscribe with the reader of each message. A subscription deliberately
 		## has no request/result protocol for single-answer resource layers.
 		ask : Subscription(arg, msg), arg -> Engine.Ask(msg, Error)
-		ask = |port, arg| Core.make_ask(port.subscribe(arg), |result| port.message(result))
+		ask = |port, arg| {
+			port_name = port.name
+			decode = port.decode
+			encoded = port_payload(port_name, (port.encode)(arg))
+			EngineHost.service_ask(
+				{
+					kind: PortWire.subscribe,
+					payload: encoded.payload,
+					handles: encoded.handles,
+					policy: { dispose: Cancel, supersede: Cancel, keep_current: Forbid, delivery: Subscription, exclusive: 0 },
+					local_refusal: encoded.refusal,
+				},
+				|outcome| answer_of(port_name, decode, outcome),
+			)
+		}
 
 		## The raw subscription request, for protocol inspection and pure tests.
 		## Use `ask` to pair it with its message reader in a typed plan.
@@ -278,16 +309,13 @@ Port := [].{
 		## nested past the bound is not sent: the subscription is refused,
 		## and its one result is `TooDeep`.
 		subscribe : Subscription(arg, msg), arg -> Engine.Request
-		subscribe = |p, arg| match (p.encode)(arg) {
-			Ok(sent) => PortSubscribe({ port: p.name, message: sent, refusal: None })
-			Err(TooDeep) => PortSubscribe({ port: p.name, message: unsent, refusal: TooDeep })
-		}
+		subscribe = |port, arg| port.ask(arg).sent()
 
 		## Read one raw subscription result, or why there is no message.
 		## After `Closed` or `Threw` no more messages come.
 		## A result that is not from a port request is a contract error.
 		message : Subscription(arg, msg), Engine.Result -> Try(msg, Error)
-		message = |p, res| answer_of(p.name, p.decode, res)
+		message = |p, res| answer_of(p.name, p.decode, as_service(p.name, res))
 
 		## The name its JavaScript handler and runtime monitor use.
 		name : Subscription(arg, msg) -> Str
@@ -298,7 +326,7 @@ Port := [].{
 		## It is not for apps to call: `Port.registrations` reaches it through
 		## derivation, which needs it as a public method of the port's type.
 		encoder_for : Registering -> (Subscription(arg, msg), Walk -> Try(Walk, []))
-		encoder_for = |_format| |p, walk| Ok(PortRegistry.append(walk, Core.port_declaration(p.name, Subscription(p.delivery))))
+		encoder_for = |_format| |p, walk| Ok(PortRegistry.append(walk, PortRegistry.declaration(p.name, Subscription(p.delivery))))
 	}
 
 	## What `command` is told about a command port: its `name`, namespaced
@@ -308,7 +336,7 @@ Port := [].{
 	## The command port a props record describes:
 	## `Port.command({ name: "example.org/notes/log" })`. Its value type must
 	## be `PortJson.Sendable`, which records, tag unions, lists, numbers,
-	## strings, `Bool`, `Wire.Bytes` and `Engine.File` are.
+	## strings, `Bool`, `Wire.Bytes` and `FileInternal.File` are.
 	command : CommandProps -> Command(output) where [output.PortJson.Sendable]
 	command = |CommandProps.({ name })| { name, encode: |value| PortJson.encode(value) }
 
@@ -333,7 +361,11 @@ Port := [].{
 	call : CallProps -> Call(input, output) where [input.PortJson.Sendable, output.PortJson.Sendable]
 	call = |CallProps.({ name, timeout })| {
 		name,
-		timeout_ms: Core.timeout_wire(timeout),
+		timeout_ms: match timeout {
+			Unlimited => 0
+			Ms(0) => crash "contract: a timeout of Ms(0) would be read as no timeout; write Unlimited for none"
+			Ms(value) => value.min(600000)
+		},
 		encode: |value| PortJson.encode(value),
 		decode: |message| PortJson.decode(message).map_err(PortJson.describe),
 	}
@@ -362,118 +394,78 @@ Port := [].{
 	## shown and the app keeps no request serial.
 	resource : Call(input, output), Signal(ctx, input), (Signal(In(ctx, Engine.Remote(output, Error)), Engine.Remote(output, Error)) -> Elem(In(ctx, Engine.Remote(output, Error)))) -> Elem(ctx)
 		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool]
-	resource = |port, input, body| Engine.resource(input, Core.follow(port), body)
+	resource = |port, input, body| Engine.resource(input, EngineHost.follow(port), body)
 
 	## Like `resource`, for an input that is sometimes not a question: `Run(i)`
 	## makes the call with `i`, and `Skip` stops any call and clears the
 	## answer.
 	resource_when : Call(input, output), Signal(ctx, [Run(input), Skip]), (Signal(In(ctx, Engine.Remote(output, Error)), Engine.Remote(output, Error)) -> Elem(In(ctx, Engine.Remote(output, Error)))) -> Elem(ctx)
 		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool]
-	resource_when = |port, input, body| Engine.resource(input, Core.follow_when(port), body)
+	resource_when = |port, input, body| Engine.resource(input, EngineHost.follow_when(port), body)
 }
 
-## The empty message a refused request carries: it is never sent.
-unsent : Engine.PortMessage
-unsent = { json: "", blobs: [], files: [] }
-
-## A port result as the app's type, or why there is none.
-answer_of : Str, (Engine.PortMessage -> Try(a, Str)), Engine.Result -> Try(a, Port.Error)
-answer_of = |name, decode, res| match res {
-	PortAnswer(message) => decode(message).map_err(|why| Undecodable("port \"${name}\": ${why}"))
-	PortFailed(Threw(text)) => Err(Threw(text))
-	PortFailed(TooLarge) => Err(TooLarge)
-	PortFailed(Closed) => Err(Closed)
-	PortRefused(TooDeep) => Err(TooDeep)
-	Timeout => Err(Timeout)
-	Refused => Err(Refused)
-	_ => crash "contract: port \"${name}\" was given a result that is not from a port request"
-}
-
-## A call sends its value's JSON and its timeout, reads its answer's, and a
-## malformed answer is a typed error naming the port.
-expect {
-	get = Port.call({ name: "test/get", timeout: Ms(1000) })
-	sent = match get.request({ id: "n1" }) {
-		PortCall({ port, message, timeout_ms, .. }) => "${port} ${message.json} ${timeout_ms.to_str()}"
-		_ => "not a call"
+## A refused message keeps only its port name for the declaration check.
+port_payload : Str, Try(PortJson.Message, [TooDeep]) -> { payload : List(U8), handles : List(EngineHost.HostHandle), refusal : [None, Refused(List(U8))] }
+port_payload = |name, encoded| match encoded {
+	Ok(message) => {
+		bytes = PortWire.sent(name, message)
+		{ payload: bytes.payload, handles: bytes.handles, refusal: None }
 	}
-	good : Try({ title : Str }, Port.Error)
-	good = get.result(PortAnswer({ json: "{\"title\":\"a\",\"extra\":1}", blobs: [], files: [] }))
-	bad : Try({ title : Str }, Port.Error)
-	bad = get.result(PortAnswer({ json: "{\"title\":5}", blobs: [], files: [] }))
-	threw : Try({ title : Str }, Port.Error)
-	threw = get.result(PortFailed(Threw("no store")))
-	actual =
-		\\sent: ${sent}
-		\\good: ${Str.inspect(good)}
-		\\bad names the port: ${Str.inspect(bad == Err(Undecodable("port \"test/get\": expected a string at byte 9")))}
-		\\threw: ${Str.inspect(threw)}
-	expected =
-		\\sent: test/get {"id":"n1"} 1000
-		\\good: Ok({ title: "a" })
-		\\bad names the port: True
-		\\threw: Err(Threw("no store"))
-	actual == expected
+	Err(TooDeep) => { payload: WebServiceWire.put_str([], name), handles: [], refusal: Refused([]) }
 }
 
-## A command's `send` carries its value's JSON, and is typed by the one tag
-## it returns: its value is a request in an effect site's plan and a command
-## in a cleanup's.
+as_service : Str, Engine.Result -> EngineHost.ServiceOutcome
+as_service = |name, raw| EngineHost.service_outcome(raw) ?? crash "contract: port ${Str.inspect(name)} received an unrelated result"
+
+## A typed port receives checked transport first and classifies wrong JSON
+## for its application type as an ordinary Undecodable failure.
+answer_of : Str, (PortJson.Message -> Try(a, Str)), EngineHost.ServiceOutcome -> Try(a, Port.Error)
+answer_of = |name, decode, outcome| match outcome {
+	Answered({ tag: 14, payload, handles }) => {
+		message = PortWire.answer(payload, handles) ?? crash "contract: malformed port answer at ${Str.inspect(name)}"
+		decode(message).map_err(|why| Undecodable("port ${Str.inspect(name)}: ${why}"))
+	}
+	Answered({ tag: 15, payload: [1, .. as text], handles: [] }) => Err(Threw(Str.from_utf8(text) ?? crash "contract: a port error is not UTF-8"))
+	Answered({ tag: 15, payload: [2], handles: [] }) => Err(TooLarge)
+	Answered({ tag: 15, payload: [3], handles: [] }) => Err(Closed)
+	Answered({ tag: 7, payload: [], handles: [] }) => Err(Timeout)
+	LocalRefused([]) => Err(TooDeep)
+	Refused => Err(Refused)
+	_ => crash "contract: port ${Str.inspect(name)} was given a result that is not from a port request"
+}
+
+## Call and subscription payloads keep their exact name, argument and
+## timeout, while a command remains a one-tag member of both plan types.
 expect {
+	load : Port.Call({ id : Str }, {})
+	load = Port.call({ name: "test/load", timeout: Ms(1000) })
+	ticks : Port.Subscription({ every_ms : U32 }, U64)
+	ticks = Port.subscription({ name: "test/ticks", delivery: Every(8) })
 	note : Port.Command({ text : Str })
 	note = Port.command({ name: "test/note" })
 	requests : List(Engine.Request)
-	requests = [note.send({ text: "a" }), Timer(1)]
+	requests = [load.request({ id: "n1" }), ticks.subscribe({ every_ms: 50 }), note.send({ text: "a" })]
 	commands : List(Engine.Command)
-	commands = [note.send({ text: "b" }), Title("t")]
-	as_request = match requests {
-		[PortCommand({ port, message, .. }), ..] => "${port} ${message.json}"
-		_ => "not a command"
+	commands = [note.send({ text: "b" }), Focus("t")]
+	match (requests, commands) {
+		([ServiceRequest(first), ServiceRequest(second), ServiceCommand(_)], [ServiceCommand(_), Focus("t")]) =>
+			{ call: first.kind(), subscription: second.kind(), name: PortWire.read_name(first.payload())?, timeout: first.payload().drop_first(first.payload().len() - 4) } ==
+				{ call: 9, subscription: 10, name: "test/load", timeout: [232, 3, 0, 0] }
+		_ => False
 	}
-	as_command = match commands {
-		[PortCommand({ port, message, .. }), ..] => "${port} ${message.json}"
-		_ => "not a command"
-	}
-	actual =
-		\\request: ${as_request}
-		\\command: ${as_command}
-	expected =
-		\\request: test/note {"text":"a"}
-		\\command: test/note {"text":"b"}
-	actual == expected
 }
 
-## A call without a timeout asks for none.
+## A well-framed answer may still fail its application type; closure and
+## refusal stay different typed outcomes.
 expect {
-	put : Port.Call({ id : Str }, {})
-	put = Port.call({ name: "test/put" })
-	timeout = match put.request({ id: "n1" }) {
-		PortCall({ timeout_ms, .. }) => timeout_ms
-		_ => 1
-	}
-	timeout == 0
-}
-
-## A subscription carries its argument, and `Closed` and `Refused` are
-## errors of a message.
-expect {
-	ticks : Port.Subscription({ every_ms : U32 }, U64)
-	ticks = Port.subscription({ name: "test/ticks", delivery: Every(8) })
-	sent = match ticks.subscribe({ every_ms: 50 }) {
-		PortSubscribe({ port, message, .. }) => "${port} ${message.json}"
-		_ => "not a subscription"
-	}
-	actual =
-		\\sent: ${sent}
-		\\one: ${Str.inspect(ticks.message(PortAnswer({ json: "\"18446744073709551615\"", blobs: [], files: [] })))}
-		\\closed: ${Str.inspect(ticks.message(PortFailed(Closed)))}
-		\\refused: ${Str.inspect(ticks.message(Refused))}
-	expected =
-		\\sent: test/ticks {"every_ms":50}
-		\\one: Ok(18446744073709551615)
-		\\closed: Err(Closed)
-		\\refused: Err(Refused)
-	actual == expected
+	reply = |text| Answered({ tag: 14, payload: WebServiceWire.put_str([], text).concat([0, 0, 0, 0, 0, 0, 0, 0]), handles: [] })
+	decode_text : PortJson.Message -> Try(Str, Str)
+	decode_text = |message| PortJson.decode(message).map_err(PortJson.describe)
+	good = answer_of("test/get", decode_text, reply(Str.inspect("answer")))
+	bad = answer_of("test/get", decode_text, reply("5"))
+	closed = answer_of("test/get", decode_text, Answered({ tag: 15, payload: [3], handles: [] }))
+	refused = answer_of("test/get", decode_text, Refused)
+	{ good, bad: bad.is_err(), closed, refused } == { good: Ok("answer"), bad: True, closed: Err(Closed), refused: Err(Refused) }
 }
 
 ## Registration derives nested fields in field order and preserves each port's
@@ -486,15 +478,12 @@ expect {
 		events: Port.subscription({ name: "test/events", delivery: Every(4) }),
 	}
 	declarations = PortRegistry.collect(ports, Port.Registering.Records)?
-	encoded = |entries| {
-		keys = Core.driver(Core.program(|| Core.text("")).with_ports(entries)).keys
-		keys()
-	}
+	encoded = |entries| (PortRegistry.registry(entries) ?? crash "fixture port catalogue").bytes
 	{
 		declarations: encoded(declarations),
 		names: [ports.load.name(), ports.commands.put.name(), ports.events.name()],
 	} == {
-		declarations: encoded([Core.port_declaration("test/put", Command), Core.port_declaration("test/remove", Command), Core.port_declaration("test/events", Subscription(Every(4))), Core.port_declaration("test/load", Call)]),
+		declarations: encoded([PortRegistry.declaration("test/put", Command), PortRegistry.declaration("test/remove", Command), PortRegistry.declaration("test/events", Subscription(Every(4))), PortRegistry.declaration("test/load", Call)]),
 		names: ["test/load", "test/put", "test/events"],
 	}
 }
@@ -526,41 +515,19 @@ Link := [Link(Link), End].{
 	is_eq : _
 }
 
-## A value nested past the port format's bound of 512 is not sent: a call
-## and a subscription carry `refusal: TooDeep` and an empty message, and
-## read the engine's refusal as `TooDeep`; a command carries the same
-## refusal, which the engine reports instead of sending. At the bound each
-## is sent.
+## At its nesting bound a port encodes normally. Past it the awaited
+## services do not admit a message, and read a typed TooDeep refusal.
 expect {
-	links : U64 -> Link
-	links = |n| (0.U64).until(n).fold(Link.End, |inner, _| Link.Link(inner))
-	nest : Port.Call(Link, U64)
-	nest = Port.call({ name: "test/nest" })
-	feed : Port.Subscription(Link, U64)
-	feed = Port.subscription({ name: "test/feed", delivery: Latest })
-	note : Port.Command(Link)
-	note = Port.command({ name: "test/note" })
-	refusal = |req| match req {
-		PortCall({ message, refusal: r, .. }) => (message.json, r)
-		PortSubscribe({ message, refusal: r, .. }) => (message.json, r)
-		_ => ("not a port request", None)
-	}
-	sent = |req| match req {
-		PortCall({ message, refusal: None, .. }) | PortSubscribe({ message, refusal: None, .. }) => message.json.count_utf8_bytes() > 0
-		_ => Bool.False
-	}
-	commanded = |cmd| match cmd {
-		PortCommand({ refusal: r, message, .. }) => (message.json == "", r)
-	}
-	actual =
-		\\call: ${Str.inspect((sent(nest.request(links(512))), refusal(nest.request(links(513)))))}
-		\\subscribe: ${Str.inspect((sent(feed.subscribe(links(512))), refusal(feed.subscribe(links(513)))))}
-		\\command: ${Str.inspect((commanded(note.send(links(512))), commanded(note.send(links(513)))))}
-		\\read: ${Str.inspect((nest.result(PortRefused(TooDeep)), feed.message(PortRefused(TooDeep))))}
-	expected =
-		\\call: (True, ("", TooDeep))
-		\\subscribe: (True, ("", TooDeep))
-		\\command: ((False, None), (True, TooDeep))
-		\\read: (Err(TooDeep), Err(TooDeep))
-	actual == expected
+	links = |count| (0.U64).until(count).fold(Link.End, |inner, _| Link.Link(inner))
+	accepted = port_payload("test/depth", PortJson.encode(links(512)))
+	rejected = port_payload("test/depth", PortJson.encode(links(513)))
+	decode_nat : PortJson.Message -> Try(U64, Str)
+	decode_nat = |message| PortJson.decode(message).map_err(PortJson.describe)
+	{
+		sent: accepted.payload.len() > rejected.payload.len(),
+		accepted: accepted.refusal,
+		rejected: rejected.refusal,
+		name: PortWire.read_name(rejected.payload)?,
+		read: answer_of("test/depth", decode_nat, LocalRefused([])),
+	} == { sent: True, accepted: None, rejected: Refused([]), name: "test/depth", read: Err(TooDeep) }
 }

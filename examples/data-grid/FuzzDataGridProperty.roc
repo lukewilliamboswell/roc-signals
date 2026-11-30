@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import GridData
 
 ## The grid's rules over its rows, against a model that sorts by insertion,

@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import { launch } from "../browser/cdp.mjs";
-import { effectiveProfile, profileNotice } from "../compiler-profile.mjs";
+import { appLowering, buildCache, effectiveProfile, profileNotice } from "../compiler-profile.mjs";
 
 const options = Object.fromEntries(Array.from({ length: (process.argv.length - 2) / 2 }, (_, i) => [process.argv[2 + i * 2].replace(/^--/, ""), process.argv[3 + i * 2]]));
 for (const key of ["roc", "target", "exe", "chrome", "build"]) assert.ok(Object.hasOwn(options, key), `--${key} is required`);
@@ -37,8 +37,10 @@ const run = (program, args) => {
 const compiler = run(options.roc, ["version"]).trim().split(/\s+/).at(-1);
 const profile = { compiler, target: "wasm32", requested: "dev" };
 const effective = effectiveProfile(profile);
+const cache = buildCache(compiler);
+if (cache.notice) console.log(cache.notice);
 if (profileNotice(profile)) console.log(profileNotice(profile));
-fs.writeFileSync(path.join(logs, "compiler-profile.json"), JSON.stringify({ ...profile, effective }, null, 2));
+fs.writeFileSync(path.join(logs, "compiler-profile.json"), JSON.stringify({ ...profile, effective, flags: cache.flags }, null, 2));
 const versionBrowser = await launch({ executablePath: options.chrome });
 try {
   fs.writeFileSync(path.join(logs, "browser-version.json"), JSON.stringify(await versionBrowser.version(), null, 2));
@@ -66,8 +68,11 @@ for (const app of ["examples/log-explorer", "examples/kanban-board", "tests/apps
   const ids = specs.map(file => path.basename(file, ".scm"));
   const runner = path.join(dir, `runner${options.exe}`);
   const wasm = path.join(dir, "app.wasm");
-  run(options.roc, ["build", "--opt=dev", `--target=${options.target}`, `${app}/main.roc`, `--output=${runner}`]);
-  run(options.roc, ["build", `--opt=${effective}`, "--target=wasm32", `${app}/main.roc`, `--output=${wasm}`]);
+  const main = `${app}/main.roc`;
+  const nativeFlags = appLowering(compiler, main, { target: options.target, opt: "dev" });
+  const wasmFlags = appLowering(compiler, main, { target: "wasm32", opt: effective });
+  run(options.roc, ["build", ...cache.flags, ...nativeFlags, "--opt=dev", `--target=${options.target}`, main, `--output=${runner}`]);
+  run(options.roc, ["build", ...cache.flags, ...wasmFlags, `--opt=${effective}`, "--target=wasm32", main, `--output=${wasm}`]);
   for (const args of [["--check-suite", ...specs], specs]) records(run(runner, args), ids, "roc-signals/spec-result/v2");
   const steps = run(runner, ["--emit-steps", ...specs]);
   records(steps, ids, null);

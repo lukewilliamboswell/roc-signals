@@ -141,7 +141,7 @@ SupersedeApp := [].{
 			[
 				Html.button("Inc late", [], c.update(|n| n + 1)),
 				Html.p_s(c.signal().map(|n| "late ${n.to_str()}"), [Engine.test_id("late")]),
-				Engine.watch_changes(c.signal(), |n| [Engine.command(Title("late ${n.to_str()}"))], Engine.ignore({})),
+				Engine.watch_changes(c.signal(), |n| [Engine.command(Engine.title("late ${n.to_str()}"))], Engine.ignore({})),
 			],
 		),
 	)

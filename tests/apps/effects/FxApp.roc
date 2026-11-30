@@ -1,3 +1,4 @@
+import engine.EngineHost
 import pf.Engine exposing [Elem, In, Root, State]
 import pf.Html
 import pf.Port
@@ -54,14 +55,32 @@ FxApp := [].{
 
 	Ctx : In(Root, S)
 
-	## This protocol oracle deliberately accepts every raw result kind.
+	## The protocol fixture routes intentionally unrelated answers to live ids.
+	## Its reader gives the reference model one vocabulary for those answers.
+	Result : [
+		Http(Engine.Response),
+		Network(Str),
+		Timeout,
+		Value(Str),
+		Missing,
+		Fired(I64),
+		Location(Str),
+		Now,
+		Refused,
+		Work({ output : List(U8), files : List(Engine.File) }),
+		WorkLost(Engine.WorkFault),
+		PortAnswer(Str),
+		PortFailed([Threw(Str), TooLarge, Closed]),
+		Other,
+	]
+
 	http : Engine.HttpProps -> Engine.Request
 	http = |props| Engine.http(props).sent()
 
-	asks : List(Engine.Request) -> List(Engine.Ask(Engine.Result, []))
-	asks = |requests| requests.map(Engine.raw)
+	asks : List(Engine.Request) -> List(Engine.Ask(Result, []))
+	asks = |requests| requests.map(|request| EngineHost.make_ask(request, |result| Ok(read_result(result))))
 
-	unraw : Try(Engine.Result, []) -> Engine.Result
+	unraw : Try(Result, []) -> Result
 	unraw = |answer| match answer {
 		Ok(result) => result
 	}
@@ -87,7 +106,7 @@ FxApp := [].{
 	timeout_of : U64 -> U32
 	timeout_of = |c| if (c % 2 == 1) 300 else c.to_u32_wrap() * 250000
 
-	describe : U64, U64, Engine.Result -> Str
+	describe : U64, U64, Result -> Str
 	describe = |k, c, r| {
 		head = "${k.to_str()}:${c.to_str()}"
 		match r {
@@ -99,7 +118,7 @@ FxApp := [].{
 			Refused => "${head}:refused"
 			Now => "${head}:self"
 			Location(u) => "pop:${u}"
-			PortAnswer(m) => "${head}:port:${m.json}"
+			PortAnswer(json) => "${head}:port:${json}"
 			PortFailed(failure) => "${head}:portfail:${Str.inspect(failure)}"
 			_ => "${head}:other"
 		}
@@ -134,13 +153,16 @@ FxApp := [].{
 		request = |_, x| FxApp.http({ url: "/x/${x.to_str()}" })
 
 		result : Asker, Engine.Result -> Try(Str, Str)
-		result = |_, res| match res {
-			Http({ status: 200, body, .. }) => Ok(body)
-			Http({ status, .. }) => Err("s${status.to_str()}")
-			Timeout => Err("timeout")
-			Refused => Err("refused")
-			_ => Err("other")
-		}
+		result = |_, res| FxApp.gather_answer(read_result(res))
+	}
+
+	gather_answer : Result -> Try(Str, Str)
+	gather_answer = |res| match res {
+		Http({ status: 200, body, .. }) => Ok(body)
+		Http({ status, .. }) => Err("s${status.to_str()}")
+		Timeout => Err("timeout")
+		Refused => Err("refused")
+		_ => Err("other")
 	}
 
 	asker : Asker
@@ -194,7 +216,7 @@ FxApp := [].{
 		} else if q % 4 == 1 {
 			[FxApp.http({ url: "/l/${q.to_str()}", timeout: Ms(5000) })]
 		} else if q % 4 == 2 {
-			[Interval(500)]
+			[Engine.interval(500).sent()]
 		} else if q % 4 == 3 {
 			[FxApp.http({ url: "/l/${q.to_str()}" }), Self, Self]
 		} else {
@@ -204,7 +226,7 @@ FxApp := [].{
 
 	## L logs every result; a follow-up also bumps `q`, which supersedes
 	## whatever L still owns (the second follow-up among it).
-	react_l : S, U64, Engine.Result -> S
+	react_l : S, U64, Result -> S
 	react_l = |s, q, r| {
 		s1 = FxApp.log_line(s, FxApp.describe(7, q, r))
 		match r {
@@ -221,9 +243,9 @@ FxApp := [].{
 		} else if r % 3 == 1 {
 			[FxApp.http({ url: "/r/${r.to_str()}" })]
 		} else if r % 3 == 2 {
-			[FxApp.http({ url: "/r/${r.to_str()}" }), Timer(100)]
+			[FxApp.http({ url: "/r/${r.to_str()}" }), Engine.timer(100).sent()]
 		} else {
-			[Interval(700), FxApp.echo.request(r.to_u8_wrap())]
+			[Engine.interval(700).sent(), FxApp.echo.request(r.to_u8_wrap())]
 		}
 	}
 
@@ -248,14 +270,14 @@ FxApp := [].{
 	## An HTTP answer or a job's output replaces the answer, a timeout or a
 	## lost job counts as a fault, a refusal is shown; anything else (a tick)
 	## is an equal fold.
-	resolve_r : Load, U64, Engine.Result -> Load
+	resolve_r : Load, U64, Result -> Load
 	resolve_r = |l, r, res| match res {
 		Http({ status, body, .. }) => { ..l, answer: "${r.to_str()}:${status.to_str()}:${body}" }
-		Work(_) =>
-			match FxApp.echo.result(res) {
-				Ok(b) => { ..l, answer: "${r.to_str()}:work:${Str.inspect([b])}" }
-				Err(_) => { ..l, faults: l.faults + 1 }
-			}
+		Work({ output, .. }) => match output {
+			[b, 0] if b < 24 => { ..l, answer: "${r.to_str()}:work:${Str.inspect([b])}" }
+			[24, b, 0] => { ..l, answer: "${r.to_str()}:work:${Str.inspect([b])}" }
+			_ => { ..l, faults: l.faults + 1 }
+		}
 		Timeout | WorkLost(_) => { ..l, faults: l.faults + 1 }
 		Refused => { ..l, answer: "${r.to_str()}:refused" }
 		_ => l
@@ -264,7 +286,7 @@ FxApp := [].{
 	show_r : Load -> Str
 	show_r = |l| "${l.input.to_str()}|${l.answer}|${l.faults.to_str()}"
 
-	react : S, U64, U64, Engine.Result -> S
+	react : S, U64, U64, Result -> S
 	react = |s, k, c, r| {
 		s1 = FxApp.log_line(s, FxApp.describe(k, c, r))
 		match r {
@@ -309,7 +331,7 @@ FxApp := [].{
 									],
 								),
 							),
-							Engine.watch(Engine.const(0.U64), |_| FxApp.asks([Interval(1000)]), st.on_result(|s, _, r| FxApp.log_line(s, FxApp.describe(k, 0, FxApp.unraw(r))))),
+							Engine.watch(Engine.const(0.U64), |_| FxApp.asks([Engine.interval(1000).sent()]), st.on_result(|s, _, r| FxApp.log_line(s, FxApp.describe(k, 0, FxApp.unraw(r))))),
 						],
 					),
 					|| Engine.text(""),
@@ -325,7 +347,7 @@ FxApp := [].{
 			"div",
 			[],
 			[
-				Engine.watch(Engine.const(0.U64), |_| FxApp.asks([Popstate]), st.on_result(|s, _, r| FxApp.log_line(s, FxApp.describe(9, 0, FxApp.unraw(r))))),
+				Engine.watch(Engine.const(0.U64), |_| FxApp.asks([Engine.popstate({}).sent()]), st.on_result(|s, _, r| FxApp.log_line(s, FxApp.describe(9, 0, FxApp.unraw(r))))),
 				FxApp.site(st, 0),
 				FxApp.site(st, 1),
 				FxApp.site(st, 2),
@@ -341,7 +363,7 @@ FxApp := [].{
 				# F: each flood asks for 70 timers at once, far past the bound, so one
 				# turn queues dozens of refusals (one follow-up chain deep each).
 				Html.button("flood", [], st.update(|s| { ..s, f: s.f + 1 })),
-				Engine.watch_changes(st.signal().map(|s| s.f), |_| FxApp.asks(List.repeat(Timer(10), FxApp.flood_size)), st.on_result(|s, f, r| FxApp.log_line(s, FxApp.describe(6, f, FxApp.unraw(r))))),
+				Engine.watch_changes(st.signal().map(|s| s.f), |_| FxApp.asks(List.repeat(Engine.timer(10).sent(), FxApp.flood_size)), st.on_result(|s, f, r| FxApp.log_line(s, FxApp.describe(6, f, FxApp.unraw(r))))),
 				# A genuine follow-up loop, never armed by the fuzz model: once
 				# "loop" is pressed, a refusal bumps `n`, which issues again, which
 				# is refused again while the table is full.
@@ -404,7 +426,7 @@ FxApp := [].{
 	)
 
 	## The program `main.roc` binds for the browser module and the native spec
-	## runner, and `fuzz-channel.roc` drives as a roc-fuzz target.
+	## runner, and `fuzz-channel.roc` drives as a roc-star target.
 	program : Engine.Program
 	program = Engine.program_boot({ storage_keys: [], max_inflight: 8 }, |_| FxApp.main({})).with_workers(FxApp.workers).with_ports(FxApp.registrations)
 
@@ -415,3 +437,56 @@ FxApp := [].{
 	main : {} -> Elem(Root)
 	main = |_| FxApp.main_with([True, True, True])
 }
+
+read_result : Engine.Result -> FxApp.Result
+read_result = |result| match EngineHost.service_outcome(result) {
+	Ok(Answered({ tag, payload, .. })) => match tag {
+		1 => {
+			status = (payload.get(0) ?? 0).to_u16() + (payload.get(1) ?? 0).to_u16().shl_wrap(8)
+			count = word(payload.drop_first(2)).to_u64()
+			var $rest = payload.drop_first(6)
+			var $headers = []
+			for _i in 0..<count {
+				(name, after) = text_field($rest)
+				(value, next) = text_field(after)
+				$rest = next
+				$headers = $headers.append((name, value))
+			}
+			Http({ status, body: text($rest), headers: $headers })
+		}
+		2 => Network(text(payload))
+		3 => Value(text(payload))
+		4 => Missing
+		5 => Fired(payload.fold_with_index(0.U64, |time, byte, index| time + byte.to_u64().shl_wrap((index * 8).to_u8_wrap())).to_i64_wrap())
+		6 => Location(text(payload))
+		7 => Timeout
+		10 => Work({ output: payload.drop_first(4), files: [] })
+		11 => WorkLost(AppCrash)
+		14 => {
+			(json, _) = text_field(payload)
+			PortAnswer(json)
+		}
+		15 => PortFailed(
+			match payload {
+				[1, .. as error] => Threw(text(error))
+				[2] => TooLarge
+				_ => Closed
+			},
+		)
+		_ => Other
+	}
+	Ok(Refused) => Refused
+	_ => if (result == Now) Now else Other
+}
+
+word : List(U8) -> U32
+word = |bytes| bytes.take_first(4).fold_with_index(0.U32, |value, byte, index| value + byte.to_u32().shl_wrap((index * 8).to_u8_wrap()))
+
+text_field : List(U8) -> (Str, List(U8))
+text_field = |bytes| {
+	count = word(bytes).to_u64()
+	(text(bytes.sublist({ start: 4, len: count })), bytes.drop_first(count + 4))
+}
+
+text : List(U8) -> Str
+text = |bytes| Str.from_utf8(bytes) ?? crash "fixture effect text is not UTF-8"

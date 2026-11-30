@@ -44,7 +44,7 @@ const fakeHost = ({ declarations = null, fault = 0, message = "" } = {}) => {
     init() { calls.init++; if (code !== 0) throw new WebAssembly.RuntimeError("unreachable"); cmdLen = 0; return 0; },
     event() { if (code !== 0) throw new WebAssembly.RuntimeError("unreachable"); return 0; },
     fault: () => code, err_ptr: () => 4096, err_len: () => errLen,
-    files_released: () => 0, keys_released: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
+    handles_released: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
   };
   return { x, calls };
 };
@@ -94,7 +94,7 @@ check("a runtime-classified fault before section 12 is read does not need the fa
 });
 
 const facts = change => { const value = structuredClone(protocolFixtureFacts); change(value); return value; };
-const declarations = value => Uint8Array.from([...prefix, ...protocolFixtureSectionOf(value), ...part(14, [0])]);
+const declarations = value => Uint8Array.from([...prefix, ...protocolFixtureSectionOf(value), ...part(14, [0]), ...part(16, [0, ...word(0)])]);
 const refuses = (name, value, detail) => check(name, () => {
   const { x, calls } = fakeHost({ declarations: declarations(value) });
   assert.throws(() => readDeclarations(x), error => error.message.startsWith("contract: declaration section 12 (protocol)") && error.message.includes(detail));

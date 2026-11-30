@@ -1,18 +1,21 @@
 app [main] {
-    pf: platform "<PLATFORM>",
+    engine: "<ENGINE>", pf: platform "<PLATFORM>",
 }
 
-import pf.Engine
-import pf.Core
+import engine.Engine
+import engine.EngineHost
+import engine.Core
 import pf.Dom
+import pf.Engine as WebEngine
 
 ## The contracts the native oracle and the engine package keep, one case per
 ## first page, chosen by the path the instance boots at, so each case runs
 ## through the one native runner this fixture builds. Its staged platform
-## exposes the internal engine and oracle for this fixture. Each case is
-## the view of the fixture it replaced; the root path breaks no contract.
-main : Engine.Program
-main = Engine.program_boot({}, |boot| case(boot.url))
+## exposes the oracle and depends on the same engine test package as this
+## fixture. Each case is the view of the fixture it replaced. The root path
+## breaks no contract.
+main : WebEngine.Program
+main = WebEngine.program_boot({}, |boot| case(boot.url))
 
 case = |path| match path {
     "/oracle-flags" => count_nodes(Dom.apply(Dom.new({}), [2]))
@@ -21,9 +24,9 @@ case = |path| match path {
     "/oracle-crypto-password-surrogate" => crypto_password([237, 160, 128])
     "/oracle-crypto-password-truncated" => crypto_password([226, 130])
     "/oracle-crypto-password-empty" => crypto_password([])
-    "/oracle-missing-transition" => count_nodes(Dom.apply(Dom.new({}), [1, 17, 0, 0, 0, 0]))
+    "/oracle-missing-transition" => count_nodes(Dom.apply(Dom.new({}), [1, 25, 0]))
     "/oracle-unmarked-transition" => count_nodes(Dom.apply(Dom.new({}), [0, 24, 0, 0, 0, 0]))
-    "/oracle-transition-trailing" => count_nodes(Dom.apply(Dom.new({}), [1, 24, 0, 0, 0, 0, 17, 0, 0, 0, 0]))
+    "/oracle-transition-trailing" => count_nodes(Dom.apply(Dom.new({}), [1, 24, 0, 0, 0, 0, 25, 0]))
     "/oracle-transition-truncated" => count_nodes(Dom.apply(Dom.new({}), [1, 24, 1, 0, 0, 0]))
     "/oracle-namespace" => count_nodes(Dom.apply(Dom.new({}), [0, 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255]))
     "/oracle-content-container" => count_nodes(Dom.apply(Dom.new({}), [0, 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 1]))
@@ -48,11 +51,18 @@ case = |path| match path {
 
 count_nodes = |decoded| Engine.text(decoded.nodes.len().to_str())
 
-## Passwords share the string framing but must preserve their exact bytes.
-## Salt stays raw; malformed password UTF-8 is an oracle contract failure.
+## Supply the raw password bytes to the native Web service so the run-effect
+## step exercises the current service envelope and the host's UTF-8 check.
 crypto_password = |password| {
-    bytes = [0.U8, 13, 1, 0, 0, 0, 21, 2, 1, 1, 0, 0, 0, password.len().to_u8_wrap(), 0, 0, 0].concat(password).concat([16, 0, 0, 0]).concat(List.repeat(0, 16))
-    count_nodes(Dom.apply(Dom.new({}), bytes))
+    payload = [2.U8, 1, 1, 0, 0, 0, password.len().to_u8_wrap(), 0, 0, 0].concat(password).concat([16, 0, 0, 0]).concat(List.repeat(0, 16))
+    ask = EngineHost.service_ask({
+        kind: 21,
+        payload,
+        handles: [],
+        policy: { dispose: Cancel, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 },
+        local_refusal: None,
+    }, |_| Ok({}))
+    Engine.watch(Engine.const({}), |_| [ask], Engine.ignore({}))
 }
 
 ## Drive a later-turn constructor shape through the native engine before

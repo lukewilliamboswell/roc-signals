@@ -1,8 +1,9 @@
-import Engine
-import Core
-import Web
-import MarkupAdvice
-import Spelling
+import engine.Engine
+import engine.EngineHost
+import engine.EngineMarkup
+import engine.Web
+import engine.MarkupAdvice
+import engine.Spelling
 import parser.Html as ParsedHtml
 import parser.Svg as ParsedSvg
 import parser.Markup
@@ -57,10 +58,10 @@ MarkupLiteral := [].{
 							return Err(BadLiteral(at_offset(parsed.parsed, attribute.span.start, "a markup literal holds no handlers: listen with Engine.on or Html's controls")))
 						}
 						attr_name = attribute_name(attribute.name).map_err(|NotAnAttribute(note)| BadLiteral(at_offset(parsed.parsed, attribute.span.start, note)))?
-						if Core.attribute_reserved(attr_name) {
+						if EngineMarkup.attribute_reserved(attr_name) {
 							return Err(BadLiteral(at_offset(parsed.parsed, attribute.span.start, "this no-namespace data-roc attribute is reserved for startup transport")))
 						}
-						match Core.attribute_claim(tag, attr_name) {
+						match EngineMarkup.attribute_claim(tag, attr_name) {
 							Unclaimed => {}
 							Claimed(property) => return Err(BadLiteral(at_offset(parsed.parsed, attribute.span.start, "${sample(attribute.name.local)} on ${name_label(name)} is claimed by Engine.Prop.${property}; use Engine.prop or Engine.prop_s on a constructor, or Html's typed controls")))
 						}
@@ -127,7 +128,7 @@ MarkupLiteral := [].{
 	render = |Plan.(plan), parts| {
 		element = render_node(plan.nodes, plan.root, parts)
 		if plan.svg_parent {
-			Core.require_parent(element, [Svg])
+			EngineMarkup.require_parent(element, [Svg])
 		} else element
 	}
 }
@@ -181,12 +182,12 @@ render_node = |nodes, index, parts| match nodes.get(index) ?? crash "internal: m
 		element = Engine.element(tag, attributes.map(|attribute| render_attribute(attribute, parts)), children.keep_if(|child| nodes.get(child) != Ok(Skipped)).map(|child| render_node(nodes, child, parts)))
 		match container {
 			Children => element
-			Content => Core.template_content(element)
+			Content => EngineMarkup.template_content(element)
 		}
 	}
 	Text(text) => Engine.text(text)
 	TextPart(part) => Engine.text_s(parts.get(part) ?? crash "internal: markup plan text binding is missing")
-	Comment(text) => Core.comment(text)
+	Comment(text) => EngineMarkup.comment(text)
 	Skipped => crash "internal: markup indentation reached rendering"
 }
 
@@ -406,11 +407,11 @@ expect {
 		[Engine.class("card"), Engine.test_id("card")],
 		[
 			Engine.element("input", [Engine.attr("disabled", "")], []),
-			Core.comment("roc:node=9"),
+			EngineMarkup.comment("roc:node=9"),
 			Engine.element("p", [], [Engine.text("fixed & safe")]),
 		],
 	)
-	Core.take_cmds(Core.mount(literal), []).1 == Core.take_cmds(Core.mount(ordinary), []).1
+	mount(literal).cmds == mount(ordinary).cmds
 }
 
 ## A constant part draws once through the same constant signal path used by
@@ -419,9 +420,9 @@ expect {
 	plan = MarkupLiteral.compile(["<p class='", "'>", "</p>"], HtmlFragment)?
 	literal = MarkupLiteral.render(plan, [Engine.const("hint"), Engine.const("<>&")])
 	ordinary = Engine.element("p", [Engine.class_s(Engine.const("hint"))], [Engine.text_s(Engine.const("<>&"))])
-	(a, literal_bytes) = Core.take_cmds(Core.mount(literal), [])
-	(b, ordinary_bytes) = Core.take_cmds(Core.mount(ordinary), [])
-	literal_bytes == ordinary_bytes and Core.evals(a) == 0 and Core.evals(b) == 0
+	a = mount(literal)
+	b = mount(ordinary)
+	a.cmds == b.cmds and a.evaluations == List.repeat(0, 8) and b.evaluations == List.repeat(0, 8)
 }
 
 ## A parsed HTML template selects its content fragment explicitly. Raw element
@@ -429,11 +430,11 @@ expect {
 expect {
 	plan = MarkupLiteral.compile(["<template><span>inert</span><!--template comment--></template>"], HtmlFragment)?
 	literal = MarkupLiteral.render(plan, [])
-	children = || [Engine.element("span", [], [Engine.text("inert")]), Core.comment("template comment")]
-	ordinary = Core.template_content(Engine.element("template", [], children()))
+	children = || [Engine.element("span", [], [Engine.text("inert")]), EngineMarkup.comment("template comment")]
+	ordinary = EngineMarkup.template_content(Engine.element("template", [], children()))
 	raw = Engine.element("template", [], children())
-	literal_bytes = Core.take_cmds(Core.mount(literal), []).1
-	literal_bytes == Core.take_cmds(Core.mount(ordinary), []).1 and literal_bytes != Core.take_cmds(Core.mount(raw), []).1
+	literal_bytes = mount(literal).cmds
+	literal_bytes == mount(ordinary).cmds and literal_bytes != mount(raw).cmds
 }
 
 ## The shared claim query uses resolved DOM identity. Exact uppercase and
@@ -443,9 +444,9 @@ expect {
 	ordinary = Web.AttrName.from_str("value")?.in_namespace({ namespace: None })?
 	uppercase = Web.AttrName.from_str("VALUE")?.in_namespace({ namespace: None })?
 	qualified = Web.AttrName.from_str("value")?.in_namespace({ namespace: Uri("urn:fields"), prefix: Prefix("x") })?
-	Core.attribute_claim(tag, ordinary) == Claimed("value") and
-		Core.attribute_claim(tag, uppercase) == Unclaimed and
-			Core.attribute_claim(tag, qualified) == Unclaimed
+	EngineMarkup.attribute_claim(tag, ordinary) == Claimed("value") and
+		EngineMarkup.attribute_claim(tag, uppercase) == Unclaimed and
+			EngineMarkup.attribute_claim(tag, qualified) == Unclaimed
 }
 
 ## A table part is a literal root of its own, as a row or cell a constructor
@@ -463,7 +464,7 @@ expect {
 	plan = MarkupLiteral.compile(["<section><div><p>", "</p></div><aside>fixed</aside></section>"], HtmlFragment)?
 	literal = MarkupLiteral.render(plan, [Engine.const("live")])
 	ordinary = Engine.element("section", [], [Engine.element("div", [], [Engine.element("p", [], [Engine.text_s(Engine.const("live"))])]), Engine.element("aside", [], [Engine.text("fixed")])])
-	Core.take_cmds(Core.mount(literal), []).1 == Core.take_cmds(Core.mount(ordinary), []).1
+	mount(literal).cmds == mount(ordinary).cmds
 }
 
 ## Template content has its own container; a sole text binding remains the
@@ -471,8 +472,8 @@ expect {
 expect {
 	plan = MarkupLiteral.compile(["<template><div><span>", "</span></div></template>"], HtmlFragment)?
 	literal = MarkupLiteral.render(plan, [Engine.const("inert")])
-	ordinary = Core.template_content(Engine.element("template", [], [Engine.element("div", [], [Engine.element("span", [], [Engine.text_s(Engine.const("inert"))])])]))
-	Core.take_cmds(Core.mount(literal), []).1 == Core.take_cmds(Core.mount(ordinary), []).1
+	ordinary = EngineMarkup.template_content(Engine.element("template", [], [Engine.element("div", [], [Engine.element("span", [], [Engine.text_s(Engine.const("inert"))])])]))
+	mount(literal).cmds == mount(ordinary).cmds
 }
 
 ## Static placeholder text is retained exactly; escaping belongs to ordinary
@@ -491,7 +492,7 @@ expect {
 			plan = MarkupLiteral.compile(["<section><${name}>", "</${name}></section>"], HtmlFragment) ?? crash "fixed authored literal"
 			actual = MarkupLiteral.render(plan, [Engine.const("<>&")])
 			expected = Engine.element("section", [], [Engine.element(tag, [], [Engine.text_s(Engine.const("<>&"))])])
-			Core.take_cmds(Core.mount(actual), []).1 == Core.take_cmds(Core.mount(expected), []).1
+			mount(actual).cmds == mount(expected).cmds
 		},
 	)
 }
@@ -501,7 +502,7 @@ expect {
 	plan = MarkupLiteral.compile(["<section><strong>", "", "</strong></section>"], HtmlFragment)?
 	actual = MarkupLiteral.render(plan, [Engine.const("first"), Engine.const("second")])
 	expected = Engine.element("section", [], [Engine.element("strong", [], [Engine.text_s(Engine.const("first")), Engine.text_s(Engine.const("second"))])])
-	Core.take_cmds(Core.mount(actual), []).1 == Core.take_cmds(Core.mount(expected), []).1
+	mount(actual).cmds == mount(expected).cmds
 }
 
 ## Nested formatting and fixed text keep both holes in their written order.
@@ -509,7 +510,7 @@ expect {
 	plan = MarkupLiteral.compile(["<section><strong>before<em>", "</em>middle", "after</strong></section>"], HtmlFragment)?
 	actual = MarkupLiteral.render(plan, [Engine.const("inner"), Engine.const("outer")])
 	expected = Engine.element("section", [], [Engine.element("strong", [], [Engine.text("before"), Engine.element("em", [], [Engine.text_s(Engine.const("inner"))]), Engine.text("middle"), Engine.text_s(Engine.const("outer")), Engine.text("after")])])
-	Core.take_cmds(Core.mount(actual), []).1 == Core.take_cmds(Core.mount(expected), []).1
+	mount(actual).cmds == mount(expected).cmds
 }
 
 ## A bounded parser excerpt still says that the authored value was longer.
@@ -527,4 +528,11 @@ expect {
 		Err(BadLiteral(note)) => note == "line 1, column 8: ${Str.inspect(Str.repeat("a", 38))}… is not a value of disabled; expected \"\", \"disabled\""
 		Ok(_) => False
 	}
+}
+
+# Read the evaluation counter from the same work record as a platform host.
+mount : Engine.Elem(Engine.Root) -> { cmds : List(U8), evaluations : List(U8) }
+mount = |elem| {
+	(_, cmds, work) = (EngineHost.driver(Engine.program(|| elem)).init)([])
+	{ cmds, evaluations: work.sublist({ start: 4 + 21 * 8, len: 8 }) }
 }

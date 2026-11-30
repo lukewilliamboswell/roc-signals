@@ -55,14 +55,20 @@ async function fixture() {
       let length = declarations.length, payloadLength = 0, boot;
       const exports = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => PROTOCOL_VERSION, boot_keys: () => {}, cmd_ptr: () => 0, cmd_len: () => length,
         payload_reserve: count => { payloadLength = count; return 65536; }, init: () => { boot = new Uint8Array(memory.buffer, 65536, payloadLength).slice(); length = 0; return 0; },
-        keys_released: () => 0, files_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
+        handles_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
       const root = document.createElement("div"); document.getElementById("app").append(root);
       const rt = new RocEngineRuntime(exports, root, { manualEffects: true, ...options, environment: { now: () => 0, seed: () => new Uint8Array(16), ...options.environment } });
       rt.mount();
-      const calls = []; rt.deliver = (node, handler, payload) => calls.push({ node, handler, payload: [...payload] });
+      const calls = []; rt.deliver = (node, handler, payload) => calls.push({ node, handler, payload: [...(payload.serviceAnswer?.original ?? payload)] });
       const raw = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; rt.busy = true; rt.guard(() => rt.apply()); rt.busy = rt.pendingTransition !== null; rt.drainQueue(); };
-      const fx = (id, kind, ...operands) => join(new Uint8Array([13]), u32(id), new Uint8Array([kind]), ...operands);
-      const store = (op, key, value) => join(new Uint8Array([16, op]), str(key), ...(value === undefined ? [] : [str(value)]));
+      const fx = (id, kind, ...operands) => {
+        const body = join(...operands);
+        return join(new Uint8Array([32]), u32(id), Uint8Array.of(kind, 0), u32(0), u32(0), u32(body.length), body);
+      };
+      const store = (op, key, value) => {
+        const body = join(str(key), ...(value === undefined ? [] : [str(value)]));
+        return join(Uint8Array.of(33, 102 + op, 0), u32(0), u32(body.length), body);
+      };
       return { rt, root, boot, calls, raw, fx, store, u32, str, join, MAX_QUEUED, end: () => { rt.unmount(); root.remove(); } };
     };
   });
@@ -193,7 +199,7 @@ try {
       const warn = console.warn; console.warn = () => {};
       try {
         f.rt.deliver = (node, handler, payload) => {
-          f.calls.push({ node, handler, payload: [...payload] });
+          f.calls.push({ node, handler, payload: [...(payload.serviceAnswer?.original ?? payload)] });
           if (f.calls.length === 1) f.rt.perform({ op: "set", key: "second", value: "v" });
         };
         f.rt.perform({ op: "set", key: "first", value: "v" });
@@ -346,7 +352,7 @@ try {
       const cases = [];
       for (const flag of [2, 255]) {
         const f = window.__fixture(); f.raw(f.join(new Uint8Array([0]), f.fx(1, 19, f.str("text"), new Uint8Array([flag]))));
-        cases.push(f.rt.poisoned?.class === "executor"); f.end();
+        cases.push(f.rt.poisoned?.class === "contract"); f.end();
       }
       const f = window.__fixture(); f.raw(f.join(new Uint8Array([0]), f.store(5, "key"))); cases.push(f.rt.poisoned?.class === "executor"); f.end();
       return cases;
@@ -417,15 +423,33 @@ try {
       const stage = (x, payload) => { const pointer = x.payload_reserve(payload.length); new Uint8Array(x.memory.buffer, pointer, payload.length).set(payload); };
       const badResults = [[23, 0], [24], [24, 0], [24, 3], [24, 1, 0], [25], [25, 1], [25, 0, 1], [25, 3, 1], [25, 1, 0], [25, 1, 3], [25, 1, 1, 255]];
       const resultCases = [];
-      for (const payload of badResults) {
-        const x = await fresh(); stage(x, new Uint8Array()); x.init(); stage(x, new Uint8Array(payload));
-        let failed = false; try { x.event(0xffffffff, 999999); } catch { failed = x.fault() === 1; }
-        resultCases.push(failed);
-      }
-      for (const payload of [[23], [24, 1], [24, 2], [25, 1, 1], [25, 2, 2, 107]]) {
-        const x = await fresh(); stage(x, new Uint8Array()); x.init(); stage(x, new Uint8Array(payload));
-        let accepted = true; try { x.event(0xffffffff, 999999); } catch { accepted = false; }
-        resultCases.push(accepted); if (accepted) x.drop();
+      const validResults = [[23], [24, 1], [24, 2], [25, 1, 1], [25, 2, 2, 107]];
+      history.replaceState(null, "", "#service-results");
+      for (const [index, [tag, ...body]] of [...badResults, ...validResults].entries()) {
+        const x = await fresh();
+        const root = document.createElement("div"); document.body.append(root);
+        const rt = new RocEngineRuntime(x, root, { module, manualEffects: true, environment: { now: () => 0, seed: () => new Uint8Array(16) } });
+        rt.mount();
+        const kind = tag === 25 ? 20 : 19;
+        const route = [...rt.serviceRoutes].find(([, service]) => service === kind);
+        if (!route) throw new Error(`the services module did not issue service ${kind}`);
+        const envelope = new Uint8Array(12 + body.length);
+        envelope.set([32, tag === 25 ? 0 : 1, tag]);
+        new DataView(envelope.buffer).setUint32(8, body.length, true);
+        envelope.set(body, 12);
+        const malformed = index < badResults.length;
+        let checked = false;
+        try {
+          stage(x, envelope);
+          x.event_service(route[0]);
+          if (!malformed) {
+            stage(x, envelope);
+            x.event_service(999999);
+            checked = true;
+          }
+        } catch { checked = malformed && x.fault() === 1; }
+        resultCases.push(checked);
+        rt.unmount(); root.remove();
       }
       const fixture = window.__fixture();
       const section = (tag, body) => fixture.join(new Uint8Array([tag]), fixture.u32(body.length), body);

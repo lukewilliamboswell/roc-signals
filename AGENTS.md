@@ -2,11 +2,11 @@
 
 ## Follow the architectural authority
 
-- Read `design.md` completely before proposing or changing public APIs, site
+- Read `engine/design.md` and `design.md` completely before proposing or changing public APIs, site
   semantics, state (the store, its tables and their table views), identity, scopes,
   propagation, effects, rendering, the host boundary, the wire protocol, the
   spec language, or lifecycle behavior.
-- Treat `design.md` as the authoritative target architecture. The implementation
+- Treat `engine/design.md` and `design.md` as the authoritative target architecture. The implementation
   may lag behind it; move the implementation toward the design rather than
   treating conflicting current code as precedent. Paragraphs marked **Target**
   are design that has not landed, not permission for a different interim
@@ -24,21 +24,23 @@
 - If requested work conflicts with the design, identify the conflict explicitly.
   Do not conceal it in compatibility glue, a special case, logic in the host or
   runtime, or an undocumented boundary convention.
-- Change `design.md` only for a deliberate change to the intended architecture,
+- Change either design document only for a deliberate change to the intended architecture,
   not to rationalize an implementation shortcut or record the current state of
   unfinished work.
 
 ## Protect the reactive model
 
-- Keep the engine in pure Roc in `platform/`. Every dynamic site is one closure
+- Keep the engine in pure Roc in `engine/`. Every dynamic site is one closure
   that owns its typed storage and answers `Fire`, `Changed` and `Dispose`. Do
   not introduce a node table, a value registry, runtime dependency discovery,
   host-side state, or a second reactive mechanism.
   No engine module imports a hosted function: a job's effects reach the
   engine as values the platform root hands it, which the files and builders
-  of that job carry, so the engine also builds as a package
-  (`platform/main-fuzz.roc`) for the platform's own fuzz targets. Only the platform-only
-  modules (`Files`, `Effects`, `Hosted`, `Cli`) reach the hosts.
+  of that job carry, so the engine builds as a package
+  (`engine/main.roc`) used by the Web platform and other downstream platforms.
+  The Web platform wraps the engine's authoring types and pins the engine by URL
+  in its release bundle. The platform's own fuzz targets use `engine/main-fuzz.roc`
+  for internals. Only the platform-only modules (`Files`, `Effects`, `Hosted`, `Cli`) reach the hosts.
 - What changed comes from the write. The engine never finds a change by
   comparing a large value with an earlier copy of it: a handler answers the
   set of layers and cells it wrote, and a table's operations record the rows
@@ -214,7 +216,7 @@
 ## Preserve one engine and honest boundaries
 
 - Put scheduling, reconciliation, identity, effect lifecycle and containment
-  policy in `platform/Core.roc` and the platform's Roc modules; read
+  policy in `engine/Core.roc` and the engine's Roc modules; read
   signatures, write sets and the scheduling decisions taken from them are
   `Sig.roc`, the plan of a keyed list's reconciliation is `Reconcile.roc`,
   the request lifecycle (ids, the in-flight table, the follow-up queue and
@@ -299,9 +301,9 @@
 
 ## Complete changes across affected layers
 
-- Trace boundary and public API changes through the engine, the typed view
-  modules, `platform/main.roc` and the engine package root
-  (`platform/main-fuzz.roc`), `host.zig`,
+- Trace boundary and public API changes through the engine and its package
+  roots (`engine/main.roc` and `engine/main-fuzz.roc`), the typed view
+  modules and `platform/main.roc`, `host.zig`,
   `runtime.mjs`, `worker.mjs`, the native spec runner and oracle, specs,
   examples, generated or bundled artifacts, and maintained documentation
   wherever each layer is affected. A new capability lands whole, as
@@ -346,18 +348,18 @@
   runner soaks (`--soak`); the native runner's seeded walk of each app
   (`--walk`, run by the repository's scripts over the app's ordinary
   `main.roc`) for long leak-checked sessions of real apps; the platform's
-  roc-fuzz targets (`fuzz/`, and those beside test apps under
-  `tests/apps/`), ordinary roc-fuzz apps on the engine package, for engine
+  roc-star targets (`fuzz/`, and those beside test apps under
+  `tests/apps/`), ordinary roc-star apps on the engine package, for engine
   sequences checked against a model; and contract cases under `tests/` for
   `host.zig`, `runtime.mjs` and `worker.mjs` against the wire protocol.
   Keep semantic locators stable and assert structural work exactly.
 - Keep platform tests out of the examples. An example holds what an app
   author would write: its modules, `main.roc`, its specs, its own
-  JavaScript and, where its pure logic has a rule worth stating, a roc-fuzz
+  JavaScript and, where its pure logic has a rule worth stating, a roc-star
   target of that logic named for what it checks (`fuzz-<subject>.roc`)
   that imports nothing of the platform. Nothing in an example exists only
   so a platform test can drive it, and no public API exists only for one.
-- Run applicable roc-fuzz smoke checks; do not replace them with compiler
+- Run applicable roc-star smoke checks; do not replace them with compiler
   checks or ordinary `expect` tests. Deferring a campaign does not defer the
   fixed-example replays. Compiler, linker and replay failures fail the check,
   rather than exempting the target.

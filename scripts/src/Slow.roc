@@ -24,6 +24,8 @@ Slow := [].{
 	native_soaks = [
 		{ example: "unsafe-html", spec: "round-trip-html" },
 		{ example: "crypto", spec: "round-trip-lock-and-open" },
+		{ example: "file-effects", spec: "round-trip-open-and-save" },
+		{ example: "handoffs", spec: "round-trip" },
 		{ example: "form-builder", spec: "round-trip-answer-and-reorder" },
 		{ example: "kanban-board", spec: "round-trip-add-and-delete-a-card" },
 		{ example: "data-grid", spec: "round-trip-filter-and-page" },
@@ -39,6 +41,8 @@ Slow := [].{
 		{ example: "supersede", spec: "round-trip-late-branch" },
 		{ example: "worker-search", spec: "round-trip-search-and-report" },
 		{ example: "table", spec: "round-trip-edit-scroll-and-rewrite" },
+		{ example: "selection", spec: "round-trip-picks-and-focus" },
+		{ example: "ordered", spec: "round-trip-moves-and-filter" },
 		{ example: "ports", spec: "round-trip-bytes" },
 		{ example: "prerender", spec: "round-trip" },
 		{ example: "dbg", spec: "round-trip-dbg" },

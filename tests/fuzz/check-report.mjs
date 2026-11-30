@@ -1,4 +1,4 @@
-// Evidence validation for actual roc-fuzz fixed checks. The published host runs
+// Evidence validation for actual roc-star fixed checks. The published host runs
 // the property and judges its observations; this helper checks its durable
 // report, input artifacts and the build profile without evaluating Roc.
 import fs from "node:fs";
@@ -77,7 +77,7 @@ function checkRegions(regions) {
   }
 }
 function checkTrace(trace, observations) {
-  need(trace && trace.format === "roc-fuzz-trace/1" && trace.metric_version === "roc-fuzz-allocations/1", "missing/unsupported detailed trace");
+  need(trace && trace.format === "roc-star-trace/1" && trace.metric_version === "roc-star-allocations/1", "missing/unsupported detailed trace");
   for (const flag of ["metric_valid", "trace_rules_valid", "trace_rules_passed", "capture_complete", "complete"]) need(trace[flag] === true, `trace ${flag} failed`);
   need(Array.isArray(trace.rules) && Array.isArray(trace.events), "missing detailed trace records");
   need(trace.gap === null && isDeepStrictEqual(trace.regions, observations), "trace gap or inconsistent observations");
@@ -85,7 +85,7 @@ function checkTrace(trace, observations) {
 function nativeHost() {
   if (process.platform === "darwin" && process.arch === "arm64") return "arm64mac";
   if (process.platform === "linux" && process.arch === "x64") return "x64musl";
-  throw new Error("roc-fuzz 0.7.0 has no native platform for this host");
+  throw new Error("roc-star 0.9.0-rc1 has no native platform for this host");
 }
 
 // Covered and plain profiles use exactly this validator. Expected names and
@@ -94,17 +94,18 @@ export async function validateReport({ reportDir, target, profile, binary, exitC
   need(exitCode === 0, `actual fixed check exited ${exitCode}`);
   const directory = fs.realpathSync(reportDir);
   const report = readJson(path.join(directory, "report.json"));
-  need(report.format === "roc-fuzz-quality/1" && report.metric_version === "roc-fuzz-allocations/1", "unsupported quality report");
+  need(report.format === "roc-star-quality/2" && report.metric_version === "roc-star-allocations/1", "unsupported quality report");
   need(report.target === target && report.host_target === hostTarget && report.profile === profile && report.command === "check", "report target/host/profile/command mismatch");
-  need(report.outcome === "passed" && report.error_message === null && ["unbaselined", "matched"].includes(report.baseline_status), "quality check or baseline failed");
+  need(report.outcome === "passed" && report.error_message === null && ["unbaselined", "matched", "improved"].includes(report.baseline_status), "quality check or baseline failed");
   const configuration = report.configuration;
   need(configuration?.invocation_deadline_ms === 1800000 && configuration.leak_detection === true, "fixed deadline/leak policy mismatch");
   need(configuration.campaign_deadline_ms === null && configuration.corpus === null && isDeepStrictEqual(configuration.exploration_options, []), "unexpected exploration configuration");
+  need(isDeepStrictEqual(configuration.performance_options, []), "unexpected performance configuration");
   const preparation = report.preparation;
   need(preparation?.status === "passed" && cleanTermination(preparation.termination) && preparation.finding_kind === null && preparation.error_message === null, "example preparation failed");
   need(report.exploration?.status === "not_requested" && ["attempted", "accepted", "rejected"].every(key => integer(report.exploration[key], key) === 0n) && report.exploration.termination === null && report.exploration.finding_kind === null, "unexpected exploration");
   const prepared = readJson(path.join(directory, "prepared-examples.json"));
-  need(prepared.format === "roc-fuzz-examples/1" && Array.isArray(prepared.examples) && prepared.examples.length <= 4096, "invalid prepared inventory");
+  need(prepared.format === "roc-star-examples/1" && Array.isArray(prepared.examples) && prepared.examples.length <= 4096, "invalid prepared inventory");
   need(Array.isArray(report.examples) && report.examples.length === prepared.examples.length, "fixed inventory count mismatch");
   const names = new Set(), inventory = [], semantics = [];
   for (const [index, declaration] of prepared.examples.entries()) {
@@ -124,7 +125,7 @@ export async function validateReport({ reportDir, target, profile, binary, exitC
     checkRegions(example.observations);
     checkTrace(example.diagnostics, example.observations);
     const worker = readJson(path.join(directory, `example-${index}.json`));
-    need(worker.format === "roc-fuzz-worker/1" && worker.metric_version === "roc-fuzz-allocations/1", "unsupported worker result");
+    need(worker.format === "roc-star-worker/1" && worker.metric_version === "roc-star-allocations/1", "unsupported worker result");
     for (const flag of ["accepted", "metric_valid", "trace_rules_passed", "capture_complete"]) need(worker[flag] === true, `worker ${flag} failed`);
     need(isDeepStrictEqual(worker.observations, example.observations), "worker observations differ from quality report");
     if (worker.diagnostics !== null) need(isDeepStrictEqual(worker.diagnostics, example.diagnostics), "worker trace differs from quality report");
@@ -170,7 +171,7 @@ async function main(argv) {
     const entry = options.buildCommand[4];
     const output = options.buildCommand[5];
     const expected = ["build", `--opt=${optimizer}`, "--timings", entry, output];
-    if (options["compiler-version"] === "nightly-2026-11-24-ff5e544" && ["FuzzRendering.roc", "FuzzLifecycle.roc"].includes(entry)) {
+    if (["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"].includes(options["compiler-version"]) && ["fuzz/suites/FuzzRendering.roc", "fuzz/suites/FuzzLifecycle.roc"].includes(entry)) {
       expected.push("--specialize=no");
     }
     need(options.buildCommand.length === expected.length + 1 && isDeepStrictEqual(options.buildCommand.slice(1), expected), "unexpected smoke compiler flags");

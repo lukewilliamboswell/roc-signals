@@ -12,7 +12,7 @@
     (run-effect 2)
     (expect-text (test-id "preview") "name\trole\nAda\tengineer, first\nGrace\tadmiral\n")
     (click (role button :name "Save"))
-    (expect-saved 1 "people.tsv" "name\trole\nAda\tengineer, first\nGrace\tadmiral\n")
+    (expect-download 1 "people.tsv" "name\trole\nAda\tengineer, first\nGrace\tadmiral\n")
     ; The page holds the source and the output, nothing else.
     (expect-files 2)
   )

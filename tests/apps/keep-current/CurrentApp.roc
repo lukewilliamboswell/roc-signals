@@ -17,7 +17,7 @@ CurrentApp := [].{
 	requests = |asked| {
 		var $requests = []
 		if asked.text == "redirect" {
-			$requests = [Engine.command(Replace("/current/next")), Engine.again({}).map_ok(|_| "follow"), Engine.again({}).map_ok(|_| "follow")]
+			$requests = [Engine.command(Engine.replace("/current/next")), Engine.again({}).map_ok(|_| "follow"), Engine.again({}).map_ok(|_| "follow")]
 		} else if !asked.text.is_empty() {
 			for slot in 0..<asked.slots {
 				$requests = $requests.append(Engine.http_body({ url: "/current/${asked.text}/${slot.to_str()}" }).map_ok(|body| "${slot.to_str()}:${body}"))

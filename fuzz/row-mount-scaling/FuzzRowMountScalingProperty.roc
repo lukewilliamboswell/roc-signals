@@ -1,0 +1,233 @@
+import star.Fuzz
+import star.Star
+import engine.Core
+import engine.Engine
+import engine.EngineHost
+import pf.Dom
+
+## Mounting n rows, and a turn that reaches every one of them, costs
+## allocator traffic in proportion to n. A first render of n rows and of 4n
+## rows is measured for each kind of site: a table view whose row template
+## has a text hole, one whose template is static, an `each` with a key hole,
+## and, as controls, n static children and n static children with a handler
+## each. Two turns are measured on a table view of n and 4n rows mounted
+## beforehand: one that rewrites every row (`update_all`), so every drawn
+## row is marked and settled, and one that leaves every other row of 2n. The 4n
+## case must request less than six times the bytes of the n case (a
+## quadratic one requests about sixteen times), a mount must release every
+## allocation it makes, a turn must leave no more live than it found, and
+## the commands must grow exactly by the rows added: every row of a site
+## emits the same bytes.
+##
+## The repository builds this target in the development, shipping and
+## both speed lowerings (`Targets.lowered_suites`), since a lost hold on a
+## column or the route list has shown in some of them only.
+Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
+
+Input : { site : Site, count : U64 }
+
+ScalingRoom := [ScalingRoom]
+
+store = Engine.store(ScalingRoom.ScalingRoom, { items: Engine.table(Engine.Table.empty({})), query: Engine.cell({ reverse: Bool.False }) }.Engine.Cells)
+
+cells = store.cells()
+
+## Every row holds 0, so each drawn row's text is the same.
+rows : U64 -> Engine.Table(U64, U64)
+rows = |n| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, key| acc.append({ key, row: 0 }))) ?? crash "row-mount-scaling: distinct keys refused"
+
+plain = |_query| Engine.sort_by({ keep: |_, _| Bool.True, sort: |key, _| key })
+
+table_view_program = |table, hole| Engine.program_store(
+	{},
+	|| store.with_initial(cells.items, table),
+	|| Engine.element(
+		"ul",
+		[],
+		[
+			Engine.table_view(
+				cells.items,
+				{ query: cells.query.signal(), plan: plain, window: Engine.const(Engine.every_row) },
+				|_key, row| if hole {
+					Engine.element("li", [], [Engine.text_s(row.signal().map(U64.to_str))])
+				} else {
+					Engine.element("li", [], [Engine.text("x")])
+				},
+			),
+		],
+	),
+)
+
+## A table view and a button whose click is the measured turn: a rewrite of
+## n rows, or a table of the odd rows of 2n, so that n rows leave the view.
+## The removal is a whole table, not n keyed removes: under `--opt=speed`
+## n keyed removes through a decision's write copy the rows each time
+## (roc-lang/roc#12957, recorded in design.md), which is not what this
+## gate holds to.
+turn_program = |n, remove| Engine.program_store(
+	{},
+	|| store.with_initial(cells.items, rows(if (remove) 2 * n else n)),
+	|| Engine.element(
+		"div",
+		[],
+		[
+			Engine.element(
+				"button",
+				[
+					Engine.test_id("turn"),
+					Engine.on(
+						"click",
+						Engine.does([
+							cells.items.update(
+								|t| if remove {
+									Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append({ key: 2 * k + 1, row: 0 }))) ?? crash "row-mount-scaling: distinct keys refused"
+								} else {
+									t.update_all(|_, row| row + 1)
+								},
+							),
+						]),
+					),
+				],
+				[],
+			),
+			Engine.element(
+				"ul",
+				[],
+				[
+					Engine.table_view(
+						cells.items,
+						{ query: cells.query.signal(), plan: plain, window: Engine.const(Engine.every_row) },
+						|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(U64.to_str))]),
+					),
+				],
+			),
+		],
+	),
+)
+
+## The length of the commands of one click of the button, on a page of
+## `count` rows mounted outside the measurement; the measurement holds
+## only the turn, and the page is dropped inside it.
+measured_turn! : Input, Str => { len : U64, stats : Star.Stats }
+measured_turn! = |input, label| {
+	program = turn_program(input.count, input.site == RemoveTurn)
+	(eng, cmds, _) = (Core.driver(program).init)([])
+	dom = Dom.apply(Dom.new({}), cmds)
+	button = Dom.by_attr(dom, "data-testid", "turn") ?? crash "row-mount-scaling: no button"
+	target = Dom.target(dom, button, "click", Bool.True) ?? crash "row-mount-scaling: no click handler"
+	{ value: len, stats } = Star.measure!(
+		label,
+		|| {
+			(_, turn_cmds) = Core.take_cmds(Core.event(eng, target.node, target.handler, ""), [])
+			turn_cmds.len()
+		},
+	)
+	if stats.exit_live_allocs > stats.entry_live_allocs or stats.exit_live_bytes > stats.entry_live_bytes {
+		crash "row-mount-scaling: ${Str.inspect(input.site)} turn over ${input.count.to_str()} rows left more live than it found: ${Str.inspect(stats)}"
+	}
+	{ len, stats }
+}
+
+## Keys of one width, so every row's key hole emits the same bytes.
+key_text : U64 -> Str
+key_text = |k| (1000000 + k).to_str()
+
+each_program = |n| Engine.program(|| Engine.element("ul", [], [Engine.each(Engine.const((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(key_text(k)))), |s| s, |row| Engine.element("li", [], [Engine.text_s(row.key())]))]))
+
+children_program = |n, handler| Engine.program(
+	|| Engine.element(
+		"ul",
+		[],
+		(0.U64).until(n).fold(
+			List.with_capacity(n),
+			|acc, _| acc.append(Engine.element("li", if (handler) [Engine.on_click(Engine.does([]))] else [], [Engine.text("x")])),
+		),
+	),
+)
+
+## The length of the first render's commands. Everything else the mount
+## built is dropped before it returns.
+mount_len : Input -> U64
+mount_len = |{ site, count }| match site {
+	TableViewHole => init_len(table_view_program(rows(count), True))
+	TableViewStatic => init_len(table_view_program(rows(count), False))
+	Each => init_len(each_program(count))
+	Children => init_len(children_program(count, False))
+	HandlerChildren => init_len(children_program(count, True))
+	RewriteTurn | RemoveTurn => crash "row-mount-scaling: a turn is measured by measured_turn!"
+}
+
+init_len = |program| {
+	(_, cmds, _) = (EngineHost.driver(program).init)([])
+	cmds.len()
+}
+
+measured! : Input, Str => { len : U64, stats : Star.Stats }
+measured! = |input, label| if input.site == RewriteTurn or input.site == RemoveTurn {
+	measured_turn!(input, label)
+} else {
+	{ value: len, stats } = Star.measure!(label, || mount_len(input))
+	if stats.entry_live_allocs != stats.exit_live_allocs or stats.entry_live_bytes != stats.exit_live_bytes {
+		crash "row-mount-scaling: ${Str.inspect(input.site)} mount of ${input.count.to_str()} rows kept allocations past its return: ${Str.inspect(stats)}"
+	}
+	{ len, stats }
+}
+
+## The ratio the 4n case's requested bytes must stay below.
+bound : U64
+bound = 6
+
+test! : Input => Fuzz.Outcome
+test! = |input| {
+	# A turn that changes anything adds a fixed few bytes to its batch, and
+	# one on no rows changes nothing, so a turn's commands are compared at
+	# n, 2n and 4n rows: the rows from 2n to 4n add twice those from n to 2n.
+	# A mount's batch at no rows is its fixed part.
+	turn = input.site == RewriteTurn or input.site == RemoveTurn
+	small = measured!(input, "small")
+	large = measured!({ ..input, count: input.count * 4 }, "large")
+	linear = if turn {
+		middle = measured!({ ..input, count: input.count * 2 }, "middle")
+		large.len - middle.len == 2 * (middle.len - small.len)
+	} else {
+		empty = measured!({ ..input, count: 0 }, "empty")
+		large.len - empty.len == 4 * (small.len - empty.len)
+	}
+	if !linear {
+		crash "row-mount-scaling: ${Str.inspect(input.site)} commands for ${(input.count * 4).to_str()} rows (${large.len.to_str()} bytes) do not grow by the same bytes per row as those for ${input.count.to_str()} (${small.len.to_str()} bytes)"
+	}
+	if large.stats.requested_bytes >= small.stats.requested_bytes * bound {
+		crash "row-mount-scaling: ${Str.inspect(input.site)} over ${(input.count * 4).to_str()} rows requested ${large.stats.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.stats.requested_bytes.to_str()} of ${input.count.to_str()} rows"
+	}
+	Fuzz.keep
+}
+
+sites : List(Site)
+sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
+
+fuzz_target = Fuzz.target_with!({
+	name: "row-mount-scaling",
+	examples: sites.map(|site| [1.U64, 500, 2000].map(|count| Fuzz.example({ name: "${Str.inspect(site)}-${count.to_str()}", revision: "1", make: || { site, count } }))).join(),
+	generator: {
+		site: Fuzz.map(
+			Fuzz.u8,
+			|byte| match byte % 7 {
+				0 => TableViewHole
+				1 => TableViewStatic
+				2 => Each
+				3 => Children
+				4 => HandlerChildren
+				5 => RewriteTurn
+				_ => RemoveTurn
+			},
+		),
+		count: Fuzz.u64_in(1, 2000),
+	}.Fuzz,
+	test!,
+	show: Str.inspect,
+})
+
+## The same property, model and saved inputs used by the standalone app and suite.
+FuzzRowMountScalingProperty := [].{
+	target = fuzz_target
+}

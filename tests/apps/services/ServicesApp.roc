@@ -1,3 +1,4 @@
+import pf.Clipboard
 import pf.Engine exposing [Elem, In, Root, State]
 import pf.Html
 import LocationApp
@@ -85,7 +86,7 @@ ServicesApp := [].{
 
 	## What the clock's cleanup issues for the ticks it stopped at, in order.
 	stopped : U64 -> List(Engine.Command)
-	stopped = |ticks| [Title("stopped at ${ticks.to_str()}"), StorageSet("clock.stopped", ticks.to_str())]
+	stopped = |ticks| [Engine.title("stopped at ${ticks.to_str()}"), Engine.storage_set(Local, { key: "clock.stopped", value: ticks.to_str() })]
 
 	view : State(Ctx, S) -> Elem(Ctx)
 	view = |st| {
@@ -362,6 +363,17 @@ ServicesApp := [].{
 		),
 	)
 
+	## Keep both readers live so the browser can stage their wire results.
+	service_results_probe : {} -> Elem(Root)
+	service_results_probe = |_| Engine.element(
+		"main",
+		[],
+		[
+			Engine.watch(Engine.const({}), |_| [Clipboard.text("probe")], Engine.ignore({})),
+			Engine.watch(Engine.const({}), |_| [Engine.storage_write_failures({})], Engine.ignore({})),
+		],
+	)
+
 	## The program both hosts run.
 	program : Engine.Program
 	program = Engine.program_boot(
@@ -373,6 +385,8 @@ ServicesApp := [].{
 				ServicesApp.storage_probe({})
 			} else if boot.url.ends_with("#persistence") {
 				ServicesApp.persistence_probe({})
+			} else if boot.url.ends_with("#service-results") {
+				ServicesApp.service_results_probe({})
 			} else if boot.url.ends_with("#environment") {
 				ServicesApp.environment_probe(boot)
 			} else if boot.url.ends_with("#limit-children") {

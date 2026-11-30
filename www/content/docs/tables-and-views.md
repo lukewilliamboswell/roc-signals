@@ -176,6 +176,10 @@ row's key, fixed for the drawn row's lifetime, and a `State` of the row:
   draws a local state or a cell.
 - The template must return a single element. Values from outside the row
   enter with `lift_row`; cells need no lift.
+- The template's context is `ViewRow(ctx, k)`: a drawn row of a table
+  view, known by the table's key. An `each` row is a `Row(ctx, item)`, a
+  different context, so a component written for one cannot be drawn by the
+  other by mistake.
 
 ## Write the table
 
@@ -232,6 +236,36 @@ It is evaluated on every write to the table, and pruned if its result is
 equal. That is fine for a count or one row by key. Only a row of a table view
 wakes for its own row alone.
 
+## Selecting rows {#selection}
+
+Which rows are picked, expanded or focused is state about the rows that is
+not part of them. Keep it in a second table whose rows are `{}`, a set of
+keys, and let each drawn row read it as a *selection*:
+
+{{ sample(file="scores/Scores.roc", region="picked") }}
+
+- `Engine.keyed_table(cell, see)` is what each drawn row sees: `see` of what
+  the table holds at the row's key, `Ok` or `Err(Missing)`. A table of
+  richer rows works the same way, for state that belongs to one key (a
+  draft, whether a row is open, a request's progress).
+- `picked.select()` reads it in the row. It is a signal of the row, so it
+  goes wherever a signal goes, and it compiles only directly in a row whose
+  key has the selection's key type.
+- Picking one player writes one key of `picked`, and only that player's
+  drawn row is evaluated again: not every drawn row, and nothing for a key
+  that is not drawn. A rewrite of the picks table (a `set` of a new table)
+  evaluates every drawn row once, and the rows whose class did not change
+  emit nothing.
+- `Engine.keyed(selected, yes, no)` is the selection of one key, and
+  `Engine.keyed_maybe` of one key or `Unselected`: a change of either
+  evaluates the row it leaves and the row it selects. The same selections
+  read the rows of an `each` (whose keys are its text keys).
+
+A selection read in a `state` nested in the row, or joined with another
+signal by `map2` or an interpolation, is an ordinary reading there: it is
+evaluated on every write of what the selection reads, and pruned. Read it
+directly in the row, and pass what it gives to the parts that need it.
+
 ## A drawn row's own state {#row-state}
 
 State declared inside the template belongs to the drawn row, not to the
@@ -260,6 +294,77 @@ the page where it was. Rows that enter in one event are created from the
 first to the last, as the rows of a new table view are, so a request each row
 issues when it is created goes out in the table view's order.
 
+## Ordered tables {#ordered}
+
+A table has no order of its own: a table view sorts it by a field. When the
+order is the user's (a to-do list dragged into place, the cards of a column,
+the steps of a plan, an outline), storing a rank in a field makes one move
+rewrite the rank of every row between the two places. An *ordered table*
+keeps the order itself: each write names the row it places and where it
+goes, so a move writes one row. The snippets here come from a plan whose
+steps the user orders, `www/samples/steps/`.
+
+`Engine.ordered_table(start)` describes its cell, and
+`OrderedTable.from_list` builds one from rows in the order given (answering
+`DuplicateKey(key)` as `Table.from_list` does):
+
+{{ sample(file="steps/Steps.roc", region="table") }}
+
+A place is `First`, `Last`, `Before(key)` or `After(key)`. `insert_at` and
+`put_at` add a row at a place, `move` moves a row there, and `replace`,
+`update` and `remove` change a row where it is. `neighbours(key)` gives the
+keys just before and after a row, which is what "move up" and "move down"
+read; `at`, `index_of`, `first`, `last`, `slice`, `fold` and `to_list` read
+in order. A decision reads the table and writes the move by key:
+
+{{ sample(file="steps/Steps.roc", region="moves") }}
+
+A write that cannot apply leaves the table as it was and writes nothing:
+`insert_at` of a key the table holds; `move`, `replace`, `update` and
+`remove` of a key it does not; a place anchored at a key it does not hold or
+at the row itself; and a move to where the row already is. An earlier write
+of the same event may have removed the row or the anchor, so none of these
+is an error, and none picks another place for you.
+
+### Draw it
+
+`Engine.ordered_view(table, { window }, template)` draws the rows in the
+table's order, through a window, and `Engine.ordered_view_where(table, {
+query, keep, window }, template)` draws the rows `keep(query)` lets through.
+The template is a table view's: a row's key and a `State` of its row, so a
+row component draws either kind of table, and selections work in its rows
+as they do in a table view's:
+
+{{ sample(file="steps/Steps.roc", region="view") }}
+
+{{ sample(file="steps/Steps.roc", region="row") }}
+
+A move within the window moves that row's nodes, keeping its local state;
+an insert creates one row; a write of a row's value re-evaluates that row
+and moves nothing; a move after the window draws nothing. An
+`ordered_view` keeps no order of its own, so mounting it, scrolling and
+setting a new table cost the rows drawn, however long the table.
+`ordered_view_counted` and `ordered_view_where_counted` set their parent's
+attribute to the number of rows, as `table_view_counted` does.
+
+### Undo
+
+`OrderedTable.inverse` gives the writes that undo the last turn that wrote
+the table, its rows and its order alike, and `apply` replays them:
+
+{{ sample(file="steps/Steps.roc", region="undo") }}
+
+`changes` names the keys whose rows the turn wrote, added or removed; a move
+changes no row, so only `inverse` undoes it. A turn that moves more rows
+than one in eight of the table, beyond 64, is kept as a whole rewrite and
+has no inverse, as `update_all` and a `set` of a new table have none.
+
+A transition is tested like any other, over `Store.after`:
+
+{{ sample(file="steps/Steps.roc", region="expects") }}
+
+{{ sample(file="steps/specs/a-a-step-moves-up.scm", syntax="scheme") }}
+
 ## Testing
 
 A transition over a table is tested like any decision, by reading the table
@@ -286,7 +391,8 @@ a list that is a plain value, by comparing the new list with the rows it
 drew. That comparison is linear in the list, which is right for a list that
 is small or computed: the options of a select, the items of an answer, a few
 rows in local state. Reach for a table when rows are edited by key, when the
-list is sorted or filtered on the page, or when it is long.
+list is sorted or filtered on the page, or when it is long, and for an
+ordered table when the user decides the order.
 
 ## Costs and limits
 
@@ -299,6 +405,13 @@ list is sorted or filtered on the page, or when it is long.
   than placing each row. How few rows the table view keeps does not matter: a
   table view of ten rows of a large table follows a write of all ten row by row.
 - A move costs the rows the table view draws, so keep a window on a long list.
+  So does a move of an ordered table that reaches the window, though it
+  emits one `MOVE`.
+- A write of an ordered table costs a chunk of at most 512 keys and a pass
+  over the chunks; an `ordered_view` finds where each placed row now is,
+  and an `ordered_view_where` places each by a search of the table's order.
+  A change of an `ordered_view_where`'s query passes over the table, in
+  order, with no sort.
 - An event that writes several of a table view's table, query and window
   settles them together. A query or window derived from local state follows
   that state before the table view reads it. The table view compares the

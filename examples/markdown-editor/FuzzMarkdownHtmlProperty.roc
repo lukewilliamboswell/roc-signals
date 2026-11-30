@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Markdown
 
 ## Copied HTML accepts Markdown but never raw markup. Arbitrary byte picks make

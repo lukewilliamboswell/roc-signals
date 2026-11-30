@@ -1,8 +1,12 @@
+import FileCapabilities
 import Protocol
 import Dom
 import Scm
+import Handoff
 import JsonOut
 import PicturePage
+import FileInternal
+import SpecFiles
 
 ## The native `.scm` spec runner.
 ##
@@ -81,18 +85,16 @@ SpecRunner := [].{
 	Program(state) : {
 		version : U32,
 
-		## Registered worker catalogue names, including preparation owners.
-		## Static metadata only; reading it never initializes the app.
-		tasks : List(Str),
+		## Immutable declarations, read without initializing the app.
 		keys : () -> List(U8),
 		init : List(U8) -> (state, List(U8), List(U8)),
 		event : state, List(U8), List(U8), U32, U32, List(U8) -> (state, List(U8), List(U8)),
 
-		## An event carrying files: its file record and the handles minted for it.
-		files : state, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
+		## An untargeted external occurrence at the program root.
+		ingress : state, List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
 
-		## A crypto-key result with its freshly minted zero-or-one key handle.
-		key : state, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
+		## A routed event or service result carrying staged handle boxes.
+		handles : state, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
 
 		## The engine's settle check (`Core.settled`): `Err` holds the
 		## commands a pass over every layer emitted on a discarded copy.
@@ -119,6 +121,8 @@ SpecRunner := [].{
 	PendingKind : [
 		HttpRequest,
 		TimerRequest,
+		ServiceRequest(Dom.ServiceAsk),
+		FileOperation({ request : SpecFiles.Pending, active : Bool }),
 
 		## A worker job, as its request describes it. The `spec` command runs
 		## it in a child process (`Io.work!`), which serves its hosted
@@ -177,9 +181,10 @@ SpecRunner := [].{
 		back : List(Entry),
 		fwd : List(Entry),
 		title : Str,
+		title_writes : U64,
 		pending : List(Pending),
 		issued : List(U32),
-		gets : List([Read({ id : U32, key : Str, session : Bool }), EnvironmentRead(U32), Answer({ id : U32, payload : List(U8), scoped : Bool }), Failures]),
+		gets : List([Read({ id : U32, key : Str, session : Bool }), EnvironmentRead(U32), Answer({ id : U32, payload : List(U8), scoped : Bool }), ServiceAnswer({ id : U32, tag : U16 }), Failures]),
 
 		## Only declared storage keys are sampled by an environment request.
 		environment_keys : { local : List(Str), session : List(Str) },
@@ -190,9 +195,10 @@ SpecRunner := [].{
 		failure_queue : List({ id : U32, payload : List(U8), ready : Bool }),
 		failure_scheduled : Bool,
 		failure_active : Bool,
-		settings : { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, mount_root : Scm.MountRoot },
+		settings : { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, save_in_place : Bool, max_save_bytes : U64, mount_root : Scm.MountRoot },
 		guard : Bool,
 		sticky_activation : Bool,
+		transient_activation : Bool,
 		clipboard : { text : Str, html : Str, writes : U64, exhausted : Bool },
 		deferred_error : Str,
 		subs : List({ id : U32, sub : Sub }),
@@ -202,6 +208,7 @@ SpecRunner := [].{
 		## was minted under (a file given twice has two handles).
 		files : List(SetupFile),
 		given : List({ token : U64, name : Str }),
+		file_model : SpecFiles.Model,
 
 		## The port commands the app sent in this document, in order.
 		port_log : List({ port : Str, json : Str }),
@@ -235,6 +242,9 @@ SpecRunner := [].{
 		## Live report sources are indexed so cancelling or delivering one
 		## never searches the full subscription set.
 		report_sources : Dict(U32, {}),
+		service_routes : Dict(U32, U16),
+		handoffs : Handoff.Declared,
+		initial_handoff : [Delivered, Pending([Empty, Files(Scm.FileHandoff)])],
 
 		## Policy metadata for pending network requests only; removed by final
 		## delivery or cancel, so the engine’s in-flight cap bounds this map.
@@ -394,7 +404,7 @@ SpecRunner := [].{
 	DeclaredPort : { name : Str, kind : PortKind }
 
 	## Spec validation retains only the declaration facts its steps can name.
-	Declarations : { keys : List(Str), ports : List(DeclaredPort), latest_ports : List(Str), media : List(Str), zone_days : U16, session_keys : List(Str), startup : StartupProfile }
+	Declarations : { keys : List(Str), ports : List(DeclaredPort), latest_ports : List(Str), media : List(Str), zone_days : U16, session_keys : List(Str), startup : StartupProfile, handoffs : Handoff.Declared, worker_names : List(Str) }
 
 	## The native adapter reads fixed entry facts, never the app's route values.
 	StartupProfile : [Legacy, Deterministic({ root : Scm.MountRoot, entries : List(Str), fallback : U32 })]
@@ -553,11 +563,65 @@ SpecRunner := [].{
 			crash "contract: declaration section 14 (startup) is missing or out of order"
 		}
 		startup_length = (SpecRunner.get_u32(b, startup_at + 1) ?? crash "contract: startup declaration short length").to_u64()
-		if startup_at + 5 + startup_length != b.len() {
+		handoff_at = startup_at + 5 + startup_length
+		if handoff_at > b.len() {
 			crash "contract: startup declaration length mismatch"
 		}
 		startup = SpecRunner.decode_startup(b.sublist({ start: startup_at + 5, len: startup_length }))
-		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup }
+		(handoff_bytes, worker_names) = if handoff_at == b.len() {
+			# Internal drivers used in unit tests can supply the engine-only
+			# startup suffix without the Web program's empty declaration.
+			(Handoff.empty_declaration, [])
+		} else {
+			if b.get(handoff_at) != Ok(16) {
+				crash "contract: declaration section 16 (handoffs) is missing or out of order"
+			}
+			body_start = handoff_at + 5
+			body_len = (SpecRunner.get_u32(b, handoff_at + 1) ?? crash "contract: handoff declaration short length").to_u64()
+			if body_start + body_len > b.len() {
+				crash "contract: handoff declaration length mismatch"
+			}
+			(b.sublist({ start: body_start, len: body_len }), SpecRunner.worker_declarations(b.drop_first(body_start + body_len)))
+		}
+		handoffs = match Handoff.read_declaration(handoff_bytes) {
+			Ok(decoded) => decoded
+			Err(reason) => crash "contract: malformed handoff declaration: ${reason}"
+		}
+		{ keys: $keys, ports: $declared_ports, latest_ports: $latest_ports, media: $queries, zone_days: days, session_keys: $session, startup, handoffs, worker_names }
+	}
+
+	## Section 17 is present only when with_workers contributed a catalogue.
+	## Validate it independently of the engine driver.
+	worker_declarations : List(U8) -> List(Str)
+	worker_declarations = |record| {
+		if record.is_empty() {
+			return []
+		}
+		if record.first() != Ok(17) {
+			crash "contract: unknown declaration after handoffs"
+		}
+		length = (SpecRunner.get_u32(record, 1) ?? crash "contract: truncated worker declaration header").to_u64()
+		if length > 65536 or length + 5 != record.len() {
+			crash "contract: invalid worker declaration section length"
+		}
+		count = (SpecRunner.get_u32(record, 5) ?? crash "contract: truncated worker catalogue count").to_u64()
+		if count > 64 {
+			crash "contract: more than 64 worker registrations"
+		}
+		var $names = []
+		var $at = 9
+		for _ in (0.U64).until(count) {
+			(name, next) = Dom.str(record, $at)
+			if $names.contains(name) {
+				crash "contract: duplicate worker registration"
+			}
+			$names = $names.append(name)
+			$at = next
+		}
+		if $at != record.len() {
+			crash "contract: trailing worker declaration bytes"
+		}
+		$names
 	}
 
 	## Validate bounded declaration transport before constructing lists or selecting
@@ -624,7 +688,7 @@ SpecRunner := [].{
 		)
 		names = {
 			ports: declarations.ports.fold(Dict.empty(), |ports, port| ports.insert(port.name, port.kind)),
-			tasks: program.tasks.fold(Dict.empty(), |tasks, task| tasks.insert(task, {})),
+			tasks: declarations.worker_names.fold(Dict.empty(), |tasks, task| tasks.insert(task, {})),
 			media: declarations.media.fold(Dict.empty(), |queries, query| queries.insert(query, {})),
 			storage,
 		}
@@ -645,7 +709,72 @@ SpecRunner := [].{
 	parse_declared = |program, text| {
 		spec = Scm.parse(text)?
 		SpecRunner.declared(program, spec)?
-		Ok(spec)
+		handoffs = SpecRunner.decode_declarations((program.keys)()).handoffs
+		files = spec.setup.keep_oks(
+			|item| match item.item {
+				File(file) => Ok(file)
+				_ => Err(NotAFile)
+			},
+		)
+		var $start_entry = ""
+		for entry in spec.setup {
+			match entry.item {
+				StartHandoff(input) => {
+					if !$start_entry.is_empty() {
+						return Err({ pos: entry.pos, message: "start-handoff may occur only once" })
+					}
+					kind = SpecRunner.file_handoff_entry(handoffs, files, input) ? |message| { pos: entry.pos, message }
+					$start_entry = kind.text()
+				}
+				_ => {}
+			}
+		}
+		manual_start = spec.steps.any(|step| step.op == RunHandoffStart)
+		var $started = !manual_start
+		for step in spec.steps {
+			match step.op {
+				RunHandoffStart => {
+					if handoffs.kinds.is_empty() or $started {
+						return Err({ pos: step.pos, message: "run-handoff-start requires one pending initial handoff" })
+					}
+					$started = True
+				}
+				HandoffFile(_) | HandoffLink(_) if !$started =>
+					return Err({ pos: step.pos, message: "run-handoff-start must precede a later handoff" })
+				HandoffFile(input) => {
+					_ = SpecRunner.file_handoff_entry(handoffs, files, input) ? |message| { pos: step.pos, message }
+				}
+				HandoffLink({ kind, .. }) => {
+					has_kind = handoffs.kinds.any(
+						|row| row.name == kind and match row.form {
+							Link(_) => True
+							Files(_) => False
+						},
+					)
+					if !has_kind {
+						return Err({ pos: step.pos, message: "${Str.inspect(kind)} is not a declared link handoff" })
+					}
+				}
+				_ => {}
+			}
+		}
+		environment = spec.environment
+		Ok(if ($start_entry.is_empty()) spec else { ..spec, environment: { ..environment, url: $start_entry } })
+	}
+
+	## Resolve a startup file handoff to the entry path declared for its kind.
+	file_handoff_entry : Handoff.Declared, List({ name : Str, mime : Str, text : Str, repeat : U64, writable : Bool }), Scm.FileHandoff -> Try(Handoff.Path, Str)
+	file_handoff_entry = |catalogue, files, { kind, file, access, .. }| {
+		row = catalogue.kinds.find_first(|item| item.name == kind) ? |_| "no declared file handoff ${Str.inspect(kind)}"
+		match row.form {
+			Link(_) => return Err("${Str.inspect(kind)} is a link handoff")
+			Files(_) => {}
+		}
+		fixture = files.find_first(|item| item.name == file) ? |_| "no setup file named ${Str.inspect(file)}"
+		if access == Designated and !fixture.writable {
+			return Err("designated handoff file ${Str.inspect(file)} must be declared :writable")
+		}
+		Ok(row.entry)
 	}
 
 	## Encode a resolved boolean using the wire’s exact zero/one vocabulary.
@@ -669,11 +798,30 @@ SpecRunner := [].{
 
 	## Keep private startup input separate from the environment snapshot payload.
 	encode_startup_mount : Scm.Environment, Scm.MountRoot, List(U8) -> List(U8)
-	encode_startup_mount = |env, mount_root, startup| SpecRunner.encode_environment(env).concat(SpecRunner.put_section([], { tag: 13, body: SpecRunner.root_bytes(mount_root) })).concat(SpecRunner.put_section([], { tag: 14, body: startup }))
+	encode_startup_mount = |env, mount_root, startup| SpecRunner.mount_with_file_limit(env, { root: mount_root, startup, maximum: FileCapabilities.defaults.max_save_bytes })
+
+	## Encode the environment, mount root, startup selection and file deployment limits for init.
+	mount_with_file_limit : Scm.Environment, { root : Scm.MountRoot, startup : List(U8), maximum : U64 } -> List(U8)
+	mount_with_file_limit = |env, { root: mount_root, startup, maximum }| SpecRunner.encode_environment_prefix(env)
+		.concat(SpecRunner.put_section([], { tag: 13, body: SpecRunner.root_bytes(mount_root) }))
+		.concat(SpecRunner.put_section([], { tag: 14, body: startup }))
+		.concat(SpecRunner.file_capabilities(env, maximum))
 
 	## Independent environment/result encoding includes no mount or startup facts.
 	encode_environment : Scm.Environment -> List(U8)
-	encode_environment = |env| {
+	encode_environment = |env| SpecRunner.environment_with_file_limit(env, FileCapabilities.defaults.max_save_bytes)
+
+	## Encode a fact snapshot with limits and without mount-only sections.
+	environment_with_file_limit : Scm.Environment, U64 -> List(U8)
+	environment_with_file_limit = |env, maximum| SpecRunner.encode_environment_prefix(env).concat(SpecRunner.file_capabilities(env, maximum))
+
+	## Append the file capability section in the Web decoder's framing.
+	file_capabilities : Scm.Environment, U64 -> List(U8)
+	file_capabilities = |env, maximum| SpecRunner.put_section([], { tag: FileCapabilities.section, body: FileCapabilities.encode({ save_in_place: env.save_in_place, max_save_bytes: maximum }) })
+
+	## Encode the sections both a mount and an environment answer carry.
+	encode_environment_prefix : Scm.Environment -> List(U8)
+	encode_environment_prefix = |env| {
 		var $storage = SpecRunner.put_u32([SpecRunner.flag_byte(env.storage_available)], env.storage.len().to_u32_wrap())
 		for (key, value) in env.storage {
 			$storage = SpecRunner.put_str(SpecRunner.put_str($storage, key), value)
@@ -777,6 +925,7 @@ SpecRunner := [].{
 			ReadRequest(_) => Err("effect occurrence ${n.to_str()} is a file read, not a worker job")
 			UploadRequest(_) => Err("effect occurrence ${n.to_str()} is an upload, not a worker job")
 			CryptoRequest(_) => Err("crypto is not a worker job")
+			ServiceRequest(_) | FileOperation(_) => Err("a Web service is not a worker job")
 			DigestRequest(_) => Err("effect occurrence ${n.to_str()} is a digest, not a worker job")
 			UrlRequest(_) => Err("effect occurrence ${n.to_str()} is a file URL, not a worker job")
 			PortRequest({ port, .. }) => Err("effect occurrence ${n.to_str()} is a call on port ${JsonOut.quote(port)}, not a worker job")
@@ -945,6 +1094,7 @@ SpecRunner := [].{
 		back: [],
 		fwd: [],
 		title: "",
+		title_writes: 0,
 		pending: [],
 		issued: [],
 		gets: [],
@@ -954,15 +1104,17 @@ SpecRunner := [].{
 		failure_queue: [],
 		failure_scheduled: False,
 		failure_active: False,
-		settings: { local_full: False, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, mount_root: Scm.default_mount_root },
+		settings: { local_full: False, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root },
 		guard: False,
 		sticky_activation: False,
+		transient_activation: False,
 		clipboard: { text: "", html: "", writes: 0, exhausted: False },
 		deferred_error: "",
 		subs: [],
 		stub: NoStub,
 		files: [],
 		given: [],
+		file_model: SpecFiles.empty,
 		port_log: [],
 		saves: [],
 		max_output: SpecRunner.max_output_bytes,
@@ -981,6 +1133,9 @@ SpecRunner := [].{
 		scroll_exhausted: Bool.False,
 		scroll_error: "",
 		report_sources: Dict.empty(),
+		service_routes: Dict.empty(),
+		handoffs: { instances: Single, kinds: [] },
+		initial_handoff: Delivered,
 		network: Dict.empty(),
 		reports: { held: Bool.False, releasing: Bool.False, replaced: 0, epoch: 0, head: 0, index: Dict.empty(), bound: 4096, period: 0, periods: 0, raised: 0, stop: None },
 	}
@@ -1006,8 +1161,12 @@ SpecRunner := [].{
 			if !$b.deferred_error.is_empty() {
 				break
 			}
-			b = $b
-			$b = match c {
+			{ b, command } = match c {
+				ServiceAsk(request) => { b: { ..$b, service_routes: $b.service_routes.insert(request.id, request.kind) }, command: Dom.web_service_ask(request) }
+				ServiceCommand(request) => { b: $b, command: Dom.web_service_command(request) }
+				_ => { b: $b, command: c }
+			}
+			$b = match command {
 				Startup(_) | StartupComplete => b
 				StartupAck => crash "internal: startup acknowledgement must enter the driver after cold effects"
 				Opportunity({ action, generation }) => match (action, b.opportunity) {
@@ -1015,6 +1174,13 @@ SpecRunner := [].{
 					(0, Some(current)) if generation == current => { ..b, opportunity: None }
 					_ => { ..b, deferred_error: "startup: opportunity command does not name a fresh registration or its current cancellation" }
 				}
+				ServiceAsk(service) if service.kind >= FileInternal.open_kind and service.kind <= FileInternal.save_as_kind =>
+					SpecRunner.issue_file(b, service)
+				ServiceAsk(service) => {
+					id = service.id
+					{ ..b, pending: b.pending.append({ id, url: "service", body: "", kind: ServiceRequest(service) }), issued: b.issued.append(id) }
+				}
+				ServiceCommand(unknown) => { ..b, deferred_error: "no native executor for Web service command ${unknown.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
 				Http(id, method, url, _, body, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
@@ -1052,12 +1218,13 @@ SpecRunner := [].{
 					tasks = b.gets.keep_if(
 						|task| match task {
 							Answer(answer) => answer.id != id
+							ServiceAnswer(answer) => answer.id != id
 							Read(read) => read.id != id
 							EnvironmentRead(request) => request != id
 							Failures => !failures.is_empty()
 						},
 					)
-					{ ..b, pending: b.pending.keep_if(|request| request.id != id), subs: b.subs.keep_if(|entry| entry.id != id), gets: tasks, failure_queue: failures, failure_scheduled: b.failure_scheduled and !failures.is_empty(), reports: { ..b.reports, index: b.reports.index.remove(Request(id)) }, report_sources: b.report_sources.remove(id), network: b.network.remove(id) }
+					{ ..b, pending: b.pending.keep_if(|request| request.id != id), subs: b.subs.keep_if(|entry| entry.id != id), gets: tasks, failure_queue: failures, failure_scheduled: b.failure_scheduled and !failures.is_empty(), reports: { ..b.reports, index: b.reports.index.remove(Request(id)) }, report_sources: b.report_sources.remove(id), network: b.network.remove(id), service_routes: b.service_routes.remove(id) }
 				}
 				Push(url) =>
 					match SpecRunner.resolve_in_document(b.env.url, url) {
@@ -1072,7 +1239,7 @@ SpecRunner := [].{
 				# Writes to unavailable storage fail in the browser and persist nothing.
 				Set(key, value) => SpecRunner.storage_write(b, { capacity, session: False, key, value: Present(value) })
 				Remove(key) => SpecRunner.storage_write(b, { capacity, session: False, key, value: Absent })
-				Title(t) => { ..b, title: t }
+				Title(t) => { ..b, title: t, title_writes: b.title_writes + 1 }
 				Ref(_) | Shown(_) => b
 				FileRead(id, mode, file, max_bytes) => { ..b, pending: b.pending.append({ id, url: "read", body: "", kind: ReadRequest({ mode, file, max_bytes }) }), issued: b.issued.append(id) }
 				Upload(id, method, url, _, file, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
@@ -1192,6 +1359,62 @@ SpecRunner := [].{
 		)
 	}
 
+	## Resolve a copy's range and a replace's entry before their handles
+	## can be released after the batch. The pending executor keeps those
+	## browser values until the answer step.
+	issue_file : Browser, Dom.ServiceAsk -> Browser
+	issue_file = |b, service| {
+		id = service.id
+		request = FileInternal.decode_request({ kind: service.kind, payload: service.payload, handles: service.tokens.len() }) ?? crash "contract: malformed file service request"
+		picker = service.kind != FileInternal.replace_kind
+		if picker and !b.transient_activation {
+			return { ..b, gets: b.gets.append(ServiceAnswer({ id, tag: 6 })), issued: b.issued.append(id) }
+		}
+		started = match request {
+			Open({ multiple, writable, .. }) => Open({ multiple, writable })
+			Replace({ entry, size, modified, overwrite, contents }) => {
+				token = service.tokens.first() ?? crash "contract: replace missing save target"
+				name = b.file_model.target_names.get(token) ?? crash "contract: replace names an unheld save target"
+				Replace({ entry, name, size, modified, overwrite, source: SpecRunner.save_source(b, contents, service.tokens.drop_first(1)) })
+			}
+			SaveAs({ name, contents, .. }) => SaveAs({ suggested: name, source: SpecRunner.save_source(b, contents, service.tokens) })
+			Download(_) => crash "contract: download entered as a question"
+		}
+		{ ..b, pending: b.pending.append({ id, url: "", body: "", kind: FileOperation({ request: started, active: b.transient_activation }) }), issued: b.issued.append(id) }
+	}
+
+	## Capture the requested file bytes or snapshot while the source handle is still live.
+	save_source : Browser, FileInternal.ContentsRequest, List(U64) -> SpecFiles.Source
+	save_source = |b, contents, tokens| match contents {
+		Inline(bytes) => if (bytes.len() > b.settings.max_save_bytes) TooLarge({ count: bytes.len(), limit: b.settings.max_save_bytes }) else Bytes(bytes)
+		ByCopy(range) => {
+			token = tokens.first() ?? crash "contract: copied file request missing Blob"
+			if token.shr_zf_wrap(16).to_u8_wrap() != 1 {
+				crash "contract: copied file request has the wrong handle kind"
+			}
+			if range.len > SpecRunner.max_digest_bytes {
+				return TooLarge({ count: range.len, limit: SpecRunner.max_digest_bytes })
+			}
+			# Capture the selected Blob before its handle can retire. A picker
+			# snapshot still consults its entry's revision when streamed.
+			match b.file_model.blobs.get(token) {
+				Ok(file) => Snapshot({ file, start: range.start, len: range.len })
+				Err(_) => {
+					bytes = SpecRunner.file_bytes(b, { token, start: range.start, len: range.len })
+					if (bytes.len() == range.len) Bytes(bytes) else Unreadable
+				}
+			}
+		}
+	}
+
+	## The generic service record: the engine matches the in-flight id
+	## before the Web request's typed reader interprets any file data.
+	service_result : { tag : U16, count : U64, payload : List(U8) } -> List(U8)
+	service_result = |{ tag, count, payload }| {
+		header = [32, 1, tag.to_u8_wrap(), tag.shr_zf_wrap(8).to_u8_wrap()]
+		SpecRunner.put_u32(SpecRunner.put_u32(header, count.to_u32_wrap()), payload.len().to_u32_wrap()).concat(payload)
+	}
+
 	## Mount the app with the spec's setup.
 	start : Program(state), Scm.Spec -> Try(S(state), Str)
 	start = |program, spec| {
@@ -1199,15 +1422,25 @@ SpecRunner := [].{
 			return Err("the program speaks protocol ${program.version.to_str()}; this runner decodes ${Dom.protocol_version.to_str()}")
 		}
 		var $files = []
+		var $incoming = Empty
+		var $model = SpecFiles.empty
 		var $max_output = SpecRunner.max_output_bytes
 		var $settings = { ..(SpecRunner.fresh_browser({})).settings, mount_root: spec.mount_root }
 		for entry in spec.setup {
 			match entry.item {
-				File({ name, mime, text, repeat }) => {
-					if $files.any(|f| f.name == name) {
-						return Err("file \"${name}\" is declared twice")
-					}
-					$files = $files.append({ name, mime, bytes: List.repeat(text.to_utf8(), repeat).join() })
+				File({ name, mime, text, repeat, writable }) => {
+					bytes = List.repeat(text.to_utf8(), repeat).join()
+					$model = SpecFiles.add($model, { name, mime, bytes, writable })?
+					$files = $files.append({ name, mime, bytes })
+				}
+				StartHandoff(input) => {
+					$incoming = Files(input)
+				}
+				SaveInPlace(save_in_place) => {
+					$settings = { ..$settings, save_in_place }
+				}
+				MaxSaveBytes(max_save_bytes) => {
+					$settings = { ..$settings, max_save_bytes }
 				}
 				MaxOutputBytes(n) => {
 					$max_output = n
@@ -1241,7 +1474,8 @@ SpecRunner := [].{
 		}
 		s0 = SpecRunner.mount_config(program, spec.environment, $settings)
 		b0 = s0.browser
-		Ok({ ..s0, browser: { ..b0, files: $files, max_output: $max_output } })
+		initial_handoff = if (b0.handoffs.kinds.is_empty()) Delivered else Pending($incoming)
+		Ok({ ..s0, browser: { ..b0, files: $files, file_model: $model, max_output: $max_output, initial_handoff } })
 	}
 
 	## Mount the app at `url` with `storage` as local storage; the app's
@@ -1255,9 +1489,9 @@ SpecRunner := [].{
 	mount_in = |program, env| SpecRunner.mount_config(program, env, (SpecRunner.fresh_browser({})).settings)
 
 	## Install fixture service behavior before mount emits any storage command.
-	mount_config : Program(state), Scm.Environment, { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, mount_root : Scm.MountRoot } -> S(state)
+	mount_config : Program(state), Scm.Environment, { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, save_in_place : Bool, max_save_bytes : U64, mount_root : Scm.MountRoot } -> S(state)
 	mount_config = |program, initial_env, settings| {
-		env = { ..initial_env, url: SpecRunner.serialize_reference(initial_env.url) }
+		env = { ..initial_env, url: SpecRunner.serialize_reference(initial_env.url), save_in_place: settings.save_in_place }
 		declarations = SpecRunner.decode_declarations((program.keys)())
 		boot_kvs = declarations.keys.keep_oks(|key| env.storage.find_first(|(name, _)| name == key))
 		boot_session = declarations.session_keys.keep_oks(|key| env.session.find_first(|(name, _)| name == key))
@@ -1269,17 +1503,17 @@ SpecRunner := [].{
 		media = declarations.media.map(|query| (query, env.media.find_first(|(name, _)| name == query).map_ok(|(_, matched)| matched) ?? False))
 		startup = match declarations.startup {
 			Legacy => [0.U8]
-			Deterministic(_) => SpecRunner.put_u32([1, 0], 0xffffffff)
+			Deterministic(_) => SpecRunner.put_str(SpecRunner.put_u32([1, 0], 0xffffffff), SpecRunner.before(SpecRunner.before(env.url, "#"), "?"))
 		}
 		# Fixed-entry construction observes only the pathname used to select the
 		# route. Keep the actual browser facts for the later environment task.
 		boot_env : Scm.Environment
 		boot_env = match declarations.startup {
-			Legacy => { ..env, url: SpecRunner.serialize_location(env.url), media, storage: if (env.storage_available) boot_kvs else [], session: if (env.session_available) boot_session else [] }
-			Deterministic(_) => { url: SpecRunner.before(SpecRunner.before(env.url, "#"), "?"), media: declarations.media.map(|query| (query, False)) }
+			Legacy => { ..env, save_in_place: settings.save_in_place, url: SpecRunner.serialize_location(env.url), media, storage: if (env.storage_available) boot_kvs else [], session: if (env.session_available) boot_session else [] }
+			Deterministic(_) => { media: declarations.media.map(|query| (query, False)), save_in_place: settings.save_in_place }
 		}
-		(inst, cmds, wbuf) = (program.init)(SpecRunner.encode_startup_mount(boot_env, settings.mount_root, startup))
-		browser = { ..SpecRunner.fresh_browser({ ..env, media }), latest_ports: declarations.latest_ports, settings, environment_keys: { local: declarations.keys, session: declarations.session_keys } }
+		(inst, cmds, wbuf) = (program.init)(SpecRunner.mount_with_file_limit(boot_env, { root: settings.mount_root, startup, maximum: settings.max_save_bytes }))
+		browser = { ..SpecRunner.fresh_browser({ ..env, media }), latest_ports: declarations.latest_ports, handoffs: declarations.handoffs, settings, environment_keys: { local: declarations.keys, session: declarations.session_keys } }
 		initial = SpecRunner.fresh(inst, browser)
 		root = settings.mount_root
 		s0 = { ..initial, dom: Dom.modify(initial.dom, initial.dom.root, |element| { ..element, namespace: root.namespace, prefix: root.prefix, tag: root.local, svg: root.namespace == Dom.svg_namespace }) }
@@ -1424,9 +1658,27 @@ SpecRunner := [].{
 		}
 		is_final_network = node == SpecRunner.fx_node and payload.first() != Ok(26) and active.browser.network.contains(h)
 		cleaned = if (is_final_network) { ..active, browser: { ..active.browser, report_sources: active.browser.report_sources.remove(h), network: active.browser.network.remove(h), reports: { ..active.browser.reports, index: active.browser.reports.index.remove(Request(h)) } } } else active
-		counted = { ..cleaned, turns: cleaned.turns + if (spends) 1 else 0 }
-		next = SpecRunner.answer_gets_in_loop(program, SpecRunner.engine_call(counted, |inst, buf, wbuf| (program.event)(inst, buf, wbuf, node, h, payload)))
+		browser = cleaned.browser
+		{ wire, service_routes } = match browser.service_routes.get(h) {
+			Ok(kind) if node == SpecRunner.fx_node and payload.first() != Ok(26) and payload.first() != Ok(32) => {
+				ends = if (kind == 10) payload.first() == Ok(15) and [Ok(1), Ok(3)].contains(payload.get(1)) else ![4, 5, 6, 7, 16, 18, 20].contains(kind)
+				{ wire: SpecRunner.service_answer(payload, { ends, handles: 0 }), service_routes: if (ends) browser.service_routes.remove(h) else browser.service_routes }
+			}
+			_ => { wire: payload, service_routes: browser.service_routes }
+		}
+		counted = { ..cleaned, browser: { ..browser, service_routes }, turns: cleaned.turns + if (spends) 1 else 0 }
+		next = SpecRunner.answer_gets_in_loop(program, SpecRunner.engine_call(counted, |inst, buf, wbuf| (program.event)(inst, buf, wbuf, node, h, wire)))
 		if (outer) { ..SpecRunner.drain_focus_in_loop(program, next), draining: Bool.False } else next
+	}
+
+	## Wrap Web answer bytes in the generic effect envelope. The first byte
+	## is the platform result tag, and the remaining bytes are its operands.
+	service_answer : List(U8), { ends : Bool, handles : U32 } -> List(U8)
+	service_answer = |bytes, { ends, handles }| {
+		match bytes {
+			[tag, .. as payload] => SpecRunner.put_u32(SpecRunner.put_u32([32, if (ends) 1 else 0, tag, 0], handles), payload.len().to_u32_wrap()).concat(payload)
+			_ => crash "internal: a Web service answer must have a result tag"
+		}
 	}
 
 	## Move the instance and reusable buffers out before an engine call. Keeping
@@ -1710,7 +1962,7 @@ SpecRunner := [].{
 					EnvironmentRead(id) => {
 						env = b.env
 						facts = { ..env, url: SpecRunner.serialize_location(env.url), storage: if (env.storage_available) env.storage.keep_if(|(name, _)| b.environment_keys.local.contains(name)) else [], session: if (env.session_available) env.session.keep_if(|(name, _)| b.environment_keys.session.contains(name)) else [] }
-						SpecRunner.deliver_in_loop(program, next, id, [31].concat(SpecRunner.encode_environment(facts)))
+						SpecRunner.deliver_in_loop(program, next, id, [31].concat(SpecRunner.environment_with_file_limit(facts, b.settings.max_save_bytes)))
 					}
 					Read({ id, key, session }) => {
 						available = if (session) b.env.session_available else b.env.storage_available
@@ -1722,6 +1974,7 @@ SpecRunner := [].{
 						}
 						SpecRunner.deliver_in_loop(program, next, id, payload)
 					}
+					ServiceAnswer({ id, tag }) => SpecRunner.deliver_in_loop(program, next, id, SpecRunner.service_result({ tag, count: 0, payload: [] }))
 					Answer({ id, payload, scoped }) => if (!scoped or b.subs.any(|entry| entry.id == id)) SpecRunner.deliver_in_loop(program, next, id, payload) else next
 					Failures => { ..next, browser: { ..next.browser, failure_scheduled: False, failure_active: True, failure_queue: b.failure_queue.map(|entry| { ..entry, ready: True }) } }
 				}
@@ -1768,9 +2021,28 @@ SpecRunner := [].{
 	## The bytes of a handle's range, from the setup file it was given under.
 	file_bytes : Browser, { token : U64, start : U64, len : U64 } -> List(U8)
 	file_bytes = |b, { token, start: from, len }| {
+		match b.file_model.blobs.get(token) {
+			Ok(snapshot) => return snapshot.bytes.sublist({ start: from, len })
+			Err(_) => {}
+		}
 		name = (b.given.find_first(|g| g.token == token) ?? { token, name: "" }).name
 		bytes = (b.files.find_first(|f| f.name == name) ?? { name, mime: "", bytes: [] }).bytes
 		bytes.sublist({ start: from, len })
+	}
+
+	## App-visible file reads use the snapshot held when a picker
+	## answered. A browser may no longer be able to read a stale snapshot.
+	file_snapshot_bytes : Browser, { token : U64, start : U64, len : U64 } -> Try(List(U8), [Unreadable])
+	file_snapshot_bytes = |b, range| match b.file_model.blobs.get(range.token) {
+		Ok(snapshot) => {
+			current = SpecFiles.find_entry(b.file_model, snapshot.name) ? |_| Unreadable
+			if current.modified != snapshot.modified {
+				Err(Unreadable)
+			} else {
+				Ok(snapshot.bytes.sublist({ start: range.start, len: range.len }))
+			}
+		}
+		Err(_) => Ok(SpecRunner.file_bytes(b, range))
 	}
 
 	## The result payload of a page read, as the runtime answers it
@@ -1783,7 +2055,10 @@ SpecRunner := [].{
 		if file.len > max_bytes or file.len > SpecRunner.max_digest_bytes {
 			[13, 2]
 		} else {
-			[if (mode == 1) 16 else 17].concat(SpecRunner.file_bytes(b, file))
+			match SpecRunner.file_snapshot_bytes(b, file) {
+				Ok(bytes) => [if (mode == 1) 16 else 17].concat(bytes)
+				Err(Unreadable) => [13, 1]
+			}
 		}
 
 	## The result payload of a file URL: tag 19 and a URL naming the handle
@@ -1838,6 +2113,8 @@ SpecRunner := [].{
 		p = b.pending.find_first(|q| q.id == id) ? |_| "effect occurrence ${n.to_str()} is not pending (cancelled or done)"
 		rest = b.pending.keep_if(|q| q.id != id)
 		match p.kind {
+			FileOperation(_) => return Err("run-effect needs the native file executor")
+			ServiceRequest(service) => return Err("run-effect needs the native executor for Web service ${service.kind.to_str()}")
 			TimerRequest => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.put_u64([5], b.env.now_ms.to_u64_wrap())))
 			WorkRequest(_) => return Err("run-effect ${n.to_str()} runs a worker job, which needs the spec command's host for its effects")
 			ReadRequest({ mode, file, max_bytes }) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.read_result(b, mode, file, max_bytes)))
@@ -2875,11 +3152,17 @@ SpecRunner := [].{
 
 	# ----------------------------------------------------------------- steps
 
+	## Use the Web adapter’s observation for the title metric. The raw
+	## work record remains available for the per-opcode oracle.
+	measured_counters : S(state) -> List(U64)
+	measured_counters = |s| s.work.counters.set(17, s.browser.title_writes) ?? s.work.counters
+
 	## A work metric's value now: the sum of the counters it names.
 	metric_now : S(state), Str -> Try(I64, Str)
 	metric_now = |s, metric| {
 		counters = Scm.metric_counters(metric) ? |_| Scm.unknown_metric(metric)
-		Ok(counters.fold(0.I64, |acc, k| acc + (s.work.counters.get(k) ?? 0).to_i64_wrap()))
+		measured = SpecRunner.measured_counters(s)
+		Ok(counters.fold(0.I64, |acc, k| acc + (measured.get(k) ?? 0).to_i64_wrap()))
 	}
 
 	## A metric's change since the last `mark-metrics`, after checking that
@@ -2905,16 +3188,17 @@ SpecRunner := [].{
 		var $op = 1.U64
 		while $op <= 18 {
 			engine = s.work.counters.get($op) ?? 0
-			oracle = s.ops.get($op) ?? 0
+			wire_op = if ($op == 13) 32 else $op
+			oracle = s.ops.get(wire_op) ?? 0
 			if engine != oracle {
-				return Err("the engine counted ${engine.to_str()} ${Dom.op_name($op.to_u8_wrap())} commands but emitted ${oracle.to_str()}")
+				return Err("the engine counted ${engine.to_str()} ${Dom.op_name(wire_op.to_u8_wrap())} commands but emitted ${oracle.to_str()}")
 			}
 			$op = $op + 1
 		}
-		# Every issued request is one FX command and every cancelled one a
+		# Every issued request is one SERVICE_FX command and every cancelled one a
 		# CANCEL (design.md, "Counters"), so the effect counters must agree
 		# with the commands too.
-		for (counter, op, what) in [(32.U64, 13.U64, "issued"), (36, 14, "cancelled"), (40, 19, "port commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
+		for (counter, op, what) in [(32.U64, 32.U64, "issued"), (36, 14, "cancelled"), (40, 33, "service commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
 			engine = s.work.counters.get(counter) ?? 0
 			oracle = s.ops.get(op) ?? 0
 			if engine != oracle {
@@ -2991,7 +3275,8 @@ SpecRunner := [].{
 		}
 		activated = SpecRunner.activate_step(s, op)
 		ready = if (SpecRunner.is_occurrence(activated, op)) SpecRunner.release_reports(program, activated) else activated
-		next = SpecRunner.one_ready(program, ready, op)?
+		after = SpecRunner.one_ready(program, ready, op)?
+		next = { ..after, browser: { ..after.browser, transient_activation: False } }
 		settled = if (next.browser.reports.held) next else SpecRunner.release_reports(program, next)
 		if settled.browser.scroll_error.is_empty() {
 			Ok(settled)
@@ -3029,7 +3314,7 @@ SpecRunner := [].{
 				_ => crash "activation table: pointer-up policy requires pointer-up"
 			}
 		}
-		if (grant) { ..s, browser: { ..s.browser, cancel_allowed: True, sticky_activation: True } } else s
+		if (grant) { ..s, browser: { ..s.browser, cancel_allowed: True, sticky_activation: True, transient_activation: True } } else s
 	}
 
 	## Classify only declarations and step meanings. Assertions and fixtures
@@ -3049,7 +3334,7 @@ SpecRunner := [].{
 			}
 			_ => True
 		}
-		RunOpportunity | Dismiss | Press(_) | Click(_) | RealClick(_) | Focus(_) | Blur(_) | Change(_, _) | SelectOption(_, _) | Submit(_) | Fill(_, _) | Check(_) | Uncheck(_) | ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) | LeavePage(_) | LoseWork(_) | TimeOutWork(_) | Navigate(_) | HistoryBack | HistoryForward | TickInterval(_) | TickIntervalIfActive(_) | AnswerPort(_) | ClosePort(_) | FailPort(_) => Bool.True
+		RunOpportunity | RunHandoffStart | HandoffFile(_) | HandoffLink(_) | Dismiss | Press(_) | Click(_) | RealClick(_) | Focus(_) | Blur(_) | Change(_, _) | SelectOption(_, _) | Submit(_) | Fill(_, _) | Check(_) | Uncheck(_) | ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) | LeavePage(_) | LoseWork(_) | TimeOutWork(_) | Navigate(_) | HistoryBack | HistoryForward | TickInterval(_) | TickIntervalIfActive(_) | AnswerPort(_) | AnswerOpen(_) | AnswerSaveAs(_) | ClosePort(_) | FailPort(_) => Bool.True
 		PasteText(loc, _) => match SpecRunner.find(s.dom, loc) {
 			Err(_) => False
 			Ok(node) => match Dom.target(s.dom, node, "paste", True) {
@@ -3113,6 +3398,7 @@ SpecRunner := [].{
 		b = s.browser
 		check = |ok, msg| if (ok) Ok(s) else Err(msg)
 		match op {
+			RunHandoffStart | HandoffFile(_) | HandoffLink(_) => Err("handoffs require the native fixture host")
 			Dismiss => SpecRunner.press_key(program, s, { target: Focused, key: { key: "Escape", code: "Escape", ctrl: False, alt: False, shift: False, meta: False } })
 			ExpectElement({ target, namespace, name }) => {
 				i = SpecRunner.need(dom, target)?
@@ -3499,7 +3785,7 @@ SpecRunner := [].{
 					Ok(SpecRunner.broadcast(program, s1, |x| x.sub == VisibilitySub, [9, SpecRunner.flag_byte(vis)]))
 				}
 			}
-			MarkMetrics => Ok({ ..s, mark: s.work.counters })
+			MarkMetrics => Ok({ ..s, mark: SpecRunner.measured_counters(s) })
 			ExpectMetricDelta({ metric, delta }) => {
 				got = SpecRunner.metric_delta(s, metric)?
 				check(got == delta, "${metric} changed by ${got.to_str()}, expected ${delta.to_str()}")
@@ -3560,7 +3846,29 @@ SpecRunner := [].{
 				got = SpecRunner.port_subscriptions(s, port)
 				check(got == count, "${got.to_str()} live subscriptions on port ${JsonOut.quote(port)}, expected ${count.to_str()}")
 			}
-			ExpectSaved({ index, name, text }) =>
+			AnswerOpen(_) | AnswerSaveAs(_) => Err("picker answers need the native file executor")
+			ExpectTargets(_) => Err("target accounting needs the native file executor")
+			ChangeFile(change) => {
+				file_model = SpecFiles.change(b.file_model, change)?
+				Ok({ ..s, browser: { ..b, file_model } })
+			}
+			RevokeFile(name) | PromptFile(name) => {
+				value = match op {
+					RevokeFile(_) => Denied
+					_ => Prompt
+				}
+				file_model = SpecFiles.permission(b.file_model, { name, value })?
+				Ok({ ..s, browser: { ..b, file_model } })
+			}
+			ExpectFile({ name, text }) => {
+				entry = SpecFiles.find_entry(b.file_model, name)?
+				check(entry.bytes == text.to_utf8(), "file ${JsonOut.quote(name)} has different contents")
+			}
+			ExpectSaved({ index, name, text }) => match b.file_model.saves.get(index - 1) {
+				Ok(saved) => check(saved.name == name and saved.bytes == text.to_utf8(), "write ${index.to_str()} has different name or contents")
+				Err(_) => Err("the app has no write ${index.to_str()}")
+			}
+			ExpectDownload({ index, name, text }) =>
 				match b.saves.get(index - 1) {
 					Ok(saved) => {
 						got = Str.from_utf8(saved.bytes) ?? "<${saved.bytes.len().to_str()} bytes that are not UTF-8>"
@@ -3568,7 +3876,7 @@ SpecRunner := [].{
 					}
 					Err(_) => Err("the app saved ${b.saves.len().to_str()} files, so there is no save ${index.to_str()}")
 				}
-			ExpectSaves(n) => check(b.saves.len() == n, "the app saved ${b.saves.len().to_str()} files, expected ${n.to_str()}")
+			ExpectDownloads(n) => check(b.saves.len() == n, "the app saved ${b.saves.len().to_str()} files, expected ${n.to_str()}")
 		}
 	}
 
@@ -4500,7 +4808,8 @@ SpecRunner := [].{
 			}
 			s1 = SpecRunner.mount_config(program, Scm.next_document({ ..b.env, url })?, b.settings)
 			b1 = s1.browser
-			Ok({ ..s1, mark: s.mark, browser: { ..b1, doc: b.doc + 1, sticky_activation: b.sticky_activation, back: b.back.append(entry), fwd: [], files: b.files, given: b.given, max_output: b.max_output } })
+			initial_handoff = if (b1.handoffs.kinds.is_empty()) Delivered else Pending(Empty)
+			Ok({ ..s1, mark: s.mark, browser: { ..b1, initial_handoff, doc: b.doc + 1, sticky_activation: b.sticky_activation, back: b.back.append(entry), fwd: [], files: b.files, given: b.given, file_model: { ..b.file_model, blobs: Dict.empty(), target_names: Dict.empty(), saves: [] }, max_output: b.max_output } })
 		}
 	}
 
@@ -4509,11 +4818,11 @@ SpecRunner := [].{
 	## observed.
 	plain_handles : S(state), U64 -> List(Box(U64))
 	plain_handles = |s, n| {
-		base = 0x1000000000000000 + s.browser.given.len()
+		base = 0x1000000000010001 + s.browser.given.len().shl_wrap(24)
 		var $out = []
 		var $i = 0
 		while $i < n {
-			$out = $out.append(Box.box(base + $i))
+			$out = $out.append(Box.box(base + $i.shl_wrap(24)))
 			$i = $i + 1
 		}
 		$out
@@ -4604,7 +4913,7 @@ SpecRunner := [].{
 		}
 		b = selected.browser
 		s1 = { ..selected, browser: { ..b, given: $given } }
-		next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, target.node, target.handler, $record, handles))
+		next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.handles)(inst, buf, wbuf, target.node, target.handler, $record, handles))
 		Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
 	}
 
@@ -4654,6 +4963,10 @@ SpecRunner := [].{
 	## file, not its range, and reads the range itself.
 	whole_file : Browser, U64 -> List(U8)
 	whole_file = |b, token| {
+		match b.file_model.blobs.get(token) {
+			Ok(snapshot) => return SpecRunner.file_snapshot_bytes(b, { token, start: 0, len: snapshot.bytes.len() }) ?? []
+			Err(_) => {}
+		}
 		name = (b.given.find_first(|g| g.token == token) ?? { token, name: "" }).name
 		(b.files.find_first(|f| f.name == name) ?? { name, mime: "", bytes: [] }).bytes
 	}
@@ -4663,8 +4976,8 @@ SpecRunner := [].{
 	## `mint!` gave) and kept as files the runner can read back, named `#N`
 	## beside the spec's own files, and the answer goes to the app through
 	## the effect node with those handles, as the runtime delivers it. An answer
-	## without files uses event; only a file-bearing answer uses files. Tag 11
-	## passes through. An empty record is a job that did not finish within
+	## uses the service envelope whether or not it holds files. Tag 11 also
+	## enters through the service channel. An empty record is a job that did not finish within
 	## the runner's bound, which fails the step: a spec's time is manual, and
 	## a job's timeout expires only when the spec says so. When the host had
 	## too few slots, the answer is `WorkLost(ResourceLimit)` and the handles
@@ -4691,10 +5004,10 @@ SpecRunner := [].{
 				$at = $at + 8 + out_len
 				handles = mint!(n)
 				if handles.len() < n {
-					return Ok(SpecRunner.deliver(program, rest, id, [11, 2]))
+					return Ok(SpecRunner.deliver_service(program, rest, id, [11, 2], []))
 				}
 				if n == 0 {
-					return Ok(SpecRunner.deliver(program, rest, id, SpecRunner.put_u32([10], 0).concat(output)))
+					return Ok(SpecRunner.deliver_service(program, rest, id, SpecRunner.put_u32([10], 0).concat(output), []))
 				}
 				var $payload = SpecRunner.put_u32([10], n.to_u32_wrap())
 				var $files = rest.browser.files
@@ -4712,10 +5025,9 @@ SpecRunner := [].{
 				}
 				rb = rest.browser
 				s1 = { ..rest, browser: { ..rb, files: $files, given: $given } }
-				next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, SpecRunner.fx_node, id, $payload.concat(output), handles))
-				Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
+				Ok(SpecRunner.deliver_service(program, s1, id, $payload.concat(output), handles))
 			}
-			_ => Ok(SpecRunner.deliver(program, rest, id, record))
+			_ => Ok(SpecRunner.deliver_service(program, rest, id, record, []))
 		}
 	}
 
@@ -4723,7 +5035,7 @@ SpecRunner := [].{
 	## body becomes a file the page holds, through a handle `mint!` gives,
 	## delivered as result tag 21 with the status and headers; a reject is
 	## `Timeout` or `Network` as for an HTTP request; a body over the
-	## runtime's `maxFileBytes` is `FileFailed(TooLarge)`. The stub's URL
+	## runtime's `maxFileBytes` or a full Blob heap answers `TooLarge`. The stub's URL
 	## must be the request's.
 	deliver_fetch! : Program(state), S(state), U32, Scm.Stub, (U64 => List(Box(U64))) => Try(S(state), Str)
 	deliver_fetch! = |program, s, id, stub, mint!| {
@@ -4743,7 +5055,10 @@ SpecRunner := [].{
 					return Ok(SpecRunner.deliver(program, rest, id, [13, 2]))
 				}
 				handles = mint!(1)
-				handle = handles.first() ? |_| "the host had no slot for the fetched file"
+				handle = match handles.first() {
+					Ok(held) => held
+					Err(_) => return Ok(SpecRunner.deliver(program, rest, id, [13, 2]))
+				}
 				mime = (headers.find_first(|h| h.name == "content-type") ?? { name: "", value: "" }).value
 				name = SpecRunner.url_file_name(url)
 				key = "#${b.files.len().to_str()}"
@@ -4754,10 +5069,20 @@ SpecRunner := [].{
 				record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($record, bytes.len()), name), mime)
 				rb = rest.browser
 				s1 = { ..rest, browser: { ..rb, files: rb.files.append({ name: key, mime, bytes }), given: rb.given.append({ token: Box.unbox(handle), name: key }), network: rb.network.remove(id), report_sources: rb.report_sources.remove(id), reports: { ..rb.reports, index: rb.reports.index.remove(Request(id)) } } }
-				next = SpecRunner.engine_call({ ..s1, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.files)(inst, buf, wbuf, SpecRunner.fx_node, id, record, handles))
-				Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
+				Ok(SpecRunner.deliver_service(program, s1, id, record, handles))
 			}
 		}
+	}
+
+	## Send a terminal service record with its ordered staged boxes. The
+	## caller has already associated each new token with its model object.
+	deliver_service : Program(state), S(state), U32, List(U8), List(Box(U64)) -> S(state)
+	deliver_service = |program, state, id, payload, handles| {
+		browser = state.browser
+		ready = { ..state, browser: { ..browser, service_routes: browser.service_routes.remove(id), pending: browser.pending.keep_if(|item| item.id != id) }, draining: True, turns: 0 }
+		wire = SpecRunner.service_answer(payload, { ends: True, handles: handles.len().to_u32_wrap() })
+		result = SpecRunner.engine_call(ready, |inst, buf, wbuf| (program.handles)(inst, buf, wbuf, SpecRunner.fx_node, id, wire, handles))
+		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, result)), draining: False }
 	}
 
 	## The name a fetched body gets: the last segment of the URL's path,
@@ -4774,7 +5099,7 @@ SpecRunner := [].{
 	## The host services a replay uses: running a worker job in a child
 	## process, minting and counting file handles in the host's heap, and
 	## digesting bytes, and a monotonic clock for observation deadlines.
-	Host : { now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
+	Host : { now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), released_files! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
 
 	## The settle oracle evaluates readers speculatively. Mute only that
 	## evaluation and restore output before reporting either result. Real
@@ -4827,8 +5152,7 @@ SpecRunner := [].{
 		if answer.keys.is_empty() {
 			return Ok(SpecRunner.deliver(program, ready, id, answer.payload))
 		}
-		next = SpecRunner.engine_call({ ..ready, draining: Bool.True, turns: 0 }, |inst, buf, wbuf| (program.key)(inst, buf, wbuf, SpecRunner.fx_node, id, answer.payload, answer.keys))
-		Ok({ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: Bool.False })
+		Ok(SpecRunner.deliver_service(program, ready, id, answer.payload, answer.keys))
 	}
 
 	## Native observation yields between browser tasks and never changes app fault state.
@@ -4871,6 +5195,9 @@ SpecRunner := [].{
 			Ok(s) => s
 			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })
 		}
+		if !spec.steps.any(|step| step.op == RunHandoffStart) and $s.browser.initial_handoff != Delivered {
+			$s = SpecRunner.initial_handoff!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
+		}
 		$s = SpecRunner.capture_crypto!(program, host, $s)
 		$s = SpecRunner.pump_ui!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
 		match SpecRunner.check_settled!(program, { host, inst: $s }) {
@@ -4901,19 +5228,247 @@ SpecRunner := [].{
 		Ok($s)
 	}
 
+	## Drop retired browser snapshots only after applying the issuing
+	## batch. Pending file operations already hold their resolved inputs.
+	capture_file_releases! : Host, S(state) => S(state)
+	capture_file_releases! = |host, state| {
+		blobs = (host.released_files!)()
+		target_names = (host.released_targets!)()
+		if blobs.is_empty() and target_names.is_empty() {
+			return state
+		}
+		browser = state.browser
+		file_model = SpecFiles.release(browser.file_model, { blobs, target_names })
+		{ ..state, browser: { ..browser, file_model } }
+	}
+
+	## Check whether an issued occurrence still names a pending file operation.
+	is_file_pending : S(state), U64 -> Bool
+	is_file_pending = |s, occurrence| match s.browser.issued.get(occurrence - 1) {
+		Ok(id) => s.browser.pending.any(
+			|pending| pending.id == id and match pending.kind {
+				FileOperation(_) => True
+				_ => False
+			},
+		)
+		Err(_) => False
+	}
+
+	## Deliver one fixture-file occurrence through the same service frame
+	## and staged handle order the browser uses.
+	run_file! : Program(state), Host, S(state), U64, [OpenSelection([Chosen(List(Str)), Canceled]), SaveSelection([SaveAt(Str), Canceled, Downloaded]), Execute] => Try(S(state), Str)
+	run_file! = |program, host, s, occurrence, selection| {
+		b = s.browser
+		id = b.issued.get(occurrence - 1) ? |_| "effect occurrence ${occurrence.to_str()} was never issued"
+		pending = b.pending.find_first(|item| item.id == id) ? |_| "effect occurrence ${occurrence.to_str()} is not pending"
+		{ request, active } = match pending.kind {
+			FileOperation(file) => file
+			_ => return Err("the occurrence is not a file operation")
+		}
+		outcome = match (request, selection) {
+			(Open({ multiple, writable }), OpenSelection(picked)) => {
+				reply = SpecFiles.open(b.file_model, { multiple, writable, save_in_place: b.settings.save_in_place, selection: picked })?
+				{ model: b.file_model, reply }
+			}
+			(SaveAs({ suggested, source }), SaveSelection(picked)) => {
+				busy_entries = b.pending.keep_oks(
+					|item| match item.kind {
+						FileOperation({ request: Replace({ name, .. }), .. }) => Ok(name)
+						_ => Err({})
+					},
+				)
+				SpecFiles.save_as(b.file_model, { suggested, source, save_in_place: b.settings.save_in_place, selection: picked, busy: busy_entries })?
+			}
+			(Replace({ entry, name, size, modified, overwrite, source }), Execute) => SpecFiles.replace(b.file_model, { entry, name, size, modified, overwrite, source, active })
+			_ => return Err("the answer step does not match the file request")
+		}
+		rest = { ..s, browser: { ..b, pending: b.pending.keep_if(|item| item.id != id), file_model: outcome.model } }
+		Ok(SpecRunner.answer_file!(program, host, rest, id, outcome.reply))
+	}
+
+	## Mint handles for modeled file snapshots before delivering their result.
+	answer_file! : Program(state), Host, S(state), U32, SpecFiles.Reply => S(state)
+	answer_file! = |program, host, s, id, reply| {
+		match reply {
+			Result({ tag, payload }) => return SpecRunner.file_result(program, s, id, { tag, payload, handles: [] })
+			Downloaded(download) => {
+				b = s.browser
+				next = { ..s, browser: { ..b, saves: b.saves.append(download) } }
+				return SpecRunner.file_result(program, next, id, { tag: 2, payload: [], handles: [] })
+			}
+			_ => {}
+		}
+
+		snapshots = match reply {
+			Opened(files) => files
+			Saved(file) => [file]
+			_ => crash "internal: missing file snapshots"
+		}
+		count = snapshots.len()
+		target_count = snapshots.count_if(|snapshot| snapshot.target == Minted)
+		blobs = (host.mint_files!)(count)
+		target_boxes = (host.mint_targets!)(target_count)
+		if blobs.len() != count or target_boxes.len() != target_count {
+			{ tag, payload } = match reply {
+				Opened(_) => {
+					cap = blobs.len().min(count - (target_count - target_boxes.len()))
+					{ tag: 7, payload: SpecRunner.put_u64(SpecRunner.put_u64([], count), cap) }
+				}
+				_ => { tag: 10, payload: [] }
+			}
+			return SpecRunner.file_result(program, s, id, { tag, payload, handles: [] })
+		}
+
+		browser = s.browser
+		var $model = browser.file_model
+		var $payload = SpecRunner.put_u32([], count.to_u32_wrap())
+		var $handles = []
+		var $blob_index = 0.U64
+		var $target_index = 0.U64
+		for snapshot in snapshots {
+			file = snapshot.file
+			blob = blobs.get($blob_index) ?? crash "internal: file answer has too few Blob handles"
+			$handles = $handles.append(blob)
+			$model = { ..$model, blobs: $model.blobs.insert(Box.unbox(blob), file) }
+			$blob_index = $blob_index + 1
+
+			mode = match snapshot.target {
+				ReadOnly => 0
+				Minted => 1
+				Rebasing => 2
+			}
+			$payload = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($payload, file.bytes.len()), file.name), file.mime).append(mode)
+			if mode != 0 {
+				$payload = SpecRunner.put_u64(SpecRunner.put_u64($payload, file.id), file.modified.to_u64_wrap())
+			}
+			if mode == 1 {
+				target_box = target_boxes.get($target_index) ?? crash "internal: file answer has too few target handles"
+				$target_index = $target_index + 1
+				$handles = $handles.append(target_box)
+				$model = { ..$model, target_names: $model.target_names.insert(Box.unbox(target_box), file.name) }
+			}
+		}
+		SpecRunner.file_result(program, { ..s, browser: { ..browser, file_model: $model } }, id, { tag: 0, payload: $payload, handles: $handles })
+	}
+
+	## Stage the file answer and its handle boxes through the shared service result entry.
+	file_result : Program(state), S(state), U32, { tag : U16, payload : List(U8), handles : List(Box(U64)) } -> S(state)
+	file_result = |program, state, id, { tag, payload, handles }| {
+		record = SpecRunner.service_result({ tag, count: handles.len(), payload })
+		browser = state.browser
+		ready = { ..state, browser: { ..browser, service_routes: browser.service_routes.remove(id) } }
+		next = SpecRunner.engine_call({ ..ready, draining: True, turns: 0 }, |inst, buf, work| (program.handles)(inst, buf, work, SpecRunner.fx_node, id, record, handles))
+		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: False }
+	}
+
+	## Consume the single held initial handoff and deliver it after the cold frame.
+	initial_handoff! : Program(state), Host, S(state) => Try(S(state), Str)
+	initial_handoff! = |program, host, s| match s.browser.initial_handoff {
+		Delivered => Err("no initial handoff is waiting")
+		Pending(incoming) => {
+			browser = s.browser
+			ready = { ..s, browser: { ..browser, initial_handoff: Delivered } }
+			match incoming {
+				Empty => Ok(SpecRunner.send_handoff(program, ready, 0, [0, 0, 0, 0], []))
+				Files(input) => SpecRunner.file_handoff!(program, host, ready, 0, input)
+			}
+		}
+	}
+
+	## Encode the file handoff and mint the permitted file and save target handles.
+	file_handoff! : Program(state), Host, S(state), U8, Scm.FileHandoff => Try(S(state), Str)
+	file_handoff! = |program, host, s, phase, { kind, file: name, access, count }| {
+		browser = s.browser
+		index = browser.handoffs.kinds.find_first_index(|row| row.name == kind) ? |_| "unknown file handoff"
+		entry = SpecFiles.find_entry(browser.file_model, name)?
+		head = SpecRunner.put_u32([1, 0, 0, 0], index.to_u32_wrap()).append(1)
+		bounded = if (count > 64) 64 else count
+		if access == Unreadable {
+			record = SpecRunner.handoff_counts(head, { minted: 0, refused: count - bounded, unreadable: bounded })
+			return Ok(SpecRunner.send_handoff(program, s, phase, record, []))
+		}
+		blobs = (host.mint_files!)(bounded)
+		target_boxes = if (access == Designated and !blobs.is_empty()) (host.mint_targets!)(blobs.len()) else []
+		minted = if (access == Designated) target_boxes.len() else blobs.len()
+		var $record = SpecRunner.handoff_counts(head, { minted, refused: count - minted, unreadable: 0 })
+		var $handles = []
+		var $model = browser.file_model
+		for i in 0..<minted {
+			blob = blobs.get(i) ?? crash "internal: missing handoff Blob"
+			$handles = $handles.append(blob)
+			model = $model
+			$model = { ..model, blobs: model.blobs.insert(Box.unbox(blob), entry) }
+			$record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($record, entry.bytes.len()), entry.name), entry.mime)
+			if access == Designated {
+				target = target_boxes.get(i) ?? crash "internal: missing handoff target"
+				$handles = $handles.append(target)
+				$model = { ..$model, target_names: $model.target_names.insert(Box.unbox(target), name) }
+				$record = SpecRunner.put_u64(SpecRunner.put_u64($record.append(1), entry.id), entry.modified.to_u64_wrap())
+			} else {
+				$record = $record.append(0)
+			}
+		}
+		ready = { ..s, browser: { ..browser, file_model: $model } }
+		Ok(SpecRunner.send_handoff(program, ready, phase, $record, $handles))
+	}
+
+	## Write the imported, capacity-refused and unreadable counts in ingress order.
+	handoff_counts : List(U8), { minted : U64, refused : U64, unreadable : U64 } -> List(U8)
+	handoff_counts = |head, { minted, refused, unreadable }| SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(head, minted.to_u32_wrap()), refused.to_u32_wrap()), unreadable.to_u32_wrap())
+
+	## Resolve the declared scheme and encode the accepted URL or its typed refusal.
+	link_handoff : Program(state), S(state), { kind : Str, url : Str } -> Try(S(state), Str)
+	link_handoff = |program, s, { kind, url }| {
+		catalogue = s.browser.handoffs.kinds
+		index = catalogue.find_first_index(|row| row.name == kind) ? |_| "unknown link handoff"
+		row = catalogue.get(index) ? |_| "unknown link handoff"
+		scheme = match row.form {
+			Link(value) => value
+			Files(_) => return Err("the named handoff carries files")
+		}
+		head = SpecRunner.put_u32([1, 0, 0, 0], index.to_u32_wrap()).append(2)
+		length = url.count_utf8_bytes()
+		record = if !url.starts_with("${scheme}:") {
+			head.append(2)
+		} else if length > 8192 {
+			SpecRunner.put_u64(SpecRunner.put_u64(head.append(1), length), 8192)
+		} else {
+			SpecRunner.put_str(head.append(0), url)
+		}
+		Ok(SpecRunner.send_handoff(program, s, 1, record, []))
+	}
+
+	## Enter through root ingress, then settle the focus and storage effects it issues.
+	send_handoff : Program(state), S(state), U8, List(U8), List(Box(U64)) -> S(state)
+	send_handoff = |program, state, phase, record, handles| {
+		next = SpecRunner.engine_call({ ..state, draining: True, turns: 0 }, |inst, buf, work| (program.ingress)(inst, buf, work, phase, record, handles))
+		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: False }
+	}
+
 	## Take one step as the `spec` command takes it: the steps its host
 	## serves (a worker job run in a child process, a fetched body or a
 	## file given through handles it mints, a digest it computes, the live
 	## handle count) through `host`, every other step through `one`.
 	step! : Program(state), Host, S(state), Scm.Op => Try(S(state), Str)
 	step! = |program, host, initial, op| {
-		captured = SpecRunner.capture_crypto!(program, host, initial)
+		captured = SpecRunner.capture_crypto!(program, host, SpecRunner.capture_file_releases!(host, initial))
 		released = if (SpecRunner.is_occurrence(captured, op)) SpecRunner.release_reports(program, captured) else captured
 		# Releasing earlier reports can issue a crypto request and drop its
 		# last page key. Resolve that request before this step enters a host
 		# primitive whose ordinary release drain may reuse the retired slot.
 		s = SpecRunner.capture_crypto!(program, host, released)
 		result = match op {
+			RunHandoffStart => SpecRunner.initial_handoff!(program, host, s)
+			HandoffFile(input) => SpecRunner.file_handoff!(program, host, s, 1, input)
+			HandoffLink(input) => SpecRunner.link_handoff(program, s, input)
+			ExpectTargets(count) => {
+				live = (host.live_targets!)()
+				if (live == count) Ok(s) else Err("expected ${count.to_str()} live save targets, found ${live.to_str()}")
+			}
+			AnswerOpen({ occurrence, selection }) => SpecRunner.run_file!(program, host, s, occurrence, OpenSelection(selection))
+			AnswerSaveAs({ occurrence, selection }) => SpecRunner.run_file!(program, host, s, occurrence, SaveSelection(selection))
+			RunEffect(occurrence) if SpecRunner.is_file_pending(s, occurrence) =>
+				SpecRunner.run_file!(program, host, s, occurrence, Execute)
 			ExpectKeys(count) => {
 				live = (host.live_keys!)()
 				if (live == count) Ok(s) else Err("expected ${count.to_str()} live keys, found ${live.to_str()}")
@@ -4952,7 +5507,12 @@ SpecRunner := [].{
 					}
 			}
 		}
-		Ok(SpecRunner.capture_crypto!(program, host, SpecRunner.pump_ui!(program, host, result?)?))
+		next = result?
+		mounted = if next.browser.doc != s.browser.doc and next.browser.initial_handoff != Delivered {
+			SpecRunner.initial_handoff!(program, host, next)?
+		} else next
+		settled = SpecRunner.capture_crypto!(program, host, SpecRunner.pump_ui!(program, host, mounted)?)
+		Ok(SpecRunner.capture_file_releases!(host, { ..settled, browser: { ..settled.browser, transient_activation: False } }))
 	}
 
 	# ----------------------------------------------------------------- walks
@@ -5307,7 +5867,9 @@ SpecRunner := [].{
 						}
 					HttpRequest | UploadRequest(_) | FetchRequest => (RunEffect(n), staged(SpecRunner.http_answer(bk, p.url, v)))
 					PortRequest({ port, timeout_ms, .. }) => (AnswerPort({ occurrence: n, answer: SpecRunner.port_answer(bk, port, timeout_ms, v) }), s)
-					TimerRequest | ReadRequest(_) | UrlRequest(_) | DigestRequest(_) | CryptoRequest(_) => (RunEffect(n), s)
+					FileOperation({ request: Open(_), .. }) => (AnswerOpen({ occurrence: n, selection: Canceled }), s)
+					FileOperation({ request: SaveAs(_), .. }) => (AnswerSaveAs({ occurrence: n, selection: if (s.browser.settings.save_in_place) Canceled else Downloaded }), s)
+					FileOperation(_) | ServiceRequest(_) | TimerRequest | ReadRequest(_) | UrlRequest(_) | DigestRequest(_) | CryptoRequest(_) => (RunEffect(n), s)
 				}
 				s2 = SpecRunner.step!(program, host, at, op)?
 				kind = match (p.kind, op) {
@@ -5452,7 +6014,7 @@ SpecRunner := [].{
 	## went to (`Target`), the payload, the handles an event carrying files
 	## held, and the work it did (`SpecRunner.round_trip_work`), which each
 	## replay of it must repeat.
-	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), Keys(List(U8))], work : List(U64) }
+	Call : { target : Target, payload : List(U8), files : [Event, ServiceHandles(List(U8)), ServiceKey(List(U8))], work : List(U64) }
 
 	## What a recorded call went to, named so that a later cycle finds the
 	## same thing under the ids that cycle gave it. An event goes to the
@@ -5464,7 +6026,7 @@ SpecRunner := [].{
 	## subscription's, under its id (`Result`). A platform opportunity names the
 	## currently armed task, never the first cycle's private generation. An event
 	## whose node the oracle could not place is `Unplaced`, and the soak refuses it.
-	Target : [Place(Place), InFlight(U64), Result(U32), PlatformOpportunity, Unplaced(U32, U32)]
+	Target : [Place(Place), InFlight(U64), Result(U32), PlatformOpportunity, ProgramIngress(U8), Unplaced(U32, U32)]
 
 	## A listener named by where it is: its node's path from the mount root
 	## and the event type it listens for.
@@ -5513,18 +6075,15 @@ SpecRunner := [].{
 	show_work : List(U64) -> Str
 	show_work = |work| Str.join_with(SpecRunner.round_trip_counters.map_with_index(|counter, i| "${counter.name} ${(work.get(i) ?? 0).to_str()}"), ", ")
 
-	## `program`, recording every `event` and `files` call made into it.
+	## `program`, recording every `event`, `handles` and `ingress` call made into it.
 	recording : Program(state) -> Program(Recorded(state))
 	recording = |program| {
 		init = program.init
 		event = program.event
-		files = program.files
-		key = program.key
 		settled = program.settled
 		live = program.live
 		{
 			version: program.version,
-			tasks: program.tasks,
 			keys: program.keys,
 			init: |boot| {
 				(inst, cmds, wbuf) = init(boot)
@@ -5538,19 +6097,20 @@ SpecRunner := [].{
 				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: Event, work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: if (node == SpecRunner.fx_node) recorded.crypto_recipes.remove(h) else recorded.crypto_recipes }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
-			files: |recorded, buf, wbuf, node, h, payload, handles| {
-				target = SpecRunner.target_of(recorded.dom, live(recorded.inst), node, h)
-				(inst, cmds, w) = files(recorded.inst, buf, wbuf, node, h, payload, handles)
+			handles: |recorded, buf, wbuf, node, handler, payload, handles| {
+				target = SpecRunner.target_of(recorded.dom, live(recorded.inst), node, handler)
+				(inst, cmds, w) = (program.handles)(recorded.inst, buf, wbuf, node, handler, payload, handles)
 				after = SpecRunner.round_trip_work(w)
-				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: Files(handles), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
+				staged = if payload.get(2) == Ok(27) and !handles.is_empty() {
+					ServiceKey(recorded.crypto_recipes.get(handler) ?? crash "SpecRunner.recording: service key result has no derivation recipe")
+				} else ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap()))
+				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: staged, work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: recorded.crypto_recipes.remove(handler) }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
-			key: |recorded, buf, wbuf, node, h, payload, handles| {
-				target = SpecRunner.target_of(recorded.dom, live(recorded.inst), node, h)
-				recipe = recorded.crypto_recipes.get(h) ?? crash "SpecRunner.recording: key result has no derivation recipe"
-				(inst, cmds, w) = key(recorded.inst, buf, wbuf, node, h, payload, handles)
+			ingress: |recorded, buf, wbuf, phase, payload, handles| {
+				(inst, cmds, w) = (program.ingress)(recorded.inst, buf, wbuf, phase, payload, handles)
 				after = SpecRunner.round_trip_work(w)
-				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: Keys(recipe), work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: recorded.crypto_recipes.remove(h) }
+				next = { ..recorded, inst, calls: recorded.calls.append({ target: ProgramIngress(phase), payload, files: ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap())), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
 			settled: |r| settled(r.inst),
@@ -5567,7 +6127,12 @@ SpecRunner := [].{
 		decoded = Dom.apply_full(recorded.dom, commands)
 		recipes = decoded.fx.fold(
 			recorded.crypto_recipes,
-			|prior, effect| match effect {
+			|prior, effect| match (
+				match effect {
+					ServiceAsk(request) => Dom.web_service_ask(request)
+					_ => effect
+				}
+			) {
 				Crypto(id, request) if Dom.byte(request, 0) == 2 => prior.insert(id, request)
 				Cancel(id) => prior.remove(id)
 				_ => prior
@@ -5710,7 +6275,7 @@ SpecRunner := [].{
 							Err(_) => return Err("cycle ${cycle} has no request in flight at place ${(i + 1).to_str()}, which the recorded cycle answered: the steps after the last mark-metrics do not return the app to where they started")
 						}
 					Result(id) => { node: SpecRunner.fx_node, handler: id }
-					PlatformOpportunity => { node: SpecRunner.fx_node, handler: 0 }
+					PlatformOpportunity | ProgramIngress(_) => { node: SpecRunner.fx_node, handler: 0 }
 					Unplaced(id, h) => return Err("call ${$k.to_str()} went to node ${id.to_str()} with handler ${h.to_str()}, which the oracle's model places at no listener in the drawn tree")
 				}
 				# Count staging and consuming fresh platform payloads and key-handle
@@ -5723,13 +6288,31 @@ SpecRunner := [].{
 					$opportunity = None
 				}
 				key_handles = match call.files {
-					Keys(recipe) => SpecRunner.recreate_key!(host, recipe)?
+					ServiceKey(recipe) => SpecRunner.recreate_key!(host, recipe)?
 					_ => []
+				}
+				var $service_handles = []
+				match call.files {
+					ServiceHandles(kinds) => {
+						_ = (host.released_targets!)()
+						for kind in kinds {
+							minted = match kind {
+								1 => (host.mint_files!)(1)
+								4 => (host.mint_targets!)(1)
+								_ => return Err("soak cannot replay a service handle of kind ${kind.to_str()}")
+							}
+							$service_handles = $service_handles.append(minted.first() ? |_| "soak could not mint a fresh service handle")
+						}
+					}
+					_ => {}
 				}
 				(next, cmds, w) = match call.files {
 					Event => (program.event)($inst, $buf, $wbuf, node, handler, payload)
-					Keys(_) => (program.key)($inst, $buf, $wbuf, node, handler, call.payload, key_handles)
-					Files(handles) => (program.files)($inst, $buf, $wbuf, node, handler, call.payload, handles)
+					ServiceKey(_) => (program.handles)($inst, $buf, $wbuf, node, handler, payload, key_handles)
+					ServiceHandles(_) => match call.target {
+						ProgramIngress(phase) => (program.ingress)($inst, $buf, $wbuf, phase, payload, $service_handles)
+						_ => (program.handles)($inst, $buf, $wbuf, node, handler, payload, $service_handles)
+					}
 				}
 				after_allocations = (host.live_allocations!)()
 				after_bytes = (host.live_bytes!)()
@@ -5805,11 +6388,7 @@ SpecRunner := [].{
 	## but zero.
 	soak! : Program(state), Host, Scm.Spec, { cycles : U64, warm : U64 } => Try(List({ allocations : I64, bytes : I64 }), Failure)
 	soak! = |program, host, spec, { cycles, warm }| {
-		forget = |s| {
-			r = s.inst
-			# TODO compiler: before nightly-2026-11-21-09f4dc3, a record update whose base is a field of a row-polymorphic function's argument increfs that base after the update freed a replaced field; restore `{ ..r, calls: [] }` once the pinned compiler is that nightly or later (see design.md compiler limitations)
-			{ ..s, inst: { inst: r.inst, calls: [], counted: r.counted, dom: r.dom, crypto_recipes: r.crypto_recipes } }
-		}
+		forget = |s| { ..s, inst: { ..s.inst, calls: [] } }
 		ran = SpecRunner.drive!(
 			SpecRunner.recording(program),
 			host,
@@ -5837,7 +6416,7 @@ SpecRunner := [].{
 
 	## The host services the `spec` command uses, passed in by the test
 	## program (the test platform's `Cli`), so this package stays pure.
-	Io : { read_file! : Str => List(U8), stdout! : Str => {}, stderr! : Str => {}, now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
+	Io : { read_file! : Str => List(U8), stdout! : Str => {}, stderr! : Str => {}, now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), released_files! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
 
 	## Bounded diagnostic rendering is best effort only in an existing failure
 	## report. A renderer refusal remains visible instead of masking stale state.
@@ -5849,14 +6428,48 @@ SpecRunner := [].{
 
 	## Keep the picture command separate from spec-selection options. An exact
 	## mode consumes no spec files and cannot accidentally run a soak or walk.
-	prerender_args : List(Str) -> Try([Specs, StartupCatalogue, PicturePath(Str), Picture({ url : Str, template : Str, build_token : [Unstamped, BuildToken(Str)] })], Str)
+	prerender_args : List(Str) -> Try([Specs, StartupCatalogue, HandoffManifest, PicturePath(Str), Picture({ url : Str, template : Str, build_token : [Unstamped, BuildToken(Str)] })], Str)
 	prerender_args = |args| match args {
 		["--startup-catalogue"] => Ok(StartupCatalogue)
+		["--handoff-manifest"] => Ok(HandoffManifest)
 		["--picture-path", url] if !url.starts_with("--") => Ok(PicturePath(url))
 		["--prerender", url, "--template", template] if !url.starts_with("--") and !template.starts_with("--") => Ok(Picture({ url, template, build_token: Unstamped }))
 		["--prerender", url, "--template", template, "--build-token", token] if !url.starts_with("--") and !template.starts_with("--") and SpecRunner.is_build_token(token) => Ok(Picture({ url, template, build_token: BuildToken(token) }))
-		_ if args.contains("--prerender") or args.contains("--template") or args.contains("--picture-path") or args.contains("--startup-catalogue") or args.contains("--build-token") => Err("use RUNNER --startup-catalogue, RUNNER --prerender URL --template FILE [--build-token TOKEN], or RUNNER --picture-path URL, with no spec or other mode options")
+		_ if args.contains("--prerender") or args.contains("--template") or args.contains("--picture-path") or args.contains("--startup-catalogue") or args.contains("--handoff-manifest") or args.contains("--build-token") => Err("use RUNNER --startup-catalogue, RUNNER --prerender URL --template FILE [--build-token TOKEN], RUNNER --picture-path URL, or RUNNER --handoff-manifest, with no spec or other mode options")
 		_ => Ok(Specs)
+	}
+
+	## Inspect section 16 in the producer's normal declaration stream without
+	## initializing an app or deriving an entry from user data.
+	handoff_manifest : List(U8) -> Try(Str, Str)
+	handoff_manifest = |declarations| {
+		var $at = 0
+		var $body = []
+		var $seen = False
+		while $at < declarations.len() {
+			tag = declarations.get($at) ? |_| "short declaration tag"
+			length = (SpecRunner.get_u32(declarations, $at + 1) ? |_| "short declaration length").to_u64()
+			body_at = $at + 5
+			if length > declarations.len() - body_at {
+				return Err("short declaration body")
+			}
+			if tag == 16 {
+				if $seen {
+					return Err("duplicate handoff declaration section")
+				}
+				$seen = True
+				$body = declarations.sublist({ start: body_at, len: length })
+			}
+			$at = body_at + length
+		}
+		if !$seen {
+			return Ok("")
+		}
+		handoff_data = Handoff.read_declaration($body)?
+		match Handoff.manifest(handoff_data) {
+			Manifest(json) => Ok(json)
+			Absent => Ok("")
+		}
 	}
 
 	## Build receipts are bounded ASCII tokens, never HTML or script fragments.
@@ -6032,7 +6645,7 @@ SpecRunner := [].{
 	## The runner’s command synopsis names its ordinary, recorded, generated
 	## and grammar modes without changing the executable spec vocabulary.
 	usage : Str
-	usage = "usage: RUNNER [--filter GLOB] [--emit-steps] FILE.scm...\n       RUNNER --soak CYCLES [--warm N] FILE.scm...\n       RUNNER --walk STEPS [--seed N] FILE.scm...\n       RUNNER --check-suite FILE.scm...\n       RUNNER --grammar\n       RUNNER --startup-catalogue\n       RUNNER --prerender URL --template FILE [--build-token TOKEN]\n       RUNNER --picture-path URL\n"
+	usage = "usage: RUNNER [--filter GLOB] [--emit-steps] FILE.scm...\n       RUNNER --soak CYCLES [--warm N] FILE.scm...\n       RUNNER --walk STEPS [--seed N] FILE.scm...\n       RUNNER --check-suite FILE.scm...\n       RUNNER --grammar\n       RUNNER --startup-catalogue\n       RUNNER --handoff-manifest\n       RUNNER --prerender URL --template FILE [--build-token TOKEN]\n       RUNNER --picture-path URL\n"
 
 	## The number after an option, as a count.
 	count_arg : List(Str), U64, Str -> Try(U64, Str)
@@ -6250,6 +6863,16 @@ SpecRunner := [].{
 					}
 				}
 			}
+			Ok(HandoffManifest) => match SpecRunner.handoff_manifest((program.keys)()) {
+				Ok(json) => {
+					(io.stdout!)(json)
+					return 0
+				}
+				Err(reason) => {
+					(io.stderr!)("handoff manifest: ${reason}\n")
+					return 1
+				}
+			}
 			Ok(PicturePath(url)) => {
 				match SpecRunner.picture_path_line(url) {
 					Ok(json) => {
@@ -6304,7 +6927,7 @@ SpecRunner := [].{
 						(io.stdout!)("${JsonOut.render(Scm.to_json(id, spec))}\n")
 					}
 					Ok(spec) => {
-						host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
+						host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, released_files!: io.released_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
 						outcome = match opts.soak {
 							NoSoak => SpecRunner.run!(program, host, spec)
 							Soak(soak) =>
@@ -6396,7 +7019,7 @@ SpecRunner := [].{
 				return 2
 			}
 		}
-		host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
+		host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, released_files!: io.released_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
 		inputs = Box.box({ program, host, read_file!: io.read_file!, paths })
 		t0 = (io.now_ns!)()
 		allocations = (io.live_allocations!)()
@@ -6431,7 +7054,7 @@ SpecRunner := [].{
 
 ## Wire encoding: strings are length-prefixed, integers little-endian, and
 ## each boot section is tagged and length-bounded in ascending order.
-expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0]
+expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0, 15, 5, 0, 0, 0, 0, 0, 0, 128, 0]
 
 ## An HTTP result carries status, headers and the body as the rest.
 expect SpecRunner.encode_http(422, [{ name: "a", value: "b" }], "x") == [1, 0xA6, 0x01, 1, 0, 0, 0, 1, 0, 0, 0, 'a', 1, 0, 0, 0, 'b', 'x']
@@ -6491,7 +7114,6 @@ expect {
 	program : SpecRunner.Program(U64)
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |count, _buf, _work, node, _handler, _payload| {
@@ -6499,9 +7121,9 @@ expect {
 			cmds = if (next == 4096) [] else SpecRunner.put_u32([0, 18, 1], if (node == 1) 2 else 1)
 			(next, cmds, List.repeat(0, 8))
 		},
-		files: |count, _buf, _work, _node, _handler, _payload, _files| (count, [], List.repeat(0, 8)),
-		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	base = Dom.new({})
@@ -6520,13 +7142,12 @@ expect {
 	program : SpecRunner.Program(List(U32))
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, node, _handler, _payload| (seen.append(node), if (node == 1) SpecRunner.put_u32([0, 18, 1], 3) else [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
-		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6545,13 +7166,12 @@ expect {
 	program : SpecRunner.Program(U64)
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |count, _buf, _work, node, _handler, _payload| (count + 1, SpecRunner.put_u32([0, 18, 1], if (node == 1) 2 else 1), List.repeat(0, 8)),
-		files: |count, _buf, _work, _node, _handler, _payload, _files| (count, [], List.repeat(0, 8)),
-		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6572,16 +7192,15 @@ expect {
 	program : SpecRunner.Program(List(U32))
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, id, _handler, _payload| {
 			cmds = if (id == 1) SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32([5], 2).append(8), 2), 0), 0).append(0), ""), "input").append(0) else []
 			(seen.append(id), [0].concat(cmds), List.repeat(0, 8))
 		},
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
-		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6604,13 +7223,12 @@ expect {
 	program : SpecRunner.Program(U64)
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| (0, [], []),
 		event: |seen, _buf, _work, _node, _handler, _payload| (seen + 1, [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
-		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6937,13 +7555,12 @@ expect {
 	program : SpecRunner.Program(List(Str))
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, _node, _handler, payload| (seen.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8"), [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
-		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, checkbox) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "checkbox"), ("aria-label", "Raw checkbox")]), hs: [{ event: "change", handler: 0, kind: 1, policies: 0 }] })
@@ -6969,13 +7586,12 @@ expect {
 	program : SpecRunner.Program({ events : List(Str), files : U64 })
 	program = {
 		version: Dom.protocol_version,
-		tasks: [],
 		keys: || [],
 		init: |_| ({ events: [], files: 0 }, [], []),
 		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8") }, [], List.repeat(0, 8)),
-		files: |seen, _buf, _work, _node, _handler, _payload, _files| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
-		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |seen, _buf, _work, _node, _handler, _payload, _handles| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, input) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "FILE"), ("aria-label", "Choice")]), hs: [{ event: "change", handler: 0, kind: 2, policies: 0 }] })
@@ -7002,18 +7618,28 @@ expect {
 	}
 }
 
+## Fixture service commands use the ordinary envelope and no staged handles.
+probe_ask : U32, U8, List(U8) -> List(U8)
+probe_ask = |id, kind, payload| {
+	head = SpecRunner.put_u32([32], id).append(kind).append(0)
+	SpecRunner.put_u32(head.concat(List.repeat(0, 8)), payload.len().to_u32_wrap()).concat(payload)
+}
+
+probe_command : U8, List(U8) -> List(U8)
+probe_command = |kind, payload|
+	SpecRunner.put_u32([33, kind, 0, 0, 0, 0, 0], payload.len().to_u32_wrap()).concat(payload)
+
 ## A protocol probe records delivered inputs without reactive semantics;
 ## the ingress tests can distinguish frozen payloads and exact turn order.
 report_probe : {} -> SpecRunner.Program(List({ id : U32, payload : List(U8) }))
 report_probe = |_| {
 	version: Dom.protocol_version,
-	tasks: [],
 	keys: || [2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 0, 10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0],
-	init: |_| ([], [0, 13, 1, 0, 0, 0, 6, 13, 2, 0, 0, 0, 7], List.repeat(0, 8)),
+	init: |_| ([], [0].concat(probe_ask(1, 6, [])).concat(probe_ask(2, 7, [])), List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), [], List.repeat(0, 8)),
-	files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
-	key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
+	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -7021,17 +7647,17 @@ report_probe = |_| {
 ## when its request preceded a storage write; opportunities remain explicit.
 expect {
 	base = report_probe({})
-	set = |value| SpecRunner.put_str(SpecRunner.put_str([16, 1], "k"), value)
+	set = |value| probe_command(103, SpecRunner.put_str(SpecRunner.put_str([], "k"), value))
 	program = { ..base, event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), if (payload == [254]) [0].concat(set("ack")).concat([31, 1, 7, 0, 0, 0, 0, 0, 0, 0, 30]) else [], List.repeat(0, 8)) }
 	browser = { ..SpecRunner.fresh_browser({}), environment_keys: { local: ["k"], session: [] } }
 	initial = SpecRunner.fresh([], browser)
-	cold = [0, 28, 0, 0, 0, 0, 0, 13, 9, 0, 0, 0, 22].concat(set("cold")).append(29)
+	cold = [0, 28, 0, 0, 0, 0, 0].concat(probe_ask(9, 22, [])).concat(set("cold")).append(29)
 	ready = SpecRunner.drain_focus(program, SpecRunner.take(initial, [], cold, List.repeat(0, 8)))
 	snapshot = ready.inst.get(1)?
 	{
 		order: ready.inst.map(|event| event.id),
 		ack: ready.inst.first()?.payload,
-		snapshot: snapshot.payload == [31].concat(SpecRunner.encode_environment({ storage: [("k", "ack")] })),
+		snapshot: snapshot.payload == SpecRunner.service_answer([31].concat(SpecRunner.encode_environment({ storage: [("k", "ack")] })), { ends: True, handles: 0 }),
 		current: ready.browser.env.storage,
 		opportunity: ready.browser.opportunity,
 	} == { order: [0, 9], ack: [254], snapshot: True, current: [("k", "ack")], opportunity: Some(7) }
@@ -7042,7 +7668,7 @@ expect {
 expect {
 	base = report_probe({})
 	profile = SpecRunner.put_u32(SpecRunner.put_str(SpecRunner.put_u32([1].concat(SpecRunner.root_bytes(Scm.default_mount_root)), 1), "/tasks/"), 0xffffffff)
-	program = { ..base, keys: || SpecRunner.put_section((base.keys)().drop_last(6), { tag: 14, body: profile }), init: |boot| ([{ id: 0, payload: boot }], [0, 13, 9, 0, 0, 0, 22], List.repeat(0, 8)) }
+	program = { ..base, keys: || SpecRunner.put_section((base.keys)().drop_last(6), { tag: 14, body: profile }), init: |boot| ([{ id: 0, payload: boot }], [0].concat(probe_ask(9, 22, [])), List.repeat(0, 8)) }
 	live : Scm.Environment
 	live = { url: "/tasks/?live=1#part", storage: [("private", "value")], online: False, visible: False, now_ms: 1234, seed: 99, languages: ["fr"], storage_available: False, session_available: False }
 	fixed = SpecRunner.mount_in(program, live)
@@ -7050,13 +7676,13 @@ expect {
 	{
 		fixed: fixed.inst.first()?.payload,
 		legacy: legacy.inst.first()?.payload,
-		live: fixed.browser.env,
+		live: { ..fixed.browser.env, save_in_place: live.save_in_place },
 		snapshot: fixed.inst.get(1)?.payload,
 	} == {
-		fixed: SpecRunner.encode_startup_mount({ url: "/tasks/" }, Scm.default_mount_root, SpecRunner.put_u32([1, 0], 0xffffffff)),
-		legacy: SpecRunner.encode_mount({ ..live, storage: [] }, Scm.default_mount_root),
+		fixed: SpecRunner.encode_startup_mount({ save_in_place: True }, Scm.default_mount_root, SpecRunner.put_str(SpecRunner.put_u32([1, 0], 0xffffffff), "/tasks/")),
+		legacy: SpecRunner.encode_mount({ ..live, storage: [], save_in_place: True }, Scm.default_mount_root),
 		live,
-		snapshot: [31].concat(SpecRunner.encode_environment({ ..live, storage: [] })),
+		snapshot: SpecRunner.service_answer([31].concat(SpecRunner.encode_environment({ ..live, storage: [], save_in_place: True })), { ends: True, handles: 0 }),
 	}
 }
 
@@ -7092,7 +7718,7 @@ expect {
 		next: delivered.browser.opportunity,
 		unarmed_refused: SpecRunner.one(program, delivered, RunOpportunity).is_err(),
 	} == {
-		inputs: [{ id: 1, payload: [8, 0] }, { id: 0, payload: [255, 7, 0, 0, 0, 0, 0, 0, 0] }],
+		inputs: [{ id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }, { id: 0, payload: [255, 7, 0, 0, 0, 0, 0, 0, 0] }],
 		still_held: True,
 		next: None,
 		unarmed_refused: True,
@@ -7113,7 +7739,7 @@ expect {
 	after = SpecRunner.one(program, d, ReleaseReports)?
 	{ before, delivered: after.inst, indexed: after.browser.reports.index.len() } == {
 		before: [],
-		delivered: [{ id: 1, payload: [8, 1] }, { id: 2, payload: [9, 0] }],
+		delivered: [{ id: 1, payload: SpecRunner.service_answer([8, 1], { ends: False, handles: 0 }) }, { id: 2, payload: SpecRunner.service_answer([9, 0], { ends: False, handles: 0 }) }],
 		indexed: 0,
 	}
 }
@@ -7129,7 +7755,7 @@ expect {
 	d = SpecRunner.report(program, { state: c, id: 1, payload: [8, 0] })
 	after = SpecRunner.release_reports(program, { ..d, applying_focus: Bool.False })
 	{ seen: after.inst, replacements: after.browser.reports.replaced, indexed: after.browser.reports.index.len() } == {
-		seen: [{ id: 1, payload: [8, 0] }, { id: 9, payload: [5] }, { id: 1, payload: [8, 0] }],
+		seen: [{ id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }, { id: 9, payload: [5] }, { id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }],
 		replacements: 1,
 		indexed: 0,
 	}
@@ -7244,7 +7870,12 @@ ingress_replay = |script| {
 			_ => crash "ingress_replay: unknown step ${op}"
 		}
 	}
-	delivered = $s.inst.map(|e| "${e.id.to_str()}:${(e.payload.first() ?? 0).to_str()}")
+	delivered = $s.inst.map(
+		|{ id, payload }| {
+			tag = if (payload.first() == Ok(32)) payload.get(2) else payload.first()
+			"${id.to_str()}:${(tag ?? 0).to_str()}"
+		},
+	)
 	Str.join_with(if ($s.fault == Healthy) delivered else delivered.append("poisoned"), " ")
 }
 
@@ -7333,8 +7964,8 @@ expect {
 		..base,
 		event: |seen, _buf, _work, _node, id, payload| {
 			commands = match id {
-				1 => SpecRunner.put_str([13, 3, 0, 0, 0, 2], "k")
-				9 => SpecRunner.put_str(SpecRunner.put_str([16, 1], "k"), "new")
+				1 => probe_ask(3, 2, SpecRunner.put_str([], "k"))
+				9 => probe_command(103, SpecRunner.put_str(SpecRunner.put_str([], "k"), "new"))
 				_ => []
 			}
 			(seen.append({ id, payload }), [0].concat(commands), List.repeat(0, 8))
@@ -7344,7 +7975,7 @@ expect {
 	queued = SpecRunner.report(program, { state: initial, id: 1, payload: [8, 0] })
 	after = SpecRunner.send(program, queued, SpecRunner.fx_node, 9, [])
 	{ delivered: after.inst, pending_reads: after.browser.gets } == {
-		delivered: [{ id: 1, payload: [8, 0] }, { id: 9, payload: [] }, { id: 3, payload: [3, 'n', 'e', 'w'] }],
+		delivered: [{ id: 1, payload: SpecRunner.service_answer([8, 0], { ends: False, handles: 0 }) }, { id: 9, payload: [] }, { id: 3, payload: SpecRunner.service_answer([3, 'n', 'e', 'w'], { ends: True, handles: 0 }) }],
 		pending_reads: [],
 	}
 }
@@ -7354,13 +7985,12 @@ expect {
 pointer_probe : {} -> SpecRunner.Program(List({ handler : U32, payload : List(U8) }))
 pointer_probe = |_props| {
 	version: Dom.protocol_version,
-	tasks: [],
 	keys: || [2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 0, 10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0],
 	init: |_| ([], [], List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, handler, payload| (seen.append({ handler, payload }), [], List.repeat(0, 8)),
-	files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
-	key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
+	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -7788,7 +8418,7 @@ expect {
 expect {
 	base_program = pointer_probe({})
 	declarations = SpecRunner.put_section([2, 4, 0, 0, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0, 0, 0, 0, 0], { tag: 6, body: SpecRunner.put_str(SpecRunner.put_u32([], 1), "dark") }).concat([10, 2, 0, 0, 0, 110, 1, 11, 4, 0, 0, 0, 0, 0, 0, 0, 14, 1, 0, 0, 0, 0])
-	listen = SpecRunner.put_str(SpecRunner.put_u32([13], 1).append(16), "dark")
+	listen = probe_ask(1, 16, SpecRunner.put_str([], "dark"))
 	program = { ..base_program, keys: || declarations, init: |_boot| ([], [0].concat(listen), List.repeat(0.U8, 8)) }
 	base = SpecRunner.mount_in(program, {})
 	held = SpecRunner.one(program, base, HoldReports)?
@@ -7799,7 +8429,7 @@ expect {
 	waiting = SpecRunner.one(program, SpecRunner.one(program, answered, HoldReports)?, SetMedia({ query: "dark", matches: True }))?
 	cancelled = SpecRunner.take_batch(waiting, waiting.inst, SpecRunner.put_u32([0, 14], 1))
 	done = SpecRunner.one(program, cancelled, ReleaseReports)?
-	{ seen: done.inst, replacements: done.browser.reports.replaced, sources: done.browser.report_sources.len(), subscriptions: done.browser.subs.len(), media: done.browser.env.media } == { seen: [{ handler: 1.U32, payload: [22.U8, 0] }], replacements: 1, sources: 0, subscriptions: 0, media: [("dark", True)] }
+	{ seen: done.inst, replacements: done.browser.reports.replaced, sources: done.browser.report_sources.len(), subscriptions: done.browser.subs.len(), media: done.browser.env.media } == { seen: [{ handler: 1.U32, payload: SpecRunner.service_answer([22, 0], { ends: False, handles: 0 }) }], replacements: 1, sources: 0, subscriptions: 0, media: [("dark", True)] }
 }
 
 ## Marked batches start non-node effects before references, preserving order
@@ -7808,11 +8438,11 @@ expect {
 	base = SpecRunner.fresh(0.U64, SpecRunner.fresh_browser({}))
 	(d, target) = Dom.add_node(base.dom, { ..Dom.empty_node, tag: "button" })
 	dom = Dom.bind(Dom.insert(d, d.root, target, Err(End)), 1, target)
-	commands = SpecRunner.put_u32([18, 1], 1).concat(SpecRunner.put_str([17], "early"))
+	commands = SpecRunner.put_u32([18, 1], 1).concat(probe_command(102, SpecRunner.put_str([], "early")))
 	marked = SpecRunner.take_batch({ ..base, dom }, 0, [1].concat(commands).concat([24, 0, 0, 0, 0]))
 	ordinary = SpecRunner.take_batch({ ..base, dom }, 0, [0].concat(commands))
 	ref = Ref({ node: 1, target, action: Focus(1) })
-	{ marked: marked.after_batch, ordinary: ordinary.after_batch } == { marked: [Effect(Title("early")), ref], ordinary: [ref, Effect(Title("early"))] }
+	{ marked: marked.after_batch, ordinary: ordinary.after_batch } == { marked: [Effect(ServiceCommand({ kind: 102, payload: SpecRunner.put_str([], "early"), tokens: [] })), ref], ordinary: [ref, Effect(ServiceCommand({ kind: 102, payload: SpecRunner.put_str([], "early"), tokens: [] }))] }
 }
 
 ## Assertion failures distinguish an unperformed ordinal, an evicted record
@@ -7849,7 +8479,7 @@ expect {
 
 ## Failed writes share one bounded task FIFO; no subscriber means no retained work.
 expect {
-	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, mount_root: Scm.default_mount_root } }
+	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root } }
 	subscribed = SpecRunner.absorb(initial, [StorageFailures(1)])
 	full = SpecRunner.absorb(subscribed, List.repeat(Set("draft", "value"), 4096))
 	overflow = SpecRunner.absorb(full, [Set("draft", "another")])
@@ -7936,7 +8566,7 @@ expect {
 	program = {
 		..base_program,
 		event: |seen, _buffer, _work, _node, id, payload| {
-			commands = if (seen.is_empty()) [0, 16, 1, 1, 0, 0, 0, 'd', 1, 0, 0, 0, 'x'] else []
+			commands = if (seen.is_empty()) [0].concat(probe_command(103, SpecRunner.put_str(SpecRunner.put_str([], "d"), "x"))) else []
 			(seen.append({ id, payload }), commands, List.repeat(0.U8, 8))
 		},
 	}
@@ -8197,7 +8827,6 @@ declared_need = |requirement, names| match requirement {
 declaration_probe : {} -> SpecRunner.Program({})
 declaration_probe = |_| {
 	version: Dom.protocol_version,
-	tasks: ["task", "owner", "prepared-task", "empty-owner"],
 	keys: || {
 		ports = [
 			{ name: "command", kind: 1.U8, delivery: 0.U8, bound: 0.U32 },
@@ -8212,13 +8841,15 @@ declaration_probe = |_| {
 			{ tag: 10, body: [110, 1] },
 			{ tag: 11, body: SpecRunner.put_str(SpecRunner.put_u32([], 1), "session") },
 			{ tag: 14, body: [0] },
+			{ tag: 16, body: Handoff.empty_declaration },
+			{ tag: 17, body: ["task", "owner", "prepared-task", "empty-owner"].fold(SpecRunner.put_u32([], 4), SpecRunner.put_str) },
 		].fold([], SpecRunner.put_section)
 	},
 	init: |_| crash "declaration probe unexpectedly initialized",
 	event: |_, _, _, _, _, _| crash "declaration probe unexpectedly entered an event",
-	files: |_, _, _, _, _, _, _| crash "declaration probe unexpectedly staged files",
-	key: |_, _, _, _, _, _, _| crash "declaration probe unexpectedly staged keys",
 	settled: |_| crash "declaration probe unexpectedly inspected state",
+	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 	live: |_| crash "declaration probe unexpectedly inspected requests",
 }
 
@@ -8285,7 +8916,7 @@ expect {
 	known = SpecRunner.parse_declared(program, "(test \"media\" (setup (initial-media \"screen\" true)) (steps (mark-metrics)))")?
 	unknown = SpecRunner.parse_declared(program, "(test \"media\"\n  (setup\n    (initial-media \"missing\" true))\n  (steps (mark-metrics)))")
 	SpecRunner.declared(program, known)?
-	{ unknown: unknown.map_ok(|_| {}), recorded: SpecRunner.recording(program).tasks } == {
+	{ unknown: unknown.map_ok(|_| {}), recorded: SpecRunner.decode_declarations((SpecRunner.recording(program).keys)()).worker_names } == {
 		unknown: Err({ pos: { line: 3, column: 5 }, message: "setup names media query \"missing\", which the program does not declare" }),
 		recorded: ["task", "owner", "prepared-task", "empty-owner"],
 	}

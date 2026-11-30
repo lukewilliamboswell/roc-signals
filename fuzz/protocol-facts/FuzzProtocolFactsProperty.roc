@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import pf.Protocol
 import pf.ProtocolFacts
 

@@ -16,7 +16,7 @@ const encoder = new TextEncoder();
 const word = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
 const part = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
 const keys = list => [...word(list.length), ...list.flatMap(key => { const bytes = [...encoder.encode(key)]; return [...word(bytes.length), ...bytes]; })];
-const declarations = (local, session) => Uint8Array.from([...part(2, keys(local)), ...part(5, word(0)), ...part(6, word(0)), ...part(10, [110, 1]), ...part(11, keys(session)), ...protocolFixtureSection, ...part(14, [0])]);
+const declarations = (local, session) => Uint8Array.from([...part(2, keys(local)), ...part(5, word(0)), ...part(6, word(0)), ...part(10, [110, 1]), ...part(11, keys(session)), ...protocolFixtureSection, ...part(14, [0]), ...part(16, [0, ...word(0)])]);
 const fakeRoot = () => ({ nodeType: 1, namespaceURI: "http://www.w3.org/1999/xhtml", prefix: null, localName: "div", hasAttributeNS: () => false, addEventListener() {}, removeEventListener() {}, textContent: "" });
 
 // A host that answers the declarations, keeps the boot bytes `init` was
@@ -31,7 +31,7 @@ const fakeHost = (local, session) => {
     cmd_ptr: () => 0, cmd_len: () => cmdLen, payload_reserve: count => { staged = count; return 65536; },
     init() { boot = new Uint8Array(memory.buffer, 65536, staged).slice(); cmdLen = 0; return 0; },
     event: () => 0, fault: () => 0, err_ptr: () => 0, err_len: () => 0,
-    files_released: () => 0, keys_released: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
+    handles_released: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
   };
   return { x, boot: () => boot };
 };

@@ -1,5 +1,5 @@
-import fz.Fuzz
-import pf.Sig
+import star.Fuzz
+import engine.Sig
 
 ## Two generated sets of layer indices and of store cells, an index for a
 ## site, and a choice that often puts that index in the same word position

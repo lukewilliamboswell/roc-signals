@@ -424,11 +424,11 @@ for (const [button, where] of [
       const x = (await WebAssembly.instantiate(module, pageImports(module))).exports;
       x.boot_keys(); x.payload_reserve(0); x.init();
       const payload = mode === "utf8" ? [255] : [0, 0, 0, 0, 0, 0, 0, 0];
-      if (mode === "files") x.files_stage(0);
+      if (mode === "files") x.handles_begin(0);
       const ptr = x.payload_reserve(payload.length);
       new Uint8Array(x.memory.buffer, ptr, payload.length).set(payload);
       try {
-        if (mode === "files") x.event_files(plain.__rn, plain.__h.input.h);
+        if (mode === "files") x.event_handles(plain.__rn, plain.__h.input.h);
         else x.event(plain.__rn, plain.__h.input.h);
         failures.push([mode, "accepted"]);
       } catch (_) {

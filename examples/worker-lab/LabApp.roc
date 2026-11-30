@@ -1,4 +1,4 @@
-import pf.Engine exposing [Elem, File, Row, Signal, State]
+import pf.Engine exposing [Elem, File, Signal, State, ViewRow]
 import pf.Html
 import pf.Worker
 import pf.Wire
@@ -159,7 +159,7 @@ LabApp := [].{
 	## is, and the two sites that ask for its work and for its strip's URL.
 	## Their answers are decisions over the table, since finishing one job
 	## admits another.
-	job_row : Signal(Row(ctx, U64), U64), State(Row(ctx, U64), Lab.Job) -> Elem(Row(ctx, U64))
+	job_row : Signal(ViewRow(ctx, U64), U64), State(ViewRow(ctx, U64), Lab.Job) -> Elem(ViewRow(ctx, U64))
 		where [ctx.store : () -> Engine.Reach(ctx, _)]
 	job_row = |index, held| {
 		job = held.signal()
@@ -282,7 +282,7 @@ LabApp := [].{
 	## One band of the picture, handed its strip's job: the strip once it
 	## has a URL, and until then a placeholder of the strip's shape that
 	## says where the strip is.
-	band : Signal(Row(ctx, U64), U64), State(Row(ctx, U64), Lab.Job) -> Elem(Row(ctx, U64))
+	band : Signal(ViewRow(ctx, U64), U64), State(ViewRow(ctx, U64), Lab.Job) -> Elem(ViewRow(ctx, U64))
 	band = |index, held| {
 		job = held.signal()
 		look = job.map(|j| Lab.look_of(j.phase))
@@ -482,7 +482,7 @@ LabApp := [].{
 						Html.placeholder({}, "<div></div>", || Engine.element("worker-pool-panel", [Engine.class("block"), Engine.attr("role", "region"), Html.aria_label("Worker pool"), Engine.test_id("pool-panel")], [])),
 					],
 				),
-				Engine.on_post(cells.work.save.signal(), |file| [Engine.command(File.save(file, {}))], Engine.ignore({})),
+				Engine.on_post(cells.work.save.signal(), |file| [Engine.command(File.download(file, {}))], Engine.ignore({})),
 				Html.p_s(cells.work.refused.signal().map(|count| "Refused at the in-flight bound and retried: ${count.to_str()}"), [Engine.class("hint"), Engine.test_id("refused")]),
 				Html.ul(
 					[Engine.class("grid gap-2"), Html.aria_label("Jobs")],

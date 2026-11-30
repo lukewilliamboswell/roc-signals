@@ -89,6 +89,12 @@ const click = (page, label) => page.evaluate((l) => [...document.querySelectorAl
 const log = (page) => page.evaluate(() => document.querySelector("[data-testid=log]").textContent);
 const pending = (page) => page.evaluate(() => window.__rt.pendingEffects().map((r) => `${r.id} ${r.method} ${r.url}`));
 const stats = (page) => page.evaluate(() => ({ live: [...window.__rt.live.keys()] }));
+// A retired id has no runtime route from which to infer service framing.
+const injectHttpAnswer = (page, id, body) => page.evaluate((request, text) => {
+  const original = Uint8Array.of(1, 200, 0, 0, 0, 0, 0, ...new TextEncoder().encode(text));
+  window.__rt.dispatch(0xffffffff, request, { serviceAnswer: { original, ends: true } });
+  return window.__rt.poisoned;
+}, id, body);
 
 {
   const { page, ctx } = await open(true);
@@ -121,10 +127,12 @@ const stats = (page) => page.evaluate(() => ({ live: [...window.__rt.live.keys()
   const before = await log(page);
   await page.evaluate(() => window.__rt.runEffect(8, { status: 200, body: "" }));
   check("reparented H result is a skipped write (branch gone)", [await log(page), await hits(0)], [before, null]);
-  await page.evaluate(() => window.__rt.injectResult(2, 200, "late"));
+  check("a framed result for a stopped interval keeps the instance live", await injectHttpAnswer(page, 2, "late"), null);
   check("result for a stopped interval is dropped", await log(page), before);
-  await page.evaluate(() => window.__rt.injectResult(99, 200, "never"));
+  check("a framed result for a never-issued id keeps the instance live", await injectHttpAnswer(page, 99, "never"), null);
   check("result for a never-issued id is dropped", await log(page), before);
+  // Chrome skips script-created history entries from a document without user activation.
+  await page.click("[aria-label=badge]");
   await page.evaluate(() => history.pushState(null, "", "/app/#/a"));
   await page.evaluate(() => history.pushState(null, "", "/app/#/b"));
   await page.evaluate(() => history.back());
@@ -216,7 +224,7 @@ const stats = (page) => page.evaluate(() => ({ live: [...window.__rt.live.keys()
   check("latest: the superseded interval stops; one follow-up ran", [(await stats(page)).live.includes(6), (await stats(page)).live.includes(7), l3.filter((x) => x === "7:3:self").length, await page.evaluate(() => window.__rt.timers)], [false, false, 1, 0]);
   check("latest: no tick after supersession", await page.evaluate(() => window.__rt.tick(6)), false);
   const before = await log(page);
-  await page.evaluate(() => window.__rt.injectResult(5, 200, "late"));
+  check("a framed result for a superseded request keeps the instance live", await injectHttpAnswer(page, 5, "late"), null);
   check("latest: a late result for the cancelled id is dropped", await log(page), before);
   await ctx.close();
 }

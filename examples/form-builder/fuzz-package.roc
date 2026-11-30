@@ -1,2 +1,2 @@
 ## Private property modules shared by standalone fuzz apps and repository suites.
-package [FuzzFormBuilderProperty] { fz: platform "https://github.com/lukewilliamboswell/roc-fuzz/releases/download/0.7.0/HBigHQhVZWEF2EkLxpYK35u8P6UNsAmPYxpNFTxXK1Br.tar.zst" }
+package [FuzzFormBuilderProperty] { star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0-rc1/47WEERg4Tv2vSQ2YZhenqkxy2TEE38sJpfUkX1UgsRR8.tar.zst" }

@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Orders
 
 ## The explorer's aggregates against a model that reads every order as a

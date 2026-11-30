@@ -787,12 +787,24 @@ that needs deterministic stamps makes them in Roc, as Reading List does.
 | `(expect-keys N)` | The app holds exactly N [cryptographic key handles](@/docs/effects-and-browser.md#cryptography-and-bytes-in-text); a pending request may keep its browser key after its Roc handle is released |
 | `(expect-files N)` | The app holds exactly N [file handles](@/docs/files.md) |
 | `(expect-upload N "name" START LEN)` | The N-th effect occurrence is a pending upload whose body is `LEN` bytes from `START` of the setup file `name` |
-| `(expect-saved K "name" "text")` | The K-th file (from 1) the app saved in this document (`File.save`) was saved under `name` and held exactly `text` |
-| `(expect-saves N)` | The app saved exactly N files in this document |
+| `(answer-open N "name" …)`, `(answer-open N cancel)` | Resolve the N-th effect occurrence, a pending `File.open` |
+| `(answer-save-as N "name")`, `(answer-save-as N cancel)`, `(answer-save-as N download)` | Choose an entry or dismiss a pending save picker, or hand off a fallback download |
+| `(run-effect N)` | Perform the N-th effect occurrence, including a pending replacement |
+| `(change-file "name" "text")` | Edit the entry outside the app |
+| `(revoke-file "name")`, `(prompt-file "name")` | Revoke write access or make the entry require a new permission prompt |
+| `(expect-file "name" "text")` | The entry has exactly the given contents |
+| `(expect-saved K "name" "text")` | The K-th committed write (from 1) targeted the given entry and wrote exactly the given contents |
+| `(expect-targets N)` | The app holds exactly N save-target handles |
+| `(expect-download K "name" "text")` | The K-th download (from 1) handed the given name and contents to the download manager |
+| `(expect-downloads N)` | The app requested exactly N downloads in this document |
 
-A spec writes out the contents of the files it uses, so both runners give
-the app the same bytes; a step that names a file no `file` form declares
-fails.
+A spec writes out the contents of the files it uses so both runners give
+the app the same bytes. Use `(file "name" "mime" "text" :writable)` to
+grant a picker write permission. An optional repeat count goes before
+`:writable`. `(save-in-place false)` exercises read-only open and Save As
+download fallback. `(max-save-bytes N)` sets the deployment's inline save
+limit. Specs use fixture entries for pickers and writes. A Save As answer
+can create a new entry without a prior setup form.
 `expect-files` counts handles, so it shows when the app lets a file go:
 after the state that held it is written without it, or its scope is
 disposed. A file step gives the app exactly the declared name, type and
@@ -821,8 +833,8 @@ any reuse in the browser must equal. The files its answer holds are then
 handles the app holds, with the bytes the job built, in both runners, so a
 later read, digest or save of them gives the same bytes. A `File.fetch`
 takes the staged `stub-http` answer, its body becoming the file. Neither
-runner downloads anything: a save is logged, and `expect-saved` reads its
-name and contents.
+runner starts a download manager. `expect-download` reads the download
+log and `expect-saved` reads committed fixture writes.
 
 ### Ports
 
@@ -1046,11 +1058,11 @@ what the app should show: `expect`s and specs say that.
 
 Specs check the paths you thought of. Where an app has pure logic of its
 own with a rule you can state, check it over inputs you did not think of
-with [roc-fuzz](https://github.com/lukewilliamboswell/roc-fuzz): a parser
+with [roc-star](https://github.com/lukewilliamboswell/roc-star): a parser
 that must read back what its writer wrote, a reducer that must agree with a
 simpler model of itself, an invariant that must hold after any sequence of
 operations. That is a test of your logic, apart from roc-signals: the
-target is an ordinary roc-fuzz app whose platform is a roc-fuzz release,
+target is an ordinary roc-star app whose platform is a roc-star release,
 and it imports your pure modules and nothing of the platform. Keep the
 logic you fuzz in modules that import nothing from `pf`, as you would to
 test it in any Roc program. A component's module imports the platform for
@@ -1061,7 +1073,7 @@ Name the target for what it checks, `fuzz-<subject>.roc`, beside the
 modules it imports. The CSV Converter's `examples/csv-converter/fuzz-csv.roc`
 is one: it generates tables of awkward fields and checks that what its
 `Csv` module writes reads back, and that reading in chunks of any size reads
-the same lines. Build and run one with roc-fuzz's own commands:
+the same lines. Build and run one with roc-star's own commands:
 
 ```sh
 roc build --fuzz fuzz-csv.roc --output=build/fuzz-csv
@@ -1085,3 +1097,18 @@ constant or checking the default mount can print during compilation instead
 of a runner invocation. Declaration evaluation counts are not guaranteed.
 None changes a job answer or an assertion’s meaning.
 See [Debugging](@/docs/debugging.md) for faults, bounds and deployment settings.
+
+
+### Handoff fixtures
+
+Use `start-handoff KIND designated "FILE"` in setup to mount at a file
+handoff's declared entry and deliver a writable file when the fixture declares
+`:writable`. Use `data` to deliver a read-only snapshot or `unreadable` for
+a source the browser cannot snapshot. Supply an optional count after the name
+to repeat that fixture within one occurrence. `handoff` uses the same
+operands for a later occurrence. `handoff-link KIND "URL"` delivers a
+later link.
+
+When a spec needs to inspect the cold frame or run a click or opportunity
+first, add `run-handoff-start` at the point the initial list should arrive.
+Otherwise both runners deliver it before the first step.

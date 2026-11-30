@@ -1,4 +1,5 @@
-import fz.Fuzz
+import star.Fuzz
+import star.Star
 import pf.Dom
 
 ## Exercise both direct creation and recursive template construction against
@@ -115,10 +116,10 @@ expect {
 	True
 }
 
-decode! : Input, Str => Fuzz.Stats
+decode! : Input, Str => Star.Stats
 decode! = |input, label| {
 	bytes = commands(input)
-	{ value: model, stats } = Fuzz.measure!(label, || Dom.apply(Dom.new({}), bytes))
+	{ value: model, stats } = Star.measure!(label, || Dom.apply(Dom.new({}), bytes))
 	check(input, model)
 	stats
 }

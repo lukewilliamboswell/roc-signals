@@ -16,7 +16,11 @@ SpecSuite := [].{
 	## runtime copies all of them side by side (`copy_runtime!`); the browser
 	## tests serve the same list (`tests/browser/args.mjs`).
 	runtime_files : List(Str)
-	runtime_files = ["runtime.mjs", "worker.mjs", "environment.mjs", "startup.mjs"]
+	runtime_files = ["runtime.mjs", "worker.mjs", "environment.mjs", "startup.mjs", "file-service.mjs", "handoffs.mjs"]
+
+	## Files imported as values by the Web platform's Roc source.
+	web_source_assets : List(Str)
+	web_source_assets = ["handoff-icon.png"]
 
 	## Copy every runtime file from `root`'s `platform/` into `dir`.
 	copy_runtime! : Str, Str => Try({}, _)
@@ -35,7 +39,7 @@ SpecSuite := [].{
 	## browser services, work counters, worker jobs (byte-level and typed) and
 	## superseding effect sites the examples do not exercise.
 	test_apps : List(Str)
-	test_apps = ["unsafe-html", "crypto", "services", "workers", "worker-typed", "supersede", "worker-search", "files", "file-effects", "prepared", "description-preparation", "startup", "startup-queue", "placeholder-retention", "startup-effects", "startup-corpus", "ports", "tasks", "gather", "outbox", "deep", "deep-payload", "handlers", "remount", "store", "writes", "table", "controls", "write-scaling", "keep-current", "signal-text", "markup", "namespaces", "construction", "prerender", "dbg", "dbg-job-only"]
+	test_apps = ["unsafe-html", "crypto", "services", "workers", "worker-typed", "supersede", "worker-search", "files", "file-effects", "handoffs", "prepared", "description-preparation", "startup", "startup-queue", "placeholder-retention", "startup-effects", "startup-corpus", "ports", "tasks", "gather", "outbox", "deep", "deep-payload", "handlers", "remount", "store", "writes", "table", "controls", "write-scaling", "keep-current", "selection", "ordered", "signal-text", "markup", "namespaces", "construction", "prerender", "dbg", "dbg-job-only"]
 
 	## Every spec-bearing app, examples first.
 	spec_apps : List(Str)
@@ -259,15 +263,15 @@ SpecSuite := [].{
 	build_job = |o, opt, main, target, output| {
 		profile = { compiler: o.nightly, target, requested: opt }
 		actual = CompilerProfile.effective(profile)
-		# ff5e544's Boxy lowering copies cells and keyed rows in this Wasm
-		# fixture. Specialize the two builds so they meet the allocation budget.
+		# ff5e544's Boxy lowering copies cells and keyed rows in this fixture.
+		# The shared profile table covers f79ae91's lowering crashes.
 		build_args = ["build", "--opt=${actual}", "--target=${target}", main, "--output=${output}"]
-		args = if o.nightly == "nightly-2026-11-24-ff5e544" and target == "wasm32" and main == "tests/apps/write-scaling/main.roc" {
-			build_args.append("--specialize=yes")
+		lowering = if o.nightly == "nightly-2026-11-24-ff5e544" and target == "wasm32" and main == "tests/apps/write-scaling/main.roc" {
+			["--specialize=yes"]
 		} else {
-			build_args
+			CompilerProfile.app_lowering(o.nightly, main, { target, opt: actual })
 		}
-		{ program: o.compiler, args, cwd: o.root }
+		{ program: o.compiler, args: build_args.concat(lowering).concat(CompilerProfile.build_cache(o.nightly).flags), cwd: o.root }
 	}
 
 	## Roc exits 2 after a successful build with warnings, including intentional

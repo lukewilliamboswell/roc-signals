@@ -12,6 +12,6 @@
     ; Each answer replaced the log, and the earlier ones were released.
     (expect-files 1)
     (click (role button :name "Save log"))
-    (expect-saved 1 "log-copy.txt" "batch 1\nbatch 2\nbatch 3\n")
+    (expect-download 1 "log-copy.txt" "batch 1\nbatch 2\nbatch 3\n")
   )
 )

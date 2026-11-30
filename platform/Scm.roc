@@ -1,7 +1,9 @@
+import FileCapabilities
 import Protocol
 import JsonOut
-import Core
-import Web
+import engine.Engine
+import WebBoot
+import engine.Web
 import Base64
 
 ## The `.scm` spec language: the one parser both spec runners use.
@@ -282,6 +284,9 @@ Scm := [].{
 	## the classes.
 	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
 
+	## A named file handoff through the program's installed catalogue.
+	FileHandoff : { kind : Str, file : Str, access : [Designated, Data, Unreadable], count : U64 }
+
 	## Declarative state applied before the app mounts.
 	Setup : [
 		InitialLocation(Str),
@@ -291,7 +296,7 @@ Scm := [].{
 		InitialTime(I64),
 		Seed(U128),
 		Languages(List(Str)),
-		TimeZone(Core.Zone),
+		TimeZone(WebBoot.Zone),
 		LocalStorage({ key : Str, value : Str }),
 
 		## Local storage cannot be used at all: every access throws, as in a
@@ -311,7 +316,12 @@ Scm := [].{
 
 		## A file the spec's file steps can give the app: its name, its media
 		## type, and its contents, `text` repeated `repeat` times.
-		File({ name : Str, mime : Str, text : Str, repeat : U64 }),
+		File({ name : Str, mime : Str, text : Str, repeat : U64, writable : Bool }),
+
+		## Manual file picker support and the inline save deployment limit.
+		SaveInPlace(Bool),
+		StartHandoff(FileHandoff),
+		MaxSaveBytes(U64),
 
 		## The most bytes a task's job may append to its builders, the
 		## runtime's `maxOutputBytes` mount option (256 MiB when a spec does
@@ -360,16 +370,16 @@ Scm := [].{
 		_ => Err(Scm.bad(form, "namespace must be html, svg, mathml, none or a URI string"))
 	}
 
-	## The browser facts a spec starts from. Boot owns their fixed defaults, so
-	## empty boot bytes, a pure Boot literal and a spec agree on every value.
-	Environment : Core.Boot
+	## The browser facts a spec starts from. The simulated file service supports
+	## choosing writable files; the setup can explicitly exercise fallback.
+	Environment : WebBoot.Boot
 
 	## Resolve the environment forms once, retaining the source position of a
 	## cross-form error. Fixtures and deployment limits do not set browser facts.
 	environment : List({ item : Setup, pos : Pos }) -> Try(Environment, Problem)
 	environment = |setup| {
 		initial : Environment
-		initial = {}
+		initial = { save_in_place: True }
 		var $env = initial
 		for { item, pos } in setup {
 			env = $env
@@ -381,6 +391,7 @@ Scm := [].{
 				InitialLocation(url) => { ..env, url }
 				InitialOnline(value) => { ..env, online: value == Online }
 				InitialVisibility(value) => { ..env, visible: value == Visible }
+				SaveInPlace(save_in_place) => { ..env, save_in_place }
 				InitialMedia({ query, matches }) => { ..env, media: env.media.keep_if(|(name, _)| name != query).append((query, matches)) }
 				LocalStorage({ key, value }) => {
 					if !env.storage_available {
@@ -406,7 +417,7 @@ Scm := [].{
 					}
 					{ ..env, session_available: False }
 				}
-				MountRoot(_) | File(_) | MaxOutputBytes(_) | SessionStorageFull | LocalStorageFull | ClipboardDenied | MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => env
+				MountRoot(_) | File(_) | StartHandoff(_) | MaxSaveBytes(_) | MaxOutputBytes(_) | SessionStorageFull | LocalStorageFull | ClipboardDenied | MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => env
 			}
 		}
 		Ok($env)
@@ -456,7 +467,7 @@ Scm := [].{
 
 	## Specs state an initial offset followed by exact UTC-millisecond
 	## transitions. Their table covers all I64 time, independently of a probe.
-	time_zone : Sx, List(Sx) -> Try(Core.Zone, Problem)
+	time_zone : Sx, List(Sx) -> Try(WebBoot.Zone, Problem)
 	time_zone = |form, args| {
 		if args.len() < 2 or args.len() > 129 {
 			return Err(Scm.bad(form, "time-zone takes a name, an offset and at most 127 transitions"))
@@ -480,7 +491,7 @@ Scm := [].{
 			$offsets = $offsets.append({ from_ms, minutes: Scm.zone_minutes(Scm.arg(pair, 1))? })
 			$previous = from_ms
 		}
-		Core.zone_from({ name, from_ms: -9223372036854775808, until_ms: 9223372036854775807, offsets: $offsets }).map_err(|why| Scm.bad(form, why))
+		WebBoot.zone_from({ name, from_ms: -9223372036854775808, until_ms: 9223372036854775807, offsets: $offsets }).map_err(|why| Scm.bad(form, why))
 	}
 
 	## Check that a declared offset fits the boot protocol's signed minute
@@ -517,9 +528,9 @@ Scm := [].{
 	## Emit the explicit zone table with millisecond boundaries as decimal
 	## text, preserving I64 precision in JavaScript. Offsets keep their checked
 	## I32 representation and their declared order.
-	zone_json : Core.Zone -> JsonOut.Value
+	zone_json : WebBoot.Zone -> JsonOut.Value
 	zone_json = |held| {
-		zone = Core.zone_table(held)
+		zone = WebBoot.zone_table(held)
 		Object([
 			JsonOut.field("name", Text(zone.name)),
 			JsonOut.field("from_ms", Text(zone.from_ms.to_str())),
@@ -530,8 +541,8 @@ Scm := [].{
 
 	## The table a spec's zone holds, for a runner that writes it into boot
 	## bytes.
-	zone_table : Core.Zone -> Core.ZoneTable
-	zone_table = |zone| Core.zone_table(zone)
+	zone_table : WebBoot.Zone -> WebBoot.ZoneTable
+	zone_table = |zone| WebBoot.zone_table(zone)
 
 	## Pointer steps carry a zone-relative percentage or ask for the located
 	## element's centre. The runner rejects an ambiguous centre inside a zone.
@@ -693,6 +704,9 @@ Scm := [].{
 	## A metric step names one of `metric_names` (design.md's work-assertion
 	## table); any other name is a parse error.
 	Op : [
+		RunHandoffStart,
+		HandoffFile(FileHandoff),
+		HandoffLink({ kind : Str, url : Str }),
 		Click(Loc),
 		RealClick(Loc),
 		PointerDown(PointerPress),
@@ -766,6 +780,20 @@ Scm := [].{
 		## Exactly `count` file handles are live in the app's instance.
 		ExpectFiles(U64),
 
+		## Resolve an issued picker as the user choosing entries or canceling.
+		AnswerOpen({ occurrence : U64, selection : [Chosen(List(Str)), Canceled] }),
+		AnswerSaveAs({ occurrence : U64, selection : [SaveAt(Str), Canceled, Downloaded] }),
+
+		## Change one entry's contents or write permission outside the app.
+		ChangeFile({ name : Str, text : Str }),
+		RevokeFile(Str),
+		PromptFile(Str),
+
+		## Observe an entry, an in-place write or the app's write handles.
+		ExpectFile({ name : Str, text : Str }),
+		ExpectSaved({ index : U64, name : Str, text : Str }),
+		ExpectTargets(U64),
+
 		## Cryptographic keys held by Roc after the preceding call.
 		ExpectKeys(U64),
 		TickInterval(U32),
@@ -835,11 +863,11 @@ Scm := [].{
 		ExpectPortSubscriptions({ port : Str, count : U64 }),
 
 		## The `index`-th file (from 1) the app saved in this document
-		## (`File.save`) was named `name` and held exactly `text`.
-		ExpectSaved({ index : U64, name : Str, text : Str }),
+		## (`File.download`) was named `name` and held exactly `text`.
+		ExpectDownload({ index : U64, name : Str, text : Str }),
 
 		## Exactly `count` files were saved in this document.
-		ExpectSaves(U64),
+		ExpectDownloads(U64),
 	]
 
 	## How a spec answers a pending port call: JSON text (delivered as it is
@@ -1000,7 +1028,7 @@ Scm := [].{
 		ExpectUpdates(loc, _) => { shows: [Locator(loc)], needs: [] }
 		StubHttp(_) => { shows: [], needs: [] }
 		RunEffect(_) => { shows: [], needs: [] }
-		RunOpportunity => { shows: [], needs: [] }
+		RunOpportunity | RunHandoffStart | HandoffFile(_) | HandoffLink(_) => { shows: [], needs: [] }
 		ExpectRequest(_) => { shows: [], needs: [] }
 		ProgressEffect(_) => { shows: [], needs: [] }
 		ExpectPortSubscriptionArg({ port, .. }) => { shows: [], needs: [Port({ name: port, kind: Subscription })] }
@@ -1050,8 +1078,9 @@ Scm := [].{
 		ClosePort(port) => { shows: [], needs: [Port({ name: port, kind: Subscription })] }
 		FailPort({ port, .. }) => { shows: [], needs: [Port({ name: port, kind: Subscription })] }
 		ExpectPortSubscriptions({ port, .. }) => { shows: [], needs: [Port({ name: port, kind: Subscription })] }
-		ExpectSaved(_) => { shows: [], needs: [] }
-		ExpectSaves(_) => { shows: [], needs: [] }
+		AnswerOpen(_) | AnswerSaveAs(_) | ChangeFile(_) | RevokeFile(_) | PromptFile(_) | ExpectFile(_) | ExpectSaved(_) | ExpectTargets(_) => { shows: [], needs: [] }
+		ExpectDownload(_) => { shows: [], needs: [] }
+		ExpectDownloads(_) => { shows: [], needs: [] }
 	}
 
 	## Setup evidence keeps its original position in Spec.setup. Availability,
@@ -1075,7 +1104,7 @@ Scm := [].{
 		ClipboardDenied => { shows: [], needs: [] }
 		MaxPasteBytes(_) | MaxCryptoBytes(_) | MaxCryptoIterations(_) => { shows: [], needs: [] }
 		MountRoot(_) => { shows: [], needs: [] }
-		File(_) => { shows: [], needs: [] }
+		File(_) | StartHandoff(_) | SaveInPlace(_) | MaxSaveBytes(_) => { shows: [], needs: [] }
 		MaxOutputBytes(_) => { shows: [], needs: [] }
 	}
 
@@ -1643,8 +1672,17 @@ Scm := [].{
 		{
 			name: "file",
 			parse: |form, args| {
-				if args.len() != 3 and args.len() != 4 {
-					return Err(Scm.bad(form, "file takes a name, a type, the contents and optionally a repeat count"))
+				plain = if (
+					args.last().map_ok(
+						|item| match item {
+							Sym(":writable", _) => True
+							_ => False
+						},
+					) ?? False
+				) args.drop_last(1) else args
+				writable = plain.len() != args.len()
+				if plain.len() != 3 and plain.len() != 4 {
+					return Err(Scm.bad(form, "file takes a name, a type, contents, an optional repeat count and an optional :writable flag"))
 				}
 				name_sx = Scm.arg(args, 0)
 				name = Scm.string(name_sx, "the file name")?
@@ -1662,8 +1700,18 @@ Scm := [].{
 				if !mime.to_utf8().all(|b| b >= 0x20 and b <= 0x7E and !(b >= 'A' and b <= 'Z')) {
 					return Err(Scm.bad(mime_sx, "a file's media type must be lowercase printable ASCII, as a browser's File keeps it: Chrome would lowercase or drop \"${mime}\""))
 				}
-				repeat = if (args.len() == 4) Scm.unsigned(Scm.arg(args, 3), "the repeat count")? else 1
-				Ok(File({ name, mime, text: Scm.string(Scm.arg(args, 2), "the contents")?, repeat }))
+				repeat = if (plain.len() == 4) Scm.unsigned(Scm.arg(args, 3), "the repeat count")? else 1
+				Ok(File({ name, mime, text: Scm.string(Scm.arg(args, 2), "the contents")?, repeat, writable }))
+			},
+		},
+		{ name: "start-handoff", parse: |form, args| Ok(StartHandoff(Scm.file_handoff(form, args)?)) },
+		{ name: "save-in-place", parse: |form, args| Ok(SaveInPlace(Scm.boolean(Scm.arg(Scm.arity(form, args, 1)?, 0), "whether in-place saving is available")?)) },
+		{
+			name: "max-save-bytes",
+			parse: |form, args| {
+				operand = Scm.arg(Scm.arity(form, args, 1)?, 0)
+				cap = Scm.unsigned(operand, "the inline save byte limit")?
+				if (cap > FileCapabilities.maximum) Err(Scm.bad(operand, "max-save-bytes must be at most 64 MiB")) else Ok(MaxSaveBytes(cap))
 			},
 		},
 		{
@@ -2302,19 +2350,107 @@ Scm := [].{
 			},
 		},
 		{
-			name: "expect-saved",
+			name: "run-handoff-start",
 			parse: |form, args| {
-				a = Scm.arity(form, args, 3)?
-				index_sx = Scm.arg(a, 0)
-				index = Scm.unsigned(index_sx, "the save's place")?
-				if index == 0 {
-					return Err(Scm.bad(index_sx, "saves are counted from 1"))
-				}
-				Ok(ExpectSaved({ index, name: Scm.string(Scm.arg(a, 1), "the saved file's name")?, text: Scm.string(Scm.arg(a, 2), "the saved file's contents")? }))
+				_ = Scm.arity(form, args, 0)?
+				Ok(RunHandoffStart)
 			},
 		},
-		{ name: "expect-saves", parse: |form, args| Ok(ExpectSaves(Scm.unsigned(Scm.arg(Scm.arity(form, args, 1)?, 0), "the save count")?)) },
+		{ name: "handoff", parse: |form, args| Ok(HandoffFile(Scm.file_handoff(form, args)?)) },
+		{
+			name: "handoff-link",
+			parse: |form, args| {
+				a = Scm.arity(form, args, 2)?
+				Ok(HandoffLink({ kind: Scm.handoff_kind(Scm.arg(a, 0))?, url: Scm.string(Scm.arg(a, 1), "the handed-over URL")? }))
+			},
+		},
+		{ name: "answer-open", parse: Scm.open_answer },
+		{ name: "answer-save-as", parse: Scm.save_as_answer },
+		{ name: "change-file", parse: |form, args| Ok(ChangeFile(Scm.named_contents(form, args)?)) },
+		{ name: "revoke-file", parse: |form, args| Ok(RevokeFile(Scm.string(Scm.arg(Scm.arity(form, args, 1)?, 0), "the file name")?)) },
+		{ name: "prompt-file", parse: |form, args| Ok(PromptFile(Scm.string(Scm.arg(Scm.arity(form, args, 1)?, 0), "the file name")?)) },
+		{ name: "expect-file", parse: |form, args| Ok(ExpectFile(Scm.named_contents(form, args)?)) },
+		{ name: "expect-saved", parse: |form, args| Ok(ExpectSaved(Scm.file_log_at(form, args)?)) },
+		{ name: "expect-targets", parse: |form, args| Ok(ExpectTargets(Scm.unsigned(Scm.arg(Scm.arity(form, args, 1)?, 0), "the target handle count")?)) },
+		{ name: "expect-download", parse: |form, args| Ok(ExpectDownload(Scm.file_log_at(form, args)?)) },
+		{ name: "expect-downloads", parse: |form, args| Ok(ExpectDownloads(Scm.unsigned(Scm.arg(Scm.arity(form, args, 1)?, 0), "the save count")?)) },
 	]
+
+	## Read one file handoff and bound the number of copies before either runner runs it.
+	file_handoff : Sx, List(Sx) -> Try(FileHandoff, Problem)
+	file_handoff = |form, args| {
+		if args.len() < 3 or args.len() > 4 {
+			return Err(Scm.bad(form, "a file handoff takes KIND, ACCESS, FILE and an optional repeat count"))
+		}
+		kind = Scm.handoff_kind(Scm.arg(args, 0))?
+		access_sx = Scm.arg(args, 1)
+		access = match access_sx {
+			Sym("designated", _) => Designated
+			Sym("data", _) => Data
+			Sym("unreadable", _) => Unreadable
+			_ => return Err(Scm.bad(access_sx, "handoff access is designated, data or unreadable"))
+		}
+		file = Scm.string(Scm.arg(args, 2), "the setup file name")?
+		count = if (args.len() == 4) Scm.unsigned(Scm.arg(args, 3), "the repeat count")? else 1
+		if count == 0 or count > 4096 {
+			return Err(Scm.bad(form, "a handoff repeat count must be 1 to 4096"))
+		}
+		Ok({ kind, file, access, count })
+	}
+
+	## Read the catalogue's bare symbol. Declaration checks resolve it before replay.
+	handoff_kind : Sx -> Try(Str, Problem)
+	handoff_kind = |operand| match operand {
+		Sym(kind, _) => Ok(kind)
+		_ => Err(Scm.bad(operand, "a handoff kind is a declared bare symbol"))
+	}
+
+	## `(answer-open N "a.txt" ...)` or `(answer-open N cancel)`.
+	open_answer : Sx, List(Sx) -> Try(Op, Problem)
+	open_answer = |form, args| match args {
+		[raw, Sym("cancel", _)] => Ok(AnswerOpen({ occurrence: Scm.unsigned(raw, "the effect occurrence")?, selection: Canceled }))
+		[raw, name, .. as rest] => {
+			occurrence = Scm.unsigned(raw, "the effect occurrence")?
+			var $names = [Scm.string(name, "the chosen file name")?]
+			for item in rest {
+				$names = $names.append(Scm.string(item, "the chosen file name")?)
+			}
+			Ok(AnswerOpen({ occurrence, selection: Chosen($names) }))
+		}
+		_ => Err(Scm.bad(form, "answer-open takes an effect occurrence and file names or cancel"))
+	}
+
+	## `(answer-save-as N "name")`, `cancel` or `download`.
+	save_as_answer : Sx, List(Sx) -> Try(Op, Problem)
+	save_as_answer = |form, args| {
+		operands = Scm.arity(form, args, 2)?
+		occurrence = Scm.unsigned(Scm.arg(operands, 0), "the effect occurrence")?
+		selection = match Scm.arg(operands, 1) {
+			Sym("cancel", _) => Canceled
+			Sym("download", _) => Downloaded
+			name => SaveAt(Scm.string(name, "the chosen file name")?)
+		}
+		Ok(AnswerSaveAs({ occurrence, selection }))
+	}
+
+	## Read a fixture name and its replacement text for a filesystem change.
+	named_contents : Sx, List(Sx) -> Try({ name : Str, text : Str }, Problem)
+	named_contents = |form, args| {
+		a = Scm.arity(form, args, 2)?
+		Ok({ name: Scm.string(Scm.arg(a, 0), "the file name")?, text: Scm.string(Scm.arg(a, 1), "the file contents")? })
+	}
+
+	## Read a one-based save or download observation and its expected contents.
+	file_log_at : Sx, List(Sx) -> Try({ index : U64, name : Str, text : Str }, Problem)
+	file_log_at = |form, args| {
+		a = Scm.arity(form, args, 3)?
+		index_sx = Scm.arg(a, 0)
+		index = Scm.unsigned(index_sx, "the file's place")?
+		if index == 0 {
+			return Err(Scm.bad(index_sx, "files are counted from 1"))
+		}
+		Ok({ index, name: Scm.string(Scm.arg(a, 1), "the file name")?, text: Scm.string(Scm.arg(a, 2), "the file contents")? })
+	}
 
 	## A port name: a non-empty string.
 	port_name : Sx -> Try(Str, Problem)
@@ -2654,8 +2790,19 @@ Scm := [].{
 		{ op: "close-port", grant: Never },
 		{ op: "fail-port", grant: Never },
 		{ op: "expect-port-subscriptions", grant: Never },
+		{ op: "run-handoff-start", grant: Never },
+		{ op: "handoff", grant: Never },
+		{ op: "handoff-link", grant: Never },
+		{ op: "answer-open", grant: Never },
+		{ op: "answer-save-as", grant: Never },
+		{ op: "change-file", grant: Never },
+		{ op: "revoke-file", grant: Never },
+		{ op: "prompt-file", grant: Never },
+		{ op: "expect-file", grant: Never },
 		{ op: "expect-saved", grant: Never },
-		{ op: "expect-saves", grant: Never },
+		{ op: "expect-targets", grant: Never },
+		{ op: "expect-download", grant: Never },
+		{ op: "expect-downloads", grant: Never },
 	]
 
 	## A new grammar form must declare its activation behavior explicitly.
@@ -2778,8 +2925,19 @@ Scm := [].{
 			ClosePort(_) => "close-port"
 			FailPort(_) => "fail-port"
 			ExpectPortSubscriptions(_) => "expect-port-subscriptions"
+			RunHandoffStart => "run-handoff-start"
+			HandoffFile(_) => "handoff"
+			HandoffLink(_) => "handoff-link"
+			AnswerOpen(_) => "answer-open"
+			AnswerSaveAs(_) => "answer-save-as"
+			ChangeFile(_) => "change-file"
+			RevokeFile(_) => "revoke-file"
+			PromptFile(_) => "prompt-file"
+			ExpectFile(_) => "expect-file"
 			ExpectSaved(_) => "expect-saved"
-			ExpectSaves(_) => "expect-saves"
+			ExpectTargets(_) => "expect-targets"
+			ExpectDownload(_) => "expect-download"
+			ExpectDownloads(_) => "expect-downloads"
 		}
 
 	## A locator as a spec spells it.
@@ -2910,6 +3068,16 @@ Scm := [].{
 	pos_fields : Pos -> List({ key : Str, value : JsonOut.Value })
 	pos_fields = |pos| [JsonOut.field("line", Nat(pos.line)), JsonOut.field("column", Nat(pos.column))]
 
+	## Emit the parser's typed handoff operands for browser replay.
+	handoff_file_json : FileHandoff -> List({ key : Str, value : JsonOut.Value })
+	handoff_file_json = |{ kind, file, access, count }| [
+		JsonOut.field("kind", Text(kind)),
+		JsonOut.field("file", Text(file)),
+		JsonOut.field("designated", Bool(access == Designated)),
+		JsonOut.field("unreadable", Bool(access == Unreadable)),
+		JsonOut.field("count", Nat(count)),
+	]
+
 	## Retain typed setup forms and their origins for fixtures and diagnostics.
 	## Environment facts have already been resolved separately; this emission does
 	## not give replay another set of defaulting or conflict rules.
@@ -2935,7 +3103,10 @@ Scm := [].{
 			MaxPasteBytes(n) => ("max-paste-bytes", [JsonOut.field("count", Nat(n))])
 			MaxCryptoBytes(n) => ("max-crypto-bytes", [JsonOut.field("count", Nat(n))])
 			MaxCryptoIterations(n) => ("max-crypto-iterations", [JsonOut.field("count", Nat(n.to_u64()))])
-			File({ name, mime, text, repeat }) => ("file", [JsonOut.field("name", Text(name)), JsonOut.field("type", Text(mime)), JsonOut.field("text", Text(text)), JsonOut.field("count", Nat(repeat))])
+			File({ name, mime, text, repeat, writable }) => ("file", [JsonOut.field("name", Text(name)), JsonOut.field("type", Text(mime)), JsonOut.field("text", Text(text)), JsonOut.field("count", Nat(repeat)), JsonOut.field("writable", Bool(writable))])
+			StartHandoff(file) => ("start-handoff", Scm.handoff_file_json(file))
+			SaveInPlace(enabled) => ("save-in-place", [JsonOut.field("value", Bool(enabled))])
+			MaxSaveBytes(count) => ("max-save-bytes", [JsonOut.field("count", Nat(count))])
 			MaxOutputBytes(n) => ("max-output-bytes", [JsonOut.field("count", Nat(n))])
 		}
 		Object([JsonOut.field("op", Text(op))].concat(Scm.pos_fields(pos)).concat(args))
@@ -3067,7 +3238,9 @@ Scm := [].{
 			Navigate(url) => [text(url)]
 			SetVisibility(v) => [text(Scm.visibility_name(v))]
 			SetOnline(o) => [text(Scm.online_name(o))]
-			HoldReports | ReleaseReports | RunOpportunity => []
+			HoldReports | ReleaseReports | RunOpportunity | RunHandoffStart => []
+			HandoffFile(file) => Scm.handoff_file_json(file)
+			HandoffLink({ kind, url }) => [JsonOut.field("kind", Text(kind)), JsonOut.field("url", Text(url))]
 			ExpectReportsReplaced(n) => [JsonOut.field("count", Nat(n))]
 			HistoryBack => []
 			HistoryForward => []
@@ -3114,8 +3287,25 @@ Scm := [].{
 			ClosePort(port) => [JsonOut.field("port", Text(port))]
 			FailPort({ port, message }) => [JsonOut.field("port", Text(port)), text(message)]
 			ExpectPortSubscriptions({ port, count }) => [JsonOut.field("port", Text(port)), JsonOut.field("count", Nat(count))]
+			AnswerOpen({ occurrence, selection }) => [JsonOut.field("count", Nat(occurrence))].concat(
+				match selection {
+					Canceled => [JsonOut.field("answer", Text("cancel"))]
+					Chosen(names) => [JsonOut.field("answer", Text("open")), JsonOut.field("files", Array(names.map(|name| Text(name))))]
+				},
+			)
+			AnswerSaveAs({ occurrence, selection }) => [JsonOut.field("count", Nat(occurrence))].concat(
+				match selection {
+					Canceled => [JsonOut.field("answer", Text("cancel"))]
+					Downloaded => [JsonOut.field("answer", Text("download"))]
+					SaveAt(name) => [JsonOut.field("answer", Text("save")), JsonOut.field("name", Text(name))]
+				},
+			)
+			ChangeFile({ name, text: contents }) | ExpectFile({ name, text: contents }) => [JsonOut.field("name", Text(name)), text(contents)]
+			RevokeFile(name) | PromptFile(name) => [JsonOut.field("name", Text(name))]
 			ExpectSaved({ index, name, text: contents }) => [JsonOut.field("index", Nat(index)), JsonOut.field("name", Text(name)), text(contents)]
-			ExpectSaves(n) => [JsonOut.field("count", Nat(n))]
+			ExpectTargets(n) => [JsonOut.field("count", Nat(n))]
+			ExpectDownload({ index, name, text: contents }) => [JsonOut.field("index", Nat(index)), JsonOut.field("name", Text(name)), text(contents)]
+			ExpectDownloads(n) => [JsonOut.field("count", Nat(n))]
 		}
 		Object([JsonOut.field("op", Text(Scm.op_name(op)))].concat(Scm.pos_fields(pos)).concat(args))
 	}
@@ -3428,7 +3618,7 @@ expect {
 	parsed = Scm.parse(text)
 	setup = parsed.map_ok(|spec| spec.setup.map(|e| e.item))
 	steps = parsed.map_ok(|spec| spec.steps.map(|s| s.op))
-	setup == Ok([File({ name: "a.txt", mime: "text/plain", text: "ab", repeat: 3 }), File({ name: "b.png", mime: "image/png", text: "", repeat: 1 })]) and steps == Ok([ChooseFiles(Label("Up"), ["a.txt", "b.png"]), DropFiles(TestId("z"), ["a.txt"]), PasteFiles(TestId("z"), ["b.png"]), ExpectFiles(3)])
+	setup == Ok([File({ name: "a.txt", mime: "text/plain", text: "ab", repeat: 3, writable: False }), File({ name: "b.png", mime: "image/png", text: "", repeat: 1, writable: False })]) and steps == Ok([ChooseFiles(Label("Up"), ["a.txt", "b.png"]), DropFiles(TestId("z"), ["a.txt"]), PasteFiles(TestId("z"), ["b.png"]), ExpectFiles(3)])
 }
 
 ## File steps and setup files check their arguments.
@@ -3439,19 +3629,19 @@ expect {
 }
 
 ## A spec bounds a task's output with `max-output-bytes`, and asserts what
-## the app saved with `expect-saved` and `expect-saves`; saves are counted
+## the app saved with `expect-download` and `expect-downloads`; saves are counted
 ## from 1.
 expect {
-	spec = Scm.parse("(test \"s\" (setup (max-output-bytes 8)) (steps (expect-saved 1 \"out.txt\" \"AB\") (expect-saves 1)))")?
-	zero = problem_of("(test \"s\" (steps (expect-saved 0 \"out.txt\" \"\")))")
+	spec = Scm.parse("(test \"s\" (setup (max-output-bytes 8)) (steps (expect-download 1 \"out.txt\" \"AB\") (expect-downloads 1)))")?
+	zero = problem_of("(test \"s\" (steps (expect-download 0 \"out.txt\" \"\")))")
 	actual =
 		\\setup: ${Str.inspect(spec.setup.map(|s| s.item))}
 		\\steps: ${Str.inspect(spec.steps.map(|s| s.op))}
 		\\zero: ${zero}
 	expected =
 		\\setup: [MaxOutputBytes(8)]
-		\\steps: [ExpectSaved({ index: 1, name: "out.txt", text: "AB" }), ExpectSaves(1)]
-		\\zero: x.scm:1:32: saves are counted from 1
+		\\steps: [ExpectDownload({ index: 1, name: "out.txt", text: "AB" }), ExpectDownloads(1)]
+		\\zero: x.scm:1:35: files are counted from 1
 	actual == expected
 }
 
@@ -3469,11 +3659,11 @@ expect {
 	missing.is_err() and extra.is_err()
 }
 
-## Unset specs use Boot's defaults, with no independent runner default.
+## Unset specs simulate write-capable pickers with all other boot defaults.
 expect {
 	spec = Scm.parse("(test \"defaults\" (steps (mark-metrics)))")?
-	boot : Core.Boot
-	boot = {}
+	boot : WebBoot.Boot
+	boot = { save_in_place: True }
 	spec.environment == boot
 }
 
@@ -3482,7 +3672,7 @@ expect {
 expect {
 	spec = Scm.parse("(test \"resolved\" (setup (initial-location \"/a\") (initial-online offline) (initial-visibility hidden) (local-storage \"a\" \"old\") (local-storage \"b\" \"b\") (local-storage \"a\" \"new\")) (steps (mark-metrics)))")?
 	expected : Scm.Environment
-	expected = { url: "/a", online: Bool.False, visible: Bool.False, storage: [("b", "b"), ("a", "new")] }
+	expected = { url: "/a", online: Bool.False, visible: Bool.False, storage: [("b", "b"), ("a", "new")], save_in_place: True }
 	{ resolved: spec.environment, next: Scm.next_document(spec.environment)? } == { resolved: expected, next: { ..expected, seed: 1 } }
 }
 
@@ -3915,8 +4105,19 @@ expect {
 		"close-port",
 		"fail-port",
 		"expect-port-subscriptions",
+		"run-handoff-start",
+		"handoff",
+		"handoff-link",
+		"answer-open",
+		"answer-save-as",
+		"change-file",
+		"revoke-file",
+		"prompt-file",
+		"expect-file",
 		"expect-saved",
-		"expect-saves",
+		"expect-targets",
+		"expect-download",
+		"expect-downloads",
 	]
 	classified = forms.map(
 		|text| {
@@ -3959,7 +4160,7 @@ expect {
 ## not add a field to the app-visible environment or infer a prefix from local.
 expect {
 	spec = Scm.parse("(test \"root\" (setup (mount-root svg \"foreignObject\" :prefix \"s\")) (steps (mark-metrics)))")?
-	spec.mount_root == { namespace: "http://www.w3.org/2000/svg", prefix: "s", local: "foreignObject" } and spec.environment == {}
+	spec.mount_root == { namespace: "http://www.w3.org/2000/svg", prefix: "s", local: "foreignObject" } and spec.environment == { save_in_place: True }
 }
 
 ## Invalid roots and duplicate declarations fail before either runner mounts.
@@ -4139,4 +4340,27 @@ expect {
 		"(emit-port \"binary\" \"null\" :bytes () :bytes ())",
 	]
 	bad.all(|step| Scm.parse("(test \"invalid attachment\" (steps ${step}))").is_err())
+}
+
+## Writable setup flags and picker answers share the ordinary spec parser.
+expect {
+	source =
+		\\(test "file chooser"
+		\\  (setup (file "a.txt" "text/plain" "ab" 3 :writable)
+		\\         (save-in-place false)
+		\\         (max-save-bytes 2))
+		\\  (steps (answer-open 1 "a.txt")
+		\\         (answer-save-as 2 cancel)
+		\\         (expect-file "a.txt" "ababab")
+		\\         (expect-targets 0)))
+	spec = Scm.parse(source)?
+	setup = spec.setup.map(|entry| entry.item)
+	steps = spec.steps.map(|step| step.op)
+	{
+		setup,
+		steps,
+	} == {
+		setup: [File({ name: "a.txt", mime: "text/plain", text: "ab", repeat: 3, writable: True }), SaveInPlace(False), MaxSaveBytes(2)],
+		steps: [AnswerOpen({ occurrence: 1, selection: Chosen(["a.txt"]) }), AnswerSaveAs({ occurrence: 2, selection: Canceled }), ExpectFile({ name: "a.txt", text: "ababab" }), ExpectTargets(0)],
+	}
 }

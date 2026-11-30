@@ -235,7 +235,7 @@
     (expect-transitions 0)
     (expect-observed 0)
     (expect-reports-replaced 0)
-    (expect-saves 0)
+    (expect-downloads 0)
     (expect-clipboard-writes 0)
     (mark-metrics)
     (expect-metric-delta patches_emitted 0)

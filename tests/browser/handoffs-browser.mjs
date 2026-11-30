@@ -1,0 +1,124 @@
+// Install the app from its compiled manifest and let Chrome launch a real
+// file through launchQueue. Always uninstall the fixture from the test profile.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { launch } from "./cdp.mjs";
+import { parseArgs, runtimeFiles } from "./args.mjs";
+
+const options = parseArgs(process.argv.slice(2), ["runner"], ["wasm", "runtime", "runner"]);
+const native = spawnSync(options.runner, ["--handoff-manifest"], { encoding: "utf8" });
+if (native.error) throw native.error;
+assert.equal(native.status, 0, native.stderr);
+const manifest = JSON.parse(native.stdout);
+const files = runtimeFiles(options.runtime);
+const html = `<!doctype html><html><head>
+<link rel="manifest" href="/roc-handoffs.webmanifest">
+<title>Handoffs</title>
+<script type="module">
+  import { captureBrowserHandoffs } from "/handoffs.mjs";
+  captureBrowserHandoffs(window);
+</script>
+</head><body><div id="app"></div>
+<script type="module">
+  import { mountRocEngineApp } from "/runtime.mjs";
+  await mountRocEngineApp({ wasmUrl: "/app.wasm", root: document.querySelector("#app") });
+</script></body></html>`;
+const server = http.createServer((request, response) => {
+  const { pathname } = new URL(request.url, "http://fixture");
+  if (pathname === "/roc-handoffs.webmanifest") {
+    response.writeHead(200, { "content-type": "application/manifest+json" });
+    response.end(native.stdout);
+  } else if (pathname === "/app.wasm") {
+    response.writeHead(200, { "content-type": "application/wasm" });
+    response.end(fs.readFileSync(options.wasm));
+  } else if (Object.hasOwn(files, path.basename(pathname))) {
+    response.writeHead(200, { "content-type": "text/javascript" });
+    response.end(fs.readFileSync(files[path.basename(pathname)]));
+  } else if (pathname === "/" || pathname === "/open/") {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(html);
+  } else {
+    response.writeHead(404);
+    response.end();
+  }
+});
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+const manifestId = new URL(manifest.id ?? manifest.start_url, origin).href;
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "roc-signals-handoff-file-"));
+const file = path.join(scratch, "notes.example");
+let browser;
+let installed = false;
+try {
+  fs.writeFileSync(file, "Example document");
+  browser = await launch({ executablePath: options.chrome, pipe: true });
+  const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
+  const installPage = await browser.attachPage(targetId);
+  await installPage.goto(manifestId);
+
+  const fileAction = manifest.file_handlers[0].action;
+  assert.equal(fileAction, "/open/?roc-handoff=project");
+  assert.deepEqual(manifest.file_handlers[0].accept, { "application/example": [".example"] });
+  assert.equal(manifest.file_handlers[0].launch_type, "single-client");
+  assert.deepEqual(manifest.launch_handler, { client_mode: "focus-existing" });
+  const protocol = manifest.protocol_handlers[0];
+  assert.equal(protocol.protocol, "web+example");
+  assert.equal(protocol.url, "/open/?roc-link=deep&u=%s");
+  assert.equal(new URL(fileAction, origin).pathname, new URL(protocol.url, origin).pathname);
+
+  const chromium = await installPage.send("Page.getAppManifest");
+  assert.deepEqual(chromium.errors, []);
+  assert.equal(chromium.manifest.launchHandler.clientMode, "kFocusExisting");
+  assert.equal(chromium.manifest.protocolHandlers[0].protocol, "web+example");
+  assert.deepEqual((await installPage.send("Page.getInstallabilityErrors")).installabilityErrors, []);
+  await installPage.send("PWA.install", { manifestId });
+  installed = true;
+  const osState = await browser.send("PWA.getOsAppState", { manifestId });
+  assert.deepEqual(osState.fileHandlers.map(({ action, accepts }) => ({ action, accepts })), [{
+    action: origin + fileAction,
+    accepts: [{ mediaType: "application/example", fileExtensions: [".example"] }],
+  }]);
+  await installPage.closeTarget();
+
+  const expectText = (page, id, value) => page.waitForFunction((target, text) =>
+    document.querySelector(`[data-testid="${target}"]`)?.textContent === text, { timeout: 10000 }, id, value);
+  const { targetIds } = await browser.send("PWA.launchFilesInApp", { manifestId, files: [file] });
+  assert.equal(targetIds.length, 1);
+  const opened = await browser.attachPage(targetIds[0]);
+  await opened.waitForFunction(() => /^notes\.example (writable|read only)$/.test(document.querySelector('[data-testid="status"]')?.textContent), { timeout: 10000 });
+  await expectText(opened, "entry", "Opening project…");
+  await expectText(opened, "launch-count", "1");
+  await expectText(opened, "launch-phase", "AtStart");
+  assert.equal(await opened.evaluate(() => location.href), origin + fileAction);
+  await opened.send("Page.reload");
+  await expectText(opened, "status", "No launch");
+  await expectText(opened, "launch-count", "0");
+  await opened.closeTarget();
+
+  // CDP launches the installed app at the URL produced from Chrome's parsed
+  // protocol handler. The real page decodes it and strips just its launch data.
+  const cold = protocol.url.replace("%s", encodeURIComponent("web+example:open?id=7")) + "&theme=dark#anchor";
+  const link = await browser.send("PWA.launch", { manifestId, url: origin + cold });
+  const page = await browser.attachPage(link.targetId);
+  await expectText(page, "status", "example:open?id=7");
+  await expectText(page, "launch-count", "1");
+  await expectText(page, "launch-phase", "AtStart");
+  assert.equal(await page.evaluate(() => location.pathname + location.search + location.hash), "/open/?theme=dark#anchor");
+  await page.send("Page.reload");
+  await expectText(page, "status", "No launch");
+  await expectText(page, "launch-count", "0");
+  assert.equal(await page.evaluate(() => location.pathname + location.search + location.hash), "/open/?theme=dark#anchor");
+  console.log("ok   Chrome installed the generated manifest and delivered file and link handoffs without replay");
+} finally {
+  try {
+    if (installed) await browser.send("PWA.uninstall", { manifestId });
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}

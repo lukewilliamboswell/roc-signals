@@ -1,4 +1,4 @@
-import Engine
+import engine.Engine
 import MarkupLiteral
 
 ## Checked SVG fragments lowered to the ordinary engine element vocabulary.

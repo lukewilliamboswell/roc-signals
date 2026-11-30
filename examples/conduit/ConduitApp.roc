@@ -1109,8 +1109,8 @@ ConduitApp := [].{
 	storage_plan : Session -> List(Engine.Ask(output, error))
 	storage_plan = |session| {
 		commands = match session {
-			SignedIn(u) => [StorageSet(AppStore.jwt_key, u.token), StorageSet(AppStore.username_key, u.username)]
-			Anonymous => [StorageRemove(AppStore.jwt_key), StorageRemove(AppStore.username_key)]
+			SignedIn(u) => [Engine.storage_set(Local, { key: AppStore.jwt_key, value: u.token }), Engine.storage_set(Local, { key: AppStore.username_key, value: u.username })]
+			Anonymous => [Engine.storage_remove(Local, AppStore.jwt_key), Engine.storage_remove(Local, AppStore.username_key)]
 		}
 		commands.map(Engine.command)
 	}
@@ -1148,9 +1148,9 @@ ConduitApp := [].{
 						},
 					),
 				),
-				Engine.on_post(AppStore.cells.nav.signal(), |url| [Engine.command(Push(url)), Engine.again({})], Engine.react_by(ConduitApp.here, |at, url, _| AppStore.moved(at, url))),
-				Engine.keep_current(ConduitApp.here.map2(AppStore.cells.ready.signal(), |w, ready| if (ready) ConduitApp.guard_for(w.loc, w.session) else ""), |u| if (u.is_empty()) [] else [Engine.command(Replace(u)), Engine.again({})], Engine.react_by(ConduitApp.here, |at, u, _| AppStore.moved(at, u))),
-				Engine.watch(ConduitApp.here.map2(AppStore.cells.article.cells.story.signal(), ConduitApp.title_of), |t| [Engine.command(Title(t))], Engine.ignore({})),
+				Engine.on_post(AppStore.cells.nav.signal(), |url| [Engine.command(Engine.push(url)), Engine.again({})], Engine.react_by(ConduitApp.here, |at, url, _| AppStore.moved(at, url))),
+				Engine.keep_current(ConduitApp.here.map2(AppStore.cells.ready.signal(), |w, ready| if (ready) ConduitApp.guard_for(w.loc, w.session) else ""), |u| if (u.is_empty()) [] else [Engine.command(Engine.replace(u)), Engine.again({})], Engine.react_by(ConduitApp.here, |at, u, _| AppStore.moved(at, u))),
+				Engine.watch(ConduitApp.here.map2(AppStore.cells.article.cells.story.signal(), ConduitApp.title_of), |t| [Engine.command(Engine.title(t))], Engine.ignore({})),
 				Engine.when(
 					AppStore.cells.ready.signal(),
 					|| Engine.watch_changes(session, ConduitApp.storage_plan, Engine.ignore({})),

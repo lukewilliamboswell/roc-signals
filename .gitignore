@@ -17,6 +17,7 @@ www/static/signals.css
 # Fuzzing campaigns.
 .fuzz-out/
 .roc-fuzz/
+.roc-star/
 
 # Fetched and built platform inputs.
 platform/targets/

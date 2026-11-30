@@ -171,7 +171,7 @@ WritesApp := [Writes].{
 					[
 						WritesApp.reader("paired", seen),
 						Html.button("Tap and score", [], taps.update(|n| n + 1).also(Engine.handle(|_| [WritesApp.cells.score.update(|n| n + 1)]))),
-						Engine.watch_changes(seen, |text| [Engine.command(Title("paired ${text}")), Engine.timer(10)], Engine.ignore({})),
+						Engine.watch_changes(seen, |text| [Engine.command(Engine.title("paired ${text}")), Engine.timer(10)], Engine.ignore({})),
 					],
 				)
 			},
@@ -197,7 +197,7 @@ WritesApp := [Writes].{
 					[
 						WritesApp.reader("rewarded", seen),
 						Html.button("Tap and reward", [], taps.lift().update(|n| n + 1).also(Engine.does([WritesApp.cells.bonus.update(|n| n + 1)]))),
-						Engine.watch_changes(seen, |text| [Engine.command(Title("rewarded ${text}")), Engine.timer(10)], Engine.ignore({})),
+						Engine.watch_changes(seen, |text| [Engine.command(Engine.title("rewarded ${text}")), Engine.timer(10)], Engine.ignore({})),
 					],
 				)
 			},

@@ -1,4 +1,4 @@
-import pf.Engine exposing [Elem, HandlerOf, In, Keyed, Root, Row, RowRef, State]
+import pf.Engine exposing [Elem, HandlerOf, In, Root, Row, RowRef, Selection, State]
 
 ## The js-framework-benchmark keyed table: two states (rows model, selected
 ## key), one keyed `each` whose template is described once per site.
@@ -103,7 +103,7 @@ Jfb := [].{
 		[Engine.element("button", [Engine.attr("type", "button"), Engine.class("btn btn-primary btn-block"), Engine.attr("id", id), Engine.on_click(h)], [Engine.text(label)])],
 	)
 
-	row_view : RowRef(Ctx, Item), Keyed(Ctx, Str), State(Ctx, Model), State(Ctx, Str) -> Elem(Row(Ctx, Item))
+	row_view : RowRef(Ctx, Item), Selection(Ctx, Str, Str), State(Ctx, Model), State(Ctx, Str) -> Elem(Row(Ctx, Item))
 	row_view = |row, sel, model, selected| {
 		key = row.key()
 		Engine.element(

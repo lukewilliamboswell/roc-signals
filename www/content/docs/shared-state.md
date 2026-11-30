@@ -228,7 +228,7 @@ after newer posts. A test that keeps only the latest post omits those paths.
 Under `keep_current`, test the decision with an admitted current result; the
 site's sequence specs check withholding of older steps.
 
-An example's roc-fuzz target tests its platform-free domain rules. It imports
+An example's roc-star target tests its platform-free domain rules. It imports
 nothing of the platform or another package of this repository. Decisions that
 return `Engine.Write` are checked by these pure `expect`s and the app's paired
 specs; they do not require the engine package in an example target.

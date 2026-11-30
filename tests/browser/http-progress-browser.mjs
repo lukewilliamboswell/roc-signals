@@ -99,8 +99,13 @@ try {
   const raw = await page.evaluate(() => {
     const u32 = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return [...b]; };
     const str = s => { const b = [...new TextEncoder().encode(s)]; return [...u32(b.length), ...b]; };
-    const bytes = (kind, cache = 1, credentials = 1, progress = 16) => new Uint8Array([0, 13, ...u32(1), kind, ...str("GET"), ...str("/data"), ...u32(0), ...(kind === 1 ? str("") : kind === 12 ? [1, ...Array(23).fill(0)] : []), ...u32(0), cache, credentials, ...u32(progress)]);
-    const decode = b => { const rt = make(); rt.files.set(1, new File([], "empty")); rt.bytes = b; new Uint8Array(rt.x.memory.buffer).set(b); rt.applyBatch(); return rt.fxOut[0]; };
+    const fileToken = 0x10001n;
+    const bytes = (kind, cache = 1, credentials = 1, progress = 16) => {
+      const body = [...str("GET"), ...str("/data"), ...u32(0), ...(kind === 1 ? str("") : kind === 12 ? Array(16).fill(0) : []), ...u32(0), cache, credentials];
+      const handles = kind === 12 ? [...u32(1), ...u32(Number(fileToken)), ...u32(0)] : u32(0);
+      return new Uint8Array([0, 32, ...u32(1), kind, 0, ...u32(progress), ...handles, ...u32(body.length), ...body]);
+    };
+    const decode = b => { const rt = make(); rt.files.set(fileToken, new File([], "empty")); rt.bytes = b; new Uint8Array(rt.x.memory.buffer).set(b); rt.applyBatch(); return rt.fxOut[0]; };
     const bad = [bytes(1, 0), bytes(1, 6), bytes(15, 1, 0), bytes(15, 1, 3), bytes(15, 1, 1, 15), bytes(15).slice(0, -1), new Uint8Array([...bytes(1), 255]), bytes(12, 2), bytes(12, 1, 3)];
     return [decode(bytes(1, 2, 2)).cache, decode(bytes(15, 5, 1, 0)).credentials, bad.map(b => { try { decode(b); return false; } catch { return true; } })];
   });

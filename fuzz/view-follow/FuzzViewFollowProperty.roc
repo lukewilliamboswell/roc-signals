@@ -1,6 +1,7 @@
-import fz.Fuzz
-import pf.TableCore exposing [Table]
-import pf.View
+import star.Fuzz
+import star.Star
+import engine.TableCore exposing [Table]
+import engine.View
 import FollowVectors
 
 ## A table view kept from its table's changes, held to a filter, a sort and
@@ -853,9 +854,9 @@ Input : { mode : U8, events : List(U8) }
 test! : Input => Fuzz.Outcome
 test! = |{ mode, events }| {
 	if mode == 1 and events.is_empty() {
-		Fuzz.expect_no_leaks!(|| series(200))
+		Star.expect_no_leaks!(|| series(200))
 	} else if mode == 2 and events.len() == 1 {
-		Fuzz.expect_no_leaks!(
+		Star.expect_no_leaks!(
 			|| {
 				# A declared example names its vector by index; an explored input
 				# may name any number, counted round the list.
@@ -868,7 +869,7 @@ test! = |{ mode, events }| {
 			},
 		)
 	} else {
-		Fuzz.expect_no_leaks!(|| run(steps_of(events)))
+		Star.expect_no_leaks!(|| run(steps_of(events)))
 	}
 	Fuzz.keep
 }

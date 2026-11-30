@@ -1,4 +1,4 @@
-// Real WebCrypto primitives behind independently encoded FX requests. The
+// Real WebCrypto primitives behind independently encoded service requests. The
 // fake host models only staging/release; it never supplies crypto answers.
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, pbkdf2Sync, webcrypto } from "node:crypto";
@@ -15,16 +15,21 @@ const word = value => [value & 255, (value >>> 8) & 255, (value >>> 16) & 255, v
 const wide = value => { const bytes = new Uint8Array(8); new DataView(bytes.buffer).setBigUint64(0, BigInt(value), true); return [...bytes]; };
 const block = bytes => [...word(bytes.length), ...bytes];
 const section = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
-const declarations = Uint8Array.from([...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolFixtureSection, ...section(14, [0])]);
-const FX = protocolFixtureFacts.ops.find(row => row.name === "FX").code;
-const batch = (operation, operands, id = 1) => Uint8Array.from([0, FX, ...word(id), 21, operation, ...operands]);
+const declarations = Uint8Array.from([...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolFixtureSection, ...section(14, [0]), ...section(16, [0, ...word(0)])]);
+const SERVICE_FX = protocolFixtureFacts.ops.find(row => row.name === "SERVICE_FX").code;
+const batch = (operation, operands, id = 1) => {
+  const keyed = operation === 3 || operation === 4;
+  const handles = keyed ? operands.slice(0, 8) : [];
+  const body = [operation, ...operands.slice(handles.length)];
+  return Uint8Array.from([0, SERVICE_FX, ...word(id), 21, 0, ...word(0), ...word(keyed ? 1 : 0), ...handles, ...block(body)]);
+};
 const flatten = payload => payload.parts ? Buffer.concat(payload.parts.map(part => Buffer.from(part))) : Buffer.from(payload);
 const settle = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve(); };
 const quiet = run => { const original = console.error; console.error = () => {}; try { return run(); } finally { console.error = original; } };
 
 function fixture(options = {}) {
   const memory = new WebAssembly.Memory({ initial: 4 });
-  let commandLength = 0, stagedLength = 0, minted = 0, nextToken = 100n, released = [];
+  let commandLength = 0, stagedLength = 0, minted = 0, nextToken = 0x20064n, released = [];
   const calls = [];
   let room = 64;
   const x = {
@@ -33,11 +38,20 @@ function fixture(options = {}) {
     cmd_ptr: () => 0, cmd_len: () => commandLength,
     payload_reserve(length) { stagedLength = length; memory.grow(1); return 65536; },
     event(node, handler) { calls.push({ node, handler, payload: new Uint8Array(memory.buffer, 65536, stagedLength).slice(), keyed: false }); commandLength = 0; return 0; },
-    event_key(node, handler) { calls.push({ node, handler, payload: new Uint8Array(memory.buffer, 65536, stagedLength).slice(), keyed: true }); commandLength = 0; return 0; },
-    keys_stage(count) { memory.grow(1); minted += Math.min(count, room); if (count && room) { new DataView(memory.buffer).setBigUint64(32768, nextToken++, true); room -= 1; return 1; } return 0; },
-    keys_tokens: () => 32768,
-    keys_released() { const count = released.length; released.forEach((token, index) => new DataView(memory.buffer).setBigUint64(32768 + index * 8, token, true)); released = []; return count; },
-    files_released: () => 0, fault: () => 0, err_ptr: () => 0, err_len: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
+    event_service(handler) {
+      const record = new Uint8Array(memory.buffer, 65536, stagedLength);
+      const view = new DataView(record.buffer, record.byteOffset, record.length);
+      assert.deepEqual([...record.subarray(0, 2)], [32, 1]);
+      assert.equal(view.getUint32(8, true), record.length - 12);
+      calls.push({ node: 0xffffffff, handler, payload: Uint8Array.from([view.getUint16(2, true), ...record.subarray(12)]), keyed: view.getUint32(4, true) === 1 });
+      commandLength = 0;
+      return 0;
+    },
+    handles_begin() {},
+    handles_stage(kind, count) { assert.equal(kind, 2); memory.grow(1); minted += Math.min(count, room); if (count && room) { new DataView(memory.buffer).setBigUint64(32768, nextToken++, true); room -= 1; return 1; } return 0; },
+    handles_tokens: () => 32768,
+    handles_released(kind) { if (kind !== 2) return 0; const count = released.length; released.forEach((token, index) => new DataView(memory.buffer).setBigUint64(32768 + index * 8, token, true)); released = []; return count; },
+    fault: () => 0, err_ptr: () => 0, err_len: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
   };
   const root = { nodeType: 1, hasAttributeNS: () => false, addEventListener() {}, removeEventListener() {}, textContent: "" };
   const window = { crypto: webcrypto, addEventListener() {}, removeEventListener() {}, navigator: {} };
@@ -57,7 +71,7 @@ async function keyOf(fixtureValue, hash = 1) {
   assert.equal(await fixtureValue.runtime.runEffect(1), true);
   assert.deepEqual([...fixtureValue.calls.at(-1).payload], [27]);
   assert.equal(fixtureValue.calls.at(-1).keyed, true);
-  return fixtureValue.runtime.keys.get(100n);
+  return fixtureValue.runtime.keys.get(0x20064n);
 }
 
 await check("PBKDF2 SHA-256 and SHA-512 yield non-extractable AES-256-GCM keys", async () => {
@@ -76,7 +90,7 @@ await check("PBKDF2 SHA-256 and SHA-512 yield non-extractable AES-256-GCM keys",
     const iv = Buffer.alloc(12, 3), plaintext = text("secret"), associated = text("project-7");
     const cipher = createCipheriv("aes-256-gcm", expected, iv); cipher.setAAD(associated);
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
-    f.apply(batch(4, [...wide(100), ...block(iv), ...block(ciphertext), ...block(associated)], 2));
+    f.apply(batch(4, [...wide(0x20064), ...block(iv), ...block(ciphertext), ...block(associated)], 2));
     await f.runtime.runEffect(2);
     assert.deepEqual(flatten(f.calls.at(-1).payload), Buffer.concat([Buffer.from([28]), Buffer.from(plaintext)]));
     f.runtime.unmount();
@@ -89,20 +103,20 @@ await check("fresh IVs, exact binary round trip and authentication failures", as
   f.runtime.manual = true; await keyOf(f); f.runtime.manual = false;
   const plaintext = Uint8Array.from([0, 255, 128, 1, 0, 13, 10]), associated = text("a project id");
   f.runtime.manual = true;
-  f.apply(batch(3, [...wide(100), ...block(plaintext), ...block(associated)], 2));
+  f.apply(batch(3, [...wide(0x20064), ...block(plaintext), ...block(associated)], 2));
   f.runtime.manual = false;
   await f.runtime.runEffect(2);
   const sealed = f.calls.at(-1).payload;
   const first = flatten(sealed);
   assert.equal(first[0], 29); assert.equal(first.length, 1 + 12 + plaintext.length + 16);
   f.runtime.manual = true;
-  f.apply(batch(3, [...wide(100), ...block(plaintext), ...block(associated)], 3));
+  f.apply(batch(3, [...wide(0x20064), ...block(plaintext), ...block(associated)], 3));
   f.runtime.manual = false; await f.runtime.runEffect(3);
   const second = flatten(f.calls.at(-1).payload);
   assert.notDeepEqual(first.subarray(1, 13), second.subarray(1, 13));
   const iv = first.subarray(1, 13), ciphertext = first.subarray(13);
   const runDecrypt = async (body, context, id) => {
-    f.runtime.manual = true; f.apply(batch(4, [...wide(100), ...block(iv), ...block(body), ...block(context)], id));
+    f.runtime.manual = true; f.apply(batch(4, [...wide(0x20064), ...block(iv), ...block(body), ...block(context)], id));
     await f.runtime.runEffect(id); return flatten(f.calls.at(-1).payload);
   };
   assert.deepEqual(await runDecrypt(ciphertext, associated, 4), Buffer.concat([Buffer.from([28]), Buffer.from(plaintext)]));
@@ -146,7 +160,7 @@ await check("production randomness chunks CSPRNG calls and never falls back", as
   assert.deepEqual([...failed.calls.at(-1).payload], [30, 1]);
   const encrypting = fixture(); await keyOf(encrypting);
   encrypting.runtime.win = { crypto: { subtle: webcrypto.subtle, getRandomValues() { throw new Error("no entropy"); } } };
-  encrypting.apply(batch(3, [...wide(100), ...block([]), ...block([])], 2));
+  encrypting.apply(batch(3, [...wide(0x20064), ...block([]), ...block([])], 2));
   encrypting.runtime.manual = false; await encrypting.runtime.runEffect(2);
   assert.deepEqual([...encrypting.calls.at(-1).payload], [30, 1]);
 });
@@ -185,15 +199,15 @@ await check("key slots refuse atomically and released tokens drop only their own
   f.room(0); f.apply(derive()); await f.runtime.runEffect(1);
   assert.equal(f.runtime.keys.size, 1); assert.equal(f.minted(), 1);
   assert.deepEqual([...f.calls.at(-1).payload], [30, 5]); assert.equal(f.calls.at(-1).keyed, false);
-  f.runtime.keys.set(101n, {}); f.releases([100]); f.runtime.releaseKeys();
-  assert.equal(f.runtime.keys.has(100n), false); assert.equal(f.runtime.keys.has(101n), true);
+  f.runtime.keys.set(0x20065n, {}); f.releases([0x20064]); f.runtime.releaseKeys();
+  assert.equal(f.runtime.keys.has(0x20064n), false); assert.equal(f.runtime.keys.has(0x20065n), true);
   f.runtime.unmount(); assert.equal(f.runtime.keys.size, 0);
 });
 
 await check("a request captures its key before its last handle is released", async () => {
   const f = fixture(); await keyOf(f);
-  f.releases([100]);
-  f.apply(batch(3, [...wide(100), ...block(text("kept for this operation")), ...block([])], 2));
+  f.releases([0x20064]);
+  f.apply(batch(3, [...wide(0x20064), ...block(text("kept for this operation")), ...block([])], 2));
   assert.equal(f.runtime.keys.size, 0);
   await f.runtime.runEffect(2);
   assert.equal(flatten(f.calls.at(-1).payload)[0], 29);
@@ -231,15 +245,15 @@ await check("combined byte ceilings accept exactly the native contract and refus
   assert.deepEqual(await run(derive(1, new Uint8Array(16), new Uint8Array(16), 100)), Buffer.from([27]));
   assert.deepEqual(await run(derive(1, new Uint8Array(17), new Uint8Array(16), 100)), Buffer.from([30, 2]));
   const plaintext = new Uint8Array(8).fill(11), associated = new Uint8Array(8).fill(22);
-  const sealed = await run(batch(3, [...wide(100), ...block(plaintext), ...block(associated)]));
+  const sealed = await run(batch(3, [...wide(0x20064), ...block(plaintext), ...block(associated)]));
   assert.equal(sealed[0], 29); assert.equal(sealed.length, 37);
-  assert.deepEqual(await run(batch(3, [...wide(100), ...block(new Uint8Array(9)), ...block(associated)])), Buffer.from([30, 2]));
-  assert.deepEqual(await run(batch(3, [...wide(100), ...block(plaintext), ...block(new Uint8Array(9))])), Buffer.from([30, 2]));
+  assert.deepEqual(await run(batch(3, [...wide(0x20064), ...block(new Uint8Array(9)), ...block(associated)])), Buffer.from([30, 2]));
+  assert.deepEqual(await run(batch(3, [...wide(0x20064), ...block(plaintext), ...block(new Uint8Array(9))])), Buffer.from([30, 2]));
   const iv = sealed.subarray(1, 13), ciphertext = sealed.subarray(13);
-  assert.deepEqual(await run(batch(4, [...wide(100), ...block(iv), ...block(ciphertext), ...block(associated)])), Buffer.concat([Buffer.from([28]), plaintext]));
-  assert.deepEqual(await run(batch(4, [...wide(100), ...block(iv), ...block(ciphertext), ...block(new Uint8Array(9))])), Buffer.from([30, 2]));
-  assert.deepEqual(await run(batch(4, [...wide(100), ...block(new Uint8Array(11)), ...block(ciphertext), ...block(associated)])), Buffer.from([30, 3]));
-  assert.deepEqual(await run(batch(4, [...wide(100), ...block(iv), ...block(new Uint8Array(15)), ...block([])])), Buffer.from([30, 3]));
+  assert.deepEqual(await run(batch(4, [...wide(0x20064), ...block(iv), ...block(ciphertext), ...block(associated)])), Buffer.concat([Buffer.from([28]), plaintext]));
+  assert.deepEqual(await run(batch(4, [...wide(0x20064), ...block(iv), ...block(ciphertext), ...block(new Uint8Array(9))])), Buffer.from([30, 2]));
+  assert.deepEqual(await run(batch(4, [...wide(0x20064), ...block(new Uint8Array(11)), ...block(ciphertext), ...block(associated)])), Buffer.from([30, 3]));
+  assert.deepEqual(await run(batch(4, [...wide(0x20064), ...block(iv), ...block(new Uint8Array(15)), ...block([])])), Buffer.from([30, 3]));
   assert.equal((await run(batch(5, [3, ...block(new Uint8Array(32))]))).length, 65);
   assert.deepEqual(await run(batch(5, [3, ...block(new Uint8Array(33))])), Buffer.from([30, 2]));
   assert.equal((await run(batch(1, wide(32)))).length, 33);
@@ -280,10 +294,10 @@ await check("64 retained keys remain usable while sequential derivations release
   f.apply(derive()); await f.runtime.runEffect(1);
   assert.deepEqual([...f.calls.at(-1).payload], [30, 5]);
   assert.equal(f.runtime.keys.size, 64);
-  f.releases([100]); f.runtime.releaseKeys(); f.room(1);
+  f.releases([0x20064]); f.runtime.releaseKeys(); f.room(1);
   f.apply(derive()); await f.runtime.runEffect(1);
   assert.deepEqual([...f.calls.at(-1).payload], [27]);
-  assert.equal(f.runtime.keys.size, 64); assert.equal(f.runtime.keys.has(100n), false);
+  assert.equal(f.runtime.keys.size, 64); assert.equal(f.runtime.keys.has(0x20064n), false);
   f.runtime.unmount(); assert.equal(f.runtime.keys.size, 0);
 });
 
@@ -297,7 +311,7 @@ await check("zero random bytes succeeds without requiring a secure source", asyn
 
 await check("full U64 key tokens stay distinct through staging, lookup, release and in-flight capture", async () => {
   const f = fixture();
-  const first = 18446744073709551614n, second = first + 1n;
+  const first = 0xffffffffff02fffen, second = first + 1n;
   f.nextToken(first);
   f.apply(derive(1)); await f.runtime.runEffect(1);
   f.apply(derive(3)); await f.runtime.runEffect(1);

@@ -318,7 +318,7 @@ result = |{}| Worker.resource_when(
 					),
 					preview(remote.map(|latest| latest.answered().map_ok(|c| c.output))),
 					# Saving, in the turn of the click that asked for it.
-					Engine.on_post(save.signal(), |out| [Engine.command(File.save(out, {}))], Engine.ignore({})),
+					Engine.on_post(save.signal(), |out| [Engine.command(File.download(out, {}))], Engine.ignore({})),
 				],
 			)
 		},

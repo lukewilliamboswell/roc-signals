@@ -1,4 +1,4 @@
-import fz.Fuzz
+import star.Fuzz
 import Log
 
 ## The Log Explorer's index, against a model that reads the whole text at

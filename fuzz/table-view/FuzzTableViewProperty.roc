@@ -1,8 +1,9 @@
-import fz.Fuzz
-import pf.Core
+import star.Fuzz
+import star.Star
+import engine.Core
 import pf.Order
 import pf.Dom
-import pf.Engine exposing [Elem, Signal, State, Table]
+import engine.Engine exposing [Elem, Signal, State, Table]
 
 ## Tables and their views: bytes decode into a session of events over one
 ## app, and after every event each view must draw what a model that filters,
@@ -644,7 +645,7 @@ press = |name, handler| Engine.element("button", [Engine.attr("data-do", name), 
 ## state of the row's own. `bump` and `tint` write the row through its
 ## `State`, `drop` removes it through the table's cell, `mark` writes the
 ## row's state and `both` writes that state and the row as one event.
-row_view : Engine.Cell(st, Table(U64, Item)), Signal(Engine.Row(ctx, U64), U64), State(Engine.Row(ctx, U64), Item) -> Elem(Engine.Row(ctx, U64))
+row_view : Engine.Cell(st, Table(U64, Item)), Signal(Engine.ViewRow(ctx, U64), U64), State(Engine.ViewRow(ctx, U64), Item) -> Elem(Engine.ViewRow(ctx, U64))
 	where [ctx.store : () -> Engine.Reach(ctx, st)]
 row_view = |table, key, row| Engine.element(
 	"li",
@@ -1196,7 +1197,7 @@ S : { eng : Core.App(Live), dom : Dom.Model, model : Model }
 ## Mount the app through its program's driver, as a host does.
 mount : {} -> S
 mount = |{}| {
-	program = Engine.program_store({ storage_keys: [], max_inflight: 8 }, |_| started({}), |_| page({}))
+	program = Engine.program_store({ max_inflight: 8 }, || started({}), || page({}))
 	(eng, cmds, _) = (Core.driver(program).init)([])
 	{ eng, dom: Dom.apply(Dom.new({}), cmds), model: model_start }
 }
@@ -1422,9 +1423,9 @@ Input : { mode : U8, events : List(U8) }
 test! : Input => Fuzz.Outcome
 test! = |{ mode, events }| {
 	if mode == 1 {
-		Fuzz.expect_no_leaks!(|| series(17 + events.len().to_u64(), 160))
+		Star.expect_no_leaks!(|| series(17 + events.len().to_u64(), 160))
 	} else {
-		Fuzz.expect_no_leaks!(|| run(steps_of(events)))
+		Star.expect_no_leaks!(|| run(steps_of(events)))
 	}
 	Fuzz.keep
 }

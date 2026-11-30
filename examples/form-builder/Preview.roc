@@ -1,4 +1,4 @@
-import pf.Engine exposing [Cell, Elem, Row, Signal, State, Table]
+import pf.Engine exposing [Cell, Elem, Signal, State, Table, ViewRow]
 import pf.Html
 import Form
 import Schema
@@ -166,7 +166,7 @@ Preview := [].{
 ## entry of the answers' cell, which it reads by its number: that reading
 ## is evaluated on every write of the answers, and pruned where it is the
 ## same.
-answer_row : Cell(st, Form.Answers), { key : Signal(Row(ctx, U64), U64), field : State(Row(ctx, U64), Form.Field), attempted : Signal(Row(ctx, U64), Bool) } -> Elem(Row(ctx, U64))
+answer_row : Cell(st, Form.Answers), { key : Signal(ViewRow(ctx, U64), U64), field : State(ViewRow(ctx, U64), Form.Field), attempted : Signal(ViewRow(ctx, U64), Bool) } -> Elem(ViewRow(ctx, U64))
 	where [ctx.store : () -> Engine.Reach(ctx, st)]
 answer_row = |answers, { key, field, attempted }| {
 	named = |prefix| key.map(|number| "${prefix} ${Form.id_of(number)}")

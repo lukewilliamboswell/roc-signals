@@ -1,5 +1,5 @@
-import fz.Fuzz
-import pf.Reconcile
+import star.Fuzz
+import engine.Reconcile
 
 ## The plan of a keyed reconciliation, held to the lists it reconciles:
 ## bytes decode into an old list of distinct keys, up to 3000 of them, and

@@ -1,11 +1,15 @@
-import fz.Fuzz
-import pf.Core
+import star.Fuzz
+import star.Star
+import engine.Core
 import pf.Dom
-import pf.Engine
+import pf.Engine as WebEngine
+import engine.Engine
 import pf.SpecRunner
-import pf.WorkerCodec
+import engine.WireCodec
 import pf.Wire
 import pf.Worker
+import engine.EngineHost
+import engine.Services
 
 ## Generated structure: bytes decode into a site tree and a session over it,
 ## so the engine meets nestings no fixed app happens to contain.
@@ -226,7 +230,7 @@ flat = |n, g, inner| match n {
 			|d| {
 				tied = layer_i.lift().map2(d, |x, twice| "${x.to_str()}~${twice.to_str()}")
 				seen = tied.map2(layer_j.lift(), |both, y| "${pair_mark}${both}~${y.to_str()}")
-				Core.element("p", [], [Core.text_s(seen), Core.watch(seen, |text| [Core.command(Title(text))], Core.ignore({}))])
+				Core.element("p", [], [Core.text_s(seen), Core.watch(seen, |text| [Core.command(WebEngine.title(text))], Core.ignore({}))])
 			},
 		)
 	}
@@ -254,7 +258,7 @@ flat = |n, g, inner| match n {
 			} else if k == 2 or pure {
 				Core.resource(v, { init: 0.U64, pending: |_, a| a + 7, plan: |_| [], resolve: |s, _, _| s }, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
 			} else if k == 3 {
-				Core.resource(v, { init: 0.U64, pending: |_, a| a * 10, plan: |_| [Core.timer(10)], resolve: |s, _, _| s + 1 }, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
+				Core.resource(v, { init: 0.U64, pending: |_, a| a * 10, plan: |_| [WebEngine.timer(10)], resolve: |s, _, _| s + 1 }, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
 			} else {
 				Core.resource(v, job_cfg, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
 			}
@@ -284,7 +288,7 @@ flat = |n, g, inner| match n {
 	}
 	Watch(k, i) => {
 		v = val_of(g, i)
-		plan = |x| [Core.command(Title("t${x.to_str()}"))]
+		plan = |x| [Core.command(WebEngine.title("t${x.to_str()}"))]
 		if k % 3 == 0 {
 			Core.watch(v, plan, Core.ignore({}))
 		} else if k % 3 == 1 {
@@ -326,8 +330,8 @@ tripler = Worker.task({ name: "roc-signals.test/structure/triple", run!: |bytes|
 tripled : List(U8) -> List(U8)
 tripled = |input| {
 	bytes : Wire.Bytes
-	bytes = WorkerCodec.decode(input) ?? crash "structure: a job's input is not the task's"
-	WorkerCodec.encode(Wire.Bytes.from_list(triple(bytes.to_list()))).append(0)
+	bytes = WireCodec.decode(input) ?? crash "structure: a job's input is not the task's"
+	WireCodec.encode(Wire.Bytes.from_list(triple(bytes.to_list()))).append(0)
 }
 
 ## A layer that follows a worker job for its input: the output's byte sum,
@@ -342,14 +346,13 @@ job_cfg = {
 	init: 0,
 	pending: |_, a| a + 3,
 	plan: |a| [Core.raw(tripler.request(Wire.Bytes.from_list([a.to_u8_wrap(), 1])))],
-	resolve: |s, _, raw| match raw_result(raw) {
-		Work(_) =>
-			match tripler.result(raw_result(raw)) {
-				Ok(out) => out.to_list().fold(0, |acc, x| acc + x.to_u64())
-				Err(_) => s + 3000
-			}
-		WorkLost(_) => s + 1000
-		Timeout => s + 2000
+	resolve: |s, _, raw| match EngineHost.service_outcome(raw_result(raw)) {
+		Ok(Answered(_)) => match tripler.result(raw_result(raw)) {
+			Ok(out) => out.to_list().fold(0, |acc, x| acc + x.to_u64())
+			Err(Lost(_)) => s + 1000
+			Err(Timeout) => s + 2000
+			Err(_) => s + 3000
+		}
 		_ => s
 	},
 }
@@ -464,11 +467,11 @@ view = |tree, pure, init| Core.state(
 ## issued and not yet answered or cancelled (id and input).
 S : { eng : Core.App({}), dom : Dom.Model, clicks : U64, jobs : List((U32, List(U8))), guard : Bool }
 
-## Mount through the program's driver, so the worker catalogue is the one
-## a host would see.
+## Mount through the engine's normal driver. The oracle recognizes the Web
+## worker request that the typed task puts on the service stream.
 mount : List(Node), Bool, U64 -> S
 mount = |tree, pure, init| {
-	program = Core.program(|| view(tree, pure, init)).with_workers([tripler.registration()])
+	program = Core.program(|| view(tree, pure, init))
 	(a, c, _) = (Core.driver(program).init)([])
 	absorb({ eng: a, dom: Dom.new({}), clicks: 0, jobs: [], guard: False }, a, c, "")
 }
@@ -496,7 +499,12 @@ absorb = |s, a, c, what| {
 	}
 	jobs = fx.fold(
 		s.jobs,
-		|acc, cmd| match cmd {
+		|acc, cmd| match (
+			match cmd {
+				ServiceAsk(request) => Dom.web_service_ask(request)
+				_ => cmd
+			}
+		) {
 			Work(id, job) => acc.append((id, job.input))
 			Cancel(id) => acc.keep_if(|(j, _)| j != id)
 			_ => acc
@@ -576,7 +584,12 @@ turns_at = 30
 half_seen : U64, List(U64), List(Dom.FxCmd), U64 -> Try({}, Str)
 half_seen = |held, written, fx, turns| {
 	for cmd in fx {
-		match cmd {
+		match (
+			match cmd {
+				ServiceCommand(service) => Dom.web_service_command(service)
+				_ => cmd
+			}
+		) {
 			Title(title) =>
 				if unpaired(title) {
 					return Err("a watch was issued for \"${title}\", a derived value beside a layer it does not follow")
@@ -657,6 +670,9 @@ scratch_check = |s, tree, what| {
 click_candidates : Dom.Model -> List((U64, Str))
 click_candidates = |dom| SpecRunner.candidates(dom).keep_if(|(_, event)| event == "click")
 
+job_result : U16, List(U8) -> Core.Result
+job_result = |tag, payload| ServiceResult(Services.result(Answered({ tag, payload, handles: [] })))
+
 step : S, U64, U64 -> (S, Str)
 step = |s, op, b| {
 	if op % 4 == 3 {
@@ -665,13 +681,13 @@ step = |s, op, b| {
 				(res, what) = match s.jobs.find_first(|(j, _)| j == id) {
 					Ok((_, input)) =>
 						if b % 5 == 0 {
-							(WorkLost(AppCrash), "lose job")
+							(job_result(11, [4]), "lose job")
 						} else if b % 5 == 1 {
-							(Timeout, "time out job")
+							(job_result(7, []), "time out job")
 						} else {
-							(Work({ output: tripled(input), files: [] }), "run job")
+							(job_result(10, [0, 0, 0, 0].concat(tripled(input))), "run job")
 						}
-					Err(_) => (Fired(s.clicks.to_i64_wrap()), "fire timer")
+					Err(_) => (job_result(5, SpecRunner.put_u64([], s.clicks)), "fire timer")
 				}
 				(a, c) = Core.take_cmds(Core.result(s.eng, id, res), [])
 				named = "${what} ${id.to_str()}"
@@ -820,7 +836,7 @@ run_input = |{ mode, tree, events }| {
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	Fuzz.expect_no_leaks!(|| run_input(input))
+	Star.expect_no_leaks!(|| run_input(input))
 	Fuzz.keep
 }
 

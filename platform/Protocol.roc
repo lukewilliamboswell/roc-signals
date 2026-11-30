@@ -5,7 +5,7 @@ Protocol := [].{
 
 	## A consumer's supported framing version, checked independently of Core.
 	version : U32
-	version = 23
+	version = 24
 
 	## One named byte value; the name carries no executable protocol behavior.
 	Code : { code : U8, name : Str }
@@ -37,25 +37,27 @@ Protocol := [].{
 		{ code: 10, name: "TEXTNODE" },
 		{ code: 11, name: "LISTEN" },
 		{ code: 12, name: "SETTEXT" },
-		{ code: 13, name: "FX" },
+		{ code: 13, name: "RESERVED_13" },
 		{ code: 14, name: "CANCEL" },
-		{ code: 15, name: "NAV" },
-		{ code: 16, name: "STORAGE" },
-		{ code: 17, name: "TITLE" },
+		{ code: 15, name: "RESERVED_15" },
+		{ code: 16, name: "RESERVED_16" },
+		{ code: 17, name: "RESERVED_17" },
 		{ code: 18, name: "REF" },
-		{ code: 19, name: "PORT" },
-		{ code: 20, name: "SAVE" },
+		{ code: 19, name: "RESERVED_19" },
+		{ code: 20, name: "RESERVED_20" },
 		{ code: 21, name: "PROP" },
 		{ code: 22, name: "HPROP" },
 		{ code: 23, name: "RELEASE" },
 		{ code: 24, name: "TRANSITION" },
 		{ code: 25, name: "GUARD" },
 		{ code: 26, name: "COMMENT" },
-		{ code: 27, name: "UNSENT" },
+		{ code: 27, name: "RESERVED_27" },
 		{ code: 28, name: "STARTUP" },
 		{ code: 29, name: "STARTUP_ACK" },
 		{ code: 30, name: "STARTUP_COMPLETE" },
 		{ code: 31, name: "OPPORTUNITY" },
+		{ code: 32, name: "SERVICE_FX" },
+		{ code: 33, name: "SERVICE_CMD" },
 	]
 
 	## Trace labels do not validate commands. A decoder rejects unknown bytes at
@@ -127,14 +129,16 @@ Protocol := [].{
 		{ code: 5, name: "force-cache" },
 	]
 
+	# Keep this and namespaces as call initializers until the compiler stops
+	# coalescing distinct same-length literals: https://github.com/roc-lang/roc/issues/13618
 	## The two credential modes expressible by the wire, in byte order.
 	http_credentials : List(Code)
-	http_credentials = [{ code: 1, name: "same-origin" }, { code: 2, name: "include" }]
+	http_credentials = (|| [{ code: 1, name: "same-origin" }, { code: 2, name: "include" }])()
 
 	## Expanded-name namespace tags. URI carries an explicit nonempty URI;
 	## aliases compare by their resulting URI, never by this compact spelling.
 	namespaces : List(Code)
-	namespaces = [{ code: 0, name: "HTML" }, { code: 1, name: "SVG" }, { code: 2, name: "MATHML" }, { code: 3, name: "NONE" }, { code: 4, name: "URI" }]
+	namespaces = (|| [{ code: 0, name: "HTML" }, { code: 1, name: "SVG" }, { code: 2, name: "MATHML" }, { code: 3, name: "NONE" }, { code: 4, name: "URI" }])()
 
 	## Template node kinds occupy their own number space, separate from holes.
 	template_nodes : List(Code)

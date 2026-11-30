@@ -39,9 +39,9 @@ try {
     const wide = value => { const bytes = new Uint8Array(8); new DataView(bytes.buffer).setBigUint64(0, BigInt(value), true); return [...bytes]; };
     const block = bytes => [...word(bytes.length), ...bytes];
     const section = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
-    const declarations = Uint8Array.from([...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...fixtureSection, ...section(14, [0])]);
+    const declarations = Uint8Array.from([...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...fixtureSection, ...section(14, [0]), ...section(16, [0, ...word(0)])]);
     const memory = new WebAssembly.Memory({ initial: 3 });
-    const keyBase = 18446744073709551614n;
+    const keyBase = 0x1000000000020001n;
     let length = 0, staged = 0, token = keyBase, release = [], keyStages = 0;
     const calls = [];
     const x = {
@@ -50,11 +50,19 @@ try {
       cmd_ptr: () => 0, cmd_len: () => length,
       payload_reserve(count) { staged = count; memory.grow(1); return 65536; },
       event(node, id) { calls.push({ node, id, payload: [...new Uint8Array(memory.buffer, 65536, staged)], key: false }); length = 0; return 0; },
-      event_key(node, id) { calls.push({ node, id, payload: [...new Uint8Array(memory.buffer, 65536, staged)], key: true }); length = 0; return 0; },
-      keys_stage() { memory.grow(1); new DataView(memory.buffer).setBigUint64(32768, token++, true); keyStages++; return 1; },
-      keys_tokens: () => 32768,
-      keys_released() { const count = release.length; release.forEach((value, index) => new DataView(memory.buffer).setBigUint64(32768 + index * 8, BigInt(value), true)); release = []; return count; },
-      files_released: () => 0, work_len: () => 0, metric: () => 0n, fault: () => 0, drop() {},
+      event_service(id) {
+        const record = new Uint8Array(memory.buffer, 65536, staged);
+        const view = new DataView(record.buffer, record.byteOffset, record.length);
+        if (record[0] !== 32 || record[1] !== 1 || record.length !== 12 + view.getUint32(8, true)) throw new Error("bad crypto answer frame");
+        calls.push({ id, payload: [view.getUint16(2, true), ...record.subarray(12)] });
+        length = 0;
+        return 0;
+      },
+      handles_begin() {},
+      handles_stage(kind) { if (kind !== 2) throw new Error("wrong crypto handle kind"); memory.grow(1); new DataView(memory.buffer).setBigUint64(32768, token++, true); keyStages++; return 1; },
+      handles_tokens: () => 32768,
+      handles_released(kind) { if (kind !== 2) return 0; const count = release.length; release.forEach((value, index) => new DataView(memory.buffer).setBigUint64(32768 + index * 8, BigInt(value), true)); release = []; return count; },
+      work_len: () => 0, metric: () => 0n, fault: () => 0, drop() {},
     };
     const root = document.createElement("div"); document.body.append(root);
     const runtime = new RocEngineRuntime(x, root, { manualEffects: true });
@@ -62,7 +70,9 @@ try {
     let next = 1;
     const run = async (operation, operands, production = false) => {
       const id = next++;
-      const batch = Uint8Array.from([0, 13, ...word(id), 21, operation, ...operands]);
+      const keyed = operation === 3 || operation === 4;
+      const handles = keyed ? operands.slice(0, 8) : [];
+      const batch = Uint8Array.from([0, 32, ...word(id), 21, 0, ...word(0), ...word(keyed ? 1 : 0), ...handles, ...block([operation, ...operands.slice(handles.length)])]);
       runtime.manual = true; new Uint8Array(memory.buffer).set(batch); length = batch.length;
       runtime.guard(() => runtime.apply());
       if (runtime.poisoned) throw new Error(runtime.poisoned.message);

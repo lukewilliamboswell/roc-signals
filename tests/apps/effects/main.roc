@@ -1,4 +1,4 @@
-app [main] { pf: platform "../../../platform/main.roc" }
+app [main] { engine: "../../../engine/main.roc", pf: platform "../../../platform/main.roc" }
 
 import pf.Engine
 import FxApp

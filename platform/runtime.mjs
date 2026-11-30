@@ -1,8 +1,10 @@
 import { StartupFrame } from "./startup.mjs";
+import { browserHandoffs, handoffLink, readHandoffCatalogue, takeBrowserHandoffs } from "./handoffs.mjs";
+import { FILE_OPEN, FILE_REPLACE, FILE_SAVE_AS, FileService, decodeFileRequest, encodeSnapshots } from "./file-service.mjs";
 import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, checkedSeed, browserSeed, checkedZone, probeTimeZone } from "./environment.mjs";
 
 // Browser runtime of the web platform. The engine, which is Roc code
-// (platform/Core.roc, behind the authoring API in platform/Engine.roc),
+// (engine/Core.roc, behind the authoring API in platform/Engine.roc),
 // decides everything; this file applies its command bytes to the DOM and
 // routes DOM events back as (node id, handler number, payload bytes).
 // Commands are read straight out of Wasm linear memory after each call; views
@@ -30,9 +32,9 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // batch and drain. A drain delivers at most MAX_QUEUED turns for raised
 // entries, bounding a one-event-per-turn feedback loop.
 //
-// Effects (see "Effects" in Engine.roc): the engine emits FX requests with
-// ids, CANCEL, NAV, STORAGE and TITLE commands. They are collected while a
-// batch is applied and performed after its DOM changes. A marked transition
+// Effects: the engine emits SERVICE_FX requests with ids, SERVICE_CMD
+// commands and CANCEL commands. The runtime collects them while applying a
+// batch and performs them after its DOM changes. A marked transition
 // performs commands naming no node before waiting for its update callback;
 // node commands and shown properties wait until its DOM changes are applied.
 // The page instance cannot be called or staged while that batch is waiting.
@@ -47,7 +49,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // clears its timeout timer. Disposal never cancels one (it reparents), so
 // a request that is not superseded is always answered.
 //
-// Work (FX kind 8): a job of a task of the app's catalogue runs in a Web
+// Work (service request kind 8): a job of a task of the app's catalogue runs in a Web
 // Worker that instantiates this same compiled module (`worker.mjs`,
 // beside this file or at options.workerUrl). The pool holds at most
 // options.maxWorkers workers (default min(hardwareConcurrency, 8)), one job
@@ -91,11 +93,11 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 //
 // Files (design.md, "Files"): the runtime holds each file the app was given
 // as the browser's own `File`, under the token of the handle the host minted
-// for it (`files_stage`). The app's handles live on Roc's reference count;
+// for it (`handles_stage`). The app's handles live on Roc's reference count;
 // after every call whose batch the runtime applied and whose effects it
-// performed, `files_released` lists the handles Roc let go, and the runtime
+// performed, `handles_released` lists the handles Roc let go, and the runtime
 // lets go of their files. Poisoning or unmounting lets go of all of them.
-// A work request names the files its input holds (FX kind 8): the runtime
+// A work request names the files its input holds (service request kind 8): the runtime
 // resolves them while the batch's released handles still name their files
 // and posts the whole files with the job, by reference; the worker mints a
 // handle for each in its instance, and the job reads the ranges it needs
@@ -104,7 +106,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // handles; when the page has no slots for all of them the job is answered
 // WorkLost(resource_limit).
 //
-// Operations on a file the app holds (FX kinds 11 and up) are performed here,
+// Operations on a file the app holds are performed here,
 // on the browser's own `File`, which each request resolves when the batch is
 // applied and holds until it is answered. A page read (kind 11) reads the
 // file's range into a buffer of its own and copies it once into the
@@ -123,11 +125,11 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // until runEffect(id) performs them. An upload (kind 12) is an HTTP request
 // whose body is the range, which the browser streams from the file; it is
 // performed, held and answered as an HTTP request (kind 1) is.
-// WebCrypto (FX kind 21) is an awaited, scoped primitive: random bytes,
+// WebCrypto (service request kind 21) is an awaited, scoped primitive: random bytes,
 // PBKDF2 to a non-extractable AES-256-GCM key, authenticated encryption with
 // a fresh 96-bit IV, authenticated decryption, or a SHA digest. Keys live in
 // a separate typed host heap and this runtime holds each CryptoKey under its
-// token until keys_released reports its last Roc reference. A request takes
+// token until handles_released reports its last Roc reference. A request takes
 // the object while applying its batch, before release draining; a result key
 // is staged only when its ordinary ingress turn runs. No raw key bytes enter
 // the page's Wasm memory. Browser failures are typed results, including
@@ -152,10 +154,10 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // runtime.emitPort(name, value). The engine lists the app's declarations
 // in declaration sections; the runtime refuses to mount (it throws) when a
 // declared port has no handler of its shape or a handler names a port the
-// app does not declare. A command (opcode 19 PORT) is performed after the
-// batch like NAV; a call (FX kind 9) is answered once (result tag 14 or
-// 15), aborted on CANCEL or at its timeout (Timeout); a subscription (FX
-// kind 10) declares its delivery: `Latest` reports the newest waiting value
+// app does not declare. A command is performed with the batch’s other
+// service commands. A call (kind 9) is answered once (result tag 14 or
+// 15) and aborts on CANCEL or timeout. A subscription (kind 10) declares
+// its delivery: `Latest` reports the newest waiting value
 // at the frame; `Every(n)` keeps n and `emit` returns false beyond them.
 // Every queues at most one message per subscription in ingress while the
 // next waits for its turn. close() ends it with Closed,
@@ -169,8 +171,8 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // options.maxPortBytes (default 4 MiB, at most 64 MiB) PortFailed
 // (TooLarge). A command handler's or an unsubscribe function's failure goes
 // to console.error and options.onPortFault, as does a command the engine
-// did not send because its message nests more than 512 deep (opcode 27
-// UNSENT, performed in the command's place; its handler is not called).
+// did not send because its message nests more than 512 deep (service
+// command kind 108 reports the failure without calling the port handler).
 // A call or subscription refused for that reason never reaches the
 // runtime: the engine answers it TooDeep itself. Nothing a handler does poisons
 // the instance. Poisoning and unmounting abort every call's signal and
@@ -183,7 +185,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // text is never interpreted as absence, including empty or false text.
 
 // The wire protocol version this runtime implements (design.md, Appendix B).
-export const PROTOCOL_VERSION = 23;
+export const PROTOCOL_VERSION = 24;
 
 // Each of the ingress queue's two budgets, and its drain budget (see
 // "Ingress" above).
@@ -742,7 +744,106 @@ function queueEffect(runtime, reader, effect) {
   if (reader.mode !== "preflight") runtime.fxOut.push(effect);
 }
 
+function readCryptoRequest(runtime, { u8, dv, at, dry, held }) {
+  // Crypto operands are raw bytes, never text repaired by a decoder.
+  // Bound all blocks before copying any out of linear memory.
+  const within = count => {
+    if (count > u8.length - at) throw new ContractFault("contract: crypto request operand does not lie within the request");
+  };
+  within(1);
+  const action = u8[at++];
+  let total = 0;
+  const bytes = () => {
+    within(4);
+    const length = dv.getUint32(at, true); at += 4;
+    within(length);
+    const range = { at, length };
+    total += length; at += length;
+    return range;
+  };
+  const hash = derivation => {
+    within(1);
+    const algorithm = u8[at++];
+    if (algorithm !== 1 && algorithm !== 3 && (derivation || algorithm !== 2)) throw new ContractFault(`contract: invalid crypto hash ${algorithm}`);
+    return algorithm;
+  };
+  let request;
+  if (action === 1) {
+    within(8);
+    const count = dv.getBigUint64(at, true); at += 8;
+    request = { action: "random", count };
+  } else if (action === 2) {
+    const algorithm = hash(true);
+    within(4); const iterations = dv.getUint32(at, true); at += 4;
+    const password = bytes();
+    // A password is Roc text. Validate even refused/preflight requests,
+    // with bounded temporary text and without changing its original bytes.
+    try {
+      const validator = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+      const end = password.at + password.length;
+      for (let offset = password.at; offset < end; offset += 65536) validator.decode(u8.subarray(offset, Math.min(offset + 65536, end)), { stream: true });
+      validator.decode();
+    } catch (error) {
+      if (error instanceof TypeError) throw new ContractFault("contract: crypto password is not valid UTF-8");
+      throw error;
+    }
+    request = { action: "derive", hash: algorithm, iterations, password, salt: bytes() };
+  } else if (action === 3) request = { action: "encrypt", key: held[0], plaintext: bytes(), associated: bytes() };
+  else if (action === 4) request = { action: "decrypt", key: held[0], iv: bytes(), ciphertext: bytes(), associated: bytes() };
+  else if (action === 5) request = { action: "digest", hash: hash(false), bytes: bytes() };
+  else throw new ContractFault(`contract: invalid crypto operation ${action}`);
+  // IVs have a fixed, separately checked 12-byte shape. Charge bulk
+  // inputs together and encryption's extra authentication tag.
+  const charged = total - (action === 4 ? request.iv.length : 0) + (action === 3 ? 16 : 0);
+  const tooLarge = charged > runtime.maxCryptoBytes;
+  if (!dry) {
+    for (const field of ["password", "salt", "plaintext", "associated", "iv", "ciphertext", "bytes"]) {
+      const range = request[field];
+      if (range !== undefined) request[field] = tooLarge ? null : u8.slice(range.at, range.at + range.length);
+    }
+  }
+  return { request: { ...request, tooLarge }, at };
+}
+
+function readServiceCommand(runtime, reader, requested) {
+  const { dv, u8 } = reader;
+  let at = reader.at;
+  const need = size => {
+    if (size > u8.length - at) throw new ContractFault("contract: short service command");
+  };
+  need(requested ? 14 : 6);
+  const id = requested ? dv.getUint32(at, true) : undefined;
+  if (requested) at += 4;
+  const kind = dv.getUint16(at, true); at += 2;
+  const progressMs = requested ? dv.getUint32(at, true) : 0;
+  if (requested) at += 4;
+  const count = dv.getUint32(at, true); at += 4;
+  if (kind === 0 || progressMs > 0 && progressMs < 16 || count > 192) throw new ContractFault("contract: invalid service command header");
+  need(count * 8 + 4);
+  const handles = [], handleKinds = [], tokens = [];
+  const preflight = reader.mode === "preflight";
+  for (let index = 0; index < count; index += 1) {
+    const token = dv.getBigUint64(at, true); at += 8;
+    const kindByte = Number((token >> 16n) & 255n);
+    const heap = runtime.handleObjects(kindByte);
+    const object = preflight ? undefined : heap.get(token);
+    if (!preflight && object === undefined) throw new ContractFault("contract: service command names an unheld handle");
+    handles.push(object);
+    handleKinds.push(kindByte);
+    tokens.push(token);
+  }
+  const length = dv.getUint32(at, true); at += 4;
+  need(length);
+  // A queued effect can outlive the command buffer. Preflight never retains it.
+  const payload = u8.subarray(at, at + length);
+  const effect = runtime.decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens, preflight });
+  queueEffect(runtime, reader, effect);
+  return at + length;
+}
+
 const COMMAND_APPLIERS = {
+  SERVICE_FX(reader) { return readServiceCommand(this, reader, true); },
+  SERVICE_CMD(reader) { return readServiceCommand(this, reader, false); },
   INST(reader) {
     const { dv, u8 } = reader;
     let at = reader.at;
@@ -925,257 +1026,11 @@ const COMMAND_APPLIERS = {
     at += 8 + n;
     return at;
   },
-  FX(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const id = dv.getUint32(at, true);
-    const kind = u8[at + 4];
-    at += 5;
-    const str = () => {
-      const n = dv.getUint32(at, true);
-      const v = readStr(u8, at + 4, n);
-      at += 4 + n;
-      return v;
-    };
-    const httpOptions = () => {
-      const cacheByte = u8[at++], credentialsByte = u8[at++];
-      const cache = this.protocol.HTTP_CACHE[cacheByte];
-      const credentials = this.protocol.HTTP_CREDENTIALS[credentialsByte];
-      if (!cache || !credentials || (kind === 12 && cacheByte !== 1)) throw new ContractFault("invalid HTTP cache or credentials");
-      const progressMs = dv.getUint32(at, true); at += 4;
-      if (progressMs !== 0 && progressMs < 16) throw new ContractFault("progress interval must be zero or at least 16 ms");
-      return { cache, credentials, progressMs };
-    };
-    if (kind === 1) {
-      const method = str();
-      const url = str();
-      const headers = [];
-      let n = dv.getUint32(at, true);
-      at += 4;
-      for (; n > 0; n -= 1) headers.push([str(), str()]);
-      const body = str();
-      const timeout = dv.getUint32(at, true);
-      at += 4;
-      queueEffect(this, reader, { op: "http", id, method, url, headers, body, timeout, ...httpOptions() });
-    } else if (kind === 2) {
-      queueEffect(this, reader, { op: "get", id, key: str() });
-    } else if (kind === 3 || kind === 4) {
-      queueEffect(this, reader, { op: kind === 3 ? "timer" : "interval", id, ms: dv.getUint32(at, true) });
-      at += 4;
-    } else if (kind === 5) {
-      queueEffect(this, reader, { op: "popstate", id });
-    } else if (kind === 6) {
-      queueEffect(this, reader, { op: "online", id });
-    } else if (kind === 7) {
-      queueEffect(this, reader, { op: "visibility", id });
-    } else if (kind === 8) {
-      // Any other value, or an operand outside the request, is a contract
-      // fault (design.md, Appendix B, FX kinds), like the HTTP policy bytes.
-      const within = (n, what) => { if (n > u8.length - at) throw new ContractFault(`contract: work request ${what} does not lie within the request`); };
-      const name = what => {
-        within(4, what); within(4 + dv.getUint32(at, true), what);
-        try { return str(); } catch (error) { if (error instanceof TypeError) throw new ContractFault(`contract: work request ${what} is not UTF-8`); throw error; }
-      };
-      const task = name("task name");
-      within(4, "input length");
-      const n = dv.getUint32(at, true);
-      within(4 + n, "input");
-      // Copied out: linear memory may move before the job is posted.
-      const input = reader.mode === "preflight" ? null : u8.slice(at + 4, at + 4 + n);
-      at += 4 + n;
-      // The files the job names, resolved now, while the handles the
-      // batch released still name their files (see "Files").
-      // Its files cross whole, as handles the worker mints, and the job
-      // reads their ranges itself; nothing is read before it runs.
-      within(4, "file count");
-      const refs = dv.getUint32(at, true);
-      at += 4;
-      within(24 * refs, "files");
-      const files = [];
-      const ranges = [];
-      for (let i = 0; i < refs; i += 1) {
-        const { token, start, len } = fileRange(dv, at);
-        const file = reader.mode === "preflight" ? undefined : this.files.get(token);
-        if (reader.mode !== "preflight" && file === undefined) throw new ContractFault(`contract: a work request names file handle ${token}, which this runtime does not hold`);
-        if (reader.mode !== "preflight") { files.push(file); ranges.push(token, start, len); }
-        at += 24;
-      }
-      within(6, "timeout and policies");
-      const timeout = dv.getUint32(at, true);
-      const cancel = u8[at + 4];
-      const flag = u8[at + 5];
-      at += 6;
-      if (cancel !== 1 && cancel !== 2) throw new ContractFault(`contract: work request cancel policy ${cancel} is not 1 or 2`);
-      // A preparation's task (design.md, "Prepared state"): which
-      // preparation answers it, and where its input lies in `input`.
-      let prep = null;
-      if (flag === 1) {
-        const prepName = name("preparation name");
-        within(8, "preparation operands");
-        const initLen = dv.getUint32(at, true);
-        const initFiles = dv.getUint32(at + 4, true);
-        at += 8;
-        if (initLen > n || initFiles > refs) throw new ContractFault(`contract: malformed preparation operands for worker task ${task}`);
-        if (reader.mode !== "preflight") prep = { name: prepName, initLen, initFiles, ranges: ranges.slice(0, 3 * initFiles) };
-      } else if (flag !== 0) throw new ContractFault(`contract: work request flag ${flag} is not 0 or 1`);
-      queueEffect(this, reader, { op: "work", id, task, input, files, timeout, finish: cancel === 2, prep });
-    } else if (kind === 11) {
-      const mode = u8[at];
-      if (mode !== 1 && mode !== 2) throw new Error(`unknown file read mode ${mode}`);
-      const maxBytes = tokenAt(dv, 0, at + 25);
-      queueEffect(this, reader, { op: "read", id, mode, maxBytes, ...this.fileRef(dv, at + 1, reader.mode === "preflight") });
-      at += 33;
-    } else if (kind === 12) {
-      const method = str();
-      const url = str();
-      const headers = [];
-      let n = dv.getUint32(at, true);
-      at += 4;
-      for (; n > 0; n -= 1) headers.push([str(), str()]);
-      const ref = this.fileRef(dv, at, reader.mode === "preflight");
-      const timeout = dv.getUint32(at + 24, true);
-      at += 28;
-      queueEffect(this, reader, { op: "upload", id, method, url, headers, ...ref, timeout, ...httpOptions() });
-    } else if (kind === 13) {
-      const algorithm = u8[at];
-      if (algorithm !== 1) throw new Error(`unknown digest algorithm ${algorithm}`);
-      queueEffect(this, reader, { op: "digest", id, algorithm, ...this.fileRef(dv, at + 1, reader.mode === "preflight") });
-      at += 25;
-    } else if (kind === 14) {
-      queueEffect(this, reader, { op: "url", id, ...this.fileRef(dv, at, reader.mode === "preflight") });
-      at += 24;
-    } else if (kind === 9) {
-      const port = str();
-      const m = this.readPortMessage(u8, dv, at, reader.mode === "preflight");
-      at = m.at;
-      const timeout = dv.getUint32(at, true);
-      at += 4;
-      queueEffect(this, reader, { op: "portcall", id, port, msg: m.msg, timeout });
-    } else if (kind === 10) {
-      const port = str();
-      const m = this.readPortMessage(u8, dv, at, reader.mode === "preflight");
-      at = m.at;
-      queueEffect(this, reader, { op: "portsub", id, port, msg: m.msg });
-    } else if (kind === 15) {
-      const method = str();
-      const url = str();
-      const headers = [];
-      let n = dv.getUint32(at, true);
-      at += 4;
-      for (; n > 0; n -= 1) headers.push([str(), str()]);
-      const timeout = dv.getUint32(at, true);
-      at += 4;
-      queueEffect(this, reader, { op: "fetch", id, method, url, headers, body: "", timeout, ...httpOptions() });
-    } else if (kind === 16) {
-      queueEffect(this, reader, { op: "media", id, query: str() });
-    } else if (kind === 17) {
-      queueEffect(this, reader, { op: "sessionget", id, key: str() });
-    } else if (kind === 18) {
-      queueEffect(this, reader, { op: "storagechanges", id, key: str() });
-    } else if (kind === 19) {
-      const text = str(), htmlFlag = u8[at++];
-      if (htmlFlag !== 0 && htmlFlag !== 1) throw new Error(`invalid clipboard HTML flag ${htmlFlag}`);
-      queueEffect(this, reader, { op: "clipboard", id, text, html: htmlFlag ? str() : null });
-    } else if (kind === 20) {
-      queueEffect(this, reader, { op: "storagefailures", id });
-    } else if (kind === 22) {
-      queueEffect(this, reader, { op: "environment", id });
-    } else if (kind === 21) {
-      // Crypto operands are raw bytes, never text repaired by a decoder.
-      // Bound all blocks before copying any out of linear memory.
-      const within = count => {
-        if (count > u8.length - at) throw new ContractFault("contract: crypto request operand does not lie within the request");
-      };
-      within(1);
-      const action = u8[at++];
-      let total = 0;
-      const bytes = () => {
-        within(4);
-        const length = dv.getUint32(at, true); at += 4;
-        within(length);
-        const range = { at, length };
-        total += length; at += length;
-        return range;
-      };
-      const hash = derivation => {
-        within(1);
-        const algorithm = u8[at++];
-        if (algorithm !== 1 && algorithm !== 3 && (derivation || algorithm !== 2)) throw new ContractFault(`contract: invalid crypto hash ${algorithm}`);
-        return algorithm;
-      };
-      const key = () => {
-        within(8);
-        const token = dv.getBigUint64(at, true); at += 8;
-        if (reader.mode === "preflight") return null;
-        const object = this.keys.get(token);
-        if (object === undefined) throw new ContractFault(`contract: a crypto request names key handle ${token}, which this runtime does not hold`);
-        return object;
-      };
-      let request;
-      if (action === 1) {
-        within(8);
-        const count = dv.getBigUint64(at, true); at += 8;
-        request = { action: "random", count };
-      } else if (action === 2) {
-        const algorithm = hash(true);
-        within(4); const iterations = dv.getUint32(at, true); at += 4;
-        const password = bytes();
-        // A password is Roc text. Validate even refused/preflight requests,
-        // with bounded temporary text and without changing its original bytes.
-        try {
-          const validator = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-          const end = password.at + password.length;
-          for (let offset = password.at; offset < end; offset += 65536) validator.decode(u8.subarray(offset, Math.min(offset + 65536, end)), { stream: true });
-          validator.decode();
-        } catch (error) {
-          if (error instanceof TypeError) throw new ContractFault("contract: crypto password is not valid UTF-8");
-          throw error;
-        }
-        request = { action: "derive", hash: algorithm, iterations, password, salt: bytes() };
-      } else if (action === 3) request = { action: "encrypt", key: key(), plaintext: bytes(), associated: bytes() };
-      else if (action === 4) request = { action: "decrypt", key: key(), iv: bytes(), ciphertext: bytes(), associated: bytes() };
-      else if (action === 5) request = { action: "digest", hash: hash(false), bytes: bytes() };
-      else throw new ContractFault(`contract: invalid crypto operation ${action}`);
-      // IVs have a fixed, separately checked 12-byte shape. Charge bulk
-      // inputs together and encryption's extra authentication tag.
-      const charged = total - (action === 4 ? request.iv.length : 0) + (action === 3 ? 16 : 0);
-      const tooLarge = charged > this.maxCryptoBytes;
-      if (reader.mode !== "preflight") {
-        for (const field of ["password", "salt", "plaintext", "associated", "iv", "ciphertext", "bytes"]) {
-          const range = request[field];
-          if (range !== undefined) request[field] = tooLarge ? null : u8.slice(range.at, range.at + range.length);
-        }
-      }
-      queueEffect(this, reader, { op: "crypto", id, ...request, tooLarge });
-    } else throw new Error(`unknown effect kind ${kind}`);
-    return at;
-  },
-  SAVE(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    // Resolved now, while a handle the batch released still names its
-    // file; the download is made after the batch.
-    const ref = this.fileRef(dv, at, reader.mode === "preflight");
-    const n = dv.getUint32(at + 24, true);
-    const name = readStr(u8, at + 28, n);
-    at += 28 + n;
-    queueEffect(this, reader, { op: "save", name, blob: ref.blob, type: ref.file?.type });
-    return at;
-  },
   CANCEL(reader) {
     const { dv } = reader;
     let at = reader.at;
     queueEffect(this, reader, { op: "cancel", id: dv.getUint32(at, true) });
     at += 4;
-    return at;
-  },
-  NAV(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const mode = u8[at];
-    const n = dv.getUint32(at + 1, true);
-    queueEffect(this, reader, { op: mode === 1 ? "push" : "replace", url: readStr(u8, at + 5, n) });
-    at += 5 + n;
     return at;
   },
   GUARD(reader) {
@@ -1184,21 +1039,6 @@ const COMMAND_APPLIERS = {
     const on = u8[at++];
     if (on !== 0 && on !== 1) throw new Error(`invalid leave guard flag ${on}`);
     queueEffect(this, reader, { op: "guardleave", on: on === 1 });
-    return at;
-  },
-  STORAGE(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const mode = u8[at];
-    if (mode < 1 || mode > 4) throw new Error(`unknown storage operation ${mode}`);
-    const n = dv.getUint32(at + 1, true);
-    const key = readStr(u8, at + 5, n);
-    at += 5 + n;
-    if (mode === 1 || mode === 3) {
-      const m = dv.getUint32(at, true);
-      queueEffect(this, reader, { op: "set", session: mode === 3, key, value: readStr(u8, at + 4, m) });
-      at += 4 + m;
-    } else queueEffect(this, reader, { op: "remove", session: mode === 4, key });
     return at;
   },
   REF(reader) {
@@ -1229,33 +1069,13 @@ const COMMAND_APPLIERS = {
     queueEffect(this, reader, command);
     return at;
   },
-  TITLE(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const n = dv.getUint32(at, true);
-    queueEffect(this, reader, { op: "title", text: readStr(u8, at + 4, n) });
-    at += 4 + n;
-    return at;
-  },
-  PORT(reader) {
-    const { dv, u8 } = reader;
-    let at = reader.at;
-    const n = dv.getUint32(at, true);
-    const port = readStr(u8, at + 4, n);
-    const m = this.readPortMessage(u8, dv, at + 4 + n, reader.mode === "preflight");
-    at = m.at;
-    queueEffect(this, reader, { op: "port", port, msg: m.msg });
-    return at;
-  },
-  UNSENT(reader) {
-    const { dv, u8 } = reader;
-    const at = reader.at;
-    const n = dv.getUint32(at, true);
-    const port = readStr(u8, at + 4, n);
-    if (u8[at + 4 + n] !== 1) throw new Error(`UNSENT reason ${u8[at + 4 + n]} is not 1`);
-    queueEffect(this, reader, { op: "unsent", port });
-    return at + 4 + n + 1;
-  },
+  RESERVED_13() { throw new ContractFault("contract: reserved opcode 13"); },
+  RESERVED_15() { throw new ContractFault("contract: reserved opcode 15"); },
+  RESERVED_16() { throw new ContractFault("contract: reserved opcode 16"); },
+  RESERVED_17() { throw new ContractFault("contract: reserved opcode 17"); },
+  RESERVED_20() { throw new ContractFault("contract: reserved opcode 20"); },
+  RESERVED_19() { throw new ContractFault("contract: reserved opcode 19"); },
+  RESERVED_27() { throw new ContractFault("contract: reserved opcode 27"); },
   STARTUP() {}, STARTUP_ACK() {}, STARTUP_COMPLETE() {}, OPPORTUNITY() {},
   TRANSITION(reader) {
     const { mode, len, flags, dv, u8, batch } = reader;
@@ -1468,7 +1288,7 @@ const POLICY_APPLIERS = {
 // Validate the closed declaration tables before retaining a listener. An
 // unknown number or bit is a producer/consumer mismatch, contained as executor
 // (design.md, Bounds: payload kinds, element properties and event policies).
-// A request operand the design names a contract fault (FX kind 8, HTTP
+// A request operand the design names a contract fault (worker requests, HTTP
 // policy bytes) throws ContractFault instead.
 function handlerEntry(h, kind, policies, type, protocol) {
   const row = protocol.PAYLOAD_KINDS[kind];
@@ -1828,24 +1648,6 @@ function u64le(v) {
   return b;
 }
 
-// The u64 at `8 * i + at` of a view, as a Number (tokens, sizes and offsets
-// stay below 2^53).
-function tokenAt(dv, i, at = 0) {
-  return dv.getUint32(at + 8 * i, true) + dv.getUint32(at + 8 * i + 4, true) * 0x100000000;
-}
-
-
-function fileRange(dv, at) {
-  const token = tokenAt(dv, 0, at), start = tokenAt(dv, 0, at + 8), len = tokenAt(dv, 0, at + 16);
-  if (![token, start, len, start + len].every(Number.isSafeInteger)) throw new Error("file range exceeds the safe integer boundary");
-  return { token, start, len };
-}
-
-// Storage holds UTF-16 strings that other tabs, other versions of the app
-// and other scripts on the origin write, so what it holds is external
-// input. A value Roc text cannot hold (a lone surrogate, or not a string
-// from an injected service) is unreadable: it is never repaired into
-// other text, and never a fault (design.md, "Storage availability").
 function readableStorage(value) {
   return typeof value === "string" && value.isWellFormed();
 }
@@ -3035,21 +2837,23 @@ class WorkPool {
   // Inline mode: mint a handle for each object in the page-thread
   // instance, as a worker script does.
   stageInline(x, objects) {
-    const n = x.files_stage(objects.length);
+    const requested = Math.min(64, objects.length);
+    x.handles_begin(requested);
+    const n = x.handles_stage(1, requested);
     if (n < objects.length) {
-      x.files_stage(0);
+      x.handles_begin(0);
       throw { lost: LOST_RESOURCE_LIMIT, message: `resource_limit: a job was sent ${objects.length} files and its instance has room for ${n}` };
     }
-    const tokens = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
-    for (let i = 0; i < n; i += 1) this.inlineHeld.set(tokenAt(tokens, i), objects[i]);
+    const tokens = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
+    for (let i = 0; i < n; i += 1) this.inlineHeld.set(tokens.getBigUint64(8 * i, true), objects[i]);
   }
 
   // Inline mode: let go of what the instance's host released.
   drainInline(x) {
-    const n = x.files_released();
+    const n = x.handles_released(1);
     if (n === 0) return;
-    const dv = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
-    for (let i = 0; i < n; i += 1) this.inlineHeld.delete(tokenAt(dv, i));
+    const dv = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
+    for (let i = 0; i < n; i += 1) this.inlineHeld.delete(dv.getBigUint64(8 * i, true));
   }
 
   // Inline mode: a second instance of the module on this thread, one job at
@@ -3118,7 +2922,7 @@ class WorkPool {
           const count = dv.getUint32(0, true);
           const objects = [];
           for (let i = 0; i < count; i += 1) {
-            const o = this.inlineHeld.get(tokenAt(dv, i, 4));
+            const o = this.inlineHeld.get(dv.getBigUint64(4 + 8 * i, true));
             if (o === undefined) throw new Error("a job's answer names a handle that is not a file");
             objects.push({ blob: o, name: o.name ?? "", type: o.type ?? "" });
           }
@@ -3469,6 +3273,7 @@ export class Ingress {
 
   // Poison, unmount and recovery discard the queue and its index.
   clear() {
+    for (let entry = this.head; entry !== null; entry = entry.next) entry.payload?.discard?.();
     for (const entry of this.sources.values()) {
       entry.owner.reports.clear();
       if (entry.owner.retire) entry.owner.retire();
@@ -3532,6 +3337,7 @@ export class RocEngineRuntime {
     if (this.viewTransitions !== "document" && this.viewTransitions !== "off") throw new TypeError('viewTransitions must be "document" or "off"');
     this.queue = new Ingress();
     this.reportsReplaced = 0;
+    this.titleWrites = 0n;
     this.reportDrain = null;
     this.reportDue = false;
     this.pointerLog = [];
@@ -3552,9 +3358,16 @@ export class RocEngineRuntime {
     this.fxOut = [];
     // id -> { kind, req, cancel } for every effect this runtime holds.
     this.live = new Map();
+    this.serviceRoutes = new Map();
     // Manual mode: awaited non-subscription requests in issue order.
     this.issued = [];
     this.win = options.window ?? globalThis.window;
+    this.handoffSource = options.handoffs ?? null;
+    if (this.handoffSource !== null && (typeof this.handoffSource.start !== "function" || typeof this.handoffSource.subscribe !== "function")) {
+      throw new TypeError("options.handoffs requires start and subscribe functions");
+    }
+    this.handoffs = null;
+    this.handoffInitialTaken = false;
     const environment = options.environment === undefined ? {} : options.environment;
     if (typeof environment !== "object" || environment === null || Array.isArray(environment)) throw new Error("options.environment must be an object of readers");
     for (const key of Object.keys(environment)) {
@@ -3581,6 +3394,7 @@ export class RocEngineRuntime {
     // remain exact U64 BigInts through staging, lookup and release. Operations
     // capture the object before draining releases, just as file operations do.
     this.keys = new Map();
+    this.saveTargets = new Map();
     this.cryptoActive = 0;
     // Test-only deterministic entropy. Production never derives secure random
     // bytes from the app's boot seed, its wall clock or a fallback PRNG.
@@ -3605,6 +3419,15 @@ export class RocEngineRuntime {
     // is answered FileFailed(TooLarge) without reading. A job's reads in a
     // worker are not bounded by it.
     this.maxFileBytes = options.maxFileBytes ?? 256 * 1024 * 1024;
+    this.fileService = new FileService({
+      win: this.win,
+      download: file => this.performSave(file),
+      targets: () => this.saveTargets.values(),
+      maxSaveBytes: options.maxSaveBytes,
+      maxFileBytes: this.maxFileBytes,
+      manualSaveInPlace: this.manual ? options.manualSaveInPlace : undefined,
+    });
+    this.manualFileActivation = false;
     // A worker whose linear memory has grown past this many bytes is retired
     // after its job (memory never shrinks, and a prepared state may keep
     // it): the next job that needs a worker starts a fresh one.
@@ -3615,7 +3438,7 @@ export class RocEngineRuntime {
     // refused with TooLarge, which the job sees.
     this.maxOutputBytes = options.maxOutputBytes ?? 256 * 1024 * 1024;
     if (!Number.isInteger(this.maxOutputBytes) || this.maxOutputBytes < 0) throw new Error(`maxOutputBytes: ${this.maxOutputBytes} is not a whole number of bytes`);
-    // Manual mode: the files the app saved (`SAVE`), in order, as
+    // Manual mode: the files the app downloaded, in order, as
     // { name, blob }, for a spec to read.
     this.saveLog = [];
     this.scrollLog = this.manual ? new ScrollHistory() : null;
@@ -3633,6 +3456,7 @@ export class RocEngineRuntime {
     }
     this.onPortFault = options.onPortFault ?? null;
     this.portDecls = new Map();
+    this.workerNames = new Set();
     this.pushSubs = new Map();
     this.portLog = [];
     this.portCounts = new Map();
@@ -3770,6 +3594,12 @@ export class RocEngineRuntime {
       this.mediaQueries = boot.media;
       this.zoneDays = boot.zoneDays;
       this.startupProfile = boot.startup;
+      this.handoffCatalogue = boot.handoffs;
+      if (boot.handoffs.kinds.length) {
+        const source = this.handoffSource ?? takeBrowserHandoffs(this.win) ?? browserHandoffs(this.win);
+        this.handoffs = { source, stop: null, pending: [], head: 0, open: false, running: false, held: new Set(), delivered: null };
+        if (!this.handoffInitialTaken) source.prepare?.();
+      }
       if (boot.startup.profile === 1) {
         this.startupPhase = "cold";
         if (this.root.namespaceURI !== HTML_NS) holdPicture(this.root);
@@ -3783,15 +3613,163 @@ export class RocEngineRuntime {
         }
       } else if (this.root.hasAttributeNS(null, "data-roc-frame")) throw new Error("startup: annotated frame requires deterministic entry");
       this.portDecls = new Map(boot.decls.map((d) => [d.name, d]));
+      this.workerNames = boot.workerNames;
       checkPortHandlers(boot.decls, this.ports, this.manual);
       const bytes = this.bootBytes();
       this.monitor.runtimeMounted();
       this.guard(() => this.mountInner(bytes));
       this.drainQueue();
+      if (!this.poisoned && !this.ending) this.startHandoffs();
     } catch (error) {
       if ((this.pictureManaged || this.startupPhase !== "plain") && !this.poisoned) this.contain(error, "executor");
       throw error;
     }
+  }
+
+  startHandoffs() {
+    const delivery = this.handoffs;
+    if (delivery === null) return;
+    const { source } = delivery;
+    delivery.stop = source.subscribe(item => {
+      if (this.handoffs !== delivery || this.ending) return;
+      if (delivery.pending.length - delivery.head >= this.queue.bound) {
+        this.contain(new Error("resource_limit: too many unresolved handoffs"), "resource_limit");
+        return;
+      }
+      delivery.pending.push(item);
+      this.drainHandoffs(delivery);
+    });
+    const initial = this.handoffInitialTaken ? [] : source.start();
+    this.handoffInitialTaken = true;
+    Promise.resolve(initial).then(async items => {
+      if (this.handoffs !== delivery || this.ending) return;
+      if (!Array.isArray(items) || items.length > this.queue.bound) throw new Error("resource_limit: too many initial handoffs");
+      const resolved = [];
+      let fileSlots = 64;
+      for (const item of items) {
+        const handoff = await this.resolveHandoff(delivery, item, fileSlots);
+        if (this.handoffs !== delivery || this.ending) return;
+        if (handoff?.form === 1) fileSlots -= handoff.snapshots.length;
+        resolved.push(handoff);
+      }
+      await this.deliverHandoffs(delivery, 0, resolved);
+      if (this.handoffs !== delivery || this.ending) return;
+      delivery.open = true;
+      this.drainHandoffs(delivery);
+    }).catch(error => this.handoffFault(delivery, error));
+  }
+
+  async drainHandoffs(delivery) {
+    if (!delivery.open || delivery.running || this.handoffs !== delivery) return;
+    delivery.running = true;
+    try {
+      while (delivery.head < delivery.pending.length && this.handoffs === delivery && !this.ending) {
+        const item = delivery.pending[delivery.head];
+        delivery.pending[delivery.head] = null;
+        delivery.head += 1;
+        if (delivery.head >= 64 && delivery.head >= delivery.pending.length / 2) {
+          delivery.pending = delivery.pending.slice(delivery.head);
+          delivery.head = 0;
+        }
+        const resolved = await this.resolveHandoff(delivery, item, 64);
+        if (this.handoffs !== delivery || this.ending) return;
+        if (resolved !== null) await this.deliverHandoffs(delivery, 1, [resolved]);
+      }
+      delivery.pending.length = 0;
+      delivery.head = 0;
+    } catch (error) {
+      this.handoffFault(delivery, error);
+    } finally {
+      delivery.running = false;
+    }
+  }
+
+  deliverHandoffs(delivery, phase, items) {
+    return new Promise(resolve => {
+      delivery.delivered = resolve;
+      this.dispatchRootIngress(phase, () => {
+        try {
+          return this.encodeHandoffs(items, () => {
+            for (const item of items) {
+              if (item?.settled && delivery.held.delete(item.settled)) item.settled();
+            }
+            delivery.delivered = null;
+            resolve();
+          });
+        } catch (error) {
+          resolve();
+          throw error;
+        }
+      });
+    });
+  }
+
+  handoffFault(delivery, error) {
+    if (this.handoffs === delivery && !this.ending) {
+      this.contain(error, error instanceof ContractFault ? "contract" : String(error.message).startsWith("resource_limit:") ? "resource_limit" : "executor");
+    }
+  }
+
+  stopHandoffs() {
+    const delivery = this.handoffs;
+    this.handoffs = null;
+    if (delivery === null) return;
+    delivery.pending.length = 0;
+    delivery.delivered?.();
+    for (const settled of delivery.held) settled();
+    delivery.held.clear();
+    if (typeof delivery.stop === "function") delivery.stop();
+  }
+
+  async resolveHandoff(delivery, item, fileSlots) {
+    const index = this.handoffCatalogue.kinds.findIndex(kind => kind.name === item?.name);
+    // Launch URLs are external input. The browser can visit fragments and
+    // query strings which do not name an installed handler.
+    if (index < 0 || this.handoffCatalogue.kinds[index].form !== item.form) return null;
+    const kind = this.handoffCatalogue.kinds[index];
+    if (kind.form === 2) return { index, form: 2, link: handoffLink(kind, item.url) };
+    const handles = item.handles;
+    const priorRefusals = item.handleLimit ?? 0;
+    if (!Array.isArray(handles) || !Number.isInteger(priorRefusals) || priorRefusals < 0 ||
+        priorRefusals + handles.length < 1 || priorRefusals + handles.length > 0xffffffff) {
+      throw new ContractFault("contract: invalid files in a handoff");
+    }
+    const snapshots = await this.fileService.handoffSnapshots(handles.slice(0, fileSlots));
+    if (snapshots.settled) {
+      if (this.handoffs === delivery) delivery.held.add(snapshots.settled);
+      else snapshots.settled();
+    }
+    return { index, form: 1, ...snapshots, handleLimit: priorRefusals + Math.max(0, handles.length - fileSlots) };
+  }
+
+  encodeHandoffs(items, settled) {
+    const accepted = items.filter(item => item !== null);
+    const parts = [u32(accepted.length)], resources = [];
+    const free = this.serviceHandleCapacity();
+    for (const item of accepted) {
+      parts.push(u32(item.index), Uint8Array.of(item.form));
+      if (item.form === 2) {
+        const link = item.link;
+        parts.push(Uint8Array.of(link.status));
+        if (link.status === 0) parts.push(encStr(link.value));
+        else if (link.status === 1) parts.push(u64le(link.length), u64le(link.limit));
+      } else {
+        const kept = [];
+        let refused = item.handleLimit;
+        for (const snapshot of item.snapshots) {
+          if (free.files > 0 && (!snapshot.target || free.targets > 0)) {
+            kept.push(snapshot);
+            free.files -= 1;
+            if (snapshot.target) free.targets -= 1;
+          } else refused += 1;
+        }
+        const encoded = encodeSnapshots(kept);
+        const [count, ...snapshots] = encoded.parts;
+        parts.push(count, u32(refused), u32(item.unreadable), ...snapshots);
+        resources.push(...encoded.resources);
+      }
+    }
+    return { parts, resources, settled };
   }
 
   storageService(session) {
@@ -3805,19 +3783,27 @@ export class RocEngineRuntime {
     return this[field];
   }
 
+  startupBootBytes() {
+    if (this.startupProfile?.profile !== 1) return new Uint8Array([0]);
+    const entry = this.startupEntry ?? 0xffffffff;
+    const header = [new Uint8Array([1, this.startup ? 1 : 0]), u32(entry)];
+    if (entry === 0xffffffff) header.push(encStr(this.win?.location?.pathname ?? "/"));
+    return concat(header);
+  }
+
   bootBytes(snapshot = false) {
     const mountRoot = mountRootBytes(this.root, this.protocol);
+    const fileCapabilities = concat([Uint8Array.of(this.win && this.fileService.saveInPlace ? 1 : 0), u32(this.fileService.maxSaveBytes)]);
     if (!snapshot && this.startupProfile?.profile === 1) {
-      const url = this.startup || this.startupEntry !== null ? "/" : this.win?.location?.pathname ?? "/";
       const minTime = -(1n << 63n), maxTime = (1n << 63n) - 1n;
       const sections = [
-        [1, encStr(url)], [2, concat([new Uint8Array([1]), u32(0)])],
+        [1, encStr("/")], [2, concat([new Uint8Array([1]), u32(0)])],
         [3, new Uint8Array([1])], [4, new Uint8Array([1])],
         [6, new Uint8Array(this.mediaQueries.length)], [7, i64Bytes(0n)],
         [8, new Uint8Array(16)], [9, concat([u32(1), encStr("en-US")])],
         [10, concat([encStr("UTC"), i64Bytes(minTime), i64Bytes(maxTime), u32(1), i64Bytes(minTime), i32Bytes(0)])],
         [11, concat([new Uint8Array([1]), u32(0)])], [13, mountRoot],
-        [14, concat([new Uint8Array([1, this.startup ? 1 : 0]), u32(this.startupEntry ?? 0xffffffff)])],
+        [14, this.startupBootBytes()], [15, fileCapabilities],
       ];
       return concat(sections.map(([tag, body]) => concat([new Uint8Array([tag]), u32(body.length), body])));
     }
@@ -3874,8 +3860,9 @@ export class RocEngineRuntime {
       { tag: 11, write: () => concat([new Uint8Array([sessionOk ? 1 : 0]), u32(session.length), ...session.flatMap(([key, value]) => [encStr(key), encStr(value)])]) },
       ...(!snapshot ? [
         { tag: 13, write: () => mountRoot },
-        { tag: 14, write: () => this.startupProfile?.profile === 1 ? concat([new Uint8Array([1, this.startup ? 1 : 0]), u32(this.startupEntry ?? 0xffffffff)]) : new Uint8Array([0]) },
+        { tag: 14, write: () => this.startupBootBytes() },
       ] : []),
+      { tag: 15, write: () => fileCapabilities },
     ];
     return concat(sections.map(({ tag, write }) => {
       const body = write();
@@ -3984,6 +3971,8 @@ export class RocEngineRuntime {
     this.internal = [];
     this.monitor.runtimeEnding("contained");
     this.ending = "poisoned";
+    this.stopHandoffs();
+    this.fileService.reset();
     for (const e of this.live.values()) {
       try {
         e.cancel();
@@ -3994,10 +3983,12 @@ export class RocEngineRuntime {
     this.clearIngress();
     this.clearStorageFailures();
     this.live.clear();
+    this.serviceRoutes.clear();
     this.pushSubs.clear();
     this.stopWorkers();
     this.files.clear();
     this.keys.clear();
+    this.saveTargets.clear();
     this.revokeUrls();
     this.fxOut = [];
     this.nativeObservationError = null;
@@ -4040,9 +4031,9 @@ export class RocEngineRuntime {
   }
 
   // The exact call boundary excludes staging and executor callbacks.
-  callEvent(node, handler, files = false) {
+  callEvent(node, handler, entry = "event") {
     this.calling = true;
-    const said = files ? this.x.event_files(node, handler) : this.x.event(node, handler);
+    const said = this.x[entry](node, handler);
     this.calling = false;
     if (said === 1) this.takeDbg(null);
     return said;
@@ -4052,6 +4043,8 @@ export class RocEngineRuntime {
   async recover() {
     this.cancelTransition();
     this.cancelOpportunity();
+    this.stopHandoffs();
+    this.fileService.reset();
     this.startupRecovery = true;
     this.opportunityGeneration = 0n;
     this.startup = null;
@@ -4069,12 +4062,15 @@ export class RocEngineRuntime {
     this.templates = [];
     this.clearIngress();
     this.live = new Map();
+    this.serviceRoutes = new Map();
     this.files = new Map();
     this.keys = new Map();
+    this.saveTargets = new Map();
     this.cryptoEntropy = { used: 0n, counter: 0n, remainder: new Uint8Array(0), tail: Promise.resolve() };
     this.revokeUrls();
     this.issued = [];
     this.reportsReplaced = 0;
+    this.titleWrites = 0n;
     this.pointerLog = [];
     this.captureRefused = 0;
     this.textRefused = 0;
@@ -4108,6 +4104,8 @@ export class RocEngineRuntime {
     this.clearStorageFailures();
     this.monitor.runtimeEnding("unmount");
     this.ending = "unmounted";
+    this.stopHandoffs();
+    this.fileService.reset();
     this.clearIngress();
     for (const id of [...this.live.keys()]) this.cancel(id);
     this.pushSubs.clear();
@@ -4126,6 +4124,7 @@ export class RocEngineRuntime {
     finally {
       this.files.clear();
       this.keys.clear();
+      this.saveTargets.clear();
       this.revokeUrls();
       this.root.textContent = "";
       clearPictureBootstrap(this);
@@ -4659,10 +4658,12 @@ export class RocEngineRuntime {
         return false;
       }
       if (outcome.kind === "shared") {
+        payload.discard?.();
         this.contain(new Error(`resource_limit: more than ${MAX_QUEUED} pending storage failures and ingress entries`), "resource_limit");
         return;
       }
       if (outcome.kind === "poison") {
+        payload.discard?.();
         this.contain(new Error(`resource_limit: more than ${this.queue.bound} events raised since the runtime left idle are waiting (an event feedback loop)`), "resource_limit");
         return;
       }
@@ -4670,7 +4671,10 @@ export class RocEngineRuntime {
       if (report) this.guard(() => this.scheduleReports());
       if (outcome.forced) transition.update("queue", false);
       if (this.poisoned || this.ending) {
-        if (active !== null) active.payload = null;
+        if (active !== null) {
+          active.payload?.discard?.();
+          active.payload = null;
+        }
         return false;
       }
       if (active !== null) {
@@ -4705,7 +4709,7 @@ export class RocEngineRuntime {
     if (payload === null || (entry.owner && (entry.owner.dom ? !entry.owner.isLive() : this.live.get(entry.source) !== entry.owner))) return null;
     if (el !== undefined && (!el.isConnected || el.__rn !== node)) return null;
     if (target !== undefined && (!target.isConnected || !this.root.contains(target))) return null;
-    if (payload.isLive && !payload.isLive()) return null;
+    if (payload.isLive && !payload.isLive()) { payload.discard?.(); return null; }
     return payload;
   }
 
@@ -4728,6 +4732,7 @@ export class RocEngineRuntime {
       const payload = this.takePayload(entry);
       if (payload === null) continue;
       if (!this.queue.spend(drain, entry)) {
+        payload.discard?.();
         this.contain(new Error(`resource_limit: more than ${this.queue.bound} turns for events raised since the runtime left idle in one drain (an event feedback loop)`), "resource_limit");
         return;
       }
@@ -4797,27 +4802,345 @@ export class RocEngineRuntime {
     for (const owner of this.live.values()) if (owner.reports) owner.reports.clear();
   }
 
+  // A staged set is owned by the host until one Roc call consumes it.
+  // Minting is delayed until dispatch so a waiting transition never loses
+  // the command buffer it still owns. Values here are browser objects.
+  stageHandles(resources) {
+    this.x.handles_begin(resources.length);
+    for (let at = 0; at < resources.length;) {
+      const { kind } = resources[at];
+      let end = at + 1;
+      while (end < resources.length && resources[end].kind === kind) end += 1;
+      const count = this.x.handles_stage(kind, end - at);
+      if (count !== end - at) {
+        this.x.handles_begin(0);
+        return false;
+      }
+      const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
+      const heap = this.handleObjects(kind);
+      for (let index = 0; index < count; index += 1) heap.set(tokens.getBigUint64(8 * index, true), resources[at + index].object);
+      at = end;
+    }
+    return true;
+  }
+
+  handleObjects(kind) {
+    switch (kind) {
+      case 1: return this.files;
+      case 2: return this.keys;
+      case 4: return this.saveTargets;
+      default: throw new ContractFault(`contract: unknown platform handle kind ${kind}`);
+    }
+  }
+
+  // This is a regular occurrence in the ingress queue. Both its record and
+  // its handles reach Roc together, after bootstrap and in arrival order.
+  dispatchRootIngress(phase, encode) {
+    return this.dispatch(FX_NODE, 0, { rootIngress: { phase, encode } });
+  }
+
+  callRootIngress({ phase, encode }) {
+    const result = encode();
+    try {
+      if (!this.stageHandles(result.resources)) throw new ContractFault("contract: ingress encoder exceeded its handle reservation");
+      this.stage({ parts: result.parts });
+      this.calling = true;
+      const said = this.x.ingress(phase);
+      this.calling = false;
+      if (said === 1) this.takeDbg(null);
+      return said;
+    } finally {
+      result.settled();
+    }
+  }
+
+  serviceHandleCapacity() {
+    return { files: 64 - Number(this.x.metric(6)), targets: 64 - Number(this.x.metric(9)) };
+  }
+
+  decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens, preflight }) {
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    let at = 0;
+    const take = size => {
+      if (size > payload.length - at) throw new ContractFault("contract: short Web service operand");
+      const offset = at;
+      at += size;
+      return offset;
+    };
+    const byte = () => view.getUint8(take(1));
+    const word = () => view.getUint32(take(4), true);
+    const natural = () => view.getBigUint64(take(8), true);
+    const text = () => {
+      const length = word();
+      try { return readStr(payload, take(length), length); }
+      catch (error) { throw new ContractFault(`contract: invalid Web service text: ${error.message}`); }
+    };
+    const checkedHandles = expected => {
+      if (handleKinds.length !== expected.length || handleKinds.some((kindByte, index) => kindByte !== expected[index])) {
+        throw new ContractFault("contract: service handles do not match the service's resource kinds");
+      }
+    };
+    const checkedEnd = () => {
+      if (at !== payload.length) throw new ContractFault("contract: trailing Web service bytes");
+    };
+    const ref = () => {
+      checkedHandles([1]);
+      const start = natural(), length = natural();
+      if (start + length > BigInt(Number.MAX_SAFE_INTEGER)) throw new ContractFault("contract: the file range exceeds safe integer offsets");
+      const offset = Number(start), len = Number(length);
+      const file = handles[0];
+      if (file && (offset > file.size || len > file.size - offset)) throw new ContractFault("contract: file range is outside the held file");
+      return { file, start: offset, len, token: tokens[0], blob: file === undefined || offset === 0 && len === file.size ? file : file.slice(offset, offset + len, file.type) };
+    };
+    const portMessage = () => {
+      if (handleKinds.some(value => value !== 1)) throw new ContractFault("contract: a port message expects Blob handles");
+      const port = text();
+      const message = this.readPortMessage(payload, view, at, handles, preflight);
+      at = message.at;
+      return { port, msg: message.msg };
+    };
+    const network = () => {
+      const method = text(), url = text(), count = word();
+      if (count > (payload.length - at) / 8) throw new ContractFault("contract: malformed HTTP header count");
+      const headers = [];
+      for (let index = 0; index < count; index += 1) headers.push([text(), text()]);
+      const file = kind === 12 ? ref() : {};
+      const body = kind === 1 ? text() : "";
+      const timeout = word(), cacheByte = byte(), credentialsByte = byte();
+      const cache = this.protocol.HTTP_CACHE[cacheByte], credentials = this.protocol.HTTP_CREDENTIALS[credentialsByte];
+      if (!cache || !credentials || (kind === 12 && cacheByte !== 1)) throw new ContractFault("contract: invalid HTTP cache or credentials");
+      return { method, url, headers, body, timeout, cache, credentials, progressMs, ...file };
+    };
+    const request = (op, fields = {}) => ({ op, id, serviceKind: kind, ...fields });
+    let effect;
+    if (id !== undefined) {
+      if (progressMs !== 0 && ![1, 12, 15].includes(kind)) throw new ContractFault("contract: service has no transfer progress");
+      if (kind === FILE_OPEN || kind === FILE_REPLACE || kind === FILE_SAVE_AS) {
+        try {
+          const decoded = decodeFileRequest(kind, payload, handles.length, { preflight, maxSaveBytes: this.fileService.maxSaveBytes });
+          const expected = kind === FILE_REPLACE ? [4] : [];
+          if (decoded.contents && Object.hasOwn(decoded.contents, "start")) expected.push(1);
+          checkedHandles(expected);
+          if (!preflight && kind === FILE_REPLACE && handles[0].entry !== decoded.entry) throw new Error("replace names the wrong entry");
+          return { op: "fileService", id, request: decoded, handles };
+        } catch (error) {
+          throw new ContractFault(`contract: malformed file service request: ${error.message}`);
+        }
+      }
+      if (kind === 21) {
+        checkedHandles(payload[0] === 3 || payload[0] === 4 ? [2] : []);
+        const crypto = readCryptoRequest(this, { u8: payload, dv: view, at: 0, dry: preflight, held: handles });
+        at = crypto.at;
+        checkedEnd();
+        return request("crypto", crypto.request);
+      }
+      if (![8, 9, 10, 11, 12, 13, 14].includes(kind)) checkedHandles([]);
+      switch (kind) {
+        case 1: effect = request("http", network()); break;
+        case 2: effect = request("get", { key: text() }); break;
+        case 3: case 4: {
+          const ms = word();
+          if (ms > 0x7fffffff || kind === 4 && ms === 0) throw new ContractFault("contract: invalid timer or interval delay");
+          effect = request(kind === 3 ? "timer" : "interval", { ms });
+          break;
+        }
+        case 5: effect = request("popstate"); break;
+        case 6: effect = request("online"); break;
+        case 7: effect = request("visibility"); break;
+        case 8: {
+          const task = text();
+          if (!this.workerNames.has(task)) throw new ContractFault("contract: worker task is outside the compiled catalogue");
+          const length = word(), start = take(length);
+          const input = preflight ? null : payload.slice(start, start + length);
+          const count = word();
+          if (count !== handles.length || handleKinds.some(byte => byte !== 1)) {
+            throw new ContractFault("contract: worker request's files need ordered Blob handles");
+          }
+          const ranges = [];
+          for (let index = 0; index < count; index += 1) {
+            const from = natural(), len = natural(), file = handles[index];
+            if (from > BigInt(Number.MAX_SAFE_INTEGER) || len > BigInt(Number.MAX_SAFE_INTEGER) ||
+                file !== undefined && (from > BigInt(file.size) || len > BigInt(file.size) - from)) {
+              throw new ContractFault("contract: worker request range is outside its file");
+            }
+            if (!preflight) ranges.push(tokens[index], Number(from), Number(len));
+          }
+          const timeout = word(), cancel = byte(), prepared = byte();
+          if ((cancel !== 1 && cancel !== 2) || prepared > 1 || timeout > MAX_TIMEOUT_MS) {
+            throw new ContractFault("contract: invalid worker timeout or policy");
+          }
+          let prep = null;
+          if (prepared === 1) {
+            const name = text(), initLen = word(), initFiles = word();
+            if (initLen > length || initFiles > count || !this.workerNames.has(name)) {
+              throw new ContractFault("contract: invalid worker preparation operands");
+            }
+            prep = { name, initLen, initFiles, ranges: ranges.slice(0, 3 * initFiles) };
+          }
+          effect = request("work", { task, input, files: handles, timeout, finish: cancel === 2, prep });
+          break;
+        }
+        case 9: effect = request("portcall", { ...portMessage(), timeout: word() }); break;
+        case 10: effect = request("portsub", portMessage()); break;
+        case 11: {
+          const mode = byte(), range = ref(), maxBytes = natural();
+          if (mode !== 1 && mode !== 2) throw new ContractFault("contract: invalid file read mode");
+          effect = request("read", { mode, ...range, maxBytes });
+          break;
+        }
+        case 12: effect = request("upload", network()); break;
+        case 13: {
+          const algorithm = byte();
+          if (algorithm !== 1) throw new ContractFault("contract: invalid digest algorithm");
+          effect = request("digest", { algorithm, ...ref() });
+          break;
+        }
+        case 14: effect = request("url", ref()); break;
+        case 15: effect = request("fetch", network()); break;
+        case 16: effect = request("media", { query: text() }); break;
+        case 17: effect = request("sessionget", { key: text() }); break;
+        case 18: effect = request("storagechanges", { key: text() }); break;
+        case 19: {
+          const plain = text(), html = byte();
+          if (html > 1) throw new ContractFault("contract: invalid clipboard HTML flag");
+          effect = request("clipboard", { text: plain, html: html ? text() : null });
+          break;
+        }
+        case 20: effect = request("storagefailures"); break;
+        case 22: effect = request("environment"); break;
+      }
+    } else {
+      if (kind !== 63 && kind !== 107) checkedHandles([]);
+      switch (kind) {
+        case 63: {
+          const range = ref(), name = text();
+          effect = { op: "save", name, blob: range.blob, type: range.file?.type };
+          break;
+        }
+        case 100: effect = { op: "push", url: text() }; break;
+        case 101: effect = { op: "replace", url: text() }; break;
+        case 102: effect = { op: "title", text: text() }; break;
+        case 107: effect = { op: "port", ...portMessage() }; break;
+        case 108: effect = { op: "unsent", port: text() }; break;
+        case 103: case 104: case 105: case 106: {
+          const key = text(), set = kind === 103 || kind === 105;
+          effect = { op: set ? "set" : "remove", session: kind >= 105, key, value: set ? text() : undefined };
+          break;
+        }
+      }
+    }
+    if (!effect) throw new ContractFault(`contract: unknown Web service kind ${kind}`);
+    checkedEnd();
+    return effect;
+  }
+
+  runFileService(fx, entry, selection) {
+    const manual = this.manual ? {
+      activation: entry.activation,
+      selection,
+      pendingReplaces: new Set([...this.live.values()].filter(item =>
+        item.kind === "fileService" && item.req.request.kind === FILE_REPLACE
+      ).map(item => item.req.request.entry)),
+    } : undefined;
+    entry.running = true;
+    // Call before awaiting so picker activation is still that of the event.
+    return this.fileService.run(fx.request, fx.handles, manual).then(answer => {
+      if (this.live.get(fx.id) !== entry || this.ending) {
+        answer.settled?.();
+        return false;
+      }
+      this.result(fx.id, {
+        serviceResult: answer,
+        before: () => this.live.delete(fx.id),
+        isLive: () => this.live.get(fx.id) === entry,
+        discard: () => answer.settled?.(),
+      });
+      return true;
+    }).catch(error => {
+      if (this.live.get(fx.id) === entry && !this.ending) this.contain(error, "executor");
+    });
+  }
+
+  callWebServiceAnswer(id, { original, ends }) {
+    const encode = payload => {
+      const [head, ...parts] = payload.parts ?? [payload];
+      if (!head?.length) throw new ContractFault("contract: Web service answer has no tag");
+      return { tag: head[0], parts: [head.subarray(1), ...parts], resources: [], ends };
+    };
+    if (original.cryptoKey !== undefined) {
+      return this.callServiceResult(id, {
+        tag: RES_CRYPTO_KEY, parts: [], resources: [{ kind: 2, object: original.cryptoKey }], ends,
+        overflow: () => ({ tag: RES_CRYPTO_FAILED, parts: [Uint8Array.of(CRYPTO_REFUSED)], resources: [], ends }),
+      });
+    }
+    try {
+      const answer = encode(original);
+      for (const file of original.files ?? []) {
+        answer.parts.push(u64le(file.size), encStr(file.name ?? ""), encStr(file.type ?? ""));
+        answer.resources.push({ kind: 1, object: file });
+      }
+      answer.parts.push(...(original.tail ?? []));
+      if (answer.resources.length) answer.overflow = ({ files }) => {
+        original.overflowed?.(answer.resources.length, files);
+        return encode(original.overflow ?? Uint8Array.of(RES_PORT_FAILED, 2));
+      };
+      return this.callServiceResult(id, answer);
+    } finally {
+      original.after?.();
+    }
+  }
+
+  callServiceResult(id, answer) {
+    try {
+      const free = this.serviceHandleCapacity();
+      const requested = answer.resources;
+      const files = requested.filter(resource => resource.kind === 1).length;
+      const targets = requested.filter(resource => resource.kind === 4).length;
+      let staged = answer;
+      if (files > free.files || targets > free.targets || !this.stageHandles(requested)) {
+        staged = answer.overflow?.(free);
+        if (!staged || staged.resources.length) throw new ContractFault("contract: handle-bearing result exceeded its staging capacity");
+      }
+      const header = new Uint8Array(12);
+      const view = new DataView(header.buffer);
+      header.set([32, staged.ends === false ? 0 : 1]);
+      view.setUint16(2, staged.tag, true);
+      view.setUint32(4, staged.resources.length, true);
+      view.setUint32(8, staged.parts.reduce((sum, part) => sum + part.length, 0), true);
+      this.stage({ parts: [header, ...staged.parts] });
+      this.calling = true;
+      const said = this.x.event_service(id);
+      this.calling = false;
+      if (said === 1) this.takeDbg(null);
+      return said;
+    } finally {
+      answer.settled?.();
+    }
+  }
+
   // One engine call for an event: a files-kind event stages its handles and
   // file record (design.md, Appendix B); other events stage their bytes or text.
   call(node, handler, payload) {
+    if (payload?.serviceAnswer) return this.callWebServiceAnswer(handler, payload.serviceAnswer);
+    if (payload?.serviceResult) return this.callServiceResult(handler, payload.serviceResult);
+    if (payload?.rootIngress) return this.callRootIngress(payload.rootIngress);
     if (payload?.opportunity) this.cancelOpportunity();
-    if (payload !== null && typeof payload === "object" && payload.cryptoKey !== undefined) return this.callKey(node, handler, payload.cryptoKey);
-    if (payload !== null && typeof payload === "object" && payload.parts !== undefined) return this.callPort(node, handler, payload);
     if (payload === null || typeof payload !== "object" || payload.files === undefined) {
       this.stage(payload);
       return this.callEvent(node, handler);
     }
     const files = payload.files;
-    const minted = this.x.files_stage(files.length);
-    const tokens = new DataView(this.x.memory.buffer, this.x.files_tokens(), 8 * minted);
-    const parts = [u32(minted), u32(files.length - minted)];
-    for (let i = 0; i < minted; i += 1) {
-      const f = files[i];
-      this.files.set(tokenAt(tokens, i), f);
-      parts.push(u64le(f.size), encStr(f.name), encStr(f.type));
+    const minted = Math.min(files.length, this.serviceHandleCapacity().files);
+    const selected = files.slice(0, minted);
+    if (!this.stageHandles(selected.map(object => ({ kind: 1, object })))) {
+      throw new ContractFault("contract: file input exceeded its handle reservation");
     }
-    this.stage(concat(parts));
-    return this.callEvent(node, handler, true);
+    const parts = [u32(minted), u32(files.length - minted)];
+    for (const file of selected) {
+      parts.push(u64le(file.size), encStr(file.name), encStr(file.type));
+    }
+    this.stageParts(parts);
+    return this.callEvent(node, handler, "event_handles");
   }
 
   // Let go of the files whose handles Roc released during the last call:
@@ -4825,12 +5148,17 @@ export class RocEngineRuntime {
   // the batch that named one has already taken its file.
   releaseFiles() {
     this.releaseKeys();
-    const n = this.x.files_released();
+    const count = this.x.handles_released(4);
+    if (count !== 0) {
+      const targets = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
+      for (let index = 0; index < count; index += 1) this.saveTargets.delete(targets.getBigUint64(8 * index, true));
+    }
+    const n = this.x.handles_released(1);
     if (n === 0) return;
-    const tokens = new DataView(this.x.memory.buffer, this.x.files_tokens(), 8 * n);
+    const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * n);
     const released = [];
     for (let i = 0; i < n; i += 1) {
-      const token = tokenAt(tokens, i);
+      const token = tokens.getBigUint64(8 * i, true);
       this.files.delete(token);
       const urls = this.urls.get(token);
       if (urls !== undefined) {
@@ -4843,28 +5171,10 @@ export class RocEngineRuntime {
     if (this.pool !== null) this.pool.released(released);
   }
 
-  // Key objects enter only on an ordinary result turn. Staging cannot run
-  // while a view-transition batch owns the waiting command buffer.
-  callKey(node, handler, key) {
-    const count = this.x.keys_stage(1);
-    if (count !== 1) {
-      this.stage(new Uint8Array([RES_CRYPTO_FAILED, CRYPTO_REFUSED]));
-      return this.callEvent(node, handler);
-    }
-    const tokens = new DataView(this.x.memory.buffer, this.x.keys_tokens(), 8);
-    this.keys.set(tokens.getBigUint64(0, true), key);
-    this.stage(new Uint8Array([RES_CRYPTO_KEY]));
-    this.calling = true;
-    const said = this.x.event_key(node, handler);
-    this.calling = false;
-    if (said === 1) this.takeDbg(null);
-    return said;
-  }
-
   releaseKeys() {
-    const count = this.x.keys_released();
+    const count = this.x.handles_released(2);
     if (count === 0) return;
-    const tokens = new DataView(this.x.memory.buffer, this.x.keys_tokens(), 8 * count);
+    const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
     for (let index = 0; index < count; index += 1) this.keys.delete(tokens.getBigUint64(8 * index, true));
   }
 
@@ -5362,27 +5672,27 @@ export class RocEngineRuntime {
   // ---------------------------------------------------------------------
   // Effects.
 
+  serviceAnswer(id, payload, report) {
+    const kind = this.serviceRoutes.get(id);
+    const head = payload.parts?.[0] ?? payload;
+    if (kind === undefined || head[0] === 26) return payload;
+    const terminalPort = head[0] === RES_PORT_FAILED && (head[1] === 1 || head[1] === 3);
+    const ends = !report && (kind === 10 ? terminalPort : ![4, 5, 6, 7, 16, 18, 20].includes(kind));
+    if (ends) this.serviceRoutes.delete(id);
+    return {
+      serviceAnswer: { original: payload, ends },
+      before: payload.before,
+      isLive: payload.isLive,
+      discard: payload.discard,
+    };
+  }
+
   result(id, bytes) {
-    this.dispatch(FX_NODE, id, bytes);
+    this.dispatch(FX_NODE, id, this.serviceAnswer(id, bytes, false));
   }
 
   report(id, payload) {
-    return this.dispatch(FX_NODE, id, payload, undefined, id);
-  }
-
-  // A request's file, `token:u64 start:u64 len:u64` at `at`, resolved while
-  // the batch's released handles still name their files (see "Files"): the
-  // browser's `File`, the range, and the range as a Blob of the file's type.
-  // The request holds them, so the file outlives its handle until the
-  // request is answered.
-  // Preflight checks the range's framing without resolving a browser file.
-  fileRef(dv, at, dry = false) {
-    const { token, start, len } = fileRange(dv, at);
-    if (dry) return {};
-    const file = this.files.get(token);
-    if (file === undefined) throw new Error(`a request names file handle ${token}, which this runtime does not hold`);
-    const blob = start === 0 && len === file.size ? file : file.slice(start, start + len, file.type);
-    return { token, file, start, len, blob };
+    return this.dispatch(FX_NODE, id, this.serviceAnswer(id, payload, true), undefined, id);
   }
 
   // Perform an operation on a file (`fx.op`: read, digest, url). Its one answer is a
@@ -5620,7 +5930,17 @@ export class RocEngineRuntime {
 
   perform(fx) {
     const w = this.win;
+    if (fx.serviceKind !== undefined) this.serviceRoutes.set(fx.id, fx.serviceKind);
     switch (fx.op) {
+      case "fileService": {
+        const entry = { kind: "fileService", req: fx, activation: this.manualFileActivation, cancel() {} };
+        this.live.set(fx.id, entry);
+        if (this.manual) {
+          this.issued.push(fx.id);
+          if (fx.request.kind !== FILE_REPLACE && !entry.activation) this.runFileService(fx, entry);
+        } else this.runFileService(fx, entry);
+        return;
+      }
       case "opportunity":
         this.requestOpportunity(fx.action, fx.generation);
         return;
@@ -5646,6 +5966,7 @@ export class RocEngineRuntime {
         return;
       case "title":
         w.document.title = fx.text;
+        this.titleWrites += 1n;
         return;
       case "shown": {
         const { element, property, value, intent } = fx;
@@ -5946,7 +6267,7 @@ export class RocEngineRuntime {
   // ---------------------------------------------------------------------
   // Saving and fetching files (design.md, "Files").
 
-  // `SAVE`: a download of the file's range under `fx.name`, made with an
+  // A download of the file's range under `fx.name`, made with an
   // object URL and a link with a `download` attribute, clicked, then
   // revoked a moment later (the browser has taken the Blob by then). In
   // manual mode it is logged in `saveLog` instead, for a spec to read. A
@@ -6148,12 +6469,9 @@ export class RocEngineRuntime {
   // ---------------------------------------------------------------------
   // Ports (see "Ports" above).
 
-  // A port message at `at` in a batch: `json:str nblobs:u32 (len:u32
-  // bytes)* nfiles:u32 (token:u64 start:u64 len:u64)*`. The blobs are
-  // copied out of linear memory (it may move before the handler runs) and
-  // the files resolved now, while the handles the batch released still name
-  // their files.
-  readPortMessage(u8, dv, at0, dry = false) {
+  // Port messages carry JSON, byte blocks and ranges of the held Blobs in
+  // order. Copy the blocks and resolve ranges before releasing the batch.
+  readPortMessage(u8, dv, at0, held, dry) {
     let at = at0;
     const n = dv.getUint32(at, true);
     const json = readStr(u8, at + 4, n);
@@ -6170,14 +6488,17 @@ export class RocEngineRuntime {
     const files = [];
     const nfiles = dv.getUint32(at, true);
     at += 4;
+    if (nfiles !== held.length) throw new ContractFault("contract: port message file count differs from its handles");
     for (let i = 0; i < nfiles; i += 1) {
-      const { token, start, len } = fileRange(dv, at);
+      const start = Number(dv.getBigUint64(at, true)), len = Number(dv.getBigUint64(at + 8, true));
+      if (!Number.isSafeInteger(start + len)) throw new ContractFault("contract: unrepresentable port file range");
       if (!dry) {
-        const file = this.files.get(token);
-        if (file === undefined) throw new Error(`a port message names file handle ${token}, which this runtime does not hold`);
+        const file = held[i];
+        if (file === undefined) throw new ContractFault("contract: a port message names an unheld Blob");
+        if (start > file.size || len > file.size - start) throw new ContractFault("contract: a port range is outside its held Blob");
         files.push(start === 0 && len === file.size ? file : new File([file.slice(start, start + len)], file.name ?? "", { type: file.type }));
       }
-      at += 24;
+      at += 16;
     }
     return { msg: { json, blobs, files }, at };
   }
@@ -6466,50 +6787,6 @@ export class RocEngineRuntime {
     });
   }
 
-  // A result turn staged from parts straight into linear memory (one copy
-  // of any bytes), with the files it carries minted as handles first: a
-  // port's answer (tag 14), a job's answer (tag 10) or a fetched body (tag
-  // 21). Each file's `size name type` follows `parts`, then `tail` (a
-  // job's output). When the heap has no slots for all of them the result
-  // is `overflow` (a port's TooLarge, a job lost to a resource limit, or
-  // FileFailed(TooLarge)), `overflowed` is told how many files there were
-  // and how many slots, so a lost job is reported like any other, and the
-  // handles minted for it are released at once. Ownership: the runtime
-  // holds each file under its new token from here, until the engine
-  // releases the handle; the staged bytes belong to the host until the
-  // call moves them into Roc.
-  callPort(node, handler, payload) {
-    const x = this.x;
-    try {
-      // Results of operations on files are staged from parts too, without
-      // files of their own.
-      const files = payload.files ?? [];
-      const tail = payload.tail ?? [];
-      if (files.length === 0) {
-        this.stageParts(payload.parts.concat(tail));
-        return this.callEvent(node, handler);
-      }
-      const minted = x.files_stage(files.length);
-      if (minted < files.length) {
-        x.files_stage(0);
-        if (payload.overflowed) payload.overflowed(files.length, minted);
-        this.stageParts([payload.overflow ?? new Uint8Array([RES_PORT_FAILED, 2])]);
-        return this.callEvent(node, handler);
-      }
-      const tokens = new DataView(x.memory.buffer, x.files_tokens(), 8 * minted);
-      const parts = payload.parts.slice();
-      for (let i = 0; i < minted; i += 1) {
-        const f = files[i];
-        this.files.set(tokenAt(tokens, i), f);
-        parts.push(u64le(f.size), encStr(f.name ?? ""), encStr(f.type ?? ""));
-      }
-      this.stageParts(parts.concat(tail));
-      return this.callEvent(node, handler, true);
-    } finally {
-      if (payload.after) payload.after();
-    }
-  }
-
   stageParts(parts) {
     let total = 0;
     for (const p of parts) total += p.length;
@@ -6701,6 +6978,7 @@ export class RocEngineRuntime {
   }
 
   cancel(id) {
+    this.serviceRoutes.delete(id);
     const e = this.live.get(id);
     if (e === undefined) return;
     this.dropReports(id, e);
@@ -6727,6 +7005,10 @@ export class RocEngineRuntime {
     if (e.kind === "work") {
       this.live.delete(id);
       return new Promise((resolve) => this.startWork(e.req, () => resolve(true)));
+    }
+    if (e.kind === "fileService") {
+      if (e.req.request.kind !== FILE_REPLACE && !Object.hasOwn(answer, "selection")) return false;
+      return this.runFileService(e.req, e, answer.selection);
     }
     // Crypto and file operations are really performed; each promise resolves
     // once its result turn was delivered or cancellation dropped the answer.
@@ -6990,7 +7272,7 @@ export function readDeclarations(x) {
 
 // The sections `boot_keys` left at `cmd_ptr`, read after the call returned.
 function readDeclarationBytes(bytes) {
-  const out = { keys: [], sessionKeys: [], decls: [], media: [], zoneDays: 366 };
+  const out = { keys: [], sessionKeys: [], decls: [], media: [], zoneDays: 366, workerNames: new Set() };
   const sections = [
     { tag: 2, name: "local-storage", read: (r) => {
       for (let n = r.u32(); n > 0; n -= 1) out.keys.push(r.str());
@@ -7046,9 +7328,26 @@ function readDeclarationBytes(bytes) {
       const fallback = r.u32(); if (fallback !== 0xffffffff && fallback >= count) throw new Error("startup fallback");
       out.startup = { profile, root: { namespace: uri, prefix, local }, paths, fallback };
     } },
+    { tag: 16, name: "handoffs", read: r => {
+      out.handoffs = readHandoffCatalogue(r);
+      if (out.startup.profile === 1 && out.handoffs.kinds.some(kind => !out.startup.paths.includes(kind.entry))) {
+        throw new Error("handoff entry is outside the startup catalogue");
+      }
+    } },
+    { tag: 17, name: "workers", optional: true, read: r => {
+      if (r.remaining() > 65536) throw new Error("worker declarations exceed section capacity");
+      const count = r.u32();
+      if (count > 64) throw new Error("more than 64 worker registrations");
+      for (let index = 0; index < count; index += 1) {
+        const name = r.str();
+        if (out.workerNames.has(name)) throw new Error("duplicate worker registration");
+        out.workerNames.add(name);
+      }
+    } },
   ];
   let at = 0;
   for (const section of sections) {
+    if (section.optional && bytes[at] !== section.tag) continue;
     const prefix = `contract: declaration section ${section.tag} (${section.name})`;
     try {
       if (at === bytes.length) throw new Error("is missing");

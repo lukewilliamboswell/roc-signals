@@ -231,7 +231,7 @@ them. The saving half is the last child of the view:
 {{ sample(file="todos/Todos.roc", region="persist") }}
 
 `watch_changes` issues its requests each time the watched value changes after
-mount. `StorageSet` is a command, so there is no result to react to and the
+mount. `Engine.storage_set` builds a command, so the plan has no result and the
 reaction is `Engine.ignore`. [Effects and the Browser](@/docs/effects-and-browser.md)
 covers requests that do return results.
 

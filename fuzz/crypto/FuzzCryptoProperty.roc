@@ -1,14 +1,14 @@
-import fz.Fuzz
-import pf.Core
+import star.Fuzz
+import engine.Core
 import pf.Dom
-import pf.Engine
+import engine.Engine
 import pf.SpecRunner
 import pf.WebCrypto
 
 ## Generated issue, supersede, dispose, remount, lock and late-result sequences.
 ## The reference model keeps request identity independently of the engine.
 ## Every turn checks live ids, all effect counters, stored-key observation and
-## the settle oracle. Injected key results traverse the real key entry and
+## the settle oracle. Injected key results traverse the handle result entry and
 ## opaque Box storage, so allocation checking also sees stale/disposed handles.
 view : {} -> Engine.Elem(Engine.Root)
 view = |_| Engine.state(
@@ -75,9 +75,12 @@ sequence = |bytes| {
 				$stale = $stale + 1
 			}
 			if op == 3 {
-				(program.key)($engine, $buffer, $work, 0xffffffff, id, [27], [Box.box(id.to_u64())])
+				record = SpecRunner.service_answer([27], { ends: True, handles: 1 })
+				key = Box.box(0x1020000 + id.to_u64())
+				(program.handles)($engine, $buffer, $work, SpecRunner.fx_node, id, record, [key])
 			} else {
-				(program.event)($engine, $buffer, $work, 0xffffffff, id, [30, 6])
+				record = SpecRunner.service_answer([30, 6], { ends: True, handles: 0 })
+				(program.event)($engine, $buffer, $work, SpecRunner.fx_node, id, record)
 			}
 		} else {
 			label = match op {

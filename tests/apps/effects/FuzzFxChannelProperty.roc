@@ -1,6 +1,8 @@
-import fz.Fuzz
-import pf.Core
+import star.Fuzz
+import engine.Core
 import pf.Engine
+import pf.ProgramCore
+import pf.Clipboard
 import pf.Dom
 import pf.Scm
 import pf.SpecRunner
@@ -370,9 +372,9 @@ issue_x = |m, g| {
 
 ## A result settles X's job at `at`; once no job works, the whole answer
 ## is every answer in input order, or the first failure.
-x_settle : M, U64, Engine.Result -> M
+x_settle : M, U64, FxApp.Result -> M
 x_settle = |m, at, res| {
-	job = match FxApp.Asker.result(FxApp.asker, res) {
+	job = match FxApp.gather_answer(res) {
 		Ok(a) => A(a)
 		Err(e) => F(e)
 	}
@@ -598,7 +600,7 @@ model_toggle_r = |m| {
 	}
 }
 
-model_deliver : M, U32, Engine.Result -> M
+model_deliver : M, U32, FxApp.Result -> M
 model_deliver = |m, id, res| {
 	match m.live.find_first(|l| l.id == id) {
 		Ok(l) => {
@@ -628,7 +630,7 @@ E : { s : S, fx : List(Dom.FxCmd) }
 ## have moved by exactly the commands the oracle decoded from it.
 apply! : S, Core.App({}), List(U8) => E
 apply! = |s, a, c| {
-	(d2, ops, fx) = Dom.apply_fx(s.dom, c)
+	(d2, ops, fx) = apply_web_fx(s.dom, c)
 	before = Core.work_counters(s.eng)
 	after = Core.work_counters(a)
 	var $op = 1.U64
@@ -663,9 +665,14 @@ click! = |s, name| {
 
 ## Results go through the wire: an independent encoder here, the engine's
 ## decoder there (the round trip is part of what the model checks).
-deliver! : S, U32, Engine.Result => E
+deliver! : S, U32, FxApp.Result => E
 deliver! = |s, id, res| {
-	(a, c) = Core.take_cmds(Core.result(s.eng, id, Core.decode_res(encode_res(res))), [])
+	raw = encode_res(res)
+	ended = match res {
+		PortFailed(Closed) | PortFailed(Threw(_)) => True
+		_ => False
+	}
+	(a, c) = Core.take_cmds(deliver_service(s.eng, id, raw, ended), [])
 	apply!(s, a, c)
 }
 
@@ -675,7 +682,7 @@ le32 = |b, v| b.append(v.to_u8_wrap()).append(v.shr_zf_wrap(8).to_u8_wrap()).app
 wstr : List(U8), Str -> List(U8)
 wstr = |b, s| le32(b, s.count_utf8_bytes()).concat(Str.to_utf8(s))
 
-encode_res : Engine.Result -> List(U8)
+encode_res : FxApp.Result -> List(U8)
 encode_res = |res| match res {
 	Http({ status, headers, body }) => {
 		var $b = le32([1, status.to_u8_wrap(), status.shr_zf_wrap(8).to_u8_wrap()], headers.len())
@@ -692,7 +699,7 @@ encode_res = |res| match res {
 	Location(u) => [6].concat(Str.to_utf8(u))
 	Work({ output, files: [] }) => SpecRunner.encode_answer(output)
 	WorkLost(AppCrash) => [11, 4]
-	PortAnswer({ json, .. }) => le32(le32(wstr([14], json), 0), 0)
+	PortAnswer(json) => le32(le32(wstr([14], json), 0), 0)
 	PortFailed(Threw(t)) => [15, 1].concat(Str.to_utf8(t))
 	PortFailed(TooLarge) => [15, 2]
 	PortFailed(Closed) => [15, 3]
@@ -772,8 +779,8 @@ run_program! = |prog| {
 	max = 5
 	# The app's view with its worker catalogue, mounted as a host mounts it.
 	program = Engine.program_boot({ storage_keys: [], max_inflight: max }, |_| FxApp.main({})).with_workers(FxApp.workers).with_ports(FxApp.registrations)
-	(a0, c0, _) = (Core.driver(program).init)([])
-	(d0, _, fx0) = Dom.apply_fx(Dom.new({}), c0)
+	(a0, c0, _) = (ProgramCore.driver(program).init)([])
+	(d0, _, fx0) = apply_web_fx(Dom.new({}), c0)
 	var $s = { eng: a0, dom: d0, steps: 0 }
 	var $m = model_new(max)
 	settle!(a0, d0)
@@ -819,7 +826,7 @@ run_program! = |prog| {
 		} else if op == 10 {
 			# A port's message, its close or its failure, for an arbitrary id.
 			id = (arg.to_u32() % $m.next) + 1
-			res = if (arg % 3 == 0) PortAnswer({ json: "\"m${arg.to_str()}\"", blobs: [], files: [] }) else if (arg % 3 == 1) PortFailed(Closed) else PortFailed(Threw("t${arg.to_str()}"))
+			res = if (arg % 3 == 0) PortAnswer("\"m${arg.to_str()}\"") else if (arg % 3 == 1) PortFailed(Closed) else PortFailed(Threw("t${arg.to_str()}"))
 			(deliver!($s, id, res), model_deliver(m0, id, res), "port result ${id.to_str()}")
 		} else {
 			# A tick, a job's answer (the echo task's answer `arg` in CBOR,
@@ -940,7 +947,7 @@ media_apply = |held, step| {
 	{ eng, dom, model } = held
 	expected = media_transition(model, step)
 	changed = match step {
-		Answer(id, matches) => Core.result(eng, id, Core.decode_res([22, if (matches) 1 else 0]))
+		Answer(id, matches) => deliver_service(eng, id, [22, if (matches) 1 else 0], False)
 		_ => {
 			name = match step {
 				Choose(NoQuery) => "media none"
@@ -955,7 +962,7 @@ media_apply = |held, step| {
 		}
 	}
 	(next, commands) = Core.take_cmds(changed, [])
-	(drawn, _, effects) = Dom.apply_fx(dom, commands)
+	(drawn, _, effects) = apply_web_fx(dom, commands)
 	stats = Core.fx_stats(next)
 	want = expected.model
 	actual_counts = [stats.issued, stats.delivered, stats.stale, stats.refused, stats.cancelled, stats.reparented, stats.skipped, stats.live]
@@ -979,7 +986,7 @@ media_apply = |held, step| {
 
 run_media : List(U8) -> {}
 run_media = |program| {
-	driver = Core.driver(media_program({}))
+	driver = ProgramCore.driver(media_program({}))
 	(initial, commands, _) = (driver.init)([])
 	var $held = { eng: initial, dom: Dom.apply(Dom.new({}), commands), model: { query: NoQuery, shown: True, next: 1.U32, current: 0.U32, answers: "", issued: 0.U64, delivered: 0.U64, stale: 0.U64, refused: 0.U64, cancelled: 0.U64 } }
 	var $at = 0.U64
@@ -1168,7 +1175,12 @@ PersistLive : { id : U32, sub : Bool, keep : Bool, orphan : Bool }
 PersistModel : { next : U32, live : List(PersistLive), max : U64, shown : Bool, query : U64, issued : U64, delivered : U64, refused : U64, stale : U64, cancelled : U64, reparented : U64 }
 
 persist_plan : U64 -> List(Core.Request)
-persist_plan = |query| [SessionStorageGet("draft${query.to_str()}"), StorageChanges("saved${query.to_str()}"), StorageWriteFailures, ClipboardWrite({ text: query.to_str(), html: if (query % 2 == 0) Plain else Html("<p>${query.to_str()}</p>") })]
+persist_plan = |query| [
+	Engine.session_get("draft${query.to_str()}").sent(),
+	Engine.storage_changes("saved${query.to_str()}").sent(),
+	Engine.storage_write_failures({}).sent(),
+	if (query % 2 == 0) Clipboard.text(query.to_str()).sent() else Clipboard.html({ text: query.to_str(), html: "<p>${query.to_str()}</p>" }).sent(),
+]
 
 persist_issue : PersistModel -> (PersistModel, List(Dom.FxCmd))
 persist_issue = |model| {
@@ -1223,7 +1235,7 @@ run_persistence = |bytes| {
 		),
 	)
 	(initial, commands) = Core.take_cmds(Core.mount_with(max, view), [])
-	(dom, _, emitted) = Dom.apply_fx(Dom.new({}), commands)
+	(dom, _, emitted) = apply_web_fx(Dom.new({}), commands)
 	(first, wanted) = persist_issue({ next: 1, live: [], max, shown: True, query: 0, issued: 0, delivered: 0, refused: 0, stale: 0, cancelled: 0, reparented: 0 })
 	persist_check(initial, emitted, first, wanted)
 	var $engine = initial
@@ -1240,7 +1252,7 @@ run_persistence = |bytes| {
 				Ok(live) => { ..model, delivered: model.delivered + 1, live: if (live.sub) model.live else model.live.keep_if(|item| item.id != id) }
 				Err(_) => { ..model, stale: model.stale + 1 }
 			}
-			(Core.result($engine, id, Core.decode_res(payload)), after)
+			(deliver_service($engine, id, payload, False), after)
 		} else {
 			toggles = byte % 3 == 1
 			showing = if (toggles) !model.shown else model.shown
@@ -1261,7 +1273,7 @@ run_persistence = |bytes| {
 			(Core.event($engine, route.node, route.handler, ""), after)
 		}
 		(taken, batch) = Core.take_cmds(engine, [])
-		(dom2, _, got) = Dom.apply_fx($dom, batch)
+		(dom2, _, got) = apply_web_fx($dom, batch)
 		persist_check(taken, got, next, $wanted)
 		$engine = taken
 		$dom = dom2
@@ -1291,7 +1303,7 @@ run_progress = |bytes| {
 					state.signal().map(|value| value.shown),
 					|| Core.watch_latest(
 						state.signal().map(|value| value.query),
-						|query| [Core.http({ url: "/progress/${query.to_str()}", cache: NoStore, credentials: Include })],
+						|query| [Engine.http({ url: "/progress/${query.to_str()}", cache: NoStore, credentials: Include })],
 						state.on_result(|value, query, _| { ..value, answered: value.answered + query + 1 }).with_progress({ every_ms: 1 }, state.on_progress(|value, query, transfer| { ..value, progress: value.progress + query + transfer.done })),
 					),
 					|| Core.text(""),
@@ -1331,7 +1343,7 @@ run_progress = |bytes| {
 					$live = $live.keep_if(|item| item.id != id)
 				}
 			}
-			if (byte % 4 == 0) Core.progress($engine, id, { direction: Receiving, done: byte.to_u64(), total: Unknown }) else Core.result($engine, id, Timeout)
+			if (byte % 4 == 0) Core.progress($engine, id, { direction: Receiving, done: byte.to_u64(), total: Unknown }) else deliver_service($engine, id, [7], True)
 		} else {
 			toggle = byte % 4 == 3
 			if toggle {
@@ -1361,7 +1373,7 @@ run_progress = |bytes| {
 			Core.event($engine, route.node, route.handler, "")
 		}
 		(taken, commands) = Core.take_cmds(engine, [])
-		(dom, _, effects) = Dom.apply_fx($dom, commands)
+		(dom, _, effects) = apply_web_fx($dom, commands)
 		stats = Core.fx_stats(taken)
 		actual = { live: Core.fx_live(taken), effects, progress: Core.work_counters(taken).get(47), issued: stats.issued, delivered: stats.delivered, stale: stats.stale, cancelled: stats.cancelled, reparented: stats.reparented, text: Dom.text_of(dom, dom.root) }
 		expected = { live: $live.map(|entry| entry.id), effects: $wanted, progress: Ok($reports), issued: ($next - 1).to_u64(), delivered: $delivered, stale: $stale, cancelled: $cancelled, reparented: $reparented, text: "querytoggle${$progress.to_str()}/${$answered.to_str()}" }
@@ -1383,4 +1395,28 @@ expect run_progress([0, 4, 3, 8, 1, 3, 2, 0, 5, 6, 12, 3, 16, 3, 9]) == {}
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzFxChannelProperty := [].{
 	target = fuzz_target
+}
+
+apply_web_fx : Dom.Model, List(U8) -> (Dom.Model, List(U8), List(Dom.FxCmd))
+apply_web_fx = |dom, bytes| {
+	(drawn, ops, commands) = Dom.apply_fx(dom, bytes)
+	(
+		drawn,
+		ops.map(|op| if (op == 32) 13 else op),
+		commands.map(
+			|command| match command {
+				ServiceAsk(sent) => Dom.web_service_ask(sent)
+				ServiceCommand(sent) => Dom.web_service_command(sent)
+				_ => command
+			},
+		),
+	)
+}
+
+deliver_service : Core.App(st), U32, List(U8), Bool -> Core.App(st)
+deliver_service = |engine, id, raw, terminal| {
+	tag = raw.first() ?? crash "fixture service answer has no tag"
+	body = raw.drop_first(1)
+	record = le32([32, if (terminal) 1 else 0, tag, 0, 0, 0, 0, 0], body.len()).concat(body)
+	Core.receive_service(engine, id, record)
 }

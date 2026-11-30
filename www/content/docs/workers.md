@@ -72,18 +72,19 @@ register each one once in the program your app binds as `main`, with
 {{ sample(file="workers/Editor.roc", region="register") }}
 
 Use the same `Worker.Task` value for the registration and for every
-request, so the two cannot disagree. An app registers at most 64 names; a
-task, a [preparation](#a-preparation-and-its-tasks) and each of a
-preparation's tasks count one each.
+request, so the two cannot disagree. Successive `with_workers` calls add to the
+same catalogue. An app registers at most 64 names. A task, a
+[preparation](#a-preparation-and-its-tasks), and each of a preparation's tasks
+count one each.
 
 Mistakes in the catalogue stop the app with a contract error, the way a
 duplicate list key does (see [Reference](@/docs/reference.md#errors)):
 
-- Registering two tasks with one name, when the app mounts:
+- Registering two tasks with one name, when the program is built.
   `contract: worker task "example.org/words/summary" is registered twice in with_workers`.
-- Registering more than 64 names, when the app mounts:
+- Registering more than 64 names, when the program is built.
   `contract: with_workers registers more than 64 worker tasks (task "…" is over the bound)`.
-- Asking for a job of a task that is not registered, when the site asks:
+- Asking for an unregistered task faults at the site that issues the request.
   `contract: worker task "example.org/words/summary" is not registered; add its registration to with_workers (site /3/0)`,
   naming the site that asked.
 
@@ -589,7 +590,7 @@ working. The next job starts a new worker.
 |---|---|
 | `AppCrash`, `OutOfMemory`, `ExpectFailed` | The job crashed, ran out of memory, or failed an `expect` |
 | `Contract` | The job broke a rule of the API: a builder used after `finish!` |
-| `ResourceLimit` | The job held more than 64 files and builders at once, or the page had no room for the files of its answer |
+| `ResourceLimit` | The request had too many file attachments, the job held more than 64 files and builders at once, or the page had no room for the files of its answer |
 | `Unavailable` | No worker could run the job (below) |
 | `Executor` | The worker script itself failed |
 
@@ -677,9 +678,10 @@ two is not sent. Its job's result is `NanKeys`, as `TooDeep` below.
 A handwritten codec is generic over its format and names only the hooks it
 calls: an `encoder_for` of type `format -> (T, enc -> Try(enc, []))` whose
 `where` clause lists, say, `format.encode_list` and `format.encode_str`, and
-which calls them through a local alias of `format`. It never names the
-platform's format or its states, which are not public: pass each supplied
-state through the hooks, as a derived codec does. A list, tuple or tag's
+which calls them through a local alias of `format`. Use `Wire.Format`,
+`Wire.Enc` and `Wire.State` to name the opaque types of a Web codec.
+Pass each supplied state through the hooks, as a derived codec does.
+A list, tuple or tag's
 accumulator is distinct from the writer its add callback supplies for each
 item. A handwritten parser that opens a dictionary with `parse_dict_start`
 calls `parse_dict_after_key` after each key, as a derived one does.
@@ -724,7 +726,9 @@ text it searches, is sent and copied with every job. When the cost is not
 sending the data but preparing it (parsing a document, building an index),
 a [preparation](#a-preparation-and-its-tasks) lets a worker keep the
 prepared state between jobs without changing any answer. When the data is
-a file, send its handle: nothing is copied until the job reads it.
+a file, send its handle. The job reads the file's bytes when it asks for them.
+A writable snapshot crosses as a read-only file. Keep the `SaveTarget` on the
+page and use the job's result to save its output.
 
 The page and its workers run one module, so a task's code is part of the
 module the page downloads and compiles, although the page never runs it. A
@@ -735,16 +739,10 @@ returns add code too, usually far less than the task itself.
 ## Serving the app
 
 The runtime starts its workers from `worker.mjs`, beside `runtime.mjs`.
-It also imports `environment.mjs` for browser facts. Serve all three together,
-from the same origin as the page. `roc signals.roc serve` does this, and `roc signals.roc build` puts
-the runtime files beside the app's module in `dist/` (see
-[Getting Started](@/docs/getting-started.md#build-it-for-deployment)).
-Serving the files yourself, copy all three from the release, or from `platform/`
-in a checkout:
-
-```sh
-cp platform/runtime.mjs platform/environment.mjs platform/worker.mjs my-site/
-```
+`roc signals.roc serve` serves those modules and the imports that the runtime
+needs. `roc signals.roc build` installs them beside the app's module in
+`dist/`. For a manual deployment, copy the runtime files together from the same
+platform release. [Getting Started](@/docs/getting-started.md#build-it-for-deployment)
 
 A worker receives the module the page already compiled, so `app.wasm` is not
 fetched again. Your page only calls `mountRocEngineApp`; it never sees the

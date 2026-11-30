@@ -1,6 +1,6 @@
 app [main] { pf: platform "../../../platform/main.roc" }
 
-import pf.Engine
+import pf.Engine exposing [File]
 import pf.Html
 import pf.Port
 import pf.Web
@@ -24,6 +24,7 @@ Tag := [App]
 
 ## The view of the case at `path`: a deliberate contract mistake, or, at
 ## `/raw-controlled-attributes`, raw attributes that must stay ordinary.
+case : Str -> Engine.Elem(Engine.StoreRoot(_))
 case = |path| match path {
 	"/document-bound" => Engine.state(0.I64, |count| Engine.element("div", [], List.repeat({}, 33).map(|_| Engine.element("span", [Engine.on_document_key({ keymap: Engine.const(Engine.Keymap.every) }, count.update(|n| n + 1))], []))))
 	"/apply-noncontrol" => Engine.element("div", [Engine.ref("bad")], [Engine.watch(Engine.const({}), |_| [Engine.command(ApplyValue("bad"))], Engine.ignore({}))])
@@ -55,6 +56,14 @@ case = |path| match path {
 		Engine.text_s(join([].iter()))
 	}
 	"/keep-current-subscription" => Engine.keep_current(Engine.const({}), |_| [Engine.interval(1)], Engine.ignore({}))
+	"/picker-latest" => Engine.watch_latest(Engine.const({}), |_| [File.open({})], Engine.ignore({}))
+	"/picker-current" => Engine.keep_current(Engine.const({}), |_| [File.open({})], Engine.ignore({}))
+	"/picker-resource" => Engine.resource(Engine.const({}), { init: {}, pending: |_, _| {}, plan: |_| [File.open({})], resolve: |_, _, _| {} }, |_| Engine.text(""))
+	"/save-name" => {
+		show_bad_name : Str -> List(Engine.Ask(File.SaveAsResult, File.SaveAsError))
+		show_bad_name = |proposed| [File.save_as(Bytes([1]), { name: proposed })]
+		Engine.watch(Engine.const(path), show_bad_name, Engine.ignore({}))
+	}
 	"/interval-zero" => Engine.watch(Engine.const(zero(path)), |length| [Engine.interval(length)], Engine.ignore({}))
 	"/timer-overflow" => Engine.watch(Engine.const(zero(path)), |length| [Engine.timer(3000000000 + length)], Engine.ignore({}))
 	"/interval-overflow" => Engine.watch(Engine.const(zero(path)), |length| [Engine.interval(2147483648 + length)], Engine.ignore({}))

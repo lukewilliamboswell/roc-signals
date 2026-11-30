@@ -22,7 +22,7 @@ is the largest example and worth reading alongside it.
 | `<Page>.roc` | A module that composes: it imports the store and the components and hands each its cells. |
 | `<Name>App.roc` | The root: the view, the effect sites that belong to the whole app, and `program`. In a small app it is also the store and the only composing module. |
 | `main.roc` | The one entry point: `main = <Name>App.program`. Built for `wasm32` it is the browser module; for `x64musl`, `arm64mac`, `x64mac` or `x64win`, the native spec runner. |
-| `fuzz-<subject>.roc` | Optional roc-fuzz target of the app's own pure logic, named for what it checks: it imports the domain modules and nothing of the platform ([Testing](@/docs/testing.md#fuzzing-your-own-logic)). |
+| `fuzz-<subject>.roc` | Optional roc-star target of the app's own pure logic, named for what it checks: it imports the domain modules and nothing of the platform ([Testing](@/docs/testing.md#fuzzing-your-own-logic)). |
 | `specs/*.scm` | Specs, run natively and in Chrome. |
 
 The imports go one way. Components know nothing of the app. The store knows
@@ -83,8 +83,10 @@ is the shape of your update cost:
 - **Row-local state lives in the row.** An "expanded" flag per row belongs
   in a `state` inside the row template, not in the row's record or in a map
   beside it, unless it must survive the row leaving the page.
-- **Keyed selection for "the selected one".** In an `each` list, use `keyed`
-  and `row.select`, so moving the selection touches two rows.
+- **Keyed selection for "the selected one".** In an `each` list or a table
+  view, use `keyed` and `select`, so moving the selection touches two rows,
+  and `keyed_table` over a table of `{}` rows for a set of picked rows, so
+  picking one touches one.
 - **`change` for large values.** A function of the value updates it in
   place. A `put` of a value built from a reading of the same cell copies it.
 

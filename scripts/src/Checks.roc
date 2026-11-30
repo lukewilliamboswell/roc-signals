@@ -1,5 +1,6 @@
 import cli.Env
 import cli.Path
+import CompilerProfile
 import CompilerSkips
 import Proc
 import SpecSuite
@@ -24,6 +25,10 @@ Checks := [].{
 		}
 		version = Str.from_utf8_lossy(Proc.capture!({ program: "roc", args: ["version"], cwd: root })?).trim()
 		nightly = version.split_on(" ").last() ?? version
+		cache = CompilerProfile.build_cache(nightly)
+		if !cache.notice.is_empty() {
+			Proc.note!(cache.notice)
+		}
 		Ok({ root, build_dir, compiler: "roc", nightly, tooling: "roc-stable", zig: "zig", node: "node", chrome: "google-chrome", filter, target: "x64musl" })
 	}
 
@@ -38,7 +43,15 @@ Checks := [].{
 	app_expects! : SpecSuite.Options => Try(List(Str), _)
 	app_expects! = |o| {
 		dirs = SpecSuite.app_dirs!()?
-		results = Proc.parallel!(dirs.map(|dir| { program: o.compiler, args: ["test", "${dir}/main.roc"], cwd: o.root }), Proc.compiler_jobs!(App)?)?
+		flags = CompilerProfile.build_cache(o.nightly).flags
+		jobs = dirs.map(
+			|dir| {
+				main = "${dir}/main.roc"
+				lowering = CompilerProfile.app_lowering(o.nightly, main, { target: "native", opt: "dev" })
+				{ program: o.compiler, args: ["test"].concat(flags).concat(lowering).append(main), cwd: o.root }
+			},
+		)
+		results = Proc.parallel!(jobs, Proc.compiler_jobs!(App)?)?
 		Ok(List.map2(dirs, results, |dir, r| if (r.code == 0) [] else ["roc test ${dir}/main.roc failed: ${r.output.trim()}"]).join())
 	}
 
@@ -71,10 +84,10 @@ Checks := [].{
 			{ name: "web-text-tag", expectation: Rejected(["This argument has the type: Str But the function needs the first argument to be: Engine.Tag"]) },
 			{ name: "web-interpolation", expectation: Rejected(["Web.AttrName"]) },
 			{ name: "web-shared-constant", expectation: Rejected(["AttrName", "Str"]) },
-			{ name: "web-method-request", expectation: Rejected(["Fetch({ cache: [Default, ForceCache, NoCache, NoStore, Reload], credentials: [Include, SameOrigin], headers: List((Str, Str)), method: Str,", "But the annotation says it should be: Engine.Request"]) },
-			{ name: "web-method-upload", expectation: Rejected(["method: Str ?? …", "But upload needs the first argument to be: Core.UploadProps"]) },
+			{ name: "web-method-request", expectation: Rejected(["produces the tag Fetch but the annotated tag union does not list it", "But the annotation says it should be: Engine.Request"]) },
+			{ name: "web-method-upload", expectation: Rejected(["method: Str ?? …", "But upload needs the first argument to be: FileInternal.UploadProps"]) },
 			{ name: "web-upload-get", expectation: Rejected(["GET carries no body, so it cannot upload a file"]) },
-			{ name: "web-method-sent", expectation: Rejected(["The first branch is: Web.Method But the match is expected to have the type: Str"]) },
+			{ name: "web-method-sent", expectation: Rejected(["Core.Request", "Fetch({ method: Web.Method })"]) },
 			{ name: "web-public-family", expectation: Compiles },
 			{ name: "vocabulary-tag-typo", expectation: Rejected(["did you mean \"div\"", "Web.Tag.from_str"]) },
 			{ name: "vocabulary-tag-unknown", expectation: Rejected(["pinned roc-parser vocabulary", "Web.Tag.from_str"]) },
@@ -94,13 +107,16 @@ Checks := [].{
 			{ name: "dialog-close-text", expectation: Rejected(["Bool"]) },
 			{ name: "popover-toggle-text", expectation: Rejected(["Bool"]) },
 			{ name: "table-bookkeeping", expectation: Rejected(["This with_id method is being called on a value whose type doesn't have that method"]) },
+			{ name: "ordered-table-bookkeeping", expectation: Rejected(["This with_id method is being called on a value whose type doesn't have that method"]) },
 			{ name: "internal-module", expectation: Rejected(["package module is private"]) },
 			{ name: "wire-internal-module", expectation: Rejected(["does not name a public module"]) },
 			{ name: "wire-internal-encode", expectation: Rejected(["pf.Wire.encode_with_files does not exist."]) },
 			{ name: "wire-internal-decode", expectation: Rejected(["pf.Wire.decode_with_held does not exist."]) },
 			{ name: "wire-internal-state", expectation: Rejected(["pf.Wire.encode_state does not exist."]) },
-			{ name: "wire-opaque-encoder", expectation: Rejected(["The type Enc is not exposed by the module pf.Wire."]) },
-			{ name: "wire-opaque-reader", expectation: Rejected(["The type State is not exposed by the module pf.Wire."]) },
+			{ name: "wire-opaque-encoder", expectation: Rejected(["cannot use opaque nominal type", "an instance of WireCodec.Enc"]) },
+			{ name: "wire-opaque-reader", expectation: Rejected(["cannot use opaque nominal type", "an instance of WireCodec.State"]) },
+			{ name: "wire-opaque-attachment", expectation: Rejected(["cannot use opaque nominal type", "an instance of WireCodec.Attachment"]) },
+			{ name: "wire-public-types", expectation: Compiles },
 			{ name: "wire-custom-codec", expectation: Compiles },
 			{ name: "port-opaque-out", expectation: Rejected(["an instance of PortJson.Out"]) },
 			{ name: "port-opaque-state", expectation: Rejected(["an instance of PortJson.State"]) },
@@ -111,10 +127,10 @@ Checks := [].{
 			{ name: "ask-reaction-type", expectation: Rejected(["type mismatch"]) },
 			{ name: "ask-mixed-plan", expectation: Rejected(["incompatible types"]) },
 			{ name: "ask-await-command", expectation: Rejected(["Engine.Command"]) },
-			{ name: "crypto-key-forge", expectation: Rejected(["cannot use opaque nominal type", "Core.CryptoKey"]) },
+			{ name: "crypto-key-forge", expectation: Rejected(["cannot use opaque nominal type", "WebCrypto.Key"]) },
 			{ name: "crypto-key-token", expectation: Rejected(["This token method is being called on a value whose type doesn't have that method"]) },
-			{ name: "crypto-key-worker", expectation: Rejected(["method named encoder_for", "Core.CryptoKey"]) },
-			{ name: "crypto-key-port", expectation: Rejected(["method named encoder_for", "Core.CryptoKey"]) },
+			{ name: "crypto-key-worker", expectation: Rejected(["method named encoder_for", "WebCrypto.Key"]) },
+			{ name: "crypto-key-port", expectation: Rejected(["method named encoder_for", "WebCrypto.Key"]) },
 			{ name: "ask-private-constructor", expectation: Rejected(["cannot use opaque nominal type", "You're attempting to create an instance of Core.Ask, but it's an opaque type."]) },
 			{ name: "startup-reserved-literal", expectation: Rejected(["reserved for startup transport"]) },
 			{ name: "startup-reserved-computed", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["reserved for startup transport"] }) },
@@ -149,7 +165,7 @@ Checks := [].{
 			{ name: "mount-two-handlers", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"click\" event on one <button> at site /0 (element /, \"Save\")"] }) },
 			{ name: "mount-empty-row-handlers", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["two handlers", "row template", "site /0"] }) },
 			{ name: "mount-row-shape", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["row template must be a single element", "site /0"] }) },
-			{ name: "mount-table-row-shape", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["a table view row template must be a single element", "site /0"] }) },
+			{ name: "mount-table-row-shape", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["a held view row template must be a single element", "site /0"] }) },
 			{ name: "mount-app-crash", expectation: ConstantCrash({ at: "main = Engine.program(|| crash \"first page failed\")", rules: ["The crash happened with this message: first page failed"] }) },
 			{ name: "mount-inline-expect", expectation: ConstantExpect({ at: "expect boot.url != \"/\"", rules: ["expect failed"] }) },
 			{ name: "mount-unreached-nested-row", expectation: Compiles },
@@ -213,7 +229,7 @@ Checks := [].{
 			{ name: "markup-table-row-outside", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> under <div>: a table part needs its table context"] }) },
 			{ name: "construction-raw-svg-colon", expectation: Compiles },
 			{ name: "construction-raw-svg-colon-refused", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: raw <:foo> cannot be created under <svg>", "must begin with an ASCII letter", "at site / (element /0)"] }) },
-			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a table view at site /0"] }) },
+			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a held view at site /0"] }) },
 			{ name: "construction-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now at site /0"] }) },
 			{ name: "construction-row-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now in the row template of an each at site /0"] }) },
 		]
@@ -279,10 +295,10 @@ Checks := [].{
 	key_contracts! = |o| {
 		cases = [
 			{ name: "oracle-flags", rejection: "unknown command batch flags", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-invalid", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-overlong", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-surrogate", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
-			{ name: "oracle-crypto-password-truncated", rejection: "bad utf8", prefix: "executor:", code: 70, program: Oracle },
+			{ name: "oracle-crypto-password-invalid", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
+			{ name: "oracle-crypto-password-overlong", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
+			{ name: "oracle-crypto-password-surrogate", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
+			{ name: "oracle-crypto-password-truncated", rejection: "crypto password is not UTF-8", prefix: "contract:", code: 2, program: Oracle },
 			{ name: "oracle-crypto-password-empty", rejection: "", prefix: "", code: 0, program: Oracle },
 			{ name: "oracle-missing-transition", rejection: "marked batch is missing TRANSITION", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "oracle-unmarked-transition", rejection: "TRANSITION requires marked batch", prefix: "executor:", code: 70, program: Oracle },
@@ -307,10 +323,14 @@ Checks := [].{
 			{ name: "table-order-same", rejection: "two rows of a table view compare Same", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "signal-text-manual-arity", rejection: "Signal.from_interpolation", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "keep-current-subscription", rejection: "keep_current cannot issue a subscription", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "picker-latest", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "picker-current", rejection: "service request forbids keep_current at site /0", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "picker-resource", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "save-name", rejection: "File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes (site /0)", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "interval-zero", rejection: "Interval(0) has no period", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "timer-overflow", rejection: "Timer(3000000000) is longer", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "interval-overflow", rejection: "Interval(2147483648) is longer", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "timer-overflow-boundary", rejection: "Timer(2147483648) is longer", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "timer-overflow", rejection: "Timer(3000000000) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "interval-overflow", rejection: "Interval(2147483648) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "timer-overflow-boundary", rejection: "Timer(2147483648) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "timeout-zero", rejection: "a timeout of Ms(0)", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "raw-controlled-attributes", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "oracle-namespace", rejection: "unknown namespace kind", prefix: "executor:", code: 70, program: Oracle },
@@ -328,24 +348,30 @@ Checks := [].{
 		in_browser = browser_fixtures(Path.read_utf8!(Path.utf8("${o.root}/${browser_test}"))?, cases.keep_if(|test| test.program == Contracts).map(|test| test.name))
 		var $problems = in_browser.unknown.map(|name| "${browser_test} mounts the key contract ${name}, which is no case of tests/apps/key-contracts")
 		oracle_dir = "${dir}/oracle"
-		# Use one package root for the spec runner and the fixture's direct
-		# calls to Core and Dom. Two roots over the same modules can crash
-		# Roc while checking the fixture, even with the compiler cache off.
+		# This oracle fixture drives raw commands. Its staged Web platform
+		# shares the test-only engine root with the fixture's Core access.
 		staged_platform = "${oracle_dir}/platform"
 		Path.create_all!(Path.utf8(staged_platform))?
 		for source in SpecSuite.roc_files!("${o.root}/platform")? {
 			name = source.split_on("/").last() ?? source
 			Path.copy!(Path.utf8(source), Path.utf8("${staged_platform}/${name}"))?
 		}
-		for file in PlatformTest.spec_inputs {
+		for file in PlatformTest.spec_inputs.concat(SpecSuite.web_source_assets) {
 			parent = Str.join_with(file.split_on("/").drop_last(1), "/")
 			Path.create_all!(Path.utf8("${staged_platform}/${parent}"))?
 			Path.copy!(Path.utf8("${o.root}/platform/${file}"), Path.utf8("${staged_platform}/${file}"))?
 		}
+		staged_engine = "${oracle_dir}/engine"
+		Path.create_all!(Path.utf8(staged_engine))?
+		for source in SpecSuite.roc_files!("${o.root}/engine")? {
+			name = source.split_on("/").last() ?? source
+			Path.copy!(Path.utf8(source), Path.utf8("${staged_engine}/${name}"))?
+		}
 		platform_source = Path.read_utf8!(Path.utf8("${staged_platform}/main.roc"))?
-		Path.write_utf8!(Path.utf8("${staged_platform}/main.roc"), platform_source.replace_each("\n\texposes [", "\n\texposes [Core, Dom, ").replace_each("\nimport Core\n", "\nimport Core\nimport Dom\n"))?
+		oracle_platform = platform_source.replace_each("\n\texposes [", "\n\texposes [Dom, ").replace_each("\nimport Cli\n", "\nimport Cli\nimport Dom\n").replace_each("../engine/main.roc", "../engine/main-fuzz.roc")
+		Path.write_utf8!(Path.utf8("${staged_platform}/main.roc"), oracle_platform)?
 		fixture = Path.read_utf8!(Path.utf8("${o.root}/tests/key-contracts/oracle.roc.txt"))?
-		Path.write_utf8!(Path.utf8("${oracle_dir}/main.roc"), fixture.replace_each("<PLATFORM>", "./platform/main.roc"))?
+		Path.write_utf8!(Path.utf8("${oracle_dir}/main.roc"), fixture.replace_each("<PLATFORM>", "./platform/main.roc").replace_each("<ENGINE>", "./engine/main-fuzz.roc"))?
 		runner_of = |program| match program {
 			Contracts => "${dir}/runner"
 			Oracle => "${oracle_dir}/runner"
@@ -370,7 +396,7 @@ Checks := [].{
 		}
 		run_case! = |program, name, path| {
 			spec = "${dir}/${name}.scm"
-			Path.write_utf8!(Path.utf8(spec), contract_spec(path))?
+			Path.write_utf8!(Path.utf8(spec), contract_spec({ path, step: if (name.starts_with("oracle-crypto-password-")) "(run-effect 1)" else "(mark-metrics)" }))?
 			{ code, stdout } = Proc.merged!({ program: runner_of(program), args: [spec], cwd: dir })?
 			Ok({ code, message: Str.from_utf8_lossy(stdout) })
 		}
@@ -712,14 +738,13 @@ expect {
 	browser_fixtures(script, ["oracle-flags", "document-bound", "raw-controlled-attributes"]) == { listed: ["document-bound", "raw-controlled-attributes"], unknown: ["gone"] }
 }
 
-## The spec that boots an app at `path` and only mounts it: a case's
-## contract is refused at mount, or at the first turn's requests, before
-## any step.
-contract_spec : Str -> Str
-contract_spec = |path| "(test \"contract\"\n  (setup (initial-location \"${path}\"))\n  (steps (mark-metrics)))\n"
+## Boot an isolated case at its path. The step either observes the mount
+## or makes the native runner perform the crypto request issued at mount.
+contract_spec : { path : Str, step : Str } -> Str
+contract_spec = |{ path, step }| "(test \"contract\"\n  (setup (initial-location \"${path}\"))\n  (steps ${step}))\n"
 
 ## A case's spec boots at its path.
-expect contract_spec("/dialog-open") == "(test \"contract\"\n  (setup (initial-location \"/dialog-open\"))\n  (steps (mark-metrics)))\n"
+expect contract_spec({ path: "/dialog-open", step: "(mark-metrics)" }) == "(test \"contract\"\n  (setup (initial-location \"/dialog-open\"))\n  (steps (mark-metrics)))\n"
 
 ## What a gate prints for the problems it collected: one `FAIL` line each.
 failure_lines : List(Str) -> List(Str)

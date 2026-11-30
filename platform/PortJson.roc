@@ -1,5 +1,5 @@
-import Core
-import Engine
+import Wire
+import FileInternal
 import PortJsonBody
 import Wire
 
@@ -89,8 +89,8 @@ PortJson := [].{
 	Error : [Syntax(U64), Expected(Str, U64), OutOfRange(U64), UnknownTag(Str), MissingRequiredField(Str), NoSuchBlob(U64), NoSuchFile(U64), TooDeep, Trailing(U64)]
 
 	## A message: the JSON text, the blobs its bytes markers index and the
-	## files its file markers index. It is `Engine.PortMessage`.
-	Message : { json : Str, blobs : List(List(U8)), files : List(Engine.File) }
+	## files its file markers index. Its files are read-only values.
+	Message : { json : Str, blobs : List(List(U8)), files : List(FileInternal.File) }
 
 	## A type whose values can be sent to and received from JavaScript:
 	## everything derivation covers, and nominal types that declare
@@ -160,7 +160,7 @@ PortJson := [].{
 	## can only pass it on through the format's hooks: it cannot write text
 	## the hooks did not, or reset the nesting count that makes `encode`
 	## refuse a value nested past `max_depth`. It wraps a transparent body
-	## from the unexposed `PortJsonBody`, as `WorkerCodec.Enc` wraps one,
+	## from the unexposed `PortJsonBody`, as `WireCodec.Enc` wraps one,
 	## because an opaque record holding a file loses its unique hold on its
 	## lists (https://github.com/roc-lang/roc/issues/13081).
 	Out :: PortJsonBody.Out
@@ -765,16 +765,17 @@ PortJson := [].{
 
 		## A file: a marker naming its place in the message's file list,
 		## which travels beside the text.
-		encode_file : Format, Engine.File, Out -> Try(Out, [])
-		encode_file = |_, file, Out.(out)| {
+		encode_handle : Format, { attachment : Wire.Attachment(Wire.Scope), metadata : List(Wire.Field) }, Out -> Try(Out, [])
+		encode_handle = |_, { attachment, .. }, Out.(out)| {
+			file = FileInternal.attachment_file(attachment)
 			index = out.files.len()
 			text = out.text.concat(Str.to_utf8("{\"$file\":${index.to_str()}}"))
 			Ok(Out.(PortJsonBody.Out.{ text, blobs: out.blobs, files: out.files.append(file), depth: out.depth, over: out.over }))
 		}
 
 		## A file: the one a marker names.
-		parse_file : Format, State -> Try({ value : Engine.File, rest : State }, Error)
-		parse_file = |_, state| {
+		parse_handle : Format, { fields : List(Wire.FieldKind), state : State } -> Try({ value : { attachment : Wire.Attachment(Wire.Scope), metadata : List(Wire.Field) }, rest : State }, Error)
+		parse_handle = |_, { state, .. }| {
 			s = skip_ws(state)
 			if byte_at(s) != open_curly {
 				return Err(Expected("a file marker", position_of(s)))
@@ -787,7 +788,9 @@ PortJson := [].{
 			index = parse_int(index_at, Narrow, U64.from_str)?
 			end = expect_byte(index.rest, close_curly)?
 			file = (body_of(s)).files.get(index.value) ? |_| NoSuchFile(index.value)
-			Ok({ value: file, rest: end })
+			{ name, mime, size, start, len } = FileInternal.file_parts(file)
+			attachment = FileInternal.wire_attachment(file)
+			Ok({ value: { attachment, metadata: [Text(name), Text(mime), Number(size), Number(start), Number(len)] }, rest: end })
 		}
 	}
 
@@ -1697,13 +1700,13 @@ expect {
 ## entries still resolve their handles, and invalid distinct markers keep
 ## their ordinary error rather than borrowing another dictionary's names.
 expect {
-	file = Core.placed_file(Core.held_file(Box.box(1)), { name: "a.txt", mime: "text/plain", size: 2, start: 0, len: 2 }) ?? crash "invalid test file"
-	files : Try(Dict(Str, Engine.File), PortJson.Error)
+	file = FileInternal.placed_file(FileInternal.held_file(Box.box(0x10001.U64)), { name: "a.txt", mime: "text/plain", size: 2, start: 0, len: 2 }) ?? crash "invalid test file"
+	files : Try(Dict(Str, FileInternal.File), PortJson.Error)
 	files = PortJson.decode({ json: "{\"a\":{\"$file\":0},\"a\":{\"$file\":3}}", blobs: [], files: [file] })
 	bytes : Try(Dict(Str, Wire.Bytes), PortJson.Error)
 	bytes = PortJson.decode({ json: "{\"a\":{\"$bytes\":0},\"a\":{\"$bytes\":3}}", blobs: [[7]], files: [] })
 	valid = round_trips(Dict.from_list([("a", file)])) and round_trips(Dict.from_list([("a", Wire.Bytes.from_list([7]))]))
-	missing : Try(Dict(Str, Engine.File), PortJson.Error)
+	missing : Try(Dict(Str, FileInternal.File), PortJson.Error)
 	missing = PortJson.decode({ json: "{\"a\":{\"$file\":0},\"b\":{\"$file\":3}}", blobs: [], files: [file] })
 	files == Err(Expected("a key the object has not given", 17)) and bytes == Err(Expected("a key the object has not given", 18)) and missing == Err(NoSuchFile(3)) and valid
 }
@@ -1823,14 +1826,14 @@ expect {
 ## list, and decodes to the file it names; a marker naming no file is an
 ## error, not a crash.
 expect {
-	file = match Core.placed_file(Core.held_file(Box.box(1)), { name: "a.txt", mime: "text/plain", size: 2, start: 0, len: 2 }) {
+	file = match FileInternal.placed_file(FileInternal.held_file(Box.box(0x10001.U64)), { name: "a.txt", mime: "text/plain", size: 2, start: 0, len: 2 }) {
 		Ok(f) => f
 		Err(_) => crash "a range outside its file"
 	}
 	message = message_of({ doc: file, name: "a" })
-	back : Try({ doc : Engine.File, name : Str }, PortJson.Error)
+	back : Try({ doc : FileInternal.File, name : Str }, PortJson.Error)
 	back = PortJson.decode(message)
-	missing : Try({ doc : Engine.File }, PortJson.Error)
+	missing : Try({ doc : FileInternal.File }, PortJson.Error)
 	missing = PortJson.decode({ json: "{\"doc\":{\"$file\":3}}", blobs: [], files: [file] })
 	message.json == "{\"doc\":{\"$file\":0},\"name\":\"a\"}" and message.files == [file] and back == Ok({ doc: file, name: "a" }) and missing == Err(NoSuchFile(3))
 }

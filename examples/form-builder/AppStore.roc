@@ -96,7 +96,7 @@ AppStore := [FormBuilder].{
 	## reads the current browser slot without turning that value into boot data.
 	storage_plan : AppStore.StorageStatus, AppStore.StorageIntent -> List(Engine.Ask(Str, [Missing, Refused]))
 	storage_plan = |status, intent| match (status, intent) {
-		(Saving(text), Save) => [Engine.command(StorageSet(Definition.storage_key, text)), Engine.storage_get(Definition.storage_key)]
+		(Saving(text), Save) => [Engine.command(Engine.storage_set(Local, { key: Definition.storage_key, value: text })), Engine.storage_get(Definition.storage_key)]
 		(Reopening, Reopen) => [Engine.storage_get(Definition.storage_key)]
 		_ => []
 	}
