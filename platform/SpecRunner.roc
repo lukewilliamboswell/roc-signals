@@ -94,6 +94,10 @@ SpecRunner := [].{
 		## A crypto-key result with its freshly minted zero-or-one key handle.
 		key : state, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
 
+		## An untargeted external occurrence at the program root.
+		ingress : state, List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
+		handles : state, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (state, List(U8), List(U8)),
+
 		## The engine's settle check (`Core.settled`): `Err` holds the
 		## commands a pass over every layer emitted on a discarded copy.
 		settled : state -> Try({}, { cmds : List(U8), note : Str }),
@@ -1269,14 +1273,14 @@ SpecRunner := [].{
 		media = declarations.media.map(|query| (query, env.media.find_first(|(name, _)| name == query).map_ok(|(_, matched)| matched) ?? False))
 		startup = match declarations.startup {
 			Legacy => [0.U8]
-			Deterministic(_) => SpecRunner.put_u32([1, 0], 0xffffffff)
+			Deterministic(_) => SpecRunner.put_str(SpecRunner.put_u32([1, 0], 0xffffffff), SpecRunner.before(SpecRunner.before(env.url, "#"), "?"))
 		}
 		# Fixed-entry construction observes only the pathname used to select the
 		# route. Keep the actual browser facts for the later environment task.
 		boot_env : Scm.Environment
 		boot_env = match declarations.startup {
 			Legacy => { ..env, url: SpecRunner.serialize_location(env.url), media, storage: if (env.storage_available) boot_kvs else [], session: if (env.session_available) boot_session else [] }
-			Deterministic(_) => { url: SpecRunner.before(SpecRunner.before(env.url, "#"), "?"), media: declarations.media.map(|query| (query, False)) }
+			Deterministic(_) => { media: declarations.media.map(|query| (query, False)) }
 		}
 		(inst, cmds, wbuf) = (program.init)(SpecRunner.encode_startup_mount(boot_env, settings.mount_root, startup))
 		browser = { ..SpecRunner.fresh_browser({ ..env, media }), latest_ports: declarations.latest_ports, settings, environment_keys: { local: declarations.keys, session: declarations.session_keys } }
@@ -5452,7 +5456,7 @@ SpecRunner := [].{
 	## went to (`Target`), the payload, the handles an event carrying files
 	## held, and the work it did (`SpecRunner.round_trip_work`), which each
 	## replay of it must repeat.
-	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), Keys(List(U8))], work : List(U64) }
+	Call : { target : Target, payload : List(U8), files : [Event, Files(List(Box(U64))), ServiceHandles(List(Box(U64))), Keys(List(U8))], work : List(U64) }
 
 	## What a recorded call went to, named so that a later cycle finds the
 	## same thing under the ids that cycle gave it. An event goes to the
@@ -5464,7 +5468,7 @@ SpecRunner := [].{
 	## subscription's, under its id (`Result`). A platform opportunity names the
 	## currently armed task, never the first cycle's private generation. An event
 	## whose node the oracle could not place is `Unplaced`, and the soak refuses it.
-	Target : [Place(Place), InFlight(U64), Result(U32), PlatformOpportunity, Unplaced(U32, U32)]
+	Target : [Place(Place), InFlight(U64), Result(U32), PlatformOpportunity, ProgramIngress(U8), Unplaced(U32, U32)]
 
 	## A listener named by where it is: its node's path from the mount root
 	## and the event type it listens for.
@@ -5551,6 +5555,19 @@ SpecRunner := [].{
 				(inst, cmds, w) = key(recorded.inst, buf, wbuf, node, h, payload, handles)
 				after = SpecRunner.round_trip_work(w)
 				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: Keys(recipe), work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: recorded.crypto_recipes.remove(h) }
+				(SpecRunner.recorded_commands(next, cmds), cmds, w)
+			},
+			handles: |recorded, buf, wbuf, node, handler, payload, handles| {
+				target = SpecRunner.target_of(recorded.dom, live(recorded.inst), node, handler)
+				(inst, cmds, w) = (program.handles)(recorded.inst, buf, wbuf, node, handler, payload, handles)
+				after = SpecRunner.round_trip_work(w)
+				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: ServiceHandles(handles), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
+				(SpecRunner.recorded_commands(next, cmds), cmds, w)
+			},
+			ingress: |recorded, buf, wbuf, phase, payload, handles| {
+				(inst, cmds, w) = (program.ingress)(recorded.inst, buf, wbuf, phase, payload, handles)
+				after = SpecRunner.round_trip_work(w)
+				next = { ..recorded, inst, calls: recorded.calls.append({ target: ProgramIngress(phase), payload, files: Files(handles), work: SpecRunner.work_between(recorded.counted, after) }), counted: after }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
 			},
 			settled: |r| settled(r.inst),
@@ -5710,7 +5727,7 @@ SpecRunner := [].{
 							Err(_) => return Err("cycle ${cycle} has no request in flight at place ${(i + 1).to_str()}, which the recorded cycle answered: the steps after the last mark-metrics do not return the app to where they started")
 						}
 					Result(id) => { node: SpecRunner.fx_node, handler: id }
-					PlatformOpportunity => { node: SpecRunner.fx_node, handler: 0 }
+					PlatformOpportunity | ProgramIngress(_) => { node: SpecRunner.fx_node, handler: 0 }
 					Unplaced(id, h) => return Err("call ${$k.to_str()} went to node ${id.to_str()} with handler ${h.to_str()}, which the oracle's model places at no listener in the drawn tree")
 				}
 				# Count staging and consuming fresh platform payloads and key-handle
@@ -5729,7 +5746,11 @@ SpecRunner := [].{
 				(next, cmds, w) = match call.files {
 					Event => (program.event)($inst, $buf, $wbuf, node, handler, payload)
 					Keys(_) => (program.key)($inst, $buf, $wbuf, node, handler, call.payload, key_handles)
-					Files(handles) => (program.files)($inst, $buf, $wbuf, node, handler, call.payload, handles)
+					ServiceHandles(handles) => (program.handles)($inst, $buf, $wbuf, node, handler, payload, handles)
+					Files(handles) => match call.target {
+						ProgramIngress(phase) => (program.ingress)($inst, $buf, $wbuf, phase, payload, handles)
+						_ => (program.files)($inst, $buf, $wbuf, node, handler, call.payload, handles)
+					}
 				}
 				after_allocations = (host.live_allocations!)()
 				after_bytes = (host.live_bytes!)()
@@ -6498,6 +6519,8 @@ expect {
 		files: |count, _buf, _work, _node, _handler, _payload, _files| (count, [], List.repeat(0, 8)),
 		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	base = Dom.new({})
@@ -6523,6 +6546,8 @@ expect {
 		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6548,6 +6573,8 @@ expect {
 		files: |count, _buf, _work, _node, _handler, _payload, _files| (count, [], List.repeat(0, 8)),
 		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6578,6 +6605,8 @@ expect {
 		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6607,6 +6636,8 @@ expect {
 		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -6940,6 +6971,8 @@ expect {
 		files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, checkbox) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "checkbox"), ("aria-label", "Raw checkbox")]), hs: [{ event: "change", handler: 0, kind: 1, policies: 0 }] })
@@ -6972,6 +7005,8 @@ expect {
 		files: |seen, _buf, _work, _node, _handler, _payload, _files| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
 		key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
+		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, input) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "FILE"), ("aria-label", "Choice")]), hs: [{ event: "change", handler: 0, kind: 2, policies: 0 }] })
@@ -7010,6 +7045,8 @@ report_probe = |_| {
 	files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 	key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
+	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -7049,7 +7086,7 @@ expect {
 		live: fixed.browser.env,
 		snapshot: fixed.inst.get(1)?.payload,
 	} == {
-		fixed: SpecRunner.encode_startup_mount({ url: "/tasks/" }, Scm.default_mount_root, SpecRunner.put_u32([1, 0], 0xffffffff)),
+		fixed: SpecRunner.encode_startup_mount({}, Scm.default_mount_root, SpecRunner.put_str(SpecRunner.put_u32([1, 0], 0xffffffff), "/tasks/")),
 		legacy: SpecRunner.encode_mount({ ..live, storage: [] }, Scm.default_mount_root),
 		live,
 		snapshot: [31].concat(SpecRunner.encode_environment({ ..live, storage: [] })),
@@ -7357,6 +7394,8 @@ pointer_probe = |_props| {
 	files: |seen, _buf, _work, _node, _handler, _payload, _files| (seen, [], List.repeat(0, 8)),
 	key: |state, _buf, _work, _node, _handler, _payload, _keys| (state, [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
+	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -8215,6 +8254,8 @@ declaration_probe = |_| {
 	files: |_, _, _, _, _, _, _| crash "declaration probe unexpectedly staged files",
 	key: |_, _, _, _, _, _, _| crash "declaration probe unexpectedly staged keys",
 	settled: |_| crash "declaration probe unexpectedly inspected state",
+	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
 	live: |_| crash "declaration probe unexpectedly inspected requests",
 }
 

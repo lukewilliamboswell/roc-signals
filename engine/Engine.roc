@@ -1,3 +1,4 @@
+import HandlerCore
 import Core
 import Web
 import Layout
@@ -146,7 +147,7 @@ Engine := [].{
 	## handler (`Handler.also`).
 	handle : (p -> List(Write(st))) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> Reach(ctx, st)]
-	handle = |decide| { h: Core.store_handler(decide) }
+	handle = |decide| HandlerCore.wrap(Core.store_handler(decide))
 
 	## As `handle`, where `decide` also receives `v`, read once when
 	## the event fires and before any of this decision's own writes, so
@@ -164,7 +165,7 @@ Engine := [].{
 	## event found.
 	handle_by : Signal(ctx, b), (b, p -> List(Write(st))) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> Reach(ctx, st)]
-	handle_by = |b, decide| { h: Core.store_handler_by(core_signal(b), decide) }
+	handle_by = |b, decide| HandlerCore.wrap(Core.store_handler_by(core_signal(b), decide))
 
 	## `does(writes)` is a handler that makes `writes`, whatever the
 	## event's payload: the handler of a button whose transition needs
@@ -179,7 +180,7 @@ Engine := [].{
 	## `handle` or a `handle_by`.
 	does : List(Write(st)) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> Reach(ctx, st)]
-	does = |writes| { h: Core.store_handler(|_| writes) }
+	does = |writes| HandlerCore.wrap(Core.store_handler(|_| writes))
 
 	## `react(decide)` is an effect site's [Reaction] that writes the cells
 	## `decide` names, given the value the request was issued for and its
@@ -621,40 +622,7 @@ Engine := [].{
 	## with `handle` for the store's cells, and attach it with `on`,
 	## `on_click` or an `Html` control. A handler runs once per event, in the
 	## turn that delivers it.
-	HandlerOf(ctx, p) :: { h : Core.HandlerOf(ctx, p) }.{
-
-		## Convert an incoming payload using a signal read when the event arrives,
-		## before this handler applies any writes. The signal keeps its context.
-		from_payload_by : HandlerOf(ctx, q), Signal(ctx, b), (b, p -> q) -> HandlerOf(ctx, p)
-		from_payload_by = |{ h }, reading, convert| { h: h.from_payload_by(core_signal(reading), convert) }
-
-		## Use a handler from the enclosing context inside a `state` or `derive` body
-		## nested in it.
-		lift : HandlerOf(ctx, p) -> HandlerOf(In(ctx, s), p)
-		lift = |{ h }| { h: h.lift() }
-
-		## Use a handler from the enclosing context inside an `each` row template
-		## nested in it.
-		lift_row : HandlerOf(ctx, p) -> HandlerOf(Row(ctx, item), p)
-		lift_row = |{ h }| { h: h.lift_row() }
-
-		## `first.also(second)` is one handler that runs `first` and then
-		## `second` for the same event, as one atomic transition. `second`
-		## sees what `first` wrote, so two writes of one state compose, and
-		## what they wrote is observed together once the event settles: no
-		## text, branch or effect site ever sees one new value beside the
-		## other's old one. An element takes one handler per event (a second one is a
-		## contract error), so this is how a click writes local state and
-		## also runs a decision, or a handler its owner passed down:
-		##
-		## ```
-		## Engine.on_click(open.update(|_| False).also(picked.lift()))
-		## ```
-		##
-		## It costs one closure call more per event.
-		also : HandlerOf(ctx, p), HandlerOf(ctx, p) -> HandlerOf(ctx, p)
-		also = |first, second| { h: first.h.also(second.h) }
-	}
+	HandlerOf(ctx, p) : HandlerCore.HandlerOf(ctx, p)
 
 	## Text events use the generic handler family with a text payload.
 	Handler(ctx) : HandlerOf(ctx, Str)
@@ -835,13 +803,13 @@ Engine := [].{
 		## A handler that replaces the state with `f` of it, ignoring the event's
 		## payload.
 		update : State(ctx, s), (s -> s) -> HandlerOf(ctx, p)
-		update = |{ s }, f| { h: s.update(f) }
+		update = |{ s }, f| HandlerCore.wrap(s.update(f))
 
 		## A handler whose reducer also receives `v`, read in the handler's context
 		## when the event fires (typically the row key or a row field), so a row's
 		## handler needs no captured row.
 		update_by : State(ctx, s), Signal(ctx, b), (s, b -> s) -> HandlerOf(ctx, p)
-		update_by = |{ s }, b, f| { h: s.update_by(core_signal(b), f) }
+		update_by = |{ s }, b, f| HandlerCore.wrap(s.update_by(core_signal(b), f))
 
 		## An effect site's [Reaction] that writes this state: the reducer receives
 		## the value the request was issued for and its [Result]. If the state has been
@@ -857,12 +825,12 @@ Engine := [].{
 		## A handler whose reducer receives its typed payload: text, received
 		## file handles, or another kind chosen by its attach function.
 		set_value : State(ctx, s), (s, p -> s) -> HandlerOf(ctx, p)
-		set_value = |{ s }, f| { h: s.set_value(f) }
+		set_value = |{ s }, f| HandlerCore.wrap(s.set_value(f))
 
 		## A handler whose reducer receives both `v`, read when the event fires, and
 		## the event's payload.
 		set_value_by : State(ctx, s), Signal(ctx, b), (s, b, p -> s) -> HandlerOf(ctx, p)
-		set_value_by = |{ s }, b, f| { h: s.set_value_by(core_signal(b), f) }
+		set_value_by = |{ s }, b, f| HandlerCore.wrap(s.set_value_by(core_signal(b), f))
 
 		## Use state from the enclosing context inside a `state` or `derive`
 		## body nested in it.
@@ -1484,11 +1452,11 @@ Engine := [].{
 
 	## Deliver a checkbox’s or radio’s Boolean checked state on change.
 	on_checked : HandlerOf(ctx, Bool) -> Attr(ctx)
-	on_checked = |{ h }| Core.on_checked(h)
+	on_checked = |handler| Core.on_checked(HandlerCore.unwrap(handler))
 
 	## Attach text paste through the typed payload codec, preventing its default.
 	on_paste_text : HandlerOf(ctx, Paste) -> Attr(ctx)
-	on_paste_text = |{ h }| Core.on_paste_text(h)
+	on_paste_text = |handler| Core.on_paste_text(HandlerCore.unwrap(handler))
 
 	## The boot value of a declared storage key, or `Missing` if it has none.
 	boot_storage : Boot, Str -> Try(Str, [Missing])
@@ -1511,30 +1479,30 @@ Engine := [].{
 	## Follow scroll offsets through the report queue, keeping the newest
 	## value before the next frame rather than dispatching every native event.
 	on_scroll : HandlerOf(ctx, Layout.Scroll) -> Attr(ctx)
-	on_scroll = |handler| Core.on_scroll(handler.h)
+	on_scroll = |handler| Core.on_scroll(HandlerCore.unwrap(handler))
 
 	## Observe the content box until the declaring element's scope is disposed.
 	on_size : HandlerOf(ctx, Layout.Size) -> Attr(ctx)
-	on_size = |handler| Core.on_size(handler.h)
+	on_size = |handler| Core.on_size(HandlerCore.unwrap(handler))
 
 	## Visibility's optional one-screen-ahead observation.
 	SeenProps : Core.SeenProps
 
 	## Report intersection changes through the ordinary typed handler family.
 	on_seen : SeenProps, HandlerOf(ctx, Layout.Seen) -> Attr(ctx)
-	on_seen = |props, handler| Core.on_seen(props, handler.h)
+	on_seen = |props, handler| Core.on_seen(props, HandlerCore.unwrap(handler))
 
 	## A dialog controlled by a signal: the record form of Html.dialog. It is
 	## shown while open is true. Closing it sends False to on_close; the app
 	## writes the state that open reads. Content lives while the dialog is open.
 	dialog_element : { label : Str, open : Signal(ctx, Bool), on_close : HandlerOf(ctx, Bool), modal : [Modal, NonModal], attrs : List(Attr(ctx)), children : List(Elem(ctx)) } -> Elem(ctx)
-	dialog_element = |props| Core.controlled_dialog({ label: props.label, open: core_signal(props.open), on_close: props.on_close.h, modal: props.modal, attrs: props.attrs, children: props.children })
+	dialog_element = |props| Core.controlled_dialog({ label: props.label, open: core_signal(props.open), on_close: HandlerCore.unwrap(props.on_close), modal: props.modal, attrs: props.attrs, children: props.children })
 
 	## A popover controlled by a signal: the record form of Html.popover.
 	## Browser dismissal sends False to on_toggle so the app can change the
 	## state read by open. Content lives while the popover is open.
 	popover_element : { label : Str, open : Signal(ctx, Bool), on_toggle : HandlerOf(ctx, Bool), dismiss : [Auto, Manual], attrs : List(Attr(ctx)), children : List(Elem(ctx)) } -> Elem(ctx)
-	popover_element = |props| Core.controlled_popover({ label: props.label, open: core_signal(props.open), on_toggle: props.on_toggle.h, dismiss: props.dismiss, attrs: props.attrs, children: props.children })
+	popover_element = |props| Core.controlled_popover({ label: props.label, open: core_signal(props.open), on_toggle: HandlerCore.unwrap(props.on_toggle), dismiss: props.dismiss, attrs: props.attrs, children: props.children })
 
 	## A static text node.
 	text : Str -> Elem(ctx)
@@ -1598,7 +1566,7 @@ Engine := [].{
 	## files suffix and is never `keydown` or `keyup`: use `on_with` for
 	## policies, `on_files` for file handles and `on_key` for keys.
 	on : EventType, Handler(ctx) -> Attr(ctx)
-	on = |ev, { h }| Core.on(ev.text(), h)
+	on = |ev, handler| Core.on(ev.text(), HandlerCore.unwrap(handler))
 
 	## Browser policies fixed at declaration: prevention and stopping a
 	## bubbling event before it reaches listeners outside the mount.
@@ -1618,22 +1586,22 @@ Engine := [].{
 	## listeners outside this mount. On a non-bubbling event `stop` does nothing,
 	## so the target's own browser listeners still run.
 	on_with : EventType, Policy, Handler(ctx) -> Attr(ctx)
-	on_with = |event, policy, { h }| Core.on_with(event.text(), policy, h)
+	on_with = |event, policy, handler| Core.on_with(event.text(), policy, HandlerCore.unwrap(handler))
 
 	## Receive a typed pointer press, move, release or cancellation. Ordinary
 	## moves remain separate occurrences, suitable for drawing a stroke.
 	on_pointer : [Down, Move, Up, Cancel], HandlerOf(ctx, Pointer) -> Attr(ctx)
-	on_pointer = |event, { h }| Core.on_pointer(event, h)
+	on_pointer = |event, handler| Core.on_pointer(event, HandlerCore.unwrap(handler))
 
 	## Receive pointerdown and ask its declaring element to capture that
 	## pointer before the event can wait. A refused capture still dispatches.
 	on_pointer_capture : HandlerOf(ctx, Pointer) -> Attr(ctx)
-	on_pointer_capture = |{ h }| Core.on_pointer_capture(h)
+	on_pointer_capture = |handler| Core.on_pointer_capture(HandlerCore.unwrap(handler))
 
 	## Receive the newest waiting pointermove per pointer at the frame. An
 	## occurrence such as pointerup drains its earlier waiting move first.
 	on_pointer_paced : HandlerOf(ctx, Pointer) -> Attr(ctx)
-	on_pointer_paced = |{ h }| Core.on_pointer_paced(h)
+	on_pointer_paced = |handler| Core.on_pointer_paced(HandlerCore.unwrap(handler))
 
 	## A browser key and the chord the rendered keymap heard.
 	Key : Core.Key
@@ -1655,13 +1623,13 @@ Engine := [].{
 
 	## Receive only keys the rendered map hears; other keys pass to ancestors.
 	on_key : KeyProps(ctx), HandlerOf(ctx, Key) -> Attr(ctx)
-	on_key = |props, { h }| Core.on_key({ keymap: core_signal(props.keymap), on: props.on, stop: props.stop }, h)
+	on_key = |props, handler| Core.on_key({ keymap: core_signal(props.keymap), on: props.on, stop: props.stop }, HandlerCore.unwrap(handler))
 
 	## Hear document keys after this mount's element handlers. A declaration
 	## cannot sit under a row, and the most recently mounted matching one wins.
 	on_document_key : DocumentKeyProps(ctx), HandlerOf(ctx, Key) -> Attr(ctx)
 		where [ctx.outside_rows : () -> OutsideRows(ctx)]
-	on_document_key = |props, { h }| Core.on_document_key({ keymap: core_signal(props.keymap), on: props.on, stop: props.stop }, h)
+	on_document_key = |props, handler| Core.on_document_key({ keymap: core_signal(props.keymap), on: props.on, stop: props.stop }, HandlerCore.unwrap(handler))
 
 	## A typed row of the platform's closed element-property vocabulary.
 	Prop(a) :: { p : Core.Prop(a) }.{
@@ -1732,12 +1700,12 @@ Engine := [].{
 	## Receive modifiers and the nearest link's authored destination, target and
 	## download presence, captured at dispatch within this mount.
 	on_click : HandlerOf(ctx, Click) -> Attr(ctx)
-	on_click = |{ h }| Core.on_click(h)
+	on_click = |handler| Core.on_click(HandlerCore.unwrap(handler))
 
 	## Receive typed click facts with synchronous prevention and propagation
 	## declared here. Roc receives raw destinations and decides app navigation.
 	on_click_with : Policy, HandlerOf(ctx, Click) -> Attr(ctx)
-	on_click_with = |policy, { h }| Core.on_click_with(policy, h)
+	on_click_with = |policy, handler| Core.on_click_with(policy, HandlerCore.unwrap(handler))
 
 	## Receive handles from `Change` on a file input, `Drop` on a drop target,
 	## or `Paste`. `Drop` prevents the browser's default for drop and dragover
@@ -1745,12 +1713,7 @@ Engine := [].{
 	## handler with the same generic decisions and reducers as a text handler;
 	## see `Html.file_input`.
 	on_files : [Change, Drop, Paste], FilesHandler(ctx) -> Attr(ctx)
-	on_files = |ev, { h }| Core.on_files(ev, h)
-
-	## Attach a typed platform event decoder. The Web authoring wrapper
-	## exposes its own event constructors, which choose the wire kind.
-	on_handles_adapter : { event : EventType, kind : U8, policy : Policy, decode : (List(U8), List(Services.HostHandle) -> Try(p, Str)) }, HandlerOf(ctx, p) -> Attr(ctx)
-	on_handles_adapter = |{ event, kind, policy, decode }, { h }| Core.on_handles({ event: event.text(), kind, policy, decode }, h)
+	on_files = |ev, handler| Core.on_files(ev, HandlerCore.unwrap(handler))
 
 	## What the host drives: an app built with `program` or `program_boot`, bound
 	## as the app's `main`. The platform mounts it with the boot data and runs one

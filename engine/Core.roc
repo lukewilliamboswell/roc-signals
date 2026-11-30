@@ -1058,7 +1058,7 @@ Core := [].{
 	## is the handler's answer, not a property known before it runs, so a
 	## handler that decides what to write from what it reads (`store_handler`)
 	## reports only the writes it made.
-	HandlerOf(ctx, p) := { run : (ctx, p, List(U32) -> (ctx, Sig.Wrote)) }.{
+	HandlerOf(ctx, p) := { run : (ctx, p, HandlerAt -> (ctx, Sig.Wrote)) }.{
 
 		## Map an incoming payload using a reading taken before this handler writes.
 		from_payload_by : HandlerOf(ctx, q), Signal(ctx, b), (b, p -> q) -> HandlerOf(ctx, p)
@@ -2633,7 +2633,7 @@ Core := [].{
 
 	## Private startup framing is separate from app-visible Boot. A concrete
 	## entry is mandatory when binding; fresh entry selection may use pathname.
-	StartupBoot : [Legacy, Fixed({ mode : U8, entry : U32 })]
+	StartupBoot : [Legacy, Fixed({ mode : U8, entry : U32 }), FreshPath(Str)]
 
 	## Internal program metadata used by declarations and the build catalogue.
 	StartupProfile : [Legacy, Deterministic({ paths : List(Str), fallback : [None, Some(U32)], root : MountRoot })]
@@ -2706,6 +2706,7 @@ Core := [].{
 		startup_body = match startup_boot {
 			Legacy => [0]
 			Fixed({ mode, entry }) => put_u32([1, mode], entry)
+			FreshPath(pathname) => put_str(put_u32([1, 0], 0xffffffff), pathname)
 		}
 		put_section(put_section(environment_bytes, 13, root_body), 14, startup_body)
 	}
@@ -3492,7 +3493,7 @@ Core := [].{
 	## host exports it, and the runtime refuses an instance whose version it does
 	## not implement.
 	protocol_version : U32
-	protocol_version = 23
+	protocol_version = 24
 
 	## A worker task as the catalogue holds it (design.md, "Workers"): a
 	## namespaced name (`"example.org/search/filter"`) and its effectful
@@ -3555,11 +3556,37 @@ Core := [].{
 	## they are reused in place. A worker instance of the same module never
 	## mounts; it only runs the catalogue's tasks. Apps build one with
 	## `program` or `program_boot` and bind it as `main`.
+	## The phase of an external occurrence, checked before a platform decodes
+	## its record or any store decision runs.
+	IngressPhase : [Initial, Later]
+
+	## Attach one receiver to a program with a typed store. The typed payload
+	## stays in a closure held at the store root that captures no store value.
+	with_root_ingress : Program(Stored(tag, st)), { expect_initial : Bool, decode : (IngressPhase, List(U8), List(Services.HostHandle) -> Try(payload, Str)), handler : HandlerOf(Root(Stored(tag, st)), payload) } -> Program(Stored(tag, st))
+	with_root_ingress = |app_program, { expect_initial, decode, handler }| {
+		match app_program.ingress {
+			Receive(_) => crash "contract: with_root_ingress called twice at program root ingress"
+			NoIngress => {}
+		}
+		run_handler = handler.run
+		receiver = {
+			phase: if (expect_initial) AwaitingInitial else LaterOnly,
+			run: |env, phase, record, handles| {
+				match decode(phase, record, handles) {
+					Ok(payload) => run_handler(env, payload, ProgramIngress)
+					Err(reason) => crash "contract: malformed record at program root ingress: ${reason}"
+				}
+			},
+		}
+		{ ..app_program, ingress: Receive(receiver) }
+	}
+
 	Program(st) :: {
 		version : U32,
 		startup : StartupProfile,
 		keys : () -> List(U8),
-		init : Catalogue, List(U8) -> (App(st), List(U8), List(U8)),
+		ingress : RootIngress(st),
+		init : Catalogue, RootIngress(st), List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		workers : List(Registration),
 		# Validated once when the static catalogue is authored. This immutable
@@ -3622,7 +3649,7 @@ Core := [].{
 	## `tasks` contains registered worker catalogue names, including preparation
 	## owners. It is bounded immutable metadata, not executable-job evidence;
 	## reading it initializes no instance and retains no application state.
-	driver : Program(st) -> { version : U32, tasks : List(Str), keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), key : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
+	driver : Program(st) -> { version : U32, tasks : List(Str), keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), key : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
 	driver = |p| {
 		init = p.init
 		tasks = p.worker_names
@@ -3635,8 +3662,15 @@ Core := [].{
 			version: p.version,
 			tasks,
 			keys: || put_section(put_section(put_section(put_media_table((ports.table)(keys(), ports.decls), media), 10, [zone_days.to_u8_wrap(), zone_days.shr_zf_wrap(8).to_u8_wrap()]), 11, session_keys.fold(put_u32([], session_keys.len().to_u32_wrap()), put_str)), 14, startup_declaration(p.startup)),
-			init: |boot| init({ workers: tasks, ports, media }, boot),
+			init: |boot| init({ workers: tasks, ports, media }, p.ingress, boot),
 			event: p.event,
+			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
+				if tx.fx.startup.pending {
+					crash "contract: bootstrap acknowledgement required before program root ingress"
+				}
+				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: buf.clear() }), programs })
+				finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
+			},
 			key: |inst, buf, wbuf, node, handler, payload, handles| {
 				if node != fx_node or payload != [27] {
 					crash "contract: a key result needs the effect node and exactly tag 27"
@@ -3843,7 +3877,8 @@ Core := [].{
 				]
 				declarations.fold([], |bytes, section| put_section(bytes, section.tag, (section.write)()))
 			},
-			init: |names, boot| {
+			ingress: NoIngress,
+			init: |names, ingress, boot| {
 				mounted = match Core.read_mount(boot, names.media) {
 					Ok(value) => value
 					Err(message) => crash message
@@ -3864,20 +3899,19 @@ Core := [].{
 							crash "contract: a legacy program cannot bind an annotated startup frame"
 						}
 						input = { boot: b, entry: 0 }
-						finish(mount_start_in(cfg.max_inflight, names, start(input), view(input), enclosing_root(mounted.root)), [], [])
+						finish(mount_initial(cfg.max_inflight, names, start(input), view(input), enclosing_root(mounted.root), None, ingress), [], [])
 					}
 					Deterministic(facts) => {
 						selected = if (boot.is_empty()) { mode: 0.U8, entry: 0.U32 } else match mounted.startup {
 							Legacy => crash "contract: deterministic startup needs boot section 14 profile 1"
 							Fixed(value) => value
+							FreshPath(pathname) => { mode: 0, entry: select_entry(pathname) ?? crash "contract: no declared initial entry matches the pathname" }
 						}
 						actual_root = if (boot.is_empty()) facts.root else mounted.root
 						if namespace_uri(actual_root.namespace) != namespace_uri(facts.root.namespace) or actual_root.prefix != facts.root.prefix or actual_root.local != facts.root.local {
 							crash "contract: actual mount root differs from the declared startup root"
 						}
-						entry = if selected.entry == 0xffffffff {
-							select_entry(b.url) ?? crash "contract: no declared initial entry matches the pathname"
-						} else selected.entry
+						entry = selected.entry
 						if entry.to_u64() >= facts.paths.len() {
 							crash "contract: startup entry is not in the compiled catalogue"
 						}
@@ -3889,7 +3923,7 @@ Core := [].{
 							}
 						}
 						input = { boot: b, entry }
-						finish(mount_cold(cfg.max_inflight, names, start(input), view(input), enclosing_root(actual_root), selected.mode, entry), [], [])
+						finish(mount_initial(cfg.max_inflight, names, start(input), view(input), enclosing_root(actual_root), Some({ mode: selected.mode, entry }), ingress), [], [])
 					}
 				}
 			},
@@ -4005,7 +4039,7 @@ Mount(ctx) := [Mount((ctx, Args, Tx -> (Inst(ctx), U128, Tx)))]
 ## the written layers below it (`Sig.at_state`). Each of them joined that
 ## pass if the pass reached its site; the walk refreshes, at its own site,
 ## each one the pass did not reach, and stops at the deepest of them.
-Payload : [Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Files(List(U8), List(Core.Blob)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
+Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Files(List(U8), List(Core.Blob)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
 
 ## Whether a payload is a `Settle` walk, and if so whether it names a
 ## layer below index `depth`, so that it goes on past the state site there.
@@ -4130,7 +4164,7 @@ EventDecl : { event : Str, kind : U8, policies : U32 }
 attach_open : U8, Str, Core.HandlerOf(ctx, Bool) -> Core.Attr(ctx)
 attach_open = |property, showing, { run }| On(
 	{ event: if (property == 6) "close" else "toggle", kind: 5, policies: 0 },
-	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site), site), echo: Echo({ property, hole: 0, showing }) },
+	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site), Site(site)), echo: Echo({ property, hole: 0, showing }) },
 )
 
 open_kind : Core.Kind(Bool)
@@ -4254,7 +4288,7 @@ pointer_kind = |event| {
 attach_key : Core.Signal(ctx, Core.Keymap), [Down, Up], Bool, Bool, Core.HandlerOf(ctx, Core.Key) -> Core.Attr(ctx)
 attach_key = |map, phase, stop, document, handler| {
 	{ run } = handler
-	KeyOn({ event: if (phase == Down) "keydown" else "keyup", kind: 4, policies: (if (stop) 2.U32 else 0).bitwise_or(if (document) 16 else 0) }, { run: |env, payload, site| run(env, (key_kind.decode)(payload, site), site), echo: NoEcho }, map.map(encode_keymap))
+	KeyOn({ event: if (phase == Down) "keydown" else "keyup", kind: 4, policies: (if (stop) 2.U32 else 0).bitwise_or(if (document) 16 else 0) }, { run: |env, payload, site| run(env, (key_kind.decode)(payload, site), Site(site)), echo: NoEcho }, map.map(encode_keymap))
 }
 
 ## Serialize only through the internal attach path; apps cannot inspect this encoding.
@@ -4396,7 +4430,7 @@ protocol_property_index = |elem| match elem {
 attach_kind : Str, Core.Kind(p), U32, Core.HandlerOf(ctx, p) -> Attr(ctx)
 attach_kind = |event, { code, decode }, policies, { run }| On(
 	{ event, kind: code, policies },
-	{ run: |env, payload, site| run(env, decode(payload, site), site), echo: NoEcho },
+	{ run: |env, payload, site| run(env, decode(payload, site), Site(site)), echo: NoEcho },
 )
 
 Msg := [Fire(List(U32), U64, U32, Payload), Changed(Sig.Pass), Dispose(Bool)]
@@ -6017,12 +6051,12 @@ block_inst = |block0| {
 ## TODO https://github.com/roc-lang/roc/issues/12957: a write of a store cell
 ## is in place in every build (with `drain` and `AppBody`), but an optimized
 ## build still copies a table's rows on each keyed write of it.
-store_inst : Tables(st), Sig.Wrote, Block(Root(st)) -> Inst(Root(st))
-store_inst = |tables0, wrote0, block0| {
-	held = { tables: tables0, wrote: wrote0, block: block0 }
+store_inst : Tables(st), Sig.Wrote, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
+store_inst = |tables0, wrote0, block0, ingress0| {
+	held = { tables: tables0, wrote: wrote0, block: block0, ingress: ingress0 }
 	Inst(
 		|env, msg, tx| {
-			{ tables, wrote, block } = held
+			{ tables, wrote, block, ingress } = held
 			match msg {
 				Changed(pass) => {
 					(b2, t2) = refresh(block, env, pass, tx)
@@ -6033,18 +6067,30 @@ store_inst = |tables0, wrote0, block0| {
 						Check => unrearmed(tables, env.store, t2)
 						Turn(_) => t2
 					}
-					(store_inst(tables, Sig.none, b2), Pending(Root.{ store: end_tables(env.store, tables, wrote) }, Sig.none), t3)
+					(store_inst(tables, Sig.none, b2, ingress), Pending(Root.{ store: end_tables(env.store, tables, wrote) }, Sig.none), t3)
+				}
+				Fire([], 0, 0, RootIngress(phase, record, handles)) => match ingress {
+					NoIngress => crash "contract: no receiver registered at program root ingress"
+					Receive(receiver) => {
+						match ingress_phase(receiver.phase, phase) {
+							Ok({ phase: accepted, next }) => {
+								(updated, writes) = (receiver.run)(env, accepted, record, handles)
+								store_settle(block, tables, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
+							}
+							Err(reason) => crash "contract: ${reason} at program root ingress"
+						}
+					}
 				}
 				Fire(path, pos, h, payload) => match fire_target(block, path, pos) {
 					Leaf => {
 						(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-						store_settle(b2, tables, out, t2)
+						store_settle(b2, tables, out, t2, ingress)
 					}
 					Kid => {
 						(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-						store_settle(b2, tables, out, t2)
+						store_settle(b2, tables, out, t2, ingress)
 					}
-					Miss => store_settle(block, tables, Pending(env, Sig.none), tx)
+					Miss => store_settle(block, tables, Pending(env, Sig.none), tx, ingress)
 				}
 				Dispose(remove) => {
 					(_, t2) = dispose_block(block, env, remove, tx)
@@ -6053,6 +6099,29 @@ store_inst = |tables0, wrote0, block0| {
 			}
 		},
 	)
+}
+
+## Root ingress has one receiver beside the root block. Its phase
+## advances only when the receiver decodes and fires successfully.
+IngressState : [LaterOnly, AwaitingInitial, InitialReceived]
+
+RootIngress(st) : [
+	NoIngress,
+	Receive({ phase : IngressState, run : (Root(st), Core.IngressPhase, List(U8), List(Services.HostHandle) -> (Root(st), Sig.Wrote)) }),
+]
+
+ingress_phase : IngressState, U8 -> Try({ phase : Core.IngressPhase, next : IngressState }, Str)
+ingress_phase = |state, byte| match byte {
+	0 => match state {
+		AwaitingInitial => Ok({ phase: Initial, next: InitialReceived })
+		InitialReceived => Err("duplicate Initial")
+		LaterOnly => Err("unexpected Initial")
+	}
+	1 => match state {
+		AwaitingInitial => Err("Later before Initial")
+		LaterOnly | InitialReceived => Ok({ phase: Later, next: state })
+	}
+	_ => Err("unknown phase byte")
 }
 
 ## The settle check's report of every table cell that its last writing
@@ -6121,9 +6190,9 @@ end_tables = |st, tables, wrote| {
 ## After an event, return its root environment intact to the instance and
 ## keep only the write set for end-of-turn table rearming. The turn moves that
 ## store into its one Changed pass before any later input can write again.
-store_settle : Block(Root(st)), Tables(st), Out(Root(st)), Tx -> (Inst(Root(st)), Out(Root(st)), Tx)
-store_settle = |block, tables, out, tx| match out {
-	Pending(env, writes) => (store_inst(tables, writes, block), Pending(env, writes), tx)
+store_settle : Block(Root(st)), Tables(st), Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
+store_settle = |block, tables, out, tx, ingress| match out {
+	Pending(env, writes) => (store_inst(tables, writes, block, ingress), Pending(env, writes), tx)
 	_ => crash "internal: fire must hand the environment back"
 }
 
@@ -6137,7 +6206,9 @@ pair_second = |(_, b)| b
 ## Who decided a list of writes: the handler or the reaction of the site at
 ## a path, or a test through `Store.after`. The contract error of a
 ## replaced write names it.
-Decider : [Handler(List(U32)), Reaction(List(U32)), After]
+HandlerAt : [Site(List(U32)), ProgramIngress]
+
+Decider : [Handler(HandlerAt), Reaction(List(U32)), After]
 
 ## Apply a decision's writes to the store the context reaches (through
 ## `store_over`, its [StoreReach]'s `over`), in order, and report the cells
@@ -6175,7 +6246,8 @@ writes_cells = |writes, by| {
 				if meets and !refines {
 					at = if (earlier.first > w.first) earlier.first else w.first
 					who = match by {
-						Handler(site) => "the decision of the handler at site ${show_path(site)}"
+						Handler(ProgramIngress) => "the decision at program root ingress"
+						Handler(Site(site)) => "the decision of the handler at site ${show_path(site)}"
 						Reaction(site) => "the decision of the reaction at site ${show_path(site)}"
 						After => "the writes given to Store.after"
 					}
@@ -8286,20 +8358,11 @@ mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: Di
 ## `mount_in` for a root whose store starts as `start`: the root
 ## site also takes what it needs of the store's table cells.
 mount_start : U64, Catalogue, Core.Start(st), Elem(Root(st)) -> App(st)
-mount_start = |max, programs, start, elem| mount_start_in(max, programs, start, elem, root_enclosing)
+mount_start = |max, programs, start, elem| mount_initial(max, programs, start, elem, root_enclosing, None, NoIngress)
 
-## The program boundary supplies measured finite root facts without giving
-## them to an app's Boot reader or retaining another copy of its store.
-mount_start_in : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing -> App(st)
-mount_start_in = |max, programs, start, elem, enclosing| mount_initial(max, programs, start, elem, enclosing, None)
-
-## Build one cold plan without draining its queued initial reactions. The
-## frame is fixed before any lifetime may disappear and recycle an address.
-mount_cold : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, U8, U32 -> App(st)
-mount_cold = |max, programs, start, elem, enclosing, mode, entry| mount_initial(max, programs, start, elem, enclosing, Some({ mode, entry }))
-
-mount_initial : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, [None, Some({ mode : U8, entry : U32 })] -> App(st)
-mount_initial = |max, programs, { st, tables }, elem, enclosing, cold| {
+## Build a cold plan before draining its queued initial reactions.
+mount_initial : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, [None, Some({ mode : U8, entry : U32 })], RootIngress(st) -> App(st)
+mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress| {
 	{ cmds, next, free, routes, work, paths, site_free, observations, fx } = new_tx([])
 	tx0 = {
 		cmds,
@@ -8329,7 +8392,7 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold| {
 	}
 	(block, tx) = mount_block(Root.{ store: st }, elem, 0, [], 0, 0, { cap: 0, enclosing }, tx1)
 	written = tables.fold(0.U128, |acc, cell, _| acc.bitwise_or(Sig.cell_bit(cell)))
-	initial = Core.App.(AppBody.{ store: st, root: store_inst({ cells: tables, written }, Sig.none, block), tx: flush_turn(tx, programs), programs })
+	initial = Core.App.(AppBody.{ store: st, root: store_inst({ cells: tables, written }, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
 	match cold {
 		Some(_) => {
 			Core.App.(AppBody.({ store, root, tx: waiting, programs: names })) = initial
@@ -12470,7 +12533,7 @@ expect {
 	reading : Core.Signal({ count : U64 }, U64)
 	reading = { mask: 1, read: |env| env.count, sel: NoSel }
 	mapped = handler.from_payload_by(reading, |before, text| before + (U64.from_str(text) ?? 0))
-	(after, wrote) = (mapped.run)({ count: 10 }, "2", [])
+	(after, wrote) = (mapped.run)({ count: 10 }, "2", Site([]))
 	after.count == 22 and wrote.lo == 2 and wrote.cells == 4
 }
 
@@ -13091,11 +13154,21 @@ expect {
 read_startup_boot : List(U8) -> Try(Core.StartupBoot, Str)
 read_startup_boot = |bytes| match bytes {
 	[0] => Ok(Legacy)
-	[1, mode, ..] if bytes.len() == 6 and mode <= 1 => {
+	[1, mode, ..] if mode <= 1 => {
 		entry = boot_u32(bytes, 2)?
-		if mode == 1 and entry == 0xffffffff {
-			Err("binding requires a concrete entry")
-		} else Ok(Fixed({ mode, entry }))
+		if entry != 0xffffffff {
+			boot_end(bytes, 6)?
+			return Ok(Fixed({ mode, entry }))
+		}
+		if mode != 0 {
+			return Err("binding requires a concrete entry")
+		}
+		(pathname, end) = boot_str(bytes, 6)?
+		boot_end(bytes, end)?
+		if !pathname.starts_with("/") or pathname.contains("?") or pathname.contains("#") {
+			return Err("fresh entry selection needs a pathname without a query or fragment")
+		}
+		Ok(FreshPath(pathname))
 	}
 	_ => Err("invalid profile, mode, length or trailing bytes")
 }
@@ -13232,4 +13305,38 @@ expect {
 	distinct = initial_attribute_problem(tag, [Core.attr_named(left, "one"), Core.attr_named(other, "two")])
 	plan = compile(Core.element("div", [Core.attr("data-x", "one"), Core.attr("data-x", "two")], []), 1, [], "an each", root_enclosing)
 	!folded.is_empty() and !aliases.is_empty() and distinct.is_empty() and !plan.initial_problem.is_empty()
+}
+
+## Boot starts with one Initial occurrence when requested. Ordinary turns have
+## no phase to advance, and a second Initial or an invalid byte is rejected.
+expect {
+	actual = {
+		initial: ingress_phase(AwaitingInitial, 0),
+		premature: ingress_phase(AwaitingInitial, 1),
+		repeated: ingress_phase(InitialReceived, 0),
+		optional: ingress_phase(LaterOnly, 0),
+		first_later: ingress_phase(LaterOnly, 1),
+		following: ingress_phase(InitialReceived, 1),
+		unknown: ingress_phase(InitialReceived, 255),
+	}
+	actual == {
+		initial: Ok({ phase: Initial, next: InitialReceived }),
+		premature: Err("Later before Initial"),
+		repeated: Err("duplicate Initial"),
+		optional: Err("unexpected Initial"),
+		first_later: Ok({ phase: Later, next: LaterOnly }),
+		following: Ok({ phase: Later, next: InitialReceived }),
+		unknown: Err("unknown phase byte"),
+	}
+}
+
+## A fresh pathname is self-contained and an annotated entry is still exactly
+## its concrete index. Old, truncated and extra operands are not accepted.
+expect {
+	prefix = put_u32([1, 0], 0xffffffff)
+	fresh = put_str(prefix, "/tasks")
+	bound = put_u32([1, 1], 2)
+	read_startup_boot(fresh) == Ok(FreshPath("/tasks")) and
+		read_startup_boot(bound) == Ok(Fixed({ mode: 1, entry: 2 })) and
+			[prefix, fresh.drop_last(1), fresh.append(0), put_str(prefix, "/tasks?q=live"), put_str(put_u32([1, 1], 0xffffffff), "/tasks")].all(|record| read_startup_boot(record).is_err())
 }

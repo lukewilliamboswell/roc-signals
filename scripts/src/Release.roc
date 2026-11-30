@@ -43,7 +43,7 @@ Release := [].{
 
 	## The production package's pure source closure, relative to engine/.
 	engine_files : List(Str)
-	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "Layout", "MarkupAdvice", "Port", "PortJson", "PortJsonBody", "PortRegistry", "ReadyIndex", "Reconcile", "Seq", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "Worker", "WorkerCodec"].map(|name| "${name}.roc")
+	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "Layout", "MarkupAdvice", "Port", "PortJson", "PortJsonBody", "PortRegistry", "ReadyIndex", "Reconcile", "Seq", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "Worker", "WorkerCodec"].map(|name| "${name}.roc")
 
 	engine_bundle! : SpecSuite.Options, Str => Try(Str, _)
 	engine_bundle! = |o, out| {

@@ -27,6 +27,7 @@ platform ""
 		"roc_engine_files": files_for_host,
 		"roc_engine_forget": forget_for_host,
 		"roc_engine_handles": handles_for_host,
+		"roc_engine_ingress": ingress_for_host,
 		"roc_engine_init": init_for_host,
 		"roc_engine_key": key_for_host,
 		"roc_engine_keys": keys_for_host,
@@ -63,7 +64,7 @@ platform ""
 		inputs_dir: "targets/",
 		wasm32: {
 			inputs: ["host.wasm", app],
-			exports: ["protocol_version", "fault", "boot_keys", "init", "event", "event_files", "event_key", "keys_stage", "keys_tokens", "keys_released", "files_stage", "files_tokens", "files_released", "drop", "payload_reserve", "work", "prepare", "ask", "forget", "cmd_ptr", "cmd_len", "work_ptr", "work_len", "metric", "reset_metrics", "err_ptr", "err_len", "dbg_ptr", "dbg_len"],
+			exports: ["protocol_version", "fault", "boot_keys", "init", "event", "event_files", "event_key", "event_handles", "event_service", "ingress", "handles_begin", "handles_stage", "handles_tokens", "handles_released", "keys_stage", "keys_tokens", "keys_released", "files_stage", "files_tokens", "files_released", "drop", "payload_reserve", "work", "prepare", "ask", "forget", "cmd_ptr", "cmd_len", "work_ptr", "work_len", "metric", "reset_metrics", "err_ptr", "err_len", "dbg_ptr", "dbg_len"],
 		},
 		x64musl: { inputs: ["rcrt1.o", "spec.o", app, "libc.a", "libzigc.a", "libcompiler_rt.a"] },
 		arm64mac: { inputs: ["libhost.a", app] },
@@ -158,6 +159,14 @@ init_for_host = |boot| {
 event_for_host : Handle, List(U8), List(U8), U32, U32, List(U8) -> Step
 event_for_host = |boxed, buf, wbuf, node, handler, payload| {
 	(next, cmds, work) = (EngineHost.driver(main).event)(release(boxed), buf, wbuf, node, handler, payload)
+	{ cmds, state: hold(next), work }
+}
+
+## Move one untargeted occurrence's staged record and handles into the store
+## root turn. Only a successful return publishes its command batch.
+ingress_for_host : Handle, List(U8), List(U8), U8, List(U8), List(Box(U64)) -> Step
+ingress_for_host = |boxed, buf, wbuf, phase, record, handles| {
+	(next, cmds, work) = (EngineHost.driver(main).ingress)(release(boxed), buf, wbuf, phase, record, handles)
 	{ cmds, state: hold(next), work }
 }
 

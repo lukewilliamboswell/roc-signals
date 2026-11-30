@@ -1,6 +1,7 @@
 import Core
 import Engine
 import Services
+import HandlerCore
 
 ## Turn entry points for a platform that supplies its own host. Pass
 ## wire records for the declared protocol version and apply the returned
@@ -45,7 +46,7 @@ EngineHost := [].{
 
 	## Install a platform-declared listener kind with a typed payload decoder.
 	on_handles : { event : Engine.EventType, kind : U8, policy : Engine.Policy, decode : (List(U8), List(HostHandle) -> Try(p, Str)) }, Engine.HandlerOf(ctx, p) -> Engine.Attr(ctx)
-	on_handles = Engine.on_handles_adapter
+	on_handles = |{ event, kind, policy, decode }, handler| Core.on_handles({ event: event.text(), kind, policy, decode }, HandlerCore.unwrap(handler))
 
 	## A worker's prepared state, held by a worker instance between jobs.
 	Kept : Core.Kept
@@ -89,9 +90,20 @@ EngineHost := [].{
 		files : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		key : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
+		ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		settled : App(st) -> Try({}, { cmds : List(U8), note : Str }),
 		live : App(st) -> List(U32),
 	}
+
+	## Initial is the one startup occurrence. Later occurrences are ordered
+	## with the ordinary inputs the host delivers.
+	IngressPhase : Core.IngressPhase
+
+	## Attach one instance-lifetime receiver to a program with a store.
+	## The decoder consumes the platform's record and handles after the
+	## bootstrap barrier. A decoder error is a contract error.
+	with_root_ingress : Engine.Program(Engine.Stored(tag, st)), { expect_initial : Bool, decode : (IngressPhase, List(U8), List(Services.HostHandle) -> Try(payload, Str)), handler : Engine.HandlerOf(Engine.StoreRoot(Engine.Stored(tag, st)), payload) } -> Engine.Program(Engine.Stored(tag, st))
+	with_root_ingress = |program, { expect_initial, decode, handler }| Core.with_root_ingress(program, { expect_initial, decode, handler: HandlerCore.unwrap(handler) })
 
 	## Bind the host's ingress to the app's program without mounting it.
 	driver : Engine.Program(st) -> Driver(st)
