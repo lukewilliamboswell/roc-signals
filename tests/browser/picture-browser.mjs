@@ -21,7 +21,7 @@ const vector = entries => [...leb(entries.length), ...entries.flat()];
 const moduleBytes = (() => {
   const names = ["protocol_version", "boot_keys", "cmd_ptr", "cmd_len", "payload_reserve", "init", "handles_released", "fault", "work_len", "metric", "drop", "dbg_ptr", "dbg_len"];
   const bodies = [
-    [0x41, 23],
+    [0x41, 24],
     [0x41, 0, 0x24, 0, 0x41, ...leb(declarations.length), 0x24, 1],
     [0x23, 0], [0x23, 1], [0x41, ...leb(65536)],
     [0x41, ...leb(16384), 0x24, 0, 0x41, 1, 0x24, 1],
@@ -147,7 +147,9 @@ try {
       ["port blob", service(107, [...text("any"), ...text("null"), ...word(1), ...word(4), 1, 2, 3, 4, ...word(0)])],
       ["prepared work input", request(1, 8, [...text("job"), ...word(4), 1, 2, 3, 4, ...word(0), ...word(0), 1, 1, ...text("prepared"), ...word(2), ...word(0)])],
     ]) {
-      const f = fixture({ batch: [0, ...command, 255] }); let copies = 0;
+      const f = fixture({ batch: [0, ...command, 255], beforeInit: () => {
+        if (label === "prepared work input") f.runtime.workerNames = new Set(["job", "prepared"]);
+      } }); let copies = 0;
       const original = Uint8Array.prototype.slice;
       Uint8Array.prototype.slice = function (...args) { if (this.buffer === f.runtime.x.memory.buffer) copies++; return original.apply(this, args); };
       try { f.runtime.mount(); } finally { Uint8Array.prototype.slice = original; }

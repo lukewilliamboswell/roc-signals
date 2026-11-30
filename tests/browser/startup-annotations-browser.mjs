@@ -183,7 +183,8 @@ try {
     const startupDeclaration = [1, ...htmlName('div'), ...word(3), ...text('/'), ...text('/a/'), ...text('/b/'), ...word(0xffffffff)];
     const handoffDeclaration = section(16, [0, ...word(0)]);
     const declarations = [...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolSection, ...section(14, startupDeclaration), ...handoffDeclaration];
-    const coldGet = [13, ...word(9), 2, ...text('example')];
+    const key = text('example');
+    const coldGet = [32, ...word(9), 2, 0, ...word(0), ...word(0), ...word(key.length), ...key];
     const batch = [0, 28, 1, ...word(2),
       8, ...word(1), ...word(0), ...word(0), ...htmlName('p'), 0,
       10, ...word(2), ...word(1), ...word(0), ...text('ab'),
@@ -196,6 +197,8 @@ try {
     const host = { memory, protocol_version: () => 24, dbg_len: () => 0, dbg_ptr: () => 0,
       boot_keys() { write(declarations); }, cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 200000,
       init() { calls.push('init'); write(batch); return 0; },
+      handles_begin() {},
+      event_service(handler) { calls.push([handler, new DataView(memory.buffer).getUint16(200002, true)]); write([]); return 0; },
       event(node, handler) { const payload = new Uint8Array(memory.buffer, 200000, 1)[0]; calls.push([handler, payload]); write(handler === 0 && payload === 254 ? [0, 30] : []); return 0; },
       handles_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
     };
@@ -269,7 +272,7 @@ try {
     check('a cancellation frame without a registration is a protocol error', repeatedCancel?.message.includes('no matching registration') && legacyRuntime.opportunity === null && legacyRuntime.opportunityGeneration === 3n);
     legacyRuntime.unmount(); legacyRoot.remove(); calls.length = 0;
     const runtime = new RocEngineRuntime(host, f.root, { startupBuildToken: 'build', manualEffects: true });
-    runtime.perform = effect => { effects.push(effect.op); runtime.result(9, new Uint8Array([4])); };
+    runtime.perform = effect => { effects.push(effect.op); runtime.serviceRoutes.set(effect.id, effect.serviceKind); runtime.result(9, new Uint8Array([4])); };
     runtime.mount();
     check('whole runtime binds native nodes and accepts a quiet acknowledgement', !runtime.poisoned && runtime.startupPhase === 'complete' && runtime.lookup(1) === f.p && runtime.lookup(5) === f.video);
     check('synchronous cold answers wait behind private acknowledgement', JSON.stringify(calls) === JSON.stringify(['init', [0, 254], [9, 4]]) && effects.join() === 'get');
