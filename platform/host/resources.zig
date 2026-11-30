@@ -34,7 +34,7 @@ const max_generation: u64 = std.math.maxInt(u64) >> token_generation_shift;
 /// The kinds of handle, and the byte their tokens carry, so a token of one
 /// kind never resolves in a heap of another. Zero is reserved: it is never a
 /// token.
-pub const Kind = enum(u8) { blob = 1, key = 2, crypto_hold = 3 };
+pub const Kind = enum(u8) { blob = 1, key = 2, crypto_hold = 3, save_target = 4 };
 
 /// What a heap made of an address `roc_dealloc` offered it.
 pub const Route = enum { not_owned, retired, corrupt };
@@ -55,7 +55,7 @@ pub const Slot = extern struct {
 pub fn deallocOffset(comptime kind: Kind) usize {
     return switch (kind) {
         // A `Box(U64)`: its payload minus the payload's alignment.
-        .blob, .key, .crypto_hold => 0,
+        .blob, .key, .crypto_hold, .save_target => 0,
     };
 }
 

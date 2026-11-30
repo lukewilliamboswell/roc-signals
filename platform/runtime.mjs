@@ -3581,6 +3581,7 @@ export class RocEngineRuntime {
     // remain exact U64 BigInts through staging, lookup and release. Operations
     // capture the object before draining releases, just as file operations do.
     this.keys = new Map();
+    this.saveTargets = new Map();
     this.cryptoActive = 0;
     // Test-only deterministic entropy. Production never derives secure random
     // bytes from the app's boot seed, its wall clock or a fallback PRNG.
@@ -3805,6 +3806,14 @@ export class RocEngineRuntime {
     return this[field];
   }
 
+  startupBootBytes() {
+    if (this.startupProfile?.profile !== 1) return new Uint8Array([0]);
+    const entry = this.startupEntry ?? 0xffffffff;
+    const header = [new Uint8Array([1, this.startup ? 1 : 0]), u32(entry)];
+    if (entry === 0xffffffff) header.push(encStr(this.win?.location?.pathname ?? "/"));
+    return concat(header);
+  }
+
   bootBytes(snapshot = false) {
     const mountRoot = mountRootBytes(this.root, this.protocol);
     if (!snapshot && this.startupProfile?.profile === 1) {
@@ -3817,7 +3826,7 @@ export class RocEngineRuntime {
         [8, new Uint8Array(16)], [9, concat([u32(1), encStr("en-US")])],
         [10, concat([encStr("UTC"), i64Bytes(minTime), i64Bytes(maxTime), u32(1), i64Bytes(minTime), i32Bytes(0)])],
         [11, concat([new Uint8Array([1]), u32(0)])], [13, mountRoot],
-        [14, concat([new Uint8Array([1, this.startup ? 1 : 0]), u32(this.startupEntry ?? 0xffffffff)])],
+        [14, this.startupBootBytes()],
       ];
       return concat(sections.map(([tag, body]) => concat([new Uint8Array([tag]), u32(body.length), body])));
     }
@@ -3874,7 +3883,7 @@ export class RocEngineRuntime {
       { tag: 11, write: () => concat([new Uint8Array([sessionOk ? 1 : 0]), u32(session.length), ...session.flatMap(([key, value]) => [encStr(key), encStr(value)])]) },
       ...(!snapshot ? [
         { tag: 13, write: () => mountRoot },
-        { tag: 14, write: () => this.startupProfile?.profile === 1 ? concat([new Uint8Array([1, this.startup ? 1 : 0]), u32(this.startupEntry ?? 0xffffffff)]) : new Uint8Array([0]) },
+        { tag: 14, write: () => this.startupBootBytes() },
       ] : []),
     ];
     return concat(sections.map(({ tag, write }) => {
@@ -3998,6 +4007,7 @@ export class RocEngineRuntime {
     this.stopWorkers();
     this.files.clear();
     this.keys.clear();
+    this.saveTargets.clear();
     this.revokeUrls();
     this.fxOut = [];
     this.nativeObservationError = null;
@@ -4071,6 +4081,7 @@ export class RocEngineRuntime {
     this.live = new Map();
     this.files = new Map();
     this.keys = new Map();
+    this.saveTargets = new Map();
     this.cryptoEntropy = { used: 0n, counter: 0n, remainder: new Uint8Array(0), tail: Promise.resolve() };
     this.revokeUrls();
     this.issued = [];
@@ -4126,6 +4137,7 @@ export class RocEngineRuntime {
     finally {
       this.files.clear();
       this.keys.clear();
+    this.saveTargets.clear();
       this.revokeUrls();
       this.root.textContent = "";
       clearPictureBootstrap(this);
@@ -4797,9 +4809,58 @@ export class RocEngineRuntime {
     for (const owner of this.live.values()) if (owner.reports) owner.reports.clear();
   }
 
+  // A staged set is owned by the host until one Roc call consumes it.
+  // Minting is delayed until dispatch so a waiting transition never loses
+  // the command buffer it still owns. Values here are browser objects.
+  stageHandles(resources) {
+    this.x.handles_begin(resources.length);
+    for (let at = 0; at < resources.length;) {
+      const { kind } = resources[at];
+      let end = at + 1;
+      while (end < resources.length && resources[end].kind === kind) end += 1;
+      const count = this.x.handles_stage(kind, end - at);
+      if (count !== end - at) {
+        this.x.handles_begin(0);
+        return false;
+      }
+      const tokens = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
+      const heap = this.handleObjects(kind);
+      for (let index = 0; index < count; index += 1) heap.set(tokenAt(tokens, index), resources[at + index].object);
+      at = end;
+    }
+    return true;
+  }
+
+  handleObjects(kind) {
+    switch (kind) {
+      case 1: return this.files;
+      case 2: return this.keys;
+      case 4: return this.saveTargets;
+      default: throw new ContractFault(`contract: unknown platform handle kind ${kind}`);
+    }
+  }
+
+  // This is a regular occurrence in the ingress queue. Both its record and
+  // its handles reach Roc together, after bootstrap and in arrival order.
+  dispatchRootIngress(phase, encode) {
+    return this.dispatch(FX_NODE, 0, { rootIngress: { phase, encode } });
+  }
+
+  callRootIngress({ phase, encode }) {
+    const { parts, resources } = encode();
+    if (!this.stageHandles(resources)) throw new ContractFault("contract: ingress encoder exceeded its handle reservation");
+    this.stage({ parts });
+    this.calling = true;
+    const said = this.x.ingress(phase);
+    this.calling = false;
+    if (said === 1) this.takeDbg(null);
+    return said;
+  }
+
   // One engine call for an event: a files-kind event stages its handles and
   // file record (design.md, Appendix B); other events stage their bytes or text.
   call(node, handler, payload) {
+    if (payload?.rootIngress) return this.callRootIngress(payload.rootIngress);
     if (payload?.opportunity) this.cancelOpportunity();
     if (payload !== null && typeof payload === "object" && payload.cryptoKey !== undefined) return this.callKey(node, handler, payload.cryptoKey);
     if (payload !== null && typeof payload === "object" && payload.parts !== undefined) return this.callPort(node, handler, payload);
@@ -4825,6 +4886,11 @@ export class RocEngineRuntime {
   // the batch that named one has already taken its file.
   releaseFiles() {
     this.releaseKeys();
+    if (this.x.handles_released) {
+      const count = this.x.handles_released(4);
+      const targets = new DataView(this.x.memory.buffer, this.x.handles_tokens(), 8 * count);
+      for (let index = 0; index < count; index += 1) this.saveTargets.delete(tokenAt(targets, index));
+    }
     const n = this.x.files_released();
     if (n === 0) return;
     const tokens = new DataView(this.x.memory.buffer, this.x.files_tokens(), 8 * n);
