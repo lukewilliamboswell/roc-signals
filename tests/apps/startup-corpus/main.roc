@@ -64,8 +64,8 @@ view = |route| Engine.state(
 						},
 					),
 				),
-				Engine.watch(Engine.const({}), |_| [Engine.command(StorageSet("corpus", "cold"))], Engine.ignore({})),
-				Engine.watch_changes(state.signal().map(|value| value.count), |_| [Engine.command(StorageSet("corpus", "ack")), Engine.command(Replace("/snapshot-ready?query#fragment"))], Engine.ignore({})),
+				Engine.watch(Engine.const({}), |_| [Engine.command(Engine.storage_set(Local, { key: "corpus", value: "cold" }))], Engine.ignore({})),
+				Engine.watch_changes(state.signal().map(|value| value.count), |_| [Engine.command(Engine.storage_set(Local, { key: "corpus", value: "ack" })), Engine.command(Engine.replace("/snapshot-ready?query#fragment"))], Engine.ignore({})),
 				Engine.element("textarea", [Engine.test_id("textarea"), Engine.prop(Engine.Prop.value, "live text")], [Engine.text("authored text")]),
 				Engine.element(
 					"select",

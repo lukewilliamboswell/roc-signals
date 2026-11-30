@@ -2,6 +2,7 @@ import star.Fuzz
 import star.Star
 import engine.Core
 import pf.Dom
+import pf.Engine as WebEngine
 import engine.Engine
 import pf.SpecRunner
 import engine.WorkerCodec
@@ -227,7 +228,7 @@ flat = |n, g, inner| match n {
 			|d| {
 				tied = layer_i.lift().map2(d, |x, twice| "${x.to_str()}~${twice.to_str()}")
 				seen = tied.map2(layer_j.lift(), |both, y| "${pair_mark}${both}~${y.to_str()}")
-				Core.element("p", [], [Core.text_s(seen), Core.watch(seen, |text| [Core.command(Title(text))], Core.ignore({}))])
+				Core.element("p", [], [Core.text_s(seen), Core.watch(seen, |text| [Core.command(WebEngine.title(text))], Core.ignore({}))])
 			},
 		)
 	}
@@ -285,7 +286,7 @@ flat = |n, g, inner| match n {
 	}
 	Watch(k, i) => {
 		v = val_of(g, i)
-		plan = |x| [Core.command(Title("t${x.to_str()}"))]
+		plan = |x| [Core.command(WebEngine.title("t${x.to_str()}"))]
 		if k % 3 == 0 {
 			Core.watch(v, plan, Core.ignore({}))
 		} else if k % 3 == 1 {
@@ -577,7 +578,7 @@ turns_at = 30
 half_seen : U64, List(U64), List(Dom.FxCmd), U64 -> Try({}, Str)
 half_seen = |held, written, fx, turns| {
 	for cmd in fx {
-		match cmd {
+		match (match cmd { ServiceCommand(service) => Dom.web_service_command(service) _ => cmd }) {
 			Title(title) =>
 				if unpaired(title) {
 					return Err("a watch was issued for \"${title}\", a derived value beside a layer it does not follow")

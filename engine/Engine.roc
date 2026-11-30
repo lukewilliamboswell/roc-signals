@@ -1041,9 +1041,6 @@ Engine := [].{
 		## Subscribe to a query listed in ProgramProps.media.
 		MediaChanges(Str),
 		Self,
-		Push(Str),
-		Replace(Str),
-		Title(Str),
 
 		## Animate the complete host-call batch with unique types in first-issue order.
 		## Mount and its follow-ups are ignored; an unavailable browser API applies
@@ -1056,10 +1053,6 @@ Engine := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		StorageSet(Str, Str),
-		StorageRemove(Str),
-		SessionStorageSet(Str, Str),
-		SessionStorageRemove(Str),
 		ReadBytes({ file : File, max_bytes : U64 }),
 		ReadUtf8({ file : File, max_bytes : U64 }),
 		Upload({ method : UploadMethod, url : Str, headers : List((Str, Str)), body : File, timeout_ms : U32, credentials : Credentials }),
@@ -1096,13 +1089,10 @@ Engine := [].{
 	## cleanup that asks for one does not compile.
 	##
 	## Each tag carries what the tag of the same name in [Request] carries,
-	## and a value written as a tag (`Title("Inbox")`), or built by
+	## and a value written as a tag (`Focus("search")`), or built by
 	## `File.save` or a port command's `send`, fits a list of either type.
 	Command : [
 		ServiceCommand(ServiceCommand),
-		Push(Str),
-		Replace(Str),
-		Title(Str),
 
 		## Animate the complete host-call batch with unique types in first-issue order.
 		## Mount and its follow-ups are ignored; an unavailable browser API applies
@@ -1115,10 +1105,6 @@ Engine := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		StorageSet(Str, Str),
-		StorageRemove(Str),
-		SessionStorageSet(Str, Str),
-		SessionStorageRemove(Str),
 		PortCommand({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
 		Save({ file : File, name : Str }),
 	]

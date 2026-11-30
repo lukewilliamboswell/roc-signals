@@ -85,7 +85,7 @@ ServicesApp := [].{
 
 	## What the clock's cleanup issues for the ticks it stopped at, in order.
 	stopped : U64 -> List(Engine.Command)
-	stopped = |ticks| [Title("stopped at ${ticks.to_str()}"), StorageSet("clock.stopped", ticks.to_str())]
+	stopped = |ticks| [Engine.title("stopped at ${ticks.to_str()}"), Engine.storage_set(Local, { key: "clock.stopped", value: ticks.to_str() })]
 
 	view : State(Ctx, S) -> Elem(Ctx)
 	view = |st| {

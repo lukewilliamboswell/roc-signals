@@ -697,8 +697,18 @@ SpecRunner := [].{
 				_ => {}
 			}
 		}
+		manual_start = spec.steps.any(|step| step.op == RunHandoffStart)
+		var $started = !manual_start
 		for step in spec.steps {
 			match step.op {
+				RunHandoffStart => {
+					if handoffs.kinds.is_empty() or $started {
+						return Err({ pos: step.pos, message: "run-handoff-start requires one pending initial handoff" })
+					}
+					$started = True
+				}
+				HandoffFile(_) | HandoffLink(_) if !$started =>
+					return Err({ pos: step.pos, message: "run-handoff-start must precede a later handoff" })
 				HandoffFile(input) => {
 					_ = SpecRunner.file_handoff_entry(handoffs, files, input) ? |message| { pos: step.pos, message }
 				}
@@ -4740,7 +4750,8 @@ SpecRunner := [].{
 			}
 			s1 = SpecRunner.mount_config(program, Scm.next_document({ ..b.env, url })?, b.settings)
 			b1 = s1.browser
-			Ok({ ..s1, mark: s.mark, browser: { ..b1, doc: b.doc + 1, sticky_activation: b.sticky_activation, back: b.back.append(entry), fwd: [], files: b.files, given: b.given, file_model: { ..b.file_model, blobs: Dict.empty(), target_names: Dict.empty(), saves: [] }, max_output: b.max_output } })
+			initial_handoff = if (b1.handoffs.kinds.is_empty()) Delivered else Pending(Empty)
+			Ok({ ..s1, mark: s.mark, browser: { ..b1, initial_handoff, doc: b.doc + 1, sticky_activation: b.sticky_activation, back: b.back.append(entry), fwd: [], files: b.files, given: b.given, file_model: { ..b.file_model, blobs: Dict.empty(), target_names: Dict.empty(), saves: [] }, max_output: b.max_output } })
 		}
 	}
 
@@ -5285,7 +5296,9 @@ SpecRunner := [].{
 	file_result : Program(state), S(state), U32, { tag : U16, payload : List(U8), handles : List(Box(U64)) } -> S(state)
 	file_result = |program, state, id, { tag, payload, handles }| {
 		record = SpecRunner.service_result({ tag, count: handles.len(), payload })
-		next = SpecRunner.engine_call({ ..state, draining: True, turns: 0 }, |inst, buf, work| (program.handles)(inst, buf, work, SpecRunner.fx_node, id, record, handles))
+		browser = state.browser
+		ready = { ..state, browser: { ..browser, service_routes: browser.service_routes.remove(id) } }
+		next = SpecRunner.engine_call({ ..ready, draining: True, turns: 0 }, |inst, buf, work| (program.handles)(inst, buf, work, SpecRunner.fx_node, id, record, handles))
 		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: False }
 	}
 
@@ -5420,7 +5433,11 @@ SpecRunner := [].{
 					}
 			}
 		}
-		settled = SpecRunner.capture_crypto!(program, host, SpecRunner.pump_ui!(program, host, result?)?)
+		next = result?
+		mounted = if next.browser.doc != s.browser.doc and next.browser.initial_handoff != Delivered {
+			SpecRunner.initial_handoff!(program, host, next)?
+		} else next
+		settled = SpecRunner.capture_crypto!(program, host, SpecRunner.pump_ui!(program, host, mounted)?)
 		Ok(SpecRunner.capture_file_releases!(host, { ..settled, browser: { ..settled.browser, transient_activation: False } }))
 	}
 

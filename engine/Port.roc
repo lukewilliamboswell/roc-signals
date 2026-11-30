@@ -425,7 +425,7 @@ expect {
 	requests : List(Engine.Request)
 	requests = [note.send({ text: "a" }), Timer(1)]
 	commands : List(Engine.Command)
-	commands = [note.send({ text: "b" }), Title("t")]
+	commands = [note.send({ text: "b" }), Focus("t")]
 	as_request = match requests {
 		[PortCommand({ port, message, .. }), ..] => "${port} ${message.json}"
 		_ => "not a command"

@@ -1,5 +1,6 @@
 import engine.Core
 import pf.Dom
+import pf.Engine
 import pf.SpecRunner
 
 ## An independent step-number oracle for keep_current. The implementation's
@@ -46,10 +47,10 @@ http_ask = |{ question, slot }| Core.http({ url: "/keep/${question.to_str()}/${s
 
 plan : U64 -> List(Core.Ask(Answer, Failure))
 plan = |question| match question {
-	1 => [Core.command(Replace("/keep/2")), Core.again({}).map_ok(|_| Follow), Core.again({}).map_ok(|_| Follow)]
+	1 => [Core.command(Engine.replace("/keep/2")), Core.again({}).map_ok(|_| Follow), Core.again({}).map_ok(|_| Follow)]
 	2 => [http_ask({ question, slot: 0 }), http_ask({ question, slot: 1 })]
 	3 => [http_ask({ question, slot: 0 })]
-	4 => [Core.command(Title("commands only"))]
+	4 => [Core.command(Engine.title("commands only"))]
 	_ => []
 }
 
@@ -246,7 +247,8 @@ run_sequence = |bytes| {
 			(Core.event($engine, route.node, route.handler, payload), changed)
 		}
 		(taken, commands) = Core.take_cmds(engine, [])
-		(dom, _, effects) = Dom.apply_fx($dom, commands)
+		(dom, _, raw_effects) = Dom.apply_fx($dom, commands)
+		effects = raw_effects.map(|command| match command { ServiceCommand(service) => Dom.web_service_command(service) _ => command })
 		settled = settle(next)
 		check(taken, { dom, effects, model: settled })
 		if $withheld and Core.evals(taken) != before_evaluations {

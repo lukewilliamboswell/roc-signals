@@ -1719,9 +1719,6 @@ Core := [].{
 		## Observe one declared media query; its first value is already in Boot.
 		MediaChanges(Str),
 		Self,
-		Push(Str),
-		Replace(Str),
-		Title(Str),
 
 		## Animate this call's batch with unique types in first-issue order. Mount
 		## and its follow-ups are ignored; an unavailable browser API applies it
@@ -1734,10 +1731,6 @@ Core := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		StorageSet(Str, Str),
-		StorageRemove(Str),
-		SessionStorageSet(Str, Str),
-		SessionStorageRemove(Str),
 		ReadBytes({ file : File, max_bytes : U64 }),
 		ReadUtf8({ file : File, max_bytes : U64 }),
 		Upload({ method : Web.UploadMethod, url : Str, headers : List((Str, Str)), body : File, timeout_ms : U32, credentials : Credentials }),
@@ -1775,9 +1768,6 @@ Core := [].{
 	## same name in [Request] carries.
 	Command : [
 		ServiceCommand(ServiceCommand),
-		Push(Str),
-		Replace(Str),
-		Title(Str),
 
 		## Animate this call's batch with unique types in first-issue order. Mount
 		## and its follow-ups are ignored; an unavailable browser API applies it
@@ -1790,10 +1780,6 @@ Core := [].{
 		FocusInPlace(Str),
 		ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }),
 		ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }),
-		StorageSet(Str, Str),
-		StorageRemove(Str),
-		SessionStorageSet(Str, Str),
-		SessionStorageRemove(Str),
 		PortCommand({ port : Str, message : PortMessage, refusal : [None, TooDeep] }),
 		Save({ file : File, name : Str }),
 	]
@@ -9774,30 +9760,9 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 			ViewTransition(types) => {
 				$tx = with_fx($tx, |fx| collect_transition(fx, types))
 			}
-			Push(url) => {
-				$tx = emit_op($tx, 15, |c| put_str(c.append(1), url))
-			}
-			Replace(url) => {
-				$tx = emit_op($tx, 15, |c| put_str(c.append(2), url))
-			}
 			Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) | PortCommand(_) => {
 				# Settled at the end of the turn (see [TurnEnd]).
 				$tx = turn_end_later($tx, path, req, NoSlot)
-			}
-			Title(t) => {
-				$tx = emit_op($tx, 17, |c| put_str(c, t))
-			}
-			StorageSet(k, v) => {
-				$tx = emit_op($tx, 16, |c| put_str(put_str(c.append(1), k), v))
-			}
-			SessionStorageSet(key, value) => {
-				$tx = emit_op($tx, 16, |bytes| put_str(put_str(bytes.append(3), key), value))
-			}
-			SessionStorageRemove(key) => {
-				$tx = emit_op($tx, 16, |bytes| put_str(bytes.append(4), key))
-			}
-			StorageRemove(k) => {
-				$tx = emit_op($tx, 16, |c| put_str(c.append(2), k))
 			}
 			Self => {
 				(id, t1) = fx_follow($tx, path, Now)
@@ -10095,9 +10060,6 @@ cleanup_inst = |name, v, plan| Inst(
 command_request : Command -> Request
 command_request = |command| match command {
 	ServiceCommand(sent) => ServiceCommand(sent)
-	Push(url) => Push(url)
-	Replace(url) => Replace(url)
-	Title(text) => Title(text)
 	ViewTransition(types) => ViewTransition(types)
 	Focus(name) => Focus(name)
 	Blur(name) => Blur(name)
@@ -10106,10 +10068,6 @@ command_request = |command| match command {
 	FocusInPlace(name) => FocusInPlace(name)
 	ScrollIntoView(name, props) => ScrollIntoView(name, props)
 	ScrollTo(name, props) => ScrollTo(name, props)
-	StorageSet(key, value) => StorageSet(key, value)
-	StorageRemove(key) => StorageRemove(key)
-	SessionStorageSet(key, value) => SessionStorageSet(key, value)
-	SessionStorageRemove(key) => SessionStorageRemove(key)
 	PortCommand(sent) => PortCommand(sent)
 	Save(saved) => Save(saved)
 }
@@ -11237,9 +11195,9 @@ expect {
 	file = Core.placed_file(Core.held_file(Box.box(1)), { name: "log", mime: "", size: 10, start: 0, len: 10 }) ?? crash "command expect: the file lies within its size"
 	message = { json: "1", blobs: [], files: [] }
 	commands : List(Core.Command)
-	commands = [Push("/a"), Replace("/b"), Title("t"), Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), StorageSet("k", "v"), StorageRemove("r"), PortCommand({ port: "t/c", message, refusal: None }), File.save(file, { name: Named("copy") })]
+	commands = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), PortCommand({ port: "t/c", message, refusal: None }), File.save(file, { name: Named("copy") })]
 	requests : List(Core.Request)
-	requests = [Push("/a"), Replace("/b"), Title("t"), Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), StorageSet("k", "v"), StorageRemove("r"), PortCommand({ port: "t/c", message, refusal: None }), Save({ file, name: "copy" })]
+	requests = [Focus("f"), Blur("g"), SelectText("h"), ApplyValue("v"), FocusInPlace("f"), Core.scroll_into_view("s", {}), ScrollTo("s", { top: End, left: Px(7), behavior: Instant }), PortCommand({ port: "t/c", message, refusal: None }), Save({ file, name: "copy" })]
 	commands.map(command_request) == requests
 }
 
@@ -11254,14 +11212,14 @@ expect {
 				"div",
 				[],
 				[
-					Core.when(st.signal(), || Core.on_cleanup("closing", Core.const("a"), |name| [Title(name), StorageSet("last", name), StorageRemove("draft")]), || Core.text("")),
+					Core.when(st.signal(), || Core.on_cleanup("closing", Core.const("a"), |name| [ServiceCommand(Services.command({ kind: 100, handles: [], payload: name.to_utf8() })), ServiceCommand(Services.command({ kind: 101, handles: [], payload: [1, 2] }))]), || Core.text("")),
 					Core.watch(Core.const({}), |_| [Core.again({})], st.on_result(|_, _, _| Bool.False)),
 				],
 			),
 	)
 	(taken, cmds) = Core.take_cmds(mount_in(32, { workers: [], ports: ports_of([]), media: [] }, {}, elem), [])
 	mounted = put_str(put_str(put_u32(put_u32(put_u32([8], 1), 0), 0).append(0), ""), "div").append(0).concat(put_str(put_u32(put_u32(put_u32([10], 2), 1), 0), ""))
-	cleaned = put_str([17], "a").concat(put_str(put_str([16, 1], "last"), "a")).concat(put_str([16, 2], "draft"))
+	cleaned = put_service_body(put_u16([33], 100), { handles: [], payload: [97] }).concat(put_service_body(put_u16([33], 101), { handles: [], payload: [1, 2] }))
 	replaced = put_str(put_u32(put_u32(put_u32([10], 3), 0), 2), "")
 	cmds == [0].concat(mounted).concat(cleaned).concat(replaced) and tx_of(taken).fx.cleanups == [("closing", 1)]
 }
@@ -12415,7 +12373,7 @@ expect {
 				[
 					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 1 }))], []),
 					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 2, out: value.out.post(7.U64) }))], []),
-					Core.on_post_by(state.signal().map(|value| value.out), state.signal().map(|value| if (value.value == 2) value.value else crash "reading sampled without a post"), |value, item| [Core.command(Title("${value.to_str()}:${item.to_str()}"))], Core.ignore({})),
+					Core.on_post_by(state.signal().map(|value| value.out), state.signal().map(|value| if (value.value == 2) value.value else crash "reading sampled without a post"), |value, item| [Core.command(ServiceCommand(Services.command({ kind: 100, payload: "${value.to_str()}:${item.to_str()}".to_utf8(), handles: [] })))], Core.ignore({})),
 				],
 			),
 		),
@@ -12423,7 +12381,7 @@ expect {
 	(ready, _) = Core.take_cmds(initial, [])
 	(changed, empty) = Core.take_cmds(Core.event(ready, 2, 0, ""), [])
 	(posted, commands) = Core.take_cmds(Core.event(changed, 3, 1, ""), [])
-	{ empty, commands, settled: Core.settled(posted).is_ok() } == { empty: [], commands: put_str([0, 17], "2:7"), settled: True }
+	{ empty, commands, settled: Core.settled(posted).is_ok() } == { empty: [], commands: put_service_body(put_u16([0, 33], 100), { payload: [50, 58, 55], handles: [] }), settled: True }
 }
 
 ## Progress keeps an admitted id live after disposal, while both progress and

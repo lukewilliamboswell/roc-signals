@@ -134,8 +134,8 @@ persistence_sites : {} -> List(Elem(ctx))
 	where [ctx.store : () -> Engine.Reach(ctx, _)]
 persistence_sites = |_| [
 	Engine.guard_leave(dirty({})),
-	Engine.on_post_by(AppStore.cells.drafts.signal(), AppStore.cells.source.signal(), |text, _| [Engine.command(SessionStorageSet("md.draft", text))], Engine.ignore({})),
-	Engine.on_post_by(AppStore.cells.saves.signal(), AppStore.cells.source.signal(), |text, _| [Engine.command(StorageSet("md.document", text))], Engine.ignore({})),
+	Engine.on_post_by(AppStore.cells.drafts.signal(), AppStore.cells.source.signal(), |text, _| [Engine.command(Engine.storage_set(Session, { key: "md.draft", value: text }))], Engine.ignore({})),
+	Engine.on_post_by(AppStore.cells.saves.signal(), AppStore.cells.source.signal(), |text, _| [Engine.command(Engine.storage_set(Local, { key: "md.document", value: text }))], Engine.ignore({})),
 	Engine.on_post(AppStore.cells.apply_source.signal(), |_| [Engine.command(ApplyValue("md.source"))], Engine.ignore({})),
 	Engine.on_post_by(
 		AppStore.cells.copies.signal(),
