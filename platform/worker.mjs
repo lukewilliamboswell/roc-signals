@@ -17,7 +17,7 @@
 //     by reference), and `maxOutputBytes` bounds what the job appends to
 //     its builders; `task` (the task's name) is sent only when
 //     `userTiming` asked for a `roc:work.compute` measure here. The worker
-//     mints a handle for each object in its instance (`files_stage`),
+//     mints a handle for each object in its instance (`handles_stage`),
 //     stages the payload and calls the instance's `work()` export, during
 //     which the task's hosted effects call the imports below: reading a
 //     range of a file with FileReaderSync, and building files from parts.
@@ -205,22 +205,24 @@ function closeOpened() {
 // files, the builders it opened and the files of its answer, which were
 // posted first; after "forget", what the state held.
 function drainReleased(x) {
-  const n = x.files_released();
+  const n = x.handles_released(1);
   if (n === 0) return;
-  const dv = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
+  const dv = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
   for (let i = 0; i < n; i += 1) held.delete(dv.getBigUint64(8 * i, true));
 }
 
 // Mint a handle for each object in the instance, for the next call.
 function stageObjects(x, objects) {
-  const n = x.files_stage(objects.length);
+  const requested = Math.min(64, objects.length);
+  x.handles_begin(requested);
+  const n = x.handles_stage(1, requested);
   if (n < objects.length) {
-    x.files_stage(0);
+    x.handles_begin(0);
     // The instance has no room for the job's files: a resource limit of
     // the job, which the page answers lost with that class.
     throw { code: 2, message: `resource_limit: a job was sent ${objects.length} files and its instance has room for ${n}` };
   }
-  const tokens = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
+  const tokens = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
   for (let i = 0; i < n; i += 1) {
     const o = objects[i];
     held.set(tokens.getBigUint64(8 * i, true), { blob: o, name: o.name ?? "", type: o.type ?? "" });

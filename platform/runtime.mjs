@@ -2988,20 +2988,22 @@ class WorkPool {
   // Inline mode: mint a handle for each object in the page-thread
   // instance, as a worker script does.
   stageInline(x, objects) {
-    const n = x.files_stage(objects.length);
+    const requested = Math.min(64, objects.length);
+    x.handles_begin(requested);
+    const n = x.handles_stage(1, requested);
     if (n < objects.length) {
-      x.files_stage(0);
+      x.handles_begin(0);
       throw { lost: LOST_RESOURCE_LIMIT, message: `resource_limit: a job was sent ${objects.length} files and its instance has room for ${n}` };
     }
-    const tokens = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
+    const tokens = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
     for (let i = 0; i < n; i += 1) this.inlineHeld.set(tokens.getBigUint64(8 * i, true), objects[i]);
   }
 
   // Inline mode: let go of what the instance's host released.
   drainInline(x) {
-    const n = x.files_released();
+    const n = x.handles_released(1);
     if (n === 0) return;
-    const dv = new DataView(x.memory.buffer, x.files_tokens(), 8 * n);
+    const dv = new DataView(x.memory.buffer, x.handles_tokens(), 8 * n);
     for (let i = 0; i < n; i += 1) this.inlineHeld.delete(dv.getBigUint64(8 * i, true));
   }
 
