@@ -165,6 +165,13 @@ View(k, v, s) :: {
 	chunk_count : View(k, v, s) -> U64
 	chunk_count = |view| view.seq.chunk_count()
 
+	## The changes that turn the rows drawn `old` into `new`, marking the
+	## rows in both that `is_changed` (see `window_changes`). An ordered
+	## view, which keeps no sort values, draws its window with this too.
+	diff : List(k), List(k), (k -> Bool) -> List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	diff = |old, new, is_changed| window_changes(old, new, is_changed)
+
 	## Apply window changes to a list of keys: the oracle a test holds the
 	## changes to, and what the engine does to its rows.
 	apply_changes : List(k), List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]) -> List(k)

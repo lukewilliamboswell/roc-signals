@@ -271,24 +271,12 @@ TableCore := [].{
 			{ table: { rows, record: Dict.empty(), whole: Rewritten, version: before.version + 1, start: before.start, id: before.id, phase: Writing }, how: Rewritten }
 		}
 
-	## For the engine: record `key`'s row as written without changing it, as
-	## a write of the row would (its first earlier row, one more version).
-	## An ordered table notes a key it moves: the move changes no row, and
-	## the key is one the turn wrote. A key the table does not hold leaves it
-	## as it was.
-	note : Table(k, v), k -> Table(k, v)
-		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	note = |table, key| match table {
-		{ rows, record, whole, version: now, start, id, phase } => match rows.get(key) {
-			Err(_) => { rows, record, whole, version: now, start, id, phase }
-			Ok(row) => {
-				next_record = match whole {
-					Rewritten => record
-					Keyed => if (record.contains(key)) record else record.insert(key, Was(row))
-				}
-				{ rows, record: next_record, whole, version: now + 1, start, id, phase }
-			}
-		}
+	## For the engine: one more version, recording no row. An ordered table
+	## counts a move this way: the move changes no row, so the rows' changes
+	## do not name it, and the order's changes do.
+	touch : Table(k, v) -> Table(k, v)
+	touch = |table| match table {
+		{ rows, record, whole, version: now, start, id, phase } => { rows, record, whole, version: now + 1, start, id, phase }
 	}
 
 	## For the engine: `remove`, also answering the row it removed, which an

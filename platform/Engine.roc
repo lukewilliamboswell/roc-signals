@@ -342,6 +342,94 @@ Engine := [].{
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view_counted = SharedEngine.table_view_counted
 
+	## Where a row goes in an [OrderedTable]: first, last, or just before or
+	## just after the row of another key.
+	Place(k) : SharedEngine.Place(k)
+
+	## One write of an ordered table, as `OrderedTable.inverse` gives it and
+	## `OrderedTable.apply` replays it: `Put` replaces a held key's row where
+	## it is or adds an absent key at its place, `Move` moves a held key and
+	## `Remove` removes one.
+	OrderedWrite(k, v) : SharedEngine.OrderedWrite(k, v)
+
+	## Keyed rows in the order the user placed them: a to-do list ordered by
+	## hand, the cards of a column, the steps of a plan, an outline. A row is
+	## found by its key, as in a [Table], and also has a place: a write says
+	## which row moves and where it goes (`Before(key)`, `After(key)`,
+	## `First`, `Last`), so moving one row writes one row, never the rank of
+	## every row. Draw it with `ordered_view` or `ordered_view_where`.
+	##
+	## A write that cannot apply leaves the table as it was and records
+	## nothing: `insert_at` of a key the table holds; `move`, `replace`,
+	## `update` and `remove` of a key it does not; an anchor it does not hold;
+	## a row anchored at itself; and a move to where the row already is. An
+	## earlier write of the same event may have removed the row or the
+	## anchor; a decision that must tell the user reads the table first.
+	## `neighbours(key)` gives the keys around a row, for "move up" and "move
+	## down". `inverse` undoes the last writing turn's rows and order alike.
+	## Rows sorted by a field rather than placed by hand are a [Table] drawn
+	## through a `table_view`.
+	OrderedTable(k, v) : SharedEngine.OrderedTable(k, v)
+
+	## The description of one cell holding an ordered table, starting at
+	## `start`. A decision changes it with the table's own operations, in its
+	## cell's `update`, and a write that leaves another table in the cell (a
+	## `set` of a new one, a reset) is a whole rewrite:
+	##
+	## ```
+	## Engine.handle_by(key, |id, _| [steps.update(|table| table.move(id, First))])
+	## ```
+	ordered_table : OrderedTable(k, v) -> Cells(whole, OrderedTable(k, v), Cell(whole, OrderedTable(k, v)))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_table = SharedEngine.ordered_table
+
+	## `ordered_view(table, { window }, template)` renders one row for each
+	## row of an ordered table cell in `window` of the table's order. The
+	## template is the one a `table_view` takes, a row's key and a [State]
+	## of its row, so one row component draws both.
+	##
+	## The view keeps no order of its own: mounting it, scrolling and a
+	## whole rewrite cost the rows drawn, however long the table. A write of
+	## a row re-evaluates that drawn row. A move or an insert in the window
+	## is one move or one new row, and a move after the window draws
+	## nothing. Rows read selections (`Selection.select`) as a table view's
+	## rows do. A row removed from the table must not be read again by the
+	## handler that removed it: that is a contract error.
+	ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_view = SharedEngine.ordered_view
+
+	## `ordered_view_counted(table, { window }, name, template)` is an
+	## `ordered_view` that also sets the attribute `name` of its parent
+	## element to the number of rows, with the same rule for its parent as
+	## `table_view_counted`.
+	ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_view_counted = SharedEngine.ordered_view_counted
+
+	## `ordered_view_where(table, { query, keep, window }, template)` draws
+	## the rows of an ordered table that `keep(query)` lets through, in the
+	## table's order: the active items of a list ordered by hand, or the
+	## visible rows of an outline. `query` is plain data the view can
+	## compare (a filter the user chose); `keep` turns it into the test.
+	##
+	## A write costs the rows it wrote: a row enters or leaves as `keep` now
+	## answers, and a moved or inserted row finds its place against the
+	## table's order. A change of `query` to an unequal value, a whole
+	## rewrite and a turn that writes a large part of the table pass over the
+	## table once.
+	ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+	ordered_view_where = SharedEngine.ordered_view_where
+
+	## `ordered_view_where_counted(table, props, name, template)` is an
+	## `ordered_view_where` that also sets the attribute `name` of its
+	## parent element to the number of rows `keep` lets through: what a
+	## scroller drawn through a small window sizes itself by.
+	ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+	ordered_view_where_counted = SharedEngine.ordered_view_where_counted
+
 	## An app's store: the cells it holds, their starting values, and the
 	## cells it gives to readers. Build it once with `store`, as a top-level value a
 	## module that composes the app can import, and hand it to

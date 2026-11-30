@@ -59,6 +59,10 @@ PosSeq(k) :: {
 	len : PosSeq(k) -> U64
 	len = |seq| seq.count
 
+	## The largest number of keys a chunk holds.
+	limit_of : PosSeq(k) -> U64
+	limit_of = |seq| seq.limit
+
 	## The number of chunks in the sequence, for measuring.
 	chunk_count : PosSeq(k) -> U64
 	chunk_count = |seq| seq.order.len()

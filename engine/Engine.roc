@@ -539,10 +539,11 @@ Engine := [].{
 		update_all : OrderedTable(k, v), (k, v -> v) -> OrderedTable(k, v)
 		update_all = |{ t }, change| { t: t.update_all(change) }
 
-		## The last writing turn's keys (rows written, added, removed or
-		## moved), each with its row before the turn first wrote it, or
-		## `Rewritten`. Unrelated turns keep them; the next writing turn
-		## replaces them.
+		## The last writing turn's rows: the keys whose rows it wrote, added
+		## or removed, each with its row before the turn first wrote it, or
+		## `Rewritten`. A move changes no row, so it is not named here:
+		## `inverse` undoes it. Unrelated turns keep them; the next writing
+		## turn replaces them.
 		changes : OrderedTable(k, v) -> [Keyed(Dict(k, [Absent, Was(v)])), Rewritten]
 		changes = |{ t }| t.changes()
 
@@ -691,6 +692,53 @@ Engine := [].{
 	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	table_view_counted = |{ c }, { query, plan, window }, name, template| Core.table_view_counted(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
+
+	## `ordered_view(table, { window }, template)` renders one row for each
+	## row of an ordered table cell in `window` of the table's own order,
+	## with the template a `table_view` takes: the row's key and a [State] of
+	## its row, so a row component draws a table's row or an ordered table's
+	## alike. The view keeps no order of its own, so mounting it, scrolling
+	## and a whole rewrite cost the rows drawn, however long the table.
+	##
+	## A write of rows re-evaluates the drawn rows it wrote. A move, an insert
+	## or a removal that reaches the window changes the rows drawn once, from
+	## the window before to the window after: a row moved within the window is
+	## one move of its nodes, keeping its state, and an inserted row is one
+	## new row. One outside the window draws nothing. Selections read in the
+	## rows (`Selection.select`) work as in a table view.
+	ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_view = |{ c }, { window }, template| Core.ordered_view(ordered_inner_cell(c), { window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
+
+	## `ordered_view_counted(table, { window }, name, template)` is an
+	## `ordered_view` whose site also sets the attribute `name` of its
+	## parent element to the number of rows of the table, as
+	## `table_view_counted` does, with the same rule for its parent.
+	ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_view_counted = |{ c }, { window }, name, template| Core.ordered_view_counted(ordered_inner_cell(c), { window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
+
+	## `ordered_view_where(table, { query, keep, window }, template)` draws
+	## the rows of an ordered table that `keep(query)` lets through, in the
+	## table's order: the active items of a hand-ordered list, or the rows of
+	## an outline whose parents are expanded. `query` is plain data the site
+	## can compare, as a table view's is, and `keep` turns it into the test.
+	##
+	## The site keeps the keys `keep` lets through. A written row enters or
+	## leaves as `keep` now answers, and a row the turn moved or inserted is
+	## found its place by a search against the table's order, so a turn
+	## costs the keys it wrote. A change of `query` to an unequal value, a
+	## whole rewrite and changes large next to the table pass over the table.
+	ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+	ordered_view_where = |{ c }, { query, keep, window }, template| Core.ordered_view_where(ordered_inner_cell(c), { query: core_signal(query), keep, window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
+
+	## `ordered_view_where_counted(table, props, name, template)` is an
+	## `ordered_view_where` whose site also sets the attribute `name` of its
+	## parent element to the number of rows `keep` lets through.
+	ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+	ordered_view_where_counted = |{ c }, { query, keep, window }, name, template| Core.ordered_view_where_counted(ordered_inner_cell(c), { query: core_signal(query), keep, window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
 
 	## An app's store: the cells it holds, their starting values, and the
 	## cells it gives to readers. Build it once with `store`, as a top-level value a

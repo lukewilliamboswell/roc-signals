@@ -163,7 +163,7 @@ OrderedTableCore := [].{
 						if !anchored(seq, place) or names(place, key) or stays(around, place) {
 							{ table, seq, log }
 						} else {
-							bounded({ table: TableCore.note(table, key), seq: seq.move(key, place), log: logged(log, Moved(key, was_before(around))) })
+							bounded({ table: TableCore.touch(table), seq: seq.move(key, place), log: logged(log, Moved(key, was_before(around))) })
 						}
 				}
 		}
@@ -189,9 +189,10 @@ OrderedTableCore := [].{
 			{ table, seq, .. } => { table: table.update_all(change), seq, log: Rewritten }
 		}
 
-		## The last writing turn's keys (rows written, inserted, removed or
-		## moved), each with its row before the turn's first write of it, or
-		## `Rewritten`.
+		## The last writing turn's rows: the keys whose rows it wrote, added
+		## or removed, each with its row before the turn's first write of it,
+		## or `Rewritten`. A move changes no row and is not named here; the
+		## order's changes are (`relocated`, `inverse`).
 		changes : OrderedTable(k, v) -> [Keyed(Dict(k, [Absent, Was(v)])), Rewritten]
 		changes = |ordered| ordered.table.changes()
 
@@ -263,6 +264,10 @@ OrderedTableCore := [].{
 			)
 		Rewritten => []
 	}
+
+	## For the engine: the keys of the `count` rows from position `start`.
+	slice_keys : OrderedTable(k, v), { start : U64, count : U64 } -> List(k)
+	slice_keys = |ordered, window| ordered.seq.slice(window)
 
 	## For the engine: whether `a` comes before, at or after `b`, both held.
 	compare_order : OrderedTable(k, v), k, k -> [Before, Same, After]

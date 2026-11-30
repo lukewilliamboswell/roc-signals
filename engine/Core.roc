@@ -9,6 +9,7 @@ import Sig
 import FxCore
 import Services
 import View
+import OrderedView
 import Reconcile
 import MarkupAdvice
 import parser.Html as ParsedHtml
@@ -1203,63 +1204,142 @@ Core := [].{
 	## a view without a count emits.
 	table_view_site : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	table_view_site = |source, props, counted, template| Site(
-		Mount(
-			|env, args, tx| {
-				get = {
-					## The context's type, named so its method can be called.
-					Ctx : ctx
-					store_get = Ctx.store().get
-					cell_get = source.get
-					|e| cell_get(store_get(e))
-				}
-				depth = Sig.layer(args.depth)
-				plan = compile(template(view_key({}), view_row(source, depth, args.path)), depth, args.path, "a table view", args.enclosing)
-				if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
-					crash "contract: ${plan.initial_problem} at site ${show_path(args.path)}"
-				}
-				if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
-					crash "contract: ${plan.adoption_problem} at site ${show_path(args.path)}"
-				}
-				(site, tx1) = alloc_site(tx, args.path)
-				tpl = template_bytes(plan)
-				tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, site), tpl.len().to_u32_wrap()).concat(tpl))
-				(anchor, tx3) = if args.sole {
-					(0, tx2)
-				} else {
-					check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
-					(a, t) = alloc_id(tx2)
-					before = args.before
-					(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
-				}
-				var $om = 0.U128
-				var $sm = 0.U128
-				for h in plan.holes {
-					$om = $om.bitwise_or(h.mask)
-					$sm = $sm.bitwise_or(h.smask)
-				}
-				outer_mask = $om.bitwise_and(Sig.above_bits(depth))
-				smask_all = $sm
-				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
-				q = (props.query.read)(env)
-				window = (props.window.read)(env)
-				rows = get(env)
-				view = View.build(rows, { query: (props.plan)(q), window, limit: view_chunk, site: show_path(args.path) })
-				# The query, the window, and one placement for every row of the table.
-				(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan_selectors(plan)), |_, key| ViewRow.{ outer: env, key }, view.shown_keys(), count_evals(tx3, 2 + rows.len()))
-				reads = Sig.cell_bit(source.cell).bitwise_or(eff_mask(props.query)).bitwise_or(eff_mask(props.window)).bitwise_or(outer_mask).bitwise_or(smask_all).bitwise_or(plan.kreads.bitwise_and(Sig.above_bits(depth)))
-				if counted != Uncounted and args.parent == 0 {
-					crash "contract: a counted table view sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
-				}
-				shows = { get, query: props.query, plan: props.plan, window: props.window, counted }
-				(view_inst(cfg, shows, q, view, [], cols, slots), reads, view_count(shows, cfg.parent, view.len(), tx4))
+	table_view_site = |source, props, counted, template| {
+		plan = props.plan
+		view_site(
+			{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| held.get(key), write: |held, key, f| held.update(key, f), kind: "table_view" }) },
+			{
+				query: props.query,
+				window: props.window,
+				counted,
+				kind: "held view",
+				name: "table_view",
+				contains: |held, key| held.contains(key),
+				build: |held, q, window, site| {
+					built = View.build(held, { query: plan(q), window, limit: view_chunk, site })
+					{ view: built, placed: held.len() }
+				},
+				follow: |view, held, _drawn| {
+					{ view: followed, placed, reached, touched, wrote, .. } = view.follow(held)
+					{ view: followed, placed, reached, touched, wrote }
+				},
+				draw: |view, held, { query, window, wrote }| match query {
+					Same => {
+						drawn = view.draw(held, { query: Same, window, wrote })
+						{ view: drawn.view, changes: drawn.changes, placed: 0 }
+					}
+					New(q) => {
+						# A changed query places every row of the table again.
+						drawn = view.draw(held, { query: New(plan(q)), window, wrote })
+						{ view: drawn.view, changes: drawn.changes, placed: held.len() }
+					}
+				},
+				kept: |view| view.len(),
+				window_of: |view| view.window_of(),
+				shown: |view| view.shown_keys(),
+				drift: |view, held, q, window| {
+					fresh = View.build(held, { query: plan(q), window, limit: view_chunk, site: "" })
+					if !TableCore.is_ready(held) {
+						"its held was not rearmed when the last writing turn ended"
+					} else if view.version() != TableCore.version(held) {
+						"it is at version ${view.version().to_str()} of its held, which is at version ${TableCore.version(held).to_str()}"
+					} else if view.window_of() != window {
+						"its window is ${Str.inspect(view.window_of())} but the window's value is ${Str.inspect(window)}"
+					} else if view.keys() != fresh.keys() {
+						"its ordered keys are not those of a view built from scratch: ${Str.inspect(view.keys().take_first(40))} against ${Str.inspect(fresh.keys().take_first(40))} (first 40)"
+					} else if view.shown_keys() != fresh.shown_keys() {
+						"its window is ${Str.inspect(view.shown_keys())} but a view built from scratch shows ${Str.inspect(fresh.shown_keys())}"
+					} else {
+						""
+					}
+				},
 			},
-		),
-		|d| {
-			d1 = Sig.layer(d)
-			Sig.cell_bit(source.cell).bitwise_or(eff_mask(props.query)).bitwise_or(eff_mask(props.window)).bitwise_or(elem_reads(template(view_key({}), view_row(source, d1, [])), d1).bitwise_and(Sig.above_bits(d1)))
+			template,
+		)
+	}
+
+	## `ordered_view(table, { window }, template)` draws the rows of an
+	## ordered table cell in the window of the table's own order. The table
+	## holds the order, so the site keeps none: mounting, scrolling and a
+	## whole rewrite cost the rows drawn, never the table. A turn that only
+	## wrote rows marks the drawn rows of the keys it wrote; one that changed
+	## the order looks up where each key it placed now is, and when that
+	## reaches the window, changes the rows drawn once, from the window
+	## before to the window after. The template is a table view's: a row's
+	## key and a [State] of its row.
+	ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_view = |source, { window }, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window }, Uncounted, template)
+
+	## `ordered_view` whose site also counts the rows into an attribute of
+	## its parent element, as `table_view_counted` does.
+	ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	ordered_view_counted = |source, { window }, name, template| {
+		if Core.attribute_reserved(name) {
+			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+		}
+		Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window }, Counted(name), template)
+	}
+
+	## `ordered_view_where(table, { query, keep, window }, template)` draws
+	## the rows of an ordered table that `keep(query)` lets through, in the
+	## table's order. The site keeps the keys it lets through, in a sequence
+	## of their own: a written row enters or leaves it as `keep` answers, and
+	## a key the turn placed is found its place again by a search against the
+	## table's order. A change of `query` (to an unequal value), a whole
+	## rewrite and changes large next to the table pass over the table.
+	ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+	ordered_view_where = |source, { query, keep, window }, template| Core.ordered_view_site(source, { query, filter: |q| Kept(keep(q)), window }, Uncounted, template)
+
+	## `ordered_view_where` whose site also counts the rows its query keeps
+	## into an attribute of its parent element.
+	ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+	ordered_view_where_counted = |source, { query, keep, window }, name, template| {
+		if Core.attribute_reserved(name) {
+			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+		}
+		Core.ordered_view_site(source, { query, filter: |q| Kept(keep(q)), window }, Counted(name), template)
+	}
+
+	## The site of an ordered view, filtered or not, counted or not: the
+	## view site of every table view, over an [OrderedView].
+	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+	ordered_view_site = |source, { query, filter, window }, counted, template| view_site(
+		{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| held.get(key), write: |held, key, f| held.update(key, f), kind: "ordered_view" }) },
+		{
+			query,
+			window,
+			counted,
+			kind: "ordered view",
+			name: "ordered_view",
+			contains: |held, key| held.contains(key),
+			build: |held, q, shown_window, site| OrderedView.build(held, { filter: filter(q), window: shown_window, limit: ordered_chunk, site }),
+			follow: |view, held, drawn| {
+				{ view: followed, placed, reached, touched, wrote, .. } = view.follow(held, drawn)
+				{ view: followed, placed, reached, touched, wrote }
+			},
+			draw: |view, held, { query: asked, window: shown_window, wrote }|
+				view.draw(
+					held,
+					{
+						query: match asked {
+							Same => Same
+							New(q) => New(filter(q))
+						},
+						window: shown_window,
+						wrote,
+					},
+				),
+			kept: |view| view.len(),
+			window_of: |view| view.window_of(),
+			shown: |view| view.shown_keys(),
+			drift: |view, held, q, shown_window| view.drift(held, filter(q), shown_window),
 		},
+		template,
 	)
 
 	## `when(cond, yes, no)` builds only the branch `cond` selects, and rebuilds it
@@ -6764,10 +6844,102 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 view_chunk : U64
 view_chunk = 1024
 
-## Fixed per view site: the table's getter, the query and how it selects
-## and orders rows, the window, and the parent's attribute that counts the
-## rows the query keeps, if any (`Core.table_view_counted`).
-Shows(ctx, q, k, v, s) : { get : (ctx -> Table(k, v)), query : Signal(ctx, q), plan : (q -> Core.QueryPlan(k, v, s)), window : Signal(ctx, Core.Window), counted : ViewCount }
+## The chunk size of a filtered ordered view's kept keys (see `PosSeq`).
+ordered_chunk : U64
+ordered_chunk = 512
+
+## What a view site (`table_view`, `ordered_view`) needs of the kind of
+## view it keeps, fixed per site: the query and the window, the attribute
+## that counts the rows the query keeps, if any, and the operations of its
+## view (`vw`) on its table (`tb`). `build` makes the view at mount and
+## answers how many rows it placed with the query; `follow` brings it up
+## to date with the table, `draw` changes the rows drawn once, `drift` is
+## the settle check against a view built from scratch. `drawn` (an
+## argument of `follow`) says whether the site draws a row of a key. The
+## site itself is one for every kind: its rows, its selection, its one
+## change of the rows drawn and its settle check do not depend on it.
+ViewParts(ctx, q, k, v, tb, vw) : {
+	query : Signal(ctx, q),
+	window : Signal(ctx, Core.Window),
+	counted : ViewCount,
+	kind : Str,
+	name : Str,
+	contains : (tb, k -> Bool),
+	build : (tb, q, Core.Window, Str -> { view : vw, placed : U64 }),
+	follow : (vw, tb, (k -> Bool) -> { view : vw, placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] }),
+	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
+	kept : (vw -> U64),
+	window_of : (vw -> Core.Window),
+	shown : (vw -> List(k)),
+	drift : (vw, tb, q, Core.Window -> Str),
+}
+
+## Fixed per view site: the table's getter and the parts of its kind.
+Shows(ctx, q, k, v, tb, vw) : { get : (ctx -> tb), parts : ViewParts(ctx, q, k, v, tb, vw) }
+
+## The site of a view of a table cell, of any kind (see [ViewParts]).
+## `source` is the cell's position, its getter, and the [State] a drawn
+## row is handed.
+view_site : { cell : U64, get : (st -> tb), row : (U64, List(U32) -> State(ViewRow(ctx, k), v)) }, ViewParts(ctx, q, k, v, tb, vw), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	where [ctx.store : () -> Core.StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+view_site = |source, parts, template| Site(
+	Mount(
+		|env, args, tx| {
+			get = {
+				## The context's type, named so its method can be called.
+				Ctx : ctx
+				store_get = Ctx.store().get
+				cell_get = source.get
+				|e| cell_get(store_get(e))
+			}
+			depth = Sig.layer(args.depth)
+			plan = compile(template(view_key({}), (source.row)(depth, args.path)), depth, args.path, "a ${parts.kind}", args.enclosing)
+			if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
+				crash "contract: ${plan.initial_problem} at site ${show_path(args.path)}"
+			}
+			if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
+				crash "contract: ${plan.adoption_problem} at site ${show_path(args.path)}"
+			}
+			(site, tx1) = alloc_site(tx, args.path)
+			tpl = template_bytes(plan)
+			tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, site), tpl.len().to_u32_wrap()).concat(tpl))
+			(anchor, tx3) = if args.sole {
+				(0, tx2)
+			} else {
+				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
+				(a, t) = alloc_id(tx2)
+				before = args.before
+				(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
+			}
+			var $om = 0.U128
+			var $sm = 0.U128
+			for h in plan.holes {
+				$om = $om.bitwise_or(h.mask)
+				$sm = $sm.bitwise_or(h.smask)
+			}
+			outer_mask = $om.bitwise_and(Sig.above_bits(depth))
+			smask_all = $sm
+			dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
+			cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
+			q = (parts.query.read)(env)
+			window = (parts.window.read)(env)
+			rows = get(env)
+			{ view, placed } = (parts.build)(rows, q, window, show_path(args.path))
+			# The query, the window, and the rows the build placed with the query.
+			(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan_selectors(plan)), |_, key| ViewRow.{ outer: env, key }, (parts.shown)(view), count_evals(tx3, 2 + placed))
+			reads = Sig.cell_bit(source.cell).bitwise_or(eff_mask(parts.query)).bitwise_or(eff_mask(parts.window)).bitwise_or(outer_mask).bitwise_or(smask_all).bitwise_or(plan.kreads.bitwise_and(Sig.above_bits(depth)))
+			if parts.counted != Uncounted and args.parent == 0 {
+				crash "contract: a counted ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
+			}
+			shows = { get, parts }
+			(view_inst(cfg, shows, q, view, [], cols, slots), reads, view_count(shows, cfg.parent, (parts.kept)(view), tx4))
+		},
+	),
+	|d| {
+		d1 = Sig.layer(d)
+		Sig.cell_bit(source.cell).bitwise_or(eff_mask(parts.query)).bitwise_or(eff_mask(parts.window)).bitwise_or(elem_reads(template(view_key({}), (source.row)(d1, [])), d1).bitwise_and(Sig.above_bits(d1)))
+	},
+)
 
 ## Whether a view site counts the rows its query keeps into an attribute
 ## of its parent element.
@@ -6775,8 +6947,8 @@ ViewCount : [Uncounted, Counted(Web.AttrName)]
 
 ## Set a counted view's parent attribute to `count`, the number of rows its
 ## query keeps (one `ATTR`); nothing for a view that is not counted.
-view_count : Shows(ctx, q, k, v, s), U32, U64, Tx -> Tx
-view_count = |shows, parent, count, tx| match shows.counted {
+view_count : Shows(ctx, q, k, v, tb, vw), U32, U64, Tx -> Tx
+view_count = |shows, parent, count, tx| match shows.parts.counted {
 	Uncounted => tx
 	Counted(name) => emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, parent), name), Present(count.to_str())))
 }
@@ -6787,14 +6959,14 @@ view_key : {} -> Signal(ViewRow(ctx, k), k)
 view_key = |_| { mask: 0, read: |e| e.key, sel: NoSel }
 
 ## A handle on a view row's value. A read is the row of the row's key in
-## the table, and reads the row's layer: the site marks the rows whose
-## value a turn wrote, so a write of one row re-evaluates that row's holes
-## and no other row's. A write is `Table.update` of that key through the
-## table's cell, so it is recorded like any other keyed write and reports
-## the cell as written.
-view_row : Cell(st, Table(k, v)), U64, List(U32) -> State(ViewRow(ctx, k), v)
-	where [ctx.store : () -> Core.StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-view_row = |source, depth, path| {
+## the table (`read`), and reads the row's layer: the site marks the rows
+## whose value a turn wrote, so a write of one row re-evaluates that row's
+## holes and no other row's. A write is an update of that key through the
+## table's cell (`write`: `Table.update` or `OrderedTable.update`), so it is
+## recorded like any other keyed write and reports the cell as written.
+view_row_of : Cell(st, tb), U64, List(U32), { read : (tb, k -> Try(v, [Missing])), write : (tb, k, (v -> v) -> tb), kind : Str } -> State(ViewRow(ctx, k), v)
+	where [ctx.store : () -> Core.StoreReach(ctx, st)]
+view_row_of = |source, depth, path, { read, write, kind }| {
 	## The enclosing scope's type, named so its method can be called.
 	Ctx : ctx
 	reach = Ctx.store()
@@ -6805,13 +6977,13 @@ view_row = |source, depth, path| {
 	{
 		mask: Sig.bit(depth),
 		writes: Sig.one_cell(source.cell),
-		get: |e| match get(store_get(e.outer)).get(e.key) {
+		get: |e| match read(get(store_get(e.outer)), e.key) {
 			Ok(row) => row
-			Err(Missing) => crash "contract: a drawn row of the table_view at site ${show_path(path)} was read after its key left the table: a handler that removes a row must not read that row afterwards in the same event"
+			Err(Missing) => crash "contract: a drawn row of the ${kind} at site ${show_path(path)} was read after its key left the table: a handler that removes a row must not read that row afterwards in the same event"
 		},
 		modify: |e, f| {
 			{ outer, key } = e
-			ViewRow.{ outer: store_over(outer, |st| modify(st, |table| table.update(key, f))), key }
+			ViewRow.{ outer: store_over(outer, |st| modify(st, |table| write(table, key, f))), key }
 		},
 	}
 }
@@ -6863,12 +7035,12 @@ view_enter = |cfg, cols, env, keys, tx| {
 ## Apply a window's changes to the site's rows, in order: remove a row that
 ## left, create one that entered, move one that moved, and mark one whose
 ## value was written so its holes are re-evaluated when the rows settle.
-## `view` is the view after the changes; its window gives the rows' order.
+## `shown` is the window after the changes: the rows' order.
 ## `slots` finds each row by the table's key, and follows the rows that
 ## leave and enter.
-view_apply : EachCfg(r, {}), Cols(r, k), Dict(k, U32), (Str, k -> r), View(k, v, s), List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), Tx -> (Cols(r, k), Dict(k, U32), Tx)
+view_apply : EachCfg(r, {}), Cols(r, k), Dict(k, U32), (Str, k -> r), List(k), List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), Tx -> (Cols(r, k), Dict(k, U32), Tx)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-view_apply = |cfg, cols, slots, env, view, changes, tx| {
+view_apply = |cfg, cols, slots, env, shown, changes, tx| {
 	if changes.is_empty() {
 		(cols, slots, tx)
 	} else {
@@ -6908,7 +7080,7 @@ view_apply = |cfg, cols, slots, env, view, changes, tx| {
 		placed = if $placed {
 			(c2, _) = take_order($cols)
 			found = $slots
-			set_order(c2, view.shown_keys().map(|key| view_slot(found, key)))
+			set_order(c2, shown.map(|key| view_slot(found, key)))
 		} else {
 			$cols
 		}
@@ -6927,39 +7099,34 @@ view_read = |read| if (read) 1 else 0
 ## recording phase ready for the next turn, and its rows must be its window. A
 ## difference can only come from a turn that left the view behind; it is
 ## answered as what to report, or "" when there is none.
-view_check : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, s), q, View(k, v, s), Cols(ViewRow(ctx, k), k), Table(k, v), ctx -> Str
+view_check : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), q, vw, Cols(ViewRow(ctx, k), k), tb, ctx -> Str
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 view_check = |cfg, shows, q, view, cols, table, env| {
-	asked = (shows.query.read)(env)
-	window = (shows.window.read)(env)
-	fresh = View.build(table, { query: (shows.plan)(asked), window, limit: view_chunk, site: show_path(cfg.path) })
+	parts = shows.parts
+	asked = (parts.query.read)(env)
+	window = (parts.window.read)(env)
 	drawn = cols.order.map(|slot| cols.items.get(slot.to_u64()) ?? crash "internal: a view row without its key")
 	drift =
-		if !TableCore.is_ready(table) {
-			"its table was not rearmed when the last writing turn ended"
-		} else if view.version() != TableCore.version(table) {
-			"it is at version ${view.version().to_str()} of its table, which is at version ${TableCore.version(table).to_str()}"
-		} else if asked != q {
+		if asked != q {
 			"it was not refreshed for a change of its query"
-		} else if view.window_of() != window {
-			"its window is ${Str.inspect(view.window_of())} but the window's value is ${Str.inspect(window)}"
-		} else if view.keys() != fresh.keys() {
-			"its ordered keys are not those of a view built from scratch: ${Str.inspect(view.keys().take_first(40))} against ${Str.inspect(fresh.keys().take_first(40))} (first 40)"
-		} else if view.shown_keys() != fresh.shown_keys() {
-			"its window is ${Str.inspect(view.shown_keys())} but a view built from scratch shows ${Str.inspect(fresh.shown_keys())}"
-		} else if drawn != fresh.shown_keys() {
-			"its rows are ${Str.inspect(drawn)} but its window is ${Str.inspect(fresh.shown_keys())}"
 		} else {
-			""
+			viewed = (parts.drift)(view, table, asked, window)
+			if !viewed.is_empty() {
+				viewed
+			} else if drawn != (parts.shown)(view) {
+				"its rows are ${Str.inspect(drawn)} but its window is ${Str.inspect((parts.shown)(view))}"
+			} else {
+				""
+			}
 		}
-	if (drift.is_empty()) "" else "the table_view at site ${show_path(cfg.path)} differs from its table: ${drift}"
+	if (drift.is_empty()) "" else "the ${parts.name} at site ${show_path(cfg.path)} differs from its table: ${drift}"
 }
 
 ## A view site. `slots` is the slot of each mounted row by the table's
 ## key: how the site finds the row a change of its window names. A view's
 ## row has no text key, so its context's `key` is empty. `adopted`: orphans
 ## reparented here from removed rows.
-view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, s), q, View(k, v, s), List(Orphan(ctx)), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
+view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), q, vw, List(Orphan(ctx)), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 	held = { cfg: cfg0, shows: shows0, q: q0, view: view0, adopted: adopted0, cols: cols0, slots: slots0 }
@@ -6998,38 +7165,35 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					# evaluated once, at creation, and observes the selection.
 					found = slots
 					c1 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c0, mk, |_, row| view_find(found, row.key), pass) else c0
-					window = view.window_of()
-					kept = view.len()
-					# `view` moves into `follow` and is not used again, so the ordered
-					# keys are changed in place.
-					{ view: v1, placed, reached, touched, wrote, .. } = view.follow(table)
+					parts = shows.parts
+					window = (parts.window_of)(view)
+					kept = (parts.kept)(view)
+					# `view` moves into `follow` and is not used again, so what it
+					# keeps is changed in place.
+					{ view: v1, placed, reached, touched, wrote } = (parts.follow)(view, table, |key| found.contains(key))
 					# The pass names what it brings of the query and the window. It
 					# carries every write of the event that this site can read: a
 					# layer written with the table joined the pass at its own site,
 					# above this one (`Sig.at_state`). So the table, the query
 					# and the window all arrive here together.
-					names_query = pass == Check or Sig.meets(pass, eff_mask(shows.query))
-					names_window = pass == Check or Sig.meets(pass, eff_mask(shows.window))
-					q2 = if (names_query) (shows.query.read)(env) else q
-					w2 = if (names_window) (shows.window.read)(env) else window
+					names_query = pass == Check or Sig.meets(pass, eff_mask(parts.query))
+					names_window = pass == Check or Sig.meets(pass, eff_mask(parts.window))
+					q2 = if (names_query) (parts.query.read)(env) else q
+					w2 = if (names_window) (parts.window.read)(env) else window
 					draws = reached or (names_query and q2 != q) or (names_window and w2 != window)
 					t1 = count_evals(tx, placed + view_read(names_query) + view_read(names_window))
 					(v2, changes, t2) = if !draws {
 						(v1, touched.map(|key| Changed(key)), t1)
-					} else if q2 == q {
-						drawn = v1.draw(table, { query: Same, window: w2, wrote })
-						(drawn.view, drawn.changes, t1)
 					} else {
-						# A changed query places every row of the table again.
-						drawn = v1.draw(table, { query: New((shows.plan)(q2)), window: w2, wrote })
-						(drawn.view, drawn.changes, count_evals(t1, table.len()))
+						drawn = (parts.draw)(v1, table, { query: if (q2 == q) Same else New(q2), window: w2, wrote })
+						(drawn.view, drawn.changes, count_evals(t1, drawn.placed))
 					}
-					(c4, s4, t4) = view_apply(cfg, c1, slots, mk, v2, changes, t2)
+					(c4, s4, t4) = view_apply(cfg, c1, slots, mk, (parts.shown)(v2), changes, t2)
 					# A counted view's parent learns the rows its query keeps when
 					# their number changed, after the rows drawn.
-					t4c = if (v2.len() == kept) t4 else view_count(shows, cfg.parent, v2.len(), t4)
+					t4c = if ((parts.kept)(v2) == kept) t4 else view_count(shows, cfg.parent, (parts.kept)(v2), t4)
 					(c5, t5) = settle(cfg, c4, mk, pass, t4c)
-					(c6, orph) = take_dropped_view(c5, cfg.depth, shows.get)
+					(c6, orph) = take_dropped_view(c5, cfg.depth, |e, key| (shows.parts.contains)((shows.get)(e), key))
 					(view_inst(cfg, shows, q2, v2, adopted.concat(orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
@@ -7074,7 +7238,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 				}
 				Dispose(remove) => {
 					(c1, t1) = if (remove or cfg.dynamic) clear_rows(cfg, cols, mk, remove, tx) else (cols, free_rows(cols, tx))
-					(_, orph) = take_dropped_view(c1, cfg.depth, shows.get)
+					(_, orph) = take_dropped_view(c1, cfg.depth, |e, key| (shows.parts.contains)((shows.get)(e), key))
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
@@ -8135,9 +8299,9 @@ take_dropped = |cols, depth| {
 ## does not run, its result still counts as delivered and the run counts
 ## once as `skipped`. This costs one lookup of the key per result, and
 ## nothing for a row that leaves without orphans.
-take_dropped_view : Cols(ViewRow(ctx, k), k), U64, (ctx -> Table(k, v)) -> (Cols(ViewRow(ctx, k), k), List(Orphan(ctx)))
+take_dropped_view : Cols(ViewRow(ctx, k), k), U64, (ctx, k -> Bool) -> (Cols(ViewRow(ctx, k), k), List(Orphan(ctx)))
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-take_dropped_view = |cols, depth, get| {
+take_dropped_view = |cols, depth, holds| {
 	if cols.dropped.is_empty() {
 		(cols, [])
 	} else {
@@ -8147,7 +8311,7 @@ take_dropped_view = |cols, depth, get| {
 			row_key = d.item
 			for lowered in lower_view_row(d.orphans, row_key, depth) {
 				run = lowered.run
-				$o = $o.append({ id: lowered.id, run: |e, r| if (get(e).contains(row_key)) run(e, r) else (e, Sig.none, 1) })
+				$o = $o.append({ id: lowered.id, run: |e, r| if (holds(e, row_key)) run(e, r) else (e, Sig.none, 1) })
 			}
 		}
 		({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
@@ -9090,7 +9254,7 @@ expect {
 		ready: OrderedTableCore.is_ready(undone.read(cells.steps)),
 		replaced: replaced.read(cells.steps).changes() == Rewritten,
 	}
-	actual == { moved: [3, 1, 4, 2], row: "b!", changed: 3, undone: start.to_list(), ready: True, replaced: True }
+	actual == { moved: [3, 1, 4, 2], row: "b!", changed: 2, undone: start.to_list(), ready: True, replaced: True }
 }
 
 ## A reset and its refinements are one pure turn. The rewrite remains whole
@@ -9375,6 +9539,71 @@ expect {
 		\\two: { attrs: 2, evals: 2, inst: 0, removed: 0, settled: True }
 		\\whole: { attrs: 4, evals: 4, inst: 0, removed: 0, settled: True }
 		\\scrolled: { attrs: 0, evals: 3, inst: 2, removed: 2, settled: True }
+	actual == expected
+}
+
+## An ordered view changes its rows by the turn's writes alone: a move in
+## the window is one MOVE, a write of a drawn row one evaluation and one
+## TEXT, a move outside the window nothing, an insert in the window one INST
+## (and the row it pushes out one REMOVE), and the inverse of that turn the
+## reverse. A filtered view of the same cell (even keys, two drawn) asks
+## `keep` once of each key a turn wrote or placed, the one evaluation each
+## turn counts beside the rows' holes, and moves its own row once.
+expect {
+	start = OrderedTable.from_list([0.U64, 1, 2, 3, 4, 5, 6, 7].map(|key| { key, row: "row ${key.to_str()}" }))?
+	store = Core.store_of({}, { items: Core.ordered_table_of(start, |t| t, |t| t), query: Core.cell(0.U64) }.Cells)
+	cells = store.cells()
+	decide = |table, payload| match payload {
+		"move" => [cells.items.update(|held| held.move(2, First))]
+		"value" => [cells.items.update(|held| held.update(1, |row| "${row}!"))]
+		"outside" => [cells.items.update(|held| held.move(7, Before(5)))]
+		"insert" => [cells.items.update(|held| held.insert_at(10, "row 10", After(0)))]
+		"undo" =>
+			match table.inverse() {
+				Ok(writes) => [cells.items.update(|held| held.apply(writes))]
+				Err(Rewritten) => []
+			}
+		"odd" => [cells.query.set(1)]
+		_ => []
+	}
+	row = |_key, held| Core.element("p", [], [Core.text_s(held.signal())])
+	view = Core.element(
+		"div",
+		[Core.on("input", Core.store_handler_by(cells.items.signal(), |table, payload| decide(table, payload)))],
+		[
+			Core.element("section", [], [Core.ordered_view(cells.items, { window: Core.const({ start: 0, count: 4 }) }, row)]),
+			Core.element("aside", [], [Core.ordered_view_where(cells.items, { query: cells.query.signal(), keep: |q| |key, _| key % 2 == q, window: Core.const({ start: 0, count: 2 }) }, row)]),
+		],
+	)
+	mounted = Core.mount_store(32, store.initial(), view)
+	counts = |instance| {
+		work = Core.work_counters(instance)
+		{ evals: Core.evals(instance), inst: work.get(1) ?? 0, text: work.get(2) ?? 0, moves: work.get(4) ?? 0, removed: work.get(5) ?? 0 }
+	}
+	report = |before, after| {
+		(was, now) = (counts(before), counts(after))
+		{ evals: now.evals - was.evals, inst: now.inst - was.inst, text: now.text - was.text, moves: now.moves - was.moves, removed: now.removed - was.removed, settled: Core.settled(after).is_ok() }
+	}
+	moved = Core.event(mounted, 1, 0, "move")
+	valued = Core.event(moved, 1, 0, "value")
+	outside = Core.event(valued, 1, 0, "outside")
+	inserted = Core.event(outside, 1, 0, "insert")
+	undone = Core.event(inserted, 1, 0, "undo")
+	odd = Core.event(undone, 1, 0, "odd")
+	actual =
+		\\moved: ${Str.inspect(report(mounted, moved))}
+		\\valued: ${Str.inspect(report(moved, valued))}
+		\\outside: ${Str.inspect(report(valued, outside))}
+		\\inserted: ${Str.inspect(report(outside, inserted))}
+		\\undone: ${Str.inspect(report(inserted, undone))}
+		\\odd: ${Str.inspect(Core.settled(odd).is_ok())}
+	expected =
+		\\moved: { evals: 1, inst: 0, moves: 2, removed: 0, settled: True, text: 0 }
+		\\valued: { evals: 2, inst: 0, moves: 0, removed: 0, settled: True, text: 1 }
+		\\outside: { evals: 1, inst: 0, moves: 0, removed: 0, settled: True, text: 0 }
+		\\inserted: { evals: 2, inst: 1, moves: 0, removed: 1, settled: True, text: 0 }
+		\\undone: { evals: 1, inst: 1, moves: 0, removed: 1, settled: True, text: 0 }
+		\\odd: True
 	actual == expected
 }
 
