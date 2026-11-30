@@ -100,6 +100,7 @@ Checks := [].{
 			{ name: "dialog-close-text", expectation: Rejected(["Bool"]) },
 			{ name: "popover-toggle-text", expectation: Rejected(["Bool"]) },
 			{ name: "table-bookkeeping", expectation: Rejected(["This with_id method is being called on a value whose type doesn't have that method"]) },
+			{ name: "ordered-table-bookkeeping", expectation: Rejected(["This with_id method is being called on a value whose type doesn't have that method"]) },
 			{ name: "internal-module", expectation: Rejected(["package module is private"]) },
 			{ name: "wire-internal-module", expectation: Rejected(["does not name a public module"]) },
 			{ name: "wire-internal-encode", expectation: Rejected(["pf.Wire.encode_with_files does not exist."]) },

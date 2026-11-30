@@ -7,6 +7,8 @@ app [target] {
 	p12: "../file-type/fuzz-package.roc",
 	p13: "../table-write-matrix/fuzz-package.roc",
 	p14: "../selection-algebra/fuzz-package.roc",
+	p15: "../ordered-place-matrix/fuzz-package.roc",
+	p16: "../ordered-table-changes/fuzz-package.roc",
 	p2: "../scm-parse/fuzz-package.roc",
 	p3: "../protocol-facts/fuzz-package.roc",
 	p4: "../url/fuzz-package.roc",
@@ -34,6 +36,8 @@ import p11.FuzzFxAdmissionProperty
 import p12.FuzzFileTypeProperty
 import p13.FuzzTableWriteMatrixProperty
 import p14.FuzzSelectionAlgebraProperty
+import p15.FuzzOrderedPlaceMatrixProperty
+import p16.FuzzOrderedTableChangesProperty
 
 target = Star.suite([
 	FuzzLinksProperty.target,
@@ -51,4 +55,6 @@ target = Star.suite([
 	FuzzFileTypeProperty.target,
 	FuzzTableWriteMatrixProperty.target,
 	FuzzSelectionAlgebraProperty.target,
+	FuzzOrderedPlaceMatrixProperty.target,
+	FuzzOrderedTableChangesProperty.target,
 ])
