@@ -83,6 +83,7 @@ jobs:
           version: nightly
           nightly-tag: ${{ needs.nightly.outputs.tag }}
       - run: blueprint check
+        shell: bash .github/retry-roc-downloads.sh {0}
       # The fuzz targets are the Fuzz smoke job's; check prints a SKIP line
       # for each and accounts for every registered target.
       - env:
@@ -90,6 +91,7 @@ jobs:
           INDEX: ${{ strategy.job-index }}
           TOTAL: ${{ strategy.job-total }}
         run: blueprint run check -- --without-fuzz --without-sizes --part "$((INDEX + 1))/$TOTAL"
+        shell: bash .github/retry-roc-downloads.sh {0}
 
   # One result for the whole matrix, the check a pull request requires:
   # it passes only when every part and the Site size report passed.
@@ -145,6 +147,7 @@ jobs:
           INDEX: ${{ strategy.job-index }}
           TOTAL: ${{ strategy.job-total }}
         run: blueprint run fuzz-smoke -- --shard "$((INDEX + 1))/$TOTAL"
+        shell: bash .github/retry-roc-downloads.sh {0}
       # A failing target's build and check logs, roc-star report and
       # validation are gone with the runner unless they are uploaded.
       - if: failure()
@@ -193,6 +196,7 @@ jobs:
           version: nightly
           nightly-tag: ${{ needs.nightly.outputs.tag }}
       - run: blueprint run platform
+        shell: bash .github/retry-roc-downloads.sh {0}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: spec-inputs
@@ -378,6 +382,7 @@ jobs:
           version: nightly
           nightly-tag: ${{ needs.nightly.outputs.tag }}
       - run: blueprint run site
+        shell: bash .github/retry-roc-downloads.sh {0}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
