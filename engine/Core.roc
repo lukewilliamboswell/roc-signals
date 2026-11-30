@@ -3907,7 +3907,8 @@ with_registrations = |{ life, budget, document_nodes, observed, refs, focus, ref
 ## Release a static node id and its route.
 free_id : Tx, U32 -> Tx
 free_id = |{ cmds, next, free, routes, work, paths, site_free, observations, fx }, id| {
-	routes2 = if (id.to_u64() < routes.len()) routes.set(id.to_u64(), NoRoute) ?? routes else routes
+	# Within the routes, `set` cannot fail (see `set_row_route`).
+	routes2 = if (id.to_u64() < routes.len()) routes.set(id.to_u64(), NoRoute) ?? crash "internal: route" else routes
 	fx2 = if ((fx.ref_pos.get(id.to_u64()) ?? []).is_empty()) fx else drop_ref(fx, id)
 	{ cmds, next, free: free.append(id), routes: routes2, work, paths, site_free, observations: { ..observations, shown: observations.shown.append(DropShown(id)) }, fx: fx2 }
 }
@@ -4005,7 +4006,8 @@ alloc_site = |{ cmds, next, free, routes, work, paths, site_free, observations, 
 
 free_site : Tx, U32 -> Tx
 free_site = |{ cmds, next, free, routes, work, paths, site_free, observations, fx }, s| {
-	{ cmds, next, free, routes, work, paths: paths.set(s.to_u64(), []) ?? paths, site_free: site_free.append(s), observations, fx }
+	# The site was allocated, so `set` cannot fail (see `set_row_route`).
+	{ cmds, next, free, routes, work, paths: paths.set(s.to_u64(), []) ?? crash "internal: site path", site_free: site_free.append(s), observations, fx }
 }
 
 ## ------------------------------------------------------------------
@@ -6114,9 +6116,11 @@ remove_row = |cfg, cols, env, slot, remove, tx| {
 	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = cols
 	si = slot.to_u64()
 	key = keys.get(si) ?? crash "key"
-	pend2 = pend.set(si, 0) ?? pend
+	# The slot is live, so `set` cannot fail; a fallback naming the column
+	# would make each row copy it under Boxy (see `set_row_route`).
+	pend2 = pend.set(si, 0) ?? crash "internal: row marks"
 	node = nodes.get(si) ?? crash "internal: row node"
-	rnodes = nodes.set(si, 0) ?? nodes
+	rnodes = nodes.set(si, 0) ?? crash "internal: row node"
 	# Child scopes and their registrations are disposed before the row's DOM.
 	t1 = bump(bump(tx, w_rows_removed, 1), w_scopes_disposed, 1)
 	if cfg.dynamic {
@@ -6143,14 +6147,14 @@ remove_row = |cfg, cols, env, slot, remove, tx| {
 		$t = if (remove) emit_op($t, 5, |commands| put_u32(commands, node)) else $t
 		$t = free_id($t, node)
 		dropped2 = if ($orph.is_empty()) dropped else dropped.append({ key, item, orphans: $orph })
-		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, pend: pend2, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? shown, pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
+		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, pend: pend2, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
 	} else {
 		released = release_node(t1, node)
 		removed = if (remove) emit_op(released, 5, |commands| put_u32(commands, node)) else released
 		# Every per-row mark goes with the row, as in the dynamic branch: a
 		# browser echo of the row's open state left pending would be settled
 		# against the removed slot and address its released node.
-		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, pend: pend2, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? shown, pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
+		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, pend: pend2, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
 	}
 }
 
@@ -6182,8 +6186,11 @@ mark = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels
 		Echo(e) => e.slot == slot
 		NoEcho => False
 	}
+	# The slot is live, so the `set` of its marks below cannot fail; a
+	# fallback naming the column would make each row copy it under Boxy
+	# (see `set_row_route`).
 	dirty2 = if (p == 0 and !already_echo) dirty.append(slot) else dirty
-	{ items, keys, order, free, index, lasts, kids, binds, pend: pend.set(si, p.bitwise_or(m)) ?? pend, dirty: dirty2, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+	{ items, keys, order, free, index, lasts, kids, binds, pend: pend.set(si, p.bitwise_or(m)) ?? crash "internal: row marks", dirty: dirty2, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## A kept row whose new item may differ: equal items are pruned here.
@@ -6548,7 +6555,9 @@ settle = |cfg, cols, env, pass, tx| {
 		start = $tx.observations.shown.len()
 		si = slot.to_u64()
 		m = $pend.get(si) ?? 0
-		$pend = $pend.set(si, 0) ?? $pend
+		# The slot is live, so `set` cannot fail; a fallback naming the column
+		# would make each row copy it under Boxy (see `set_row_route`).
+		$pend = $pend.set(si, 0) ?? crash "internal: row marks"
 		key = keys.get(si) ?? crash "key"
 		item = items.get(si) ?? crash "item"
 		row_env = env(key, item)
@@ -7032,6 +7041,14 @@ view_enter = |cfg, cols, env, keys, tx| {
 	($cols, $slots, $tx)
 }
 
+## Forget a row's slot, as `Dict.remove` would. `Dict.remove` copies the
+## dictionary on every removal under Boxy (roc-lang/roc#13087), so a turn
+## that removed n rows of a view was quadratic; `Dict.update` in a function
+## of its own does not copy (as `TableCore.drop_key`).
+drop_slot : Dict(k, U32), k -> Dict(k, U32)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+drop_slot = |slots, key| slots.update(key, |_| Err(Missing))
+
 ## Apply a window's changes to the site's rows, in order: remove a row that
 ## left, create one that entered, move one that moved, and mark one whose
 ## value was written so its holes are re-evaluated when the rows settle.
@@ -7054,7 +7071,7 @@ view_apply = |cfg, cols, slots, env, shown, changes, tx| {
 				Left(key) => {
 					(c2, t2) = remove_row(cfg, $cols, env, view_slot($slots, key), True, $tx)
 					$cols = c2
-					$slots = $slots.remove(key)
+					$slots = drop_slot($slots, key)
 					$tx = t2
 					$placed = True
 				}

@@ -309,7 +309,17 @@ absorb = |view, table, record| {
 window_changes : List(k), List(k), (k -> Bool) -> List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)])
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 window_changes = |old, new, is_changed| {
-	new_at = new.fold({ at: Dict.with_capacity(new.len()), next: 0 }, |acc, key| { at: acc.at.insert(key, acc.next), next: acc.next + 1 }).at
+	# Each new row's position, by a loop over the dictionary itself: a fold
+	# whose state was a record of the dictionary and the position read the
+	# state's fields before inserting, which under Boxy copied the
+	# dictionary for every row (roc-lang/roc#TBD-boxy-cross-module).
+	var $new_at = Dict.with_capacity(new.len())
+	var $next = 0.U64
+	for key in new {
+		$new_at = $new_at.insert(key, $next)
+		$next = $next + 1
+	}
+	new_at = $new_at
 	old_set = Set.from_list(old)
 	lefts = old.keep_if(|key| !new_at.contains(key)).map(|key| Left(key))
 	retained = old.keep_if(|key| new_at.contains(key))
