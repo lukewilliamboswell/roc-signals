@@ -1385,8 +1385,18 @@ SpecRunner := [].{
 			if token.shr_zf_wrap(16).to_u8_wrap() != 1 {
 				crash "contract: copied file request has the wrong handle kind"
 			}
-			copied = if (range.len > SpecRunner.max_digest_bytes) Err(Unreadable) else SpecRunner.file_snapshot_bytes(b, { token, start: range.start, len: range.len })
-			SpecFiles.prepare_source(contents, copied, SpecRunner.max_digest_bytes)
+			if range.len > SpecRunner.max_digest_bytes {
+				return TooLarge({ count: range.len, limit: SpecRunner.max_digest_bytes })
+			}
+			# Capture the selected Blob before its handle can retire. A picker
+			# snapshot still consults its entry's revision when streamed.
+			match b.file_model.blobs.get(token) {
+				Ok(file) => Snapshot({ file, start: range.start, len: range.len })
+				Err(_) => {
+					bytes = SpecRunner.file_bytes(b, { token, start: range.start, len: range.len })
+					if (bytes.len() == range.len) Bytes(bytes) else Unreadable
+				}
+			}
 		}
 	}
 

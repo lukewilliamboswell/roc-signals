@@ -11,6 +11,7 @@ PickerApp := [].{
 	Action : [
 		Open([Read, ReadWrite]),
 		NewFile,
+		SaveCopy(File),
 		Replace({ index : U64, target : Engine.SaveTarget, on_conflict : [Refuse, Overwrite], contents : File.Contents }),
 		BuildCopy({ index : U64, target : Engine.SaveTarget, file : File }),
 	]
@@ -55,12 +56,19 @@ PickerApp := [].{
 		PickerApp.queue(model, BuildCopy({ index: 0, target, file }))
 	}
 
+	save_copy : Model -> Model
+	save_copy = |model| {
+		file = model.files.first() ?? return { ..model, note: "no file to copy" }
+		PickerApp.queue(model, SaveCopy(file))
+	}
+
 	plan : Pending -> List(Engine.Ask(Answer, Str))
 	plan = |pending| match pending {
 		Idle => []
 		Post({ action, .. }) => match action {
 			Open(access) => [File.open({ access, multiple: True, accept: [PickerApp.text_file] }).map_ok(|selection| Chosen(selection)).map_err(Str.inspect)]
 			NewFile => [File.save_as(Bytes("new draft".to_utf8()), { name: "draft.txt", accept: [PickerApp.text_file] }).map_ok(|selection| Created(selection)).map_err(Str.inspect)]
+			SaveCopy(file) => [File.save_as(Copy(file), { name: "copy.txt", accept: [PickerApp.text_file] }).map_ok(|selection| Created(selection)).map_err(Str.inspect)]
 			Replace({ target, on_conflict, contents, .. }) => [target.replace(contents, { on_conflict: on_conflict }).map_ok(|file| Replaced(file)).map_err(Str.inspect)]
 			BuildCopy({ file, .. }) => [PickerApp.copy_task.ask(file).map_ok(|built| Built(built)).map_err(Str.inspect)]
 		}
@@ -115,6 +123,7 @@ PickerApp := [].{
 					Html.button("Replace second", [], st.update(|model| PickerApp.replace_at(model, 1, Refuse))),
 					Html.button("Overwrite first", [], st.update(|model| PickerApp.replace_at(model, 0, Overwrite))),
 					Html.button("Save as", [], st.update(|model| PickerApp.queue(model, NewFile))),
+					Html.button("Save copy", [], st.update(PickerApp.save_copy)),
 					Html.button("Save worker copy", [], st.update(PickerApp.copy_first)),
 					Html.button("Drop write access", [], st.update(|model| { ..model, files: model.files.map(File.read_only) })),
 					Html.button("Forget opened files", [], st.update(|model| { ..model, files: [] })),

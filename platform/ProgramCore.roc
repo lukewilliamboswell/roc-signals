@@ -104,8 +104,15 @@ ProgramCore := [].{
 		} else {
 			EngineHost.with_declaration(ports_declared, { section: 17, bytes: names(worker_names), entries: [] })
 		}
-		checked = EngineHost.with_service_check(declared, |kind, payload| PortRegistry.check(ports, { kind, payload }))
-		plain = EngineHost.driver(EngineHost.with_service_check(checked, |kind, bytes| WorkerRuntime.check(worker_names, kind, bytes)))
+		checked = EngineHost.with_service_check(
+			declared,
+			|kind, bytes| {
+				PortRegistry.check(ports, { kind, payload: bytes })?
+				FileInternal.check_service(kind, bytes)?
+				WorkerRuntime.check(worker_names, kind, bytes)
+			},
+		)
+		plain = EngineHost.driver(checked)
 		do_init = plain.init
 		do_event = plain.event
 		do_handles = plain.handles

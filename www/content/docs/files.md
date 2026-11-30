@@ -80,8 +80,10 @@ When two opens refer to the same entry, their targets agree under
 `same_entry` and share one in-flight write. `is_eq` checks the base too.
 
 `File.save_as(contents, { name })` asks the user where to write, using
-`name` as the suggested leaf name. It answers `Saved(file)` with its new
-snapshot, or `Canceled`. When the browser lacks native writable pickers,
+`name` as the suggested leaf name. Use 1 to 255 UTF-8 bytes, with no directory
+separator or NUL. The names `.` and `..` are reserved. An invalid name is a
+contract error at the requesting site. Save As answers `Saved(file)` with its
+new snapshot, or `Canceled`. When the browser lacks native writable pickers,
 open offers read-only files and Save As hands the contents to the download
 manager and answers `Downloaded`. Read `Boot.save_in_place` to reflect
 this capability in the page. A download is a browser handoff, and the

@@ -122,8 +122,13 @@ FileInternal := [].{
 		## may have committed. A save cannot run in a superseding site.
 		save_as : Contents, SaveAsProps -> Engine.Ask(SaveAsResult, SaveAsError)
 		save_as = |contents, SaveAsProps.({ name: proposed, accept })| {
-			_ = checked_name(proposed)
-			encoded = put_contents(put_types(put_text([], proposed), accept), contents)
+			encoded = if is_leaf_name(proposed) {
+				put_contents(put_types(put_text([], proposed), accept), contents)
+			} else {
+				# A local refusal keeps invalid data out of the command buffer.
+				# The site's service check faults before a result can be routed.
+				{ payload: invalid_save_name, handles: [], local_refusal: Refused([]) }
+			}
 			EngineHost.service_ask(
 				{
 					kind: FileInternal.save_as_kind,
@@ -643,6 +648,12 @@ FileInternal := [].{
 	decode_request : { kind : U16, payload : List(U8), handles : U64 } -> Try(Request, Str)
 	decode_request = |{ kind, payload, handles }| read_request({ kind, payload, handles: Counted(handles) })
 
+	## Diagnose an invalid computed save name with the issuing site's path.
+	## The invalid marker is never a browser request.
+	check_service : U16, List(U8) -> Try({}, Str)
+	check_service = |kind, payload|
+		if (kind == FileInternal.save_as_kind and payload == invalid_save_name) Err(leaf_name_error) else Ok({})
+
 	## Check a mount's deployment limit on inline save bytes before the
 	## engine publishes the request. The slice can share the encoded
 	## request while checking its length. Bytes are copied to no command.
@@ -693,7 +704,7 @@ read_request = |{ kind, payload, handles }| {
 	if kind == FileInternal.save_as_kind {
 		name = get_text(start)?
 		if !is_leaf_name(name.value) {
-			return Err("File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes")
+			return Err(leaf_name_error)
 		}
 		types = get_types(name.rest)?
 		contents = get_contents(types.rest)?
@@ -794,13 +805,11 @@ put_contents = |prefix, contents| match contents {
 is_leaf_name : Str -> Bool
 is_leaf_name = |name| !name.is_empty() and name.count_utf8_bytes() <= 255 and name != "." and name != ".." and name.to_utf8().all(|byte| byte != 0 and byte != '/' and byte != '\\')
 
-checked_name : Str -> {}
-checked_name = |name| {
-	if !is_leaf_name(name) {
-		crash "contract: File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes"
-	}
-	{}
-}
+invalid_save_name : List(U8)
+invalid_save_name = [0]
+
+leaf_name_error : Str
+leaf_name_error = "File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes"
 
 take : Cursor, U64 -> Try({ part : List(U8), rest : Cursor }, Str)
 take = |cursor, count| {
@@ -1208,4 +1217,12 @@ expect {
 	on_page = FileInternal.placed_file(FileInternal.held_file(Box.box(16842755.U64)), parts) ?? crash "in range"
 	actual = { equal: in_job == on_page, inspected: Str.inspect(in_job) == Str.inspect(on_page), wire: FileInternal.file_ref(in_job) == FileInternal.file_ref(on_page), parts: FileInternal.file_parts(in_job) == parts }
 	actual == { equal: Bool.True, inspected: Bool.True, wire: Bool.True, parts: Bool.True }
+}
+
+## A malformed suggestion can never be admitted or mistaken for a size refusal.
+expect {
+	match (File.save_as(Bytes([1]), { name: "../outside" })).sent() {
+		ServiceRequest(request) => FileInternal.check_service(request.kind(), request.payload()) == Err(leaf_name_error)
+		_ => False
+	}
 }

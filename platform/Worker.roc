@@ -21,7 +21,9 @@ import engine.WorkerCodec
 ## (`Files.build!`, from the platform's `Files` module), which its answer
 ## may hold. A job's files carry its effects, which the platform hands them
 ## when the job starts. A job's effects are synchronous and act
-## only on files; a job cannot wait for a timer, an event or a network
+## only on files. A writable snapshot arrives as a read-only file. Keep its
+## save target on the page and save the job's output from a result turn.
+## A job cannot wait for a timer, an event or a network
 ## response, and it reports nothing until it answers.
 ##
 ## The page and each worker run the same compiled module, so both know the
@@ -63,7 +65,8 @@ Worker := [].{
 	## 16 files (`TooManyFiles`: nothing was answered, the worker is kept, and
 	## the files stay the job's), or the worker could not run
 	## it or failed running it (`Lost`, with the fault class; the diagnostic
-	## goes to the page's console). A crash in a job is `Lost`, never
+	## goes to the page's console). `Lost(ResourceLimit)` includes a request
+	## or a job that exceeded a file attachment limit. A crash in a job is `Lost`, never
 	## `Failed`: `Failed` is only what `run!` chose to answer.
 	Error(error) : [Failed(error), Timeout, Refused, TooDeep, NanKeys, TooManyFiles, Lost(WorkerRuntime.WorkFault)]
 

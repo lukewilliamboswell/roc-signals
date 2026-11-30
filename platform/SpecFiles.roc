@@ -8,7 +8,7 @@ SpecFiles := [].{
 	Permission : [ReadOnly, Granted, Prompt, Denied]
 	Entry : { id : U64, name : Str, mime : Str, bytes : List(U8), modified : I64, permission : Permission }
 	Snapshot : { file : Entry, target : [ReadOnly, Minted, Rebasing] }
-	Source : [Bytes(List(U8)), Unreadable, TooLarge({ count : U64, limit : U64 })]
+	Source : [Bytes(List(U8)), Snapshot({ file : Entry, start : U64, len : U64 }), Unreadable, TooLarge({ count : U64, limit : U64 })]
 	Pending : [
 		Open({ multiple : Bool, writable : Bool }),
 		Replace({ entry : U64, name : Str, size : U64, modified : I64, overwrite : Bool, source : Source }),
@@ -52,21 +52,6 @@ SpecFiles := [].{
 	find_entry : Model, Str -> Try(Entry, Str)
 	find_entry = |model, name| model.entries.get(name).map_err(|_| "there is no file named ${Str.inspect(name)}")
 
-	## A pending copy resolves its Blob before the app can release the
-	## token. Store the exact range or its refusal, never a handle in Roc.
-	prepare_source : FileInternal.ContentsRequest, Try(List(U8), [Unreadable]), U64 -> Source
-	prepare_source = |contents, copied, cap| match contents {
-		Inline(bytes) => Bytes(bytes)
-		ByCopy({ len, .. }) => if len > cap {
-			TooLarge({ count: len, limit: cap })
-		} else {
-			match copied {
-				Ok(bytes) if bytes.len() == len => Bytes(bytes)
-				_ => Unreadable
-			}
-		}
-	}
-
 	open : Model, { multiple : Bool, writable : Bool, save_in_place : Bool, selection : [Chosen(List(Str)), Canceled] } -> Try(Reply, Str)
 	open = |model, { multiple, writable, save_in_place, selection }| match selection {
 		Canceled => Ok(Result({ tag: 1, payload: [] }))
@@ -105,6 +90,7 @@ SpecFiles := [].{
 		Canceled if save_in_place => Ok({ model, reply: Result({ tag: 1, payload: [] }) })
 		Downloaded if !save_in_place => match contents {
 			Bytes(bytes) => Ok({ model, reply: Downloaded({ name: suggested, bytes }) })
+			Snapshot({ file, start, len }) => Ok({ model, reply: Downloaded({ name: suggested, bytes: file.bytes.sublist({ start, len }) }) })
 			_ => Ok({ model, reply: content_failure(contents) })
 		}
 		SaveAt(name) if save_in_place => {
@@ -116,7 +102,7 @@ SpecFiles := [].{
 				Ok(file) => Ok(commit(model, { ..file, permission: Granted }, contents, Minted))
 				Err(_) => {
 					file = { id: model.next, name, mime: "", bytes: [], modified: 0, permission: Granted }
-					Ok(commit({ ..model, next: model.next + 1 }, file, contents, Minted))
+					Ok(commit(model, file, contents, Minted))
 				}
 			}
 		}
@@ -133,13 +119,21 @@ SpecFiles := [].{
 }
 
 commit : SpecFiles.Model, SpecFiles.Entry, SpecFiles.Source, [ReadOnly, Minted, Rebasing] -> { model : SpecFiles.Model, reply : SpecFiles.Reply }
-commit = |model, entry, source, mode| match source {
-	Bytes(bytes) => {
-		file = { ..entry, bytes, modified: entry.modified + 1 }
-		next = { ..model, entries: model.entries.insert(file.name, file), saves: model.saves.append(file) }
-		{ model: next, reply: Saved({ file, target: mode }) }
+commit = |model, entry, source, mode| {
+	bytes = match source {
+		Bytes(captured) => captured
+		Snapshot({ file, start, len }) => {
+			current = SpecFiles.find_entry(model, file.name) ?? return { model, reply: content_failure(Unreadable) }
+			if current.id != file.id or current.modified != file.modified {
+				return { model, reply: content_failure(Unreadable) }
+			}
+			file.bytes.sublist({ start, len })
+		}
+		_ => return { model, reply: content_failure(source) }
 	}
-	_ => { model, reply: content_failure(source) }
+	file = { ..entry, bytes, modified: entry.modified + 1 }
+	next = { ..model, entries: model.entries.insert(file.name, file), saves: model.saves.append(file), next: if (file.id == model.next) model.next + 1 else model.next }
+	{ model: next, reply: Saved({ file, target: mode }) }
 }
 
 content_failure : SpecFiles.Source -> SpecFiles.Reply
@@ -154,7 +148,7 @@ content_failure = |source| match source {
 		)
 		Result({ tag: 7, payload })
 	}
-	Bytes(_) => crash "internal: valid bytes cannot be a file fixture failure"
+	Bytes(_) | Snapshot(_) => crash "internal: a captured source cannot be a file fixture failure"
 }
 
 ## An external edit changes the conflict check, and a refusal preserves
