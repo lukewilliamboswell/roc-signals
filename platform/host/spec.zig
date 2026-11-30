@@ -378,14 +378,22 @@ fn hostedLiveTargets() callconv(.c) u64 {
 }
 
 fn hostedReleasedTargets() callconv(.c) RocList {
-    const len = save_targets.retired_count;
+    return takeRetiredTokens(&save_targets);
+}
+
+fn hostedReleasedFiles() callconv(.c) RocList {
+    return takeRetiredTokens(&blobs);
+}
+
+fn takeRetiredTokens(heap: anytype) RocList {
+    const len = heap.retired_count;
     if (len == 0) return .{ .elements = null, .length = 0, .capacity_or_alloc_ptr = 0 };
     const alignment_u64 = @alignOf(u64);
     const base: [*]u8 = @ptrCast(roc_alloc(alignment_u64 + len * @sizeOf(u64), alignment_u64));
     const data: [*]u64 = @ptrCast(@alignCast(base + alignment_u64));
     @as(*isize, @ptrCast(@alignCast(base + alignment_u64 - @sizeOf(isize)))).* = 1;
     for (0..len) |i| {
-        if (!save_targets.releaseOne(&data[i], nothing)) unreachable;
+        if (!heap.releaseOne(&data[i], nothing)) unreachable;
     }
     return .{ .elements = @ptrCast(data), .length = len, .capacity_or_alloc_ptr = len << 1 };
 }
@@ -1161,6 +1169,7 @@ comptime {
     @export(&hostedMintTargets, .{ .name = "roc_test_mint_targets" });
     @export(&hostedLiveTargets, .{ .name = "roc_test_live_targets" });
     @export(&hostedReleasedTargets, .{ .name = "roc_test_released_targets" });
+    @export(&hostedReleasedFiles, .{ .name = "roc_test_released_files" });
     @export(&hostedReadFile, .{ .name = "roc_test_read_file" });
     @export(&hostedSha256, .{ .name = "roc_test_sha256" });
     @export(&hostedFileExists, .{ .name = "roc_test_file_exists" });

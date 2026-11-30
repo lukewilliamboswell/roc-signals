@@ -4,6 +4,8 @@ import Scm
 import Handoff
 import JsonOut
 import PicturePage
+import FileInternal
+import SpecFiles
 
 ## The native `.scm` spec runner.
 ##
@@ -125,6 +127,7 @@ SpecRunner := [].{
 		HttpRequest,
 		TimerRequest,
 		ServiceRequest(Dom.ServiceAsk),
+		FileOperation({ request : SpecFiles.Pending, active : Bool }),
 
 		## A worker job, as its request describes it. The `spec` command runs
 		## it in a child process (`Io.work!`), which serves its hosted
@@ -185,7 +188,7 @@ SpecRunner := [].{
 		title : Str,
 		pending : List(Pending),
 		issued : List(U32),
-		gets : List([Read({ id : U32, key : Str, session : Bool }), EnvironmentRead(U32), Answer({ id : U32, payload : List(U8), scoped : Bool }), Failures]),
+		gets : List([Read({ id : U32, key : Str, session : Bool }), EnvironmentRead(U32), Answer({ id : U32, payload : List(U8), scoped : Bool }), ServiceAnswer({ id : U32, tag : U16 }), Failures]),
 
 		## Only declared storage keys are sampled by an environment request.
 		environment_keys : { local : List(Str), session : List(Str) },
@@ -196,9 +199,10 @@ SpecRunner := [].{
 		failure_queue : List({ id : U32, payload : List(U8), ready : Bool }),
 		failure_scheduled : Bool,
 		failure_active : Bool,
-		settings : { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, mount_root : Scm.MountRoot },
+		settings : { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, save_in_place : Bool, max_save_bytes : U64, mount_root : Scm.MountRoot },
 		guard : Bool,
 		sticky_activation : Bool,
+		transient_activation : Bool,
 		clipboard : { text : Str, html : Str, writes : U64, exhausted : Bool },
 		deferred_error : Str,
 		subs : List({ id : U32, sub : Sub }),
@@ -208,6 +212,7 @@ SpecRunner := [].{
 		## was minted under (a file given twice has two handles).
 		files : List(SetupFile),
 		given : List({ token : U64, name : Str }),
+		file_model : SpecFiles.Model,
 
 		## The port commands the app sent in this document, in order.
 		port_log : List({ port : Str, json : Str }),
@@ -784,7 +789,7 @@ SpecRunner := [].{
 			ReadRequest(_) => Err("effect occurrence ${n.to_str()} is a file read, not a worker job")
 			UploadRequest(_) => Err("effect occurrence ${n.to_str()} is an upload, not a worker job")
 			CryptoRequest(_) => Err("crypto is not a worker job")
-			ServiceRequest(_) => Err("a Web service is not a worker job")
+			ServiceRequest(_) | FileOperation(_) => Err("a Web service is not a worker job")
 			DigestRequest(_) => Err("effect occurrence ${n.to_str()} is a digest, not a worker job")
 			UrlRequest(_) => Err("effect occurrence ${n.to_str()} is a file URL, not a worker job")
 			PortRequest({ port, .. }) => Err("effect occurrence ${n.to_str()} is a call on port ${JsonOut.quote(port)}, not a worker job")
@@ -962,15 +967,17 @@ SpecRunner := [].{
 		failure_queue: [],
 		failure_scheduled: False,
 		failure_active: False,
-		settings: { local_full: False, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, mount_root: Scm.default_mount_root },
+		settings: { local_full: False, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root },
 		guard: False,
 		sticky_activation: False,
+		transient_activation: False,
 		clipboard: { text: "", html: "", writes: 0, exhausted: False },
 		deferred_error: "",
 		subs: [],
 		stub: NoStub,
 		files: [],
 		given: [],
+		file_model: SpecFiles.empty,
 		port_log: [],
 		saves: [],
 		max_output: SpecRunner.max_output_bytes,
@@ -1017,7 +1024,7 @@ SpecRunner := [].{
 			}
 			{ b, command } = match c {
 				ServiceAsk(request) => { b: { ..$b, service_routes: $b.service_routes.insert(request.id, request.kind) }, command: Dom.web_service_ask(request) }
-				ServiceCommand(request) => { b: $b, command: Dom.web_service_command(request) }
+				ServiceCommand(request) if request.kind != FileInternal.download_kind => { b: $b, command: Dom.web_service_command(request) }
 				_ => { b: $b, command: c }
 			}
 			$b = match command {
@@ -1028,11 +1035,14 @@ SpecRunner := [].{
 					(0, Some(current)) if generation == current => { ..b, opportunity: None }
 					_ => { ..b, deferred_error: "startup: opportunity command does not name a fresh registration or its current cancellation" }
 				}
+				ServiceAsk(service) if service.kind >= FileInternal.open_kind and service.kind <= FileInternal.save_as_kind =>
+					SpecRunner.issue_file(b, service)
 				ServiceAsk(service) => {
 					id = service.id
 					{ ..b, pending: b.pending.append({ id, url: "service", body: "", kind: ServiceRequest(service) }), issued: b.issued.append(id) }
 				}
-				ServiceCommand(_) => crash "internal: the native service command reached the oracle without decoding"
+				ServiceCommand(download) if download.kind == FileInternal.download_kind => SpecRunner.download_file(b, download)
+				ServiceCommand(unknown) => { ..b, deferred_error: "no native executor for Web service command ${unknown.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
 				Http(id, method, url, _, body, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
@@ -1070,6 +1080,7 @@ SpecRunner := [].{
 					tasks = b.gets.keep_if(
 						|task| match task {
 							Answer(answer) => answer.id != id
+							ServiceAnswer(answer) => answer.id != id
 							Read(read) => read.id != id
 							EnvironmentRead(request) => request != id
 							Failures => !failures.is_empty()
@@ -1210,6 +1221,63 @@ SpecRunner := [].{
 		)
 	}
 
+	## Resolve a copy's range and a replace's entry before their handles
+	## can be released after the batch. The pending executor keeps those
+	## browser values until the answer step.
+	issue_file : Browser, Dom.ServiceAsk -> Browser
+	issue_file = |b, service| {
+		id = service.id
+		request = FileInternal.decode_request({ kind: service.kind, payload: service.payload, handles: service.tokens.len() }) ?? crash "contract: malformed file service request"
+		picker = service.kind != FileInternal.replace_kind
+		if picker and !b.transient_activation {
+			return { ..b, gets: b.gets.append(ServiceAnswer({ id, tag: 6 })), issued: b.issued.append(id) }
+		}
+		started = match request {
+			Open({ multiple, writable, .. }) => Open({ multiple, writable })
+			Replace({ entry, size, modified, overwrite, contents }) => {
+				token = service.tokens.first() ?? crash "contract: replace missing save target"
+				name = b.file_model.target_names.get(token) ?? crash "contract: replace names an unheld save target"
+				Replace({ entry, name, size, modified, overwrite, source: SpecRunner.save_source(b, contents, service.tokens.drop_first(1)) })
+			}
+			SaveAs({ name, contents, .. }) => SaveAs({ suggested: name, source: SpecRunner.save_source(b, contents, service.tokens) })
+			Download(_) => crash "contract: download entered as a question"
+		}
+		{ ..b, pending: b.pending.append({ id, url: "", body: "", kind: FileOperation({ request: started, active: b.transient_activation }) }), issued: b.issued.append(id) }
+	}
+
+	save_source : Browser, FileInternal.ContentsRequest, List(U64) -> SpecFiles.Source
+	save_source = |b, contents, tokens| match contents {
+		Inline(bytes) => if (bytes.len() > b.settings.max_save_bytes) TooLarge({ count: bytes.len(), limit: b.settings.max_save_bytes }) else Bytes(bytes)
+		ByCopy(range) => {
+			token = tokens.first() ?? crash "contract: copied file request missing Blob"
+			if token.shr_zf_wrap(16).to_u8_wrap() != 1 {
+				crash "contract: copied file request has the wrong handle kind"
+			}
+			copied = if (range.len > SpecRunner.max_digest_bytes) Err(Unreadable) else SpecRunner.file_snapshot_bytes(b, { token, start: range.start, len: range.len })
+			SpecFiles.prepare_source(contents, copied, SpecRunner.max_digest_bytes)
+		}
+	}
+
+	download_file : Browser, Dom.ServiceCommand -> Browser
+	download_file = |browser, command| {
+		request = FileInternal.decode_request({ kind: command.kind, payload: command.payload, handles: command.tokens.len() }) ?? crash "contract: malformed download"
+		match request {
+			Download({ name, start: from, len }) => {
+				token = command.tokens.first() ?? crash "contract: download missing Blob"
+				{ ..browser, saves: browser.saves.append({ name, bytes: SpecRunner.file_bytes(browser, { token, start: from, len }) }) }
+			}
+			_ => crash "contract: a question was sent as a download"
+		}
+	}
+
+	## The generic service record: the engine matches the in-flight id
+	## before the Web request's typed reader interprets any file data.
+	service_result : { tag : U16, count : U64, payload : List(U8) } -> List(U8)
+	service_result = |{ tag, count, payload }| {
+		header = [32, 1, tag.to_u8_wrap(), tag.shr_zf_wrap(8).to_u8_wrap()]
+		SpecRunner.put_u32(SpecRunner.put_u32(header, count.to_u32_wrap()), payload.len().to_u32_wrap()).concat(payload)
+	}
+
 	## Mount the app with the spec's setup.
 	start : Program(state), Scm.Spec -> Try(S(state), Str)
 	start = |program, spec| {
@@ -1217,15 +1285,21 @@ SpecRunner := [].{
 			return Err("the program speaks protocol ${program.version.to_str()}; this runner decodes ${Dom.protocol_version.to_str()}")
 		}
 		var $files = []
+		var $model = SpecFiles.empty
 		var $max_output = SpecRunner.max_output_bytes
 		var $settings = { ..(SpecRunner.fresh_browser({})).settings, mount_root: spec.mount_root }
 		for entry in spec.setup {
 			match entry.item {
-				File({ name, mime, text, repeat }) => {
-					if $files.any(|f| f.name == name) {
-						return Err("file \"${name}\" is declared twice")
-					}
-					$files = $files.append({ name, mime, bytes: List.repeat(text.to_utf8(), repeat).join() })
+				File({ name, mime, text, repeat, writable }) => {
+					bytes = List.repeat(text.to_utf8(), repeat).join()
+					$model = SpecFiles.add($model, { name, mime, bytes, writable })?
+					$files = $files.append({ name, mime, bytes })
+				}
+				SaveInPlace(save_in_place) => {
+					$settings = { ..$settings, save_in_place }
+				}
+				MaxSaveBytes(max_save_bytes) => {
+					$settings = { ..$settings, max_save_bytes }
 				}
 				MaxOutputBytes(n) => {
 					$max_output = n
@@ -1259,7 +1333,7 @@ SpecRunner := [].{
 		}
 		s0 = SpecRunner.mount_config(program, spec.environment, $settings)
 		b0 = s0.browser
-		Ok({ ..s0, browser: { ..b0, files: $files, max_output: $max_output } })
+		Ok({ ..s0, browser: { ..b0, files: $files, file_model: $model, max_output: $max_output } })
 	}
 
 	## Mount the app at `url` with `storage` as local storage; the app's
@@ -1273,7 +1347,7 @@ SpecRunner := [].{
 	mount_in = |program, env| SpecRunner.mount_config(program, env, (SpecRunner.fresh_browser({})).settings)
 
 	## Install fixture service behavior before mount emits any storage command.
-	mount_config : Program(state), Scm.Environment, { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, mount_root : Scm.MountRoot } -> S(state)
+	mount_config : Program(state), Scm.Environment, { local_full : Bool, session_full : Bool, clipboard_denied : Bool, max_paste : U64, max_crypto_bytes : U64, max_crypto_iterations : U32, save_in_place : Bool, max_save_bytes : U64, mount_root : Scm.MountRoot } -> S(state)
 	mount_config = |program, initial_env, settings| {
 		env = { ..initial_env, url: SpecRunner.serialize_reference(initial_env.url) }
 		declarations = SpecRunner.decode_declarations((program.keys)())
@@ -1758,6 +1832,7 @@ SpecRunner := [].{
 						}
 						SpecRunner.deliver_in_loop(program, next, id, payload)
 					}
+					ServiceAnswer({ id, tag }) => SpecRunner.deliver_in_loop(program, next, id, SpecRunner.service_result({ tag, count: 0, payload: [] }))
 					Answer({ id, payload, scoped }) => if (!scoped or b.subs.any(|entry| entry.id == id)) SpecRunner.deliver_in_loop(program, next, id, payload) else next
 					Failures => { ..next, browser: { ..next.browser, failure_scheduled: False, failure_active: True, failure_queue: b.failure_queue.map(|entry| { ..entry, ready: True }) } }
 				}
@@ -1804,9 +1879,28 @@ SpecRunner := [].{
 	## The bytes of a handle's range, from the setup file it was given under.
 	file_bytes : Browser, { token : U64, start : U64, len : U64 } -> List(U8)
 	file_bytes = |b, { token, start: from, len }| {
+		match b.file_model.blobs.get(token) {
+			Ok(snapshot) => return snapshot.bytes.sublist({ start: from, len })
+			Err(_) => {}
+		}
 		name = (b.given.find_first(|g| g.token == token) ?? { token, name: "" }).name
 		bytes = (b.files.find_first(|f| f.name == name) ?? { name, mime: "", bytes: [] }).bytes
 		bytes.sublist({ start: from, len })
+	}
+
+	## App-visible file reads use the snapshot held when a picker
+	## answered. A browser may no longer be able to read a stale snapshot.
+	file_snapshot_bytes : Browser, { token : U64, start : U64, len : U64 } -> Try(List(U8), [Unreadable])
+	file_snapshot_bytes = |b, range| match b.file_model.blobs.get(range.token) {
+		Ok(snapshot) => {
+			current = SpecFiles.find_entry(b.file_model, snapshot.name) ? |_| Unreadable
+			if current.modified != snapshot.modified {
+				Err(Unreadable)
+			} else {
+				Ok(snapshot.bytes.sublist({ start: range.start, len: range.len }))
+			}
+		}
+		Err(_) => Ok(SpecRunner.file_bytes(b, range))
 	}
 
 	## The result payload of a page read, as the runtime answers it
@@ -1819,7 +1913,10 @@ SpecRunner := [].{
 		if file.len > max_bytes or file.len > SpecRunner.max_digest_bytes {
 			[13, 2]
 		} else {
-			[if (mode == 1) 16 else 17].concat(SpecRunner.file_bytes(b, file))
+			match SpecRunner.file_snapshot_bytes(b, file) {
+				Ok(bytes) => [if (mode == 1) 16 else 17].concat(bytes)
+				Err(Unreadable) => [13, 1]
+			}
 		}
 
 	## The result payload of a file URL: tag 19 and a URL naming the handle
@@ -1874,6 +1971,7 @@ SpecRunner := [].{
 		p = b.pending.find_first(|q| q.id == id) ? |_| "effect occurrence ${n.to_str()} is not pending (cancelled or done)"
 		rest = b.pending.keep_if(|q| q.id != id)
 		match p.kind {
+			FileOperation(_) => return Err("run-effect needs the native file executor")
 			ServiceRequest(service) => return Err("run-effect needs the native executor for Web service ${service.kind.to_str()}")
 			TimerRequest => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.put_u64([5], b.env.now_ms.to_u64_wrap())))
 			WorkRequest(_) => return Err("run-effect ${n.to_str()} runs a worker job, which needs the spec command's host for its effects")
@@ -3028,7 +3126,8 @@ SpecRunner := [].{
 		}
 		activated = SpecRunner.activate_step(s, op)
 		ready = if (SpecRunner.is_occurrence(activated, op)) SpecRunner.release_reports(program, activated) else activated
-		next = SpecRunner.one_ready(program, ready, op)?
+		after = SpecRunner.one_ready(program, ready, op)?
+		next = { ..after, browser: { ..after.browser, transient_activation: False } }
 		settled = if (next.browser.reports.held) next else SpecRunner.release_reports(program, next)
 		if settled.browser.scroll_error.is_empty() {
 			Ok(settled)
@@ -3066,7 +3165,7 @@ SpecRunner := [].{
 				_ => crash "activation table: pointer-up policy requires pointer-up"
 			}
 		}
-		if (grant) { ..s, browser: { ..s.browser, cancel_allowed: True, sticky_activation: True } } else s
+		if (grant) { ..s, browser: { ..s.browser, cancel_allowed: True, sticky_activation: True, transient_activation: True } } else s
 	}
 
 	## Classify only declarations and step meanings. Assertions and fixtures
@@ -3086,7 +3185,7 @@ SpecRunner := [].{
 			}
 			_ => True
 		}
-		RunOpportunity | Dismiss | Press(_) | Click(_) | RealClick(_) | Focus(_) | Blur(_) | Change(_, _) | SelectOption(_, _) | Submit(_) | Fill(_, _) | Check(_) | Uncheck(_) | ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) | LeavePage(_) | LoseWork(_) | TimeOutWork(_) | Navigate(_) | HistoryBack | HistoryForward | TickInterval(_) | TickIntervalIfActive(_) | AnswerPort(_) | ClosePort(_) | FailPort(_) => Bool.True
+		RunOpportunity | Dismiss | Press(_) | Click(_) | RealClick(_) | Focus(_) | Blur(_) | Change(_, _) | SelectOption(_, _) | Submit(_) | Fill(_, _) | Check(_) | Uncheck(_) | ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) | LeavePage(_) | LoseWork(_) | TimeOutWork(_) | Navigate(_) | HistoryBack | HistoryForward | TickInterval(_) | TickIntervalIfActive(_) | AnswerPort(_) | AnswerOpen(_) | AnswerSaveAs(_) | ClosePort(_) | FailPort(_) => Bool.True
 		PasteText(loc, _) => match SpecRunner.find(s.dom, loc) {
 			Err(_) => False
 			Ok(node) => match Dom.target(s.dom, node, "paste", True) {
@@ -3597,7 +3696,29 @@ SpecRunner := [].{
 				got = SpecRunner.port_subscriptions(s, port)
 				check(got == count, "${got.to_str()} live subscriptions on port ${JsonOut.quote(port)}, expected ${count.to_str()}")
 			}
-			ExpectSaved({ index, name, text }) =>
+			AnswerOpen(_) | AnswerSaveAs(_) => Err("picker answers need the native file executor")
+			ExpectTargets(_) => Err("target accounting needs the native file executor")
+			ChangeFile(change) => {
+				file_model = SpecFiles.change(b.file_model, change)?
+				Ok({ ..s, browser: { ..b, file_model } })
+			}
+			RevokeFile(name) | PromptFile(name) => {
+				value = match op {
+					RevokeFile(_) => Denied
+					_ => Prompt
+				}
+				file_model = SpecFiles.permission(b.file_model, { name, value })?
+				Ok({ ..s, browser: { ..b, file_model } })
+			}
+			ExpectFile({ name, text }) => {
+				entry = SpecFiles.find_entry(b.file_model, name)?
+				check(entry.bytes == text.to_utf8(), "file ${JsonOut.quote(name)} has different contents")
+			}
+			ExpectSaved({ index, name, text }) => match b.file_model.saves.get(index - 1) {
+				Ok(saved) => check(saved.name == name and saved.bytes == text.to_utf8(), "write ${index.to_str()} has different name or contents")
+				Err(_) => Err("the app has no write ${index.to_str()}")
+			}
+			ExpectDownload({ index, name, text }) =>
 				match b.saves.get(index - 1) {
 					Ok(saved) => {
 						got = Str.from_utf8(saved.bytes) ?? "<${saved.bytes.len().to_str()} bytes that are not UTF-8>"
@@ -3605,7 +3726,7 @@ SpecRunner := [].{
 					}
 					Err(_) => Err("the app saved ${b.saves.len().to_str()} files, so there is no save ${index.to_str()}")
 				}
-			ExpectSaves(n) => check(b.saves.len() == n, "the app saved ${b.saves.len().to_str()} files, expected ${n.to_str()}")
+			ExpectDownloads(n) => check(b.saves.len() == n, "the app saved ${b.saves.len().to_str()} files, expected ${n.to_str()}")
 		}
 	}
 
@@ -4537,7 +4658,7 @@ SpecRunner := [].{
 			}
 			s1 = SpecRunner.mount_config(program, Scm.next_document({ ..b.env, url })?, b.settings)
 			b1 = s1.browser
-			Ok({ ..s1, mark: s.mark, browser: { ..b1, doc: b.doc + 1, sticky_activation: b.sticky_activation, back: b.back.append(entry), fwd: [], files: b.files, given: b.given, max_output: b.max_output } })
+			Ok({ ..s1, mark: s.mark, browser: { ..b1, doc: b.doc + 1, sticky_activation: b.sticky_activation, back: b.back.append(entry), fwd: [], files: b.files, given: b.given, file_model: { ..b.file_model, blobs: Dict.empty(), target_names: Dict.empty(), saves: [] }, max_output: b.max_output } })
 		}
 	}
 
@@ -4546,11 +4667,11 @@ SpecRunner := [].{
 	## observed.
 	plain_handles : S(state), U64 -> List(Box(U64))
 	plain_handles = |s, n| {
-		base = 0x1000000000000000 + s.browser.given.len()
+		base = 0x1000000000010001 + s.browser.given.len().shl_wrap(24)
 		var $out = []
 		var $i = 0
 		while $i < n {
-			$out = $out.append(Box.box(base + $i))
+			$out = $out.append(Box.box(base + $i.shl_wrap(24)))
 			$i = $i + 1
 		}
 		$out
@@ -4825,7 +4946,7 @@ SpecRunner := [].{
 	## The host services a replay uses: running a worker job in a child
 	## process, minting and counting file handles in the host's heap, and
 	## digesting bytes, and a monotonic clock for observation deadlines.
-	Host : { now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
+	Host : { now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), released_files! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
 
 	## The settle oracle evaluates readers speculatively. Mute only that
 	## evaluation and restore output before reporting either result. Real
@@ -4952,19 +5073,155 @@ SpecRunner := [].{
 		Ok($s)
 	}
 
+	## Drop retired browser snapshots only after applying the issuing
+	## batch. Pending file operations already hold their resolved inputs.
+	capture_file_releases! : Host, S(state) => S(state)
+	capture_file_releases! = |host, state| {
+		blobs = (host.released_files!)()
+		target_names = (host.released_targets!)()
+		if blobs.is_empty() and target_names.is_empty() {
+			return state
+		}
+		browser = state.browser
+		file_model = SpecFiles.release(browser.file_model, { blobs, target_names })
+		{ ..state, browser: { ..browser, file_model } }
+	}
+
+	is_file_pending : S(state), U64 -> Bool
+	is_file_pending = |s, occurrence| match s.browser.issued.get(occurrence - 1) {
+		Ok(id) => s.browser.pending.any(
+			|pending| pending.id == id and match pending.kind {
+				FileOperation(_) => True
+				_ => False
+			},
+		)
+		Err(_) => False
+	}
+
+	## Deliver one fixture-file occurrence through the same service frame
+	## and staged handle order the browser uses.
+	run_file! : Program(state), Host, S(state), U64, [OpenSelection([Chosen(List(Str)), Canceled]), SaveSelection([SaveAt(Str), Canceled, Downloaded]), Execute] => Try(S(state), Str)
+	run_file! = |program, host, s, occurrence, selection| {
+		b = s.browser
+		id = b.issued.get(occurrence - 1) ? |_| "effect occurrence ${occurrence.to_str()} was never issued"
+		pending = b.pending.find_first(|item| item.id == id) ? |_| "effect occurrence ${occurrence.to_str()} is not pending"
+		{ request, active } = match pending.kind {
+			FileOperation(file) => file
+			_ => return Err("the occurrence is not a file operation")
+		}
+		outcome = match (request, selection) {
+			(Open({ multiple, writable }), OpenSelection(picked)) => {
+				reply = SpecFiles.open(b.file_model, { multiple, writable, save_in_place: b.settings.save_in_place, selection: picked })?
+				{ model: b.file_model, reply }
+			}
+			(SaveAs({ suggested, source }), SaveSelection(picked)) => {
+				busy_entries = b.pending.keep_oks(
+					|item| match item.kind {
+						FileOperation({ request: Replace({ name, .. }), .. }) => Ok(name)
+						_ => Err({})
+					},
+				)
+				SpecFiles.save_as(b.file_model, { suggested, source, save_in_place: b.settings.save_in_place, selection: picked, busy: busy_entries })?
+			}
+			(Replace({ entry, name, size, modified, overwrite, source }), Execute) => SpecFiles.replace(b.file_model, { entry, name, size, modified, overwrite, source, active })
+			_ => return Err("the answer step does not match the file request")
+		}
+		rest = { ..s, browser: { ..b, pending: b.pending.keep_if(|item| item.id != id), file_model: outcome.model } }
+		Ok(SpecRunner.answer_file!(program, host, rest, id, outcome.reply))
+	}
+
+	answer_file! : Program(state), Host, S(state), U32, SpecFiles.Reply => S(state)
+	answer_file! = |program, host, s, id, reply| {
+		match reply {
+			Result({ tag, payload }) => return SpecRunner.file_result(program, s, id, { tag, payload, handles: [] })
+			Downloaded(download) => {
+				b = s.browser
+				next = { ..s, browser: { ..b, saves: b.saves.append(download) } }
+				return SpecRunner.file_result(program, next, id, { tag: 2, payload: [], handles: [] })
+			}
+			_ => {}
+		}
+
+		snapshots = match reply {
+			Opened(files) => files
+			Saved(file) => [file]
+			_ => crash "internal: missing file snapshots"
+		}
+		count = snapshots.len()
+		target_count = snapshots.count_if(|snapshot| snapshot.target == Minted)
+		blobs = (host.mint_files!)(count)
+		target_boxes = (host.mint_targets!)(target_count)
+		if blobs.len() != count or target_boxes.len() != target_count {
+			{ tag, payload } = match reply {
+				Opened(_) => {
+					cap = blobs.len().min(count - (target_count - target_boxes.len()))
+					{ tag: 7, payload: SpecRunner.put_u64(SpecRunner.put_u64([], count), cap) }
+				}
+				_ => { tag: 10, payload: [] }
+			}
+			return SpecRunner.file_result(program, s, id, { tag, payload, handles: [] })
+		}
+
+		browser = s.browser
+		var $model = browser.file_model
+		var $payload = SpecRunner.put_u32([], count.to_u32_wrap())
+		var $handles = []
+		var $blob_index = 0.U64
+		var $target_index = 0.U64
+		for snapshot in snapshots {
+			file = snapshot.file
+			blob = blobs.get($blob_index) ?? crash "internal: file answer has too few Blob handles"
+			$handles = $handles.append(blob)
+			$model = { ..$model, blobs: $model.blobs.insert(Box.unbox(blob), file) }
+			$blob_index = $blob_index + 1
+
+			mode = match snapshot.target {
+				ReadOnly => 0
+				Minted => 1
+				Rebasing => 2
+			}
+			$payload = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($payload, file.bytes.len()), file.name), file.mime).append(mode)
+			if mode != 0 {
+				$payload = SpecRunner.put_u64(SpecRunner.put_u64($payload, file.id), file.modified.to_u64_wrap())
+			}
+			if mode == 1 {
+				target_box = target_boxes.get($target_index) ?? crash "internal: file answer has too few target handles"
+				$target_index = $target_index + 1
+				$handles = $handles.append(target_box)
+				$model = { ..$model, target_names: $model.target_names.insert(Box.unbox(target_box), file.name) }
+			}
+		}
+		SpecRunner.file_result(program, { ..s, browser: { ..browser, file_model: $model } }, id, { tag: 0, payload: $payload, handles: $handles })
+	}
+
+	file_result : Program(state), S(state), U32, { tag : U16, payload : List(U8), handles : List(Box(U64)) } -> S(state)
+	file_result = |program, state, id, { tag, payload, handles }| {
+		record = SpecRunner.service_result({ tag, count: handles.len(), payload })
+		next = SpecRunner.engine_call({ ..state, draining: True, turns: 0 }, |inst, buf, work| (program.handles)(inst, buf, work, SpecRunner.fx_node, id, record, handles))
+		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: False }
+	}
+
 	## Take one step as the `spec` command takes it: the steps its host
 	## serves (a worker job run in a child process, a fetched body or a
 	## file given through handles it mints, a digest it computes, the live
 	## handle count) through `host`, every other step through `one`.
 	step! : Program(state), Host, S(state), Scm.Op => Try(S(state), Str)
 	step! = |program, host, initial, op| {
-		captured = SpecRunner.capture_crypto!(program, host, initial)
+		captured = SpecRunner.capture_crypto!(program, host, SpecRunner.capture_file_releases!(host, initial))
 		released = if (SpecRunner.is_occurrence(captured, op)) SpecRunner.release_reports(program, captured) else captured
 		# Releasing earlier reports can issue a crypto request and drop its
 		# last page key. Resolve that request before this step enters a host
 		# primitive whose ordinary release drain may reuse the retired slot.
 		s = SpecRunner.capture_crypto!(program, host, released)
 		result = match op {
+			ExpectTargets(count) => {
+				live = (host.live_targets!)()
+				if (live == count) Ok(s) else Err("expected ${count.to_str()} live save targets, found ${live.to_str()}")
+			}
+			AnswerOpen({ occurrence, selection }) => SpecRunner.run_file!(program, host, s, occurrence, OpenSelection(selection))
+			AnswerSaveAs({ occurrence, selection }) => SpecRunner.run_file!(program, host, s, occurrence, SaveSelection(selection))
+			RunEffect(occurrence) if SpecRunner.is_file_pending(s, occurrence) =>
+				SpecRunner.run_file!(program, host, s, occurrence, Execute)
 			ExpectKeys(count) => {
 				live = (host.live_keys!)()
 				if (live == count) Ok(s) else Err("expected ${count.to_str()} live keys, found ${live.to_str()}")
@@ -5003,7 +5260,8 @@ SpecRunner := [].{
 					}
 			}
 		}
-		Ok(SpecRunner.capture_crypto!(program, host, SpecRunner.pump_ui!(program, host, result?)?))
+		settled = SpecRunner.capture_crypto!(program, host, SpecRunner.pump_ui!(program, host, result?)?)
+		Ok(SpecRunner.capture_file_releases!(host, { ..settled, browser: { ..settled.browser, transient_activation: False } }))
 	}
 
 	# ----------------------------------------------------------------- walks
@@ -5358,7 +5616,9 @@ SpecRunner := [].{
 						}
 					HttpRequest | UploadRequest(_) | FetchRequest => (RunEffect(n), staged(SpecRunner.http_answer(bk, p.url, v)))
 					PortRequest({ port, timeout_ms, .. }) => (AnswerPort({ occurrence: n, answer: SpecRunner.port_answer(bk, port, timeout_ms, v) }), s)
-					ServiceRequest(_) | TimerRequest | ReadRequest(_) | UrlRequest(_) | DigestRequest(_) | CryptoRequest(_) => (RunEffect(n), s)
+					FileOperation({ request: Open(_), .. }) => (AnswerOpen({ occurrence: n, selection: Canceled }), s)
+					FileOperation({ request: SaveAs(_), .. }) => (AnswerSaveAs({ occurrence: n, selection: if (s.browser.settings.save_in_place) Canceled else Downloaded }), s)
+					FileOperation(_) | ServiceRequest(_) | TimerRequest | ReadRequest(_) | UrlRequest(_) | DigestRequest(_) | CryptoRequest(_) => (RunEffect(n), s)
 				}
 				s2 = SpecRunner.step!(program, host, at, op)?
 				kind = match (p.kind, op) {
@@ -5916,7 +6176,7 @@ SpecRunner := [].{
 
 	## The host services the `spec` command uses, passed in by the test
 	## program (the test platform's `Cli`), so this package stays pure.
-	Io : { read_file! : Str => List(U8), stdout! : Str => {}, stderr! : Str => {}, now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
+	Io : { read_file! : Str => List(U8), stdout! : Str => {}, stderr! : Str => {}, now_ns! : () => U64, work! : List(U8), List(List(U8)), List(U8), List(List(U8)), U64 => List(U8), mint_files! : U64 => List(Box(U64)), live_files! : () => U64, mint_targets! : U64 => List(Box(U64)), live_targets! : () => U64, released_targets! : () => List(U64), released_files! : () => List(U64), sha256! : List(U8) => List(U8), crypto! : List(U8), U64, List(Box(U64)), U64, U32 => { keys : List(Box(U64)), payload : List(U8), random_used : U64 }, hold_key! : U64 => List(Box(U64)), live_keys! : () => U64, live_allocations! : () => U64, live_bytes! : () => U64, mute_dbg! : Bool => {} }
 
 	## Bounded diagnostic rendering is best effort only in an existing failure
 	## report. A renderer refusal remains visible instead of masking stale state.
@@ -6427,7 +6687,7 @@ SpecRunner := [].{
 						(io.stdout!)("${JsonOut.render(Scm.to_json(id, spec))}\n")
 					}
 					Ok(spec) => {
-						host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
+						host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, released_files!: io.released_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
 						outcome = match opts.soak {
 							NoSoak => SpecRunner.run!(program, host, spec)
 							Soak(soak) =>
@@ -6519,7 +6779,7 @@ SpecRunner := [].{
 				return 2
 			}
 		}
-		host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
+		host = { now_ns!: io.now_ns!, work!: io.work!, mint_files!: io.mint_files!, live_files!: io.live_files!, mint_targets!: io.mint_targets!, live_targets!: io.live_targets!, released_targets!: io.released_targets!, released_files!: io.released_files!, sha256!: io.sha256!, crypto!: io.crypto!, hold_key!: io.hold_key!, live_keys!: io.live_keys!, live_allocations!: io.live_allocations!, live_bytes!: io.live_bytes!, mute_dbg!: io.mute_dbg! }
 		inputs = Box.box({ program, host, read_file!: io.read_file!, paths })
 		t0 = (io.now_ns!)()
 		allocations = (io.live_allocations!)()
@@ -7990,7 +8250,7 @@ expect {
 
 ## Failed writes share one bounded task FIFO; no subscriber means no retained work.
 expect {
-	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, mount_root: Scm.default_mount_root } }
+	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root } }
 	subscribed = SpecRunner.absorb(initial, [StorageFailures(1)])
 	full = SpecRunner.absorb(subscribed, List.repeat(Set("draft", "value"), 4096))
 	overflow = SpecRunner.absorb(full, [Set("draft", "another")])

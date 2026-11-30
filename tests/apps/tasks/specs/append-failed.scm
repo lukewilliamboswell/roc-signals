@@ -12,6 +12,6 @@
     (click (role button :name "Add batch"))
     (run-effect 3)
     (click (role button :name "Save log"))
-    (expect-saved 1 "log-copy.txt" "batch 1\nbatch 3\n")
+    (expect-download 1 "log-copy.txt" "batch 1\nbatch 3\n")
   )
 )

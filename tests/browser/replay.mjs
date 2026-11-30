@@ -53,6 +53,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { launch } from "./cdp.mjs";
+import { installSpecFiles } from "./spec-files.mjs";
 import { runtimeFiles } from "./args.mjs";
 import { configureSpecPage, readySpecPage } from "./page-profile.mjs";
 import { observeManualScrolls } from "./scroll-observation.mjs";
@@ -1208,6 +1209,10 @@ const STEPS = {
         // finishes instead of hanging.
         // File operations use Chrome's file, and crypto uses real WebCrypto
         // with manual test entropy; the step waits for the result turn.
+        if (e.kind === "fileService") {
+          if (e.req.request.kind !== 61) return { error: "a picker needs an explicit answer-open or answer-save-as" };
+          return Promise.resolve(rt.runEffect(id)).then(() => ({ used: false, files: true }));
+        }
         if (e.kind === "file" || e.kind === "crypto") {
           return Promise.resolve(rt.runEffect(id)).then(() => ({ used: false }));
         }
@@ -1228,6 +1233,7 @@ const STEPS = {
     );
     if (r.error) throw new Error(r.error);
     if (r.used) state.stub = null;
+    if (r.files) await syncSpecFiles(page, state);
     return settle(page);
   },
   "expect-request": async (page, s) => {
@@ -1368,9 +1374,33 @@ const STEPS = {
   },
   "expect-metric-delta": (page, s, state) => metricDelta(page, state, s, false),
   "expect-metric-delta-at-most": (page, s, state) => metricDelta(page, state, s, true),
-  // The files the app saved: in manual mode the runtime logs each `SAVE`
-  // with the Blob it would download, read back here as text.
-  "expect-saved": async (page, s) => {
+  "answer-open": (page, step, state) => answerPicker(page, step, state, 60),
+  "answer-save-as": (page, step, state) => answerPicker(page, step, state, 62),
+  "change-file": async (page, step, state) => {
+    await page.evaluate((name, text) => window.__specFiles.change(name, text), step.name, step.text);
+    const fixture = state.files.get(step.name);
+    if (fixture) state.files.set(step.name, { ...fixture, text: step.text, count: 1 });
+    await syncSpecFiles(page, state);
+  },
+  "revoke-file": (page, step, state) => setFilePermission(page, step, state, "denied"),
+  "prompt-file": (page, step, state) => setFilePermission(page, step, state, "prompt"),
+  "expect-file": async (page, step) => {
+    const text = await page.evaluate(name => window.__specFiles.contents(name), step.name);
+    if (text !== step.text) throw new Error(`file ${JSON.stringify(step.name)} has different contents`);
+  },
+  "expect-saved": async (page, step) => {
+    const saved = await page.evaluate(index => window.__specFiles.saved(index), step.index);
+    if (saved === null || saved.name !== step.name || saved.text !== step.text) {
+      throw new Error(`write ${step.index} has different name or contents`);
+    }
+  },
+  "expect-targets": async (page, step) => {
+    const count = await page.evaluate(() => Number(window.__rt.x.metric(9)));
+    if (count !== step.count) throw new Error(`expected ${step.count} live save targets, found ${count}`);
+  },
+  // Downloads are logged by the runtime in manual mode. The spec reads
+  // their exact Blob content without using a download manager.
+  "expect-download": async (page, s) => {
     const r = await page.evaluate(async (i) => {
       const log = window.__rt.saveLog;
       if (i < 1 || i > log.length) return { error: `the app saved ${log.length} files, so there is no save ${i}` };
@@ -1380,11 +1410,72 @@ const STEPS = {
     if (r.error) throw new Error(r.error);
     if (r.name !== s.name || r.text !== s.text) throw new Error(`save ${s.index} was ${JSON.stringify(r.name)} holding ${JSON.stringify(r.text)}, expected ${JSON.stringify(s.name)} holding ${JSON.stringify(s.text)}`);
   },
-  "expect-saves": async (page, s) => {
+  "expect-downloads": async (page, s) => {
     const n = await page.evaluate(() => window.__rt.saveLog.length);
     if (n !== s.count) throw new Error(`the app saved ${n} files, expected ${s.count}`);
   },
 };
+
+async function answerPicker(page, step, state, kind) {
+  const status = await page.evaluate(async (step, kind) => {
+    const rt = window.__rt;
+    const id = rt.issued[step.count - 1];
+    if (id === undefined) return "the effect occurrence was never issued";
+    const pending = rt.live.get(id);
+    if (pending?.kind !== "fileService" || pending.req.request.kind !== kind) {
+      return "the answer step does not match a pending picker";
+    }
+    let selection;
+    if (kind === 60) {
+      if (step.answer === "cancel") selection = null;
+      else {
+        if (!pending.req.request.multiple && step.files.length > 1) return "this open picker accepts only one file";
+        selection = window.__specFiles.open(step.files);
+      }
+    } else if (rt.fileService.saveInPlace) {
+      if (step.answer === "download") return "save-in-place is enabled";
+      selection = step.answer === "cancel" ? null : window.__specFiles.save(step.name);
+    } else {
+      if (step.answer !== "download") return "save-in-place is disabled";
+      selection = null;
+    }
+    if (!await rt.runEffect(id, { selection })) return "the picker was already answered";
+    return "";
+  }, step, kind);
+  if (status) throw new Error(status);
+  await syncSpecFiles(page, state);
+  return settle(page);
+}
+
+async function setFilePermission(page, step, state, value) {
+  await page.evaluate((name, permission) => window.__specFiles.permission(name, permission), step.name, value);
+  await syncSpecFiles(page, state);
+}
+
+async function syncSpecFiles(page, state) {
+  const updates = await page.evaluate(() => window.__specFiles.updates());
+  if (updates.length === 0) return;
+  for (const [name, entry] of updates) state.fileEntries.set(name, entry);
+  await installEnvironment(page, state);
+}
+
+async function fileActivation(page, step, state) {
+  const grant = state.activationTable.find(row => row.op === step.op).grant;
+  switch (grant) {
+    case "always": return true;
+    case "typed": return step.text !== "";
+    case "keyboard": return step.key !== "Escape";
+    case "pointer-down": return step.pointer !== "touch";
+    case "pointer-up": return state.pointers.get(step.id)?.kind === "touch";
+    case "clicked":
+      return onEl(page, step.loc, (element, op) => {
+        if (op === "check") return !element.checked;
+        if (op === "uncheck") return element.checked;
+        return !element.matches(":disabled");
+      }, step.op);
+    default: return false;
+  }
+}
 
 // Assertions inspect a held frame without delivering it. An occurrence's
 // target and pending request must be resolved only after earlier reports
@@ -1398,7 +1489,7 @@ async function isOccurrence(page, step, state) {
     return entry?.kind !== "http" && entry?.kind !== "fetch";
   }, step.count);
   if (step.op.startsWith("expect-")) return false;
-  if (["hold-reports", "release-reports", "mark-metrics", "stub-http", "stub-http-reject", "set-online", "set-visibility", "scroll", "report-size", "report-seen", "set-media", "progress-effect", "storage-elsewhere", "storage-elsewhere-removed", "storage-elsewhere-cleared"].includes(step.op)) return false;
+  if (["hold-reports", "release-reports", "mark-metrics", "stub-http", "stub-http-reject", "set-online", "set-visibility", "scroll", "report-size", "report-seen", "set-media", "progress-effect", "storage-elsewhere", "storage-elsewhere-removed", "storage-elsewhere-cleared", "change-file", "revoke-file", "prompt-file"].includes(step.op)) return false;
   if (step.op === "emit-port") return page.evaluate((port) => window.__rt.portDecls.get(port)?.delivery !== 2, step.port);
   if (step.op === "paste-text") return page.evaluate(loc => {
     const root = window.__rt.root;
@@ -1445,6 +1536,8 @@ const SETUP = {
   "max-paste-bytes": (out, step) => { out.mount.maxPasteBytes = step.count; },
   "max-crypto-bytes": (out, step) => { out.mount.maxCryptoBytes = step.count; },
   "max-crypto-iterations": (out, step) => { out.mount.maxCryptoIterations = step.count; },
+  "save-in-place": (out, step) => { out.mount.manualSaveInPlace = step.value; },
+  "max-save-bytes": (out, step) => { out.mount.maxSaveBytes = step.count; },
   "initial-online": () => {},
   "initial-visibility": () => {},
   "initial-media": () => {},
@@ -1454,7 +1547,7 @@ const SETUP = {
   "time-zone": () => {},
   file: (out, s) => {
     if (out.files.has(s.name)) throw new Error(`file ${JSON.stringify(s.name)} is declared twice`);
-    out.files.set(s.name, { type: s.type, text: s.text, count: s.count });
+    out.files.set(s.name, { type: s.type, text: s.text, count: s.count, writable: s.writable });
   },
   // The runtime's maxOutputBytes mount option.
   "max-output-bytes": (out, s) => {
@@ -1478,7 +1571,7 @@ function checkGrammar(file) {
 }
 
 function setupOf(spec) {
-  const out = { environment: spec.environment, mountRoot: spec.mount_root, files: new Map(), mount: {} };
+  const out = { environment: spec.environment, mountRoot: spec.mount_root, files: new Map(), mount: { manualSaveInPlace: true } };
   if (!out.environment) throw new Error("the parser did not supply the resolved environment");
   if (!out.mountRoot) throw new Error("the parser did not supply resolved mount-root facts");
   for (const s of spec.setup) {
@@ -1549,12 +1642,13 @@ const ENVIRONMENT_SECTIONS = {
 
 async function installEnvironment(page, state, seed = false) {
   if (state.environmentScript !== null) await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: state.environmentScript });
-  const install = (environment, mount, seed, appliers, mountRoot) => {
+  const install = (environment, mount, seed, appliers, mountRoot, files, installFiles) => {
     if (window !== window.top) return;
     window.__env = environment;
     window.__mountOptions = { ...mount, environment: {} };
     window.__mountRoot = mountRoot;
     window.__manualFx = true;
+    if (files !== null) eval(`(${installFiles})`)(files);
     for (const source of appliers) eval(`(${source})`)(environment, seed);
     for (const [name, full] of [["localStorage", mount.manualLocalStorageFull], ["sessionStorage", mount.manualSessionStorageFull]]) {
       if (!full) continue;
@@ -1567,7 +1661,7 @@ async function installEnvironment(page, state, seed = false) {
   // current document unchanged; an exhausted future seed fails its reader
   // at mount rather than falling back to real entropy or wrapping to zero.
   const environment = { ...state.environment, seed: seed ? state.environment.seed : (BigInt(state.environment.seed) + 1n).toString() };
-  const args = [environment, state.mount, seed, Object.values(ENVIRONMENT_SECTIONS).map(String), state.mountRoot];
+  const args = [environment, state.mount, seed, Object.values(ENVIRONMENT_SECTIONS).map(String), state.mountRoot, state.fileEntries === null ? null : [...state.fileEntries], String(installSpecFiles)];
   const result = await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${install})(...${JSON.stringify(args)})` });
   state.environmentScript = result.identifier;
 }
@@ -1734,6 +1828,8 @@ for (const spec of specs) {
     const setup = setupOf(spec);
     await page.evaluateOnNewDocument(fs.readFileSync(files["locate.js"], "utf8"));
     const state = { context, stub: null, mark: null, doc: null, loads: 0, files: setup.files, environment: setup.environment, mountRoot: setup.mountRoot, mount: setup.mount, environmentScript: null, holdingReports: false, pointers: new Map(), activationTable: spec.activation_table, keyTable: spec.key_table, keyDefaults: spec.unmodelled_key_defaults, keyControlTypes: spec.key_control_types };
+    const fileSteps = new Set(["answer-open", "answer-save-as", "change-file", "revoke-file", "prompt-file", "expect-saved", "expect-file", "expect-targets"]);
+    state.fileEntries = spec.steps.some(step => fileSteps.has(step.op)) ? new Map(setup.files) : null;
     if (!Array.isArray(state.activationTable) || state.activationTable.length !== Object.keys(STEPS).length ||
       new Set(state.activationTable.map((row) => row.op)).size !== state.activationTable.length ||
       state.activationTable.some((row) => !Object.hasOwn(STEPS, row.op))) throw new Error("parser activation table does not name every replay step exactly once");
@@ -1765,7 +1861,12 @@ for (const spec of specs) {
       const h = STEPS[s.op];
       if (h === undefined) throw new Error(`${s.op} has no handler in this runner`);
       if (await isOccurrence(page, s, state)) await releaseReports(page);
+      if (state.fileEntries !== null) {
+        const activate = await fileActivation(page, s, state);
+        await page.evaluate(value => { window.__rt.manualFileActivation = value; }, activate);
+      }
       await h(page, s, state);
+      if (state.fileEntries !== null) await page.evaluate(() => { window.__rt.manualFileActivation = false; });
       if (state.dialogError) throw new Error(state.dialogError);
       if (!state.holdingReports) await releaseReports(page);
       if (pageErrors(page).length) throw new Error(`page error: ${pageErrors(page).join("; ")}`);

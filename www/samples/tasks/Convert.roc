@@ -213,7 +213,7 @@ Convert := [].{
 				# region save
 				# The save command, issued in the turn of the click that
 				# posted the file, so the browser sees the user's gesture.
-				Engine.on_post(v.map(|s| s.save), |f| [Engine.command(File.save(f, {}))], Engine.ignore({})),
+				Engine.on_post(v.map(|s| s.save), |f| [Engine.command(File.download(f, {}))], Engine.ignore({})),
 				# endregion save
 				Html.p_s(v.map(|s| s.status), [Engine.test_id("status")]),
 			],

@@ -3660,7 +3660,9 @@ export class RocEngineRuntime {
       targets: () => this.saveTargets.values(),
       maxSaveBytes: options.maxSaveBytes,
       maxFileBytes: this.maxFileBytes,
+      manualSaveInPlace: this.manual ? options.manualSaveInPlace : undefined,
     });
+    this.manualFileActivation = false;
     // A worker whose linear memory has grown past this many bytes is retired
     // after its job (memory never shrinks, and a prepared state may keep
     // it): the next job that needs a worker starts a fresh one.
@@ -5212,12 +5214,20 @@ export class RocEngineRuntime {
     return effect;
   }
 
-  runFileService(fx, entry) {
+  runFileService(fx, entry, selection) {
+    const manual = this.manual ? {
+      activation: entry.activation,
+      selection,
+      pendingReplaces: new Set([...this.live.values()].filter(item =>
+        item.kind === "fileService" && item.req.request.kind === FILE_REPLACE
+      ).map(item => item.req.request.entry)),
+    } : undefined;
+    entry.running = true;
     // Call before awaiting so picker activation is still that of the event.
-    return this.fileService.run(fx.request, fx.handles).then(answer => {
+    return this.fileService.run(fx.request, fx.handles, manual).then(answer => {
       if (this.live.get(fx.id) !== entry || this.ending) {
         answer.settled?.();
-        return;
+        return false;
       }
       this.result(fx.id, {
         serviceResult: answer,
@@ -5225,6 +5235,7 @@ export class RocEngineRuntime {
         isLive: () => this.live.get(fx.id) === entry,
         discard: () => answer.settled?.(),
       });
+      return true;
     }).catch(error => {
       if (this.live.get(fx.id) === entry && !this.ending) this.contain(error, "executor");
     });
@@ -6128,10 +6139,12 @@ export class RocEngineRuntime {
     if (fx.serviceKind !== undefined) this.serviceRoutes.set(fx.id, fx.serviceKind);
     switch (fx.op) {
       case "fileService": {
-        const entry = { kind: "fileService", req: fx, cancel() {} };
+        const entry = { kind: "fileService", req: fx, activation: this.manualFileActivation, cancel() {} };
         this.live.set(fx.id, entry);
-        if (this.manual) this.issued.push(fx.id);
-        else this.runFileService(fx, entry);
+        if (this.manual) {
+          this.issued.push(fx.id);
+          if (fx.request.kind !== FILE_REPLACE && !entry.activation) this.runFileService(fx, entry);
+        } else this.runFileService(fx, entry);
         return;
       }
       case "opportunity":
@@ -7241,6 +7254,10 @@ export class RocEngineRuntime {
     if (e.kind === "work") {
       this.live.delete(id);
       return new Promise((resolve) => this.startWork(e.req, () => resolve(true)));
+    }
+    if (e.kind === "fileService") {
+      if (e.req.request.kind !== FILE_REPLACE && !Object.hasOwn(answer, "selection")) return false;
+      return this.runFileService(e.req, e, answer.selection);
     }
     // Crypto and file operations are really performed; each promise resolves
     // once its result turn was delivered or cancellation dropped the answer.

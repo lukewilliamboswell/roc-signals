@@ -82,6 +82,9 @@ Cli := [].{
 	## The runner removes its model entries for the returned tokens.
 	released_targets! : () => List(U64)
 
+	## Reclaim retired file handle slots after applying each batch.
+	released_files! : () => List(U64)
+
 	## The SHA-256 digest of `bytes` (32 bytes), as the browser's WebCrypto
 	## computes it for a file's digest, so a spec gets the same digest in
 	## both runners.

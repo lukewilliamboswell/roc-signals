@@ -482,7 +482,7 @@ LabApp := [].{
 						Html.placeholder({}, "<div></div>", || Engine.element("worker-pool-panel", [Engine.class("block"), Engine.attr("role", "region"), Html.aria_label("Worker pool"), Engine.test_id("pool-panel")], [])),
 					],
 				),
-				Engine.on_post(cells.work.save.signal(), |file| [Engine.command(File.save(file, {}))], Engine.ignore({})),
+				Engine.on_post(cells.work.save.signal(), |file| [Engine.command(File.download(file, {}))], Engine.ignore({})),
 				Html.p_s(cells.work.refused.signal().map(|count| "Refused at the in-flight bound and retried: ${count.to_str()}"), [Engine.class("hint"), Engine.test_id("refused")]),
 				Html.ul(
 					[Engine.class("grid gap-2"), Html.aria_label("Jobs")],

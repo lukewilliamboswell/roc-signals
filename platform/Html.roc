@@ -1,9 +1,10 @@
 import parser.Markup
-import engine.Engine exposing [Attr, Elem, FilesHandler, Handler, HandlerOf, Signal]
+import engine.Engine exposing [Attr, Elem, Handler, HandlerOf, Signal]
 import engine.Layout
 import engine.EngineMarkup
 import engine.Web
 import engine.Spelling
+import Engine as WebEngine
 import MarkupLiteral
 
 ## Typed helpers for common HTML elements, attributes and events, built on
@@ -287,9 +288,9 @@ Html := [].{
 	## `file_input(name, { selection: Multiple }, handler)`. The browser opens
 	## its own chooser when the user activates it; `handler`
 	## (`State.set_value`) receives the chosen files as handles.
-	file_input : Signal(ctx, Str), FileInputProps, FilesHandler(ctx) -> Elem(ctx)
+	file_input : Signal(ctx, Str), FileInputProps, WebEngine.FilesHandler(ctx) -> Elem(ctx)
 	file_input = |name, FileInputProps.({ selection, accept }), h| {
-		attrs = [Engine.attr_s("aria-label", name), Engine.attr("type", "file"), Engine.on_files(Change, h)]
+		attrs = [Engine.attr_s("aria-label", name), Engine.attr("type", "file"), WebEngine.on_files(Change, h)]
 		with_accept = match accept {
 			Any => attrs
 			Types(types) => attrs.append(Engine.attr("accept", types))
@@ -304,14 +305,14 @@ Html := [].{
 	## Make the element a drop target for files: `handler` (`State.set_value`)
 	## receives the files dropped on it or a descendant, and the browser does
 	## not open them.
-	on_drop_files : FilesHandler(ctx) -> Attr(ctx)
-	on_drop_files = |h| Engine.on_files(Drop, h)
+	on_drop_files : WebEngine.FilesHandler(ctx) -> Attr(ctx)
+	on_drop_files = |h| WebEngine.on_files(Drop, h)
 
 	## `handler` (`State.set_value`) receives the files pasted into the element
 	## or a descendant (an image copied from another app, say). A paste that
 	## carries no files reaches no handler.
-	on_paste_files : FilesHandler(ctx) -> Attr(ctx)
-	on_paste_files = |h| Engine.on_files(Paste, h)
+	on_paste_files : WebEngine.FilesHandler(ctx) -> Attr(ctx)
+	on_paste_files = |h| WebEngine.on_files(Paste, h)
 
 	## Mark this element as the nearest pointer zone under it. Empty text
 	## disables it without removing the element or changing its identity.

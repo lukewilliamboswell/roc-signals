@@ -124,9 +124,14 @@ export function decodeFileRequest(kind, payload, handleCount) {
       };
       if (request.entry === 0n) throw new Error("zero file entry in a replace request");
       break;
-    case FILE_SAVE_AS:
-      request = { kind, name: text(), accept: types(), contents: contents() };
+    case FILE_SAVE_AS: {
+      const name = text();
+      if (!name || name === "." || name === ".." || /[\\/\0]/.test(name) || encoder.encode(name).length > 255) {
+        throw new Error("save-as requires a nonempty leaf name of at most 255 UTF-8 bytes");
+      }
+      request = { kind, name, accept: types(), contents: contents() };
       break;
+    }
     default:
       throw new Error(`unknown file service ${kind}`);
   }
@@ -145,12 +150,13 @@ function pickerTypes(accept) {
 }
 
 export class FileService {
-  constructor({ win, download, targets, maxSaveBytes, maxFileBytes }) {
+  constructor({ win, download, targets, maxSaveBytes, maxFileBytes, manualSaveInPlace }) {
     this.win = win;
     this.download = download;
     this.targets = targets;
     this.maxSaveBytes = saveBytesLimit(maxSaveBytes);
     this.maxFileBytes = maxFileBytes;
+    this.manualSaveInPlace = manualSaveInPlace;
     this.nextEntry = 1n;
     this.identities = Promise.resolve();
     this.pendingTargets = new Set();
@@ -162,7 +168,7 @@ export class FileService {
   }
 
   get saveInPlace() {
-    return typeof this.win.showOpenFilePicker === "function" && typeof this.win.showSaveFilePicker === "function";
+    return this.manualSaveInPlace ?? (typeof this.win.showOpenFilePicker === "function" && typeof this.win.showSaveFilePicker === "function");
   }
 
   reset() {
@@ -170,8 +176,8 @@ export class FileService {
     this.closeInput?.();
   }
 
-  hasActivation() {
-    return this.win.navigator.userActivation?.isActive === true;
+  hasActivation(manual) {
+    return manual?.activation ?? (this.win.navigator.userActivation?.isActive === true);
   }
 
   // Serialize only the identity comparisons. A comparison can await while
@@ -202,14 +208,14 @@ export class FileService {
     return answer;
   }
 
-  async snapshots(handles, writable, generation) {
+  async snapshots(handles, writable, generation, manual) {
     const snapshots = [];
     try {
       for (const handle of handles) {
         if (generation !== this.generation) throw new Error("file service was reset");
         const file = await handle.getFile();
         let target;
-        if (writable === "handoff" || (writable && await this.writePermission(handle) === "granted")) {
+        if (writable === "handoff" || (writable && await this.writePermission(handle, manual) === "granted")) {
           target = await this.identify(handle, (found) => {
             this.pendingTargets.add(found);
             return found;
@@ -253,15 +259,15 @@ export class FileService {
     };
   }
 
-  async writePermission(handle) {
+  async writePermission(handle, manual) {
     try {
       const status = await handle.queryPermission(permission);
       if (status === "granted" || status === "denied") return status;
-      if (!this.hasActivation()) return "noActivation";
+      if (!this.hasActivation(manual)) return "noActivation";
       return await handle.requestPermission(permission);
     } catch (error) {
       if (error?.name === "SecurityError" || error?.name === "NotAllowedError") {
-        return this.hasActivation() ? "denied" : "noActivation";
+        return this.hasActivation(manual) ? "denied" : "noActivation";
       }
       throw error;
     }
@@ -299,27 +305,28 @@ export class FileService {
     });
   }
 
-  async choose(request, generation) {
-    if (!this.hasActivation()) return result("noActivation");
+  async choose(request, generation, manual) {
+    if (!this.hasActivation(manual)) return result("noActivation");
     if (this.picking) return result(request.kind === FILE_OPEN ? "refused" : "busy");
     this.picking = true;
     try {
+      if (manual?.selection === null) return result("canceled");
       if (request.kind === FILE_SAVE_AS) {
-        const handle = await this.win.showSaveFilePicker({
+        const handle = manual === undefined ? await this.win.showSaveFilePicker({
           suggestedName: request.name,
           types: pickerTypes(request.accept),
-        });
+        }) : manual.selection;
         if (generation !== this.generation) return result("refused");
-        return await this.saveSelected(handle, request, generation);
+        return await this.saveSelected(handle, request, generation, manual);
       }
       let snapshots;
-      if (this.saveInPlace) {
-        const handles = await this.win.showOpenFilePicker({
+      if (this.saveInPlace || manual !== undefined) {
+        const handles = manual === undefined ? await this.win.showOpenFilePicker({
           multiple: request.multiple,
           types: pickerTypes(request.accept),
-        });
+        }) : manual.selection;
         if (handles.length > SLOTS) return tooLarge({ count: handles.length, limit: SLOTS });
-        snapshots = await this.snapshots(handles, request.writable, generation);
+        snapshots = await this.snapshots(handles, request.writable && this.saveInPlace, generation, manual);
       } else {
         const picked = await this.pickInput(request);
         if (picked === null) return result("canceled");
@@ -334,7 +341,7 @@ export class FileService {
     } catch (error) {
       if (error?.name === "AbortError") return result("canceled");
       if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
-        return result(this.hasActivation() ? "denied" : "noActivation");
+        return result(this.hasActivation(manual) ? "denied" : "noActivation");
       }
       return unavailable(error);
     } finally {
@@ -342,15 +349,15 @@ export class FileService {
     }
   }
 
-  async saveSelected(handle, request, generation) {
+  async saveSelected(handle, request, generation, manual) {
     const target = await this.identify(handle, (found) => {
-      if (this.writing.has(found.entry)) return null;
+      if (this.writing.has(found.entry) || manual?.pendingReplaces.has(found.entry)) return null;
       this.writing.set(found.entry, found);
       return found;
     });
     if (target === null) return result("busy");
     try {
-      const permitted = await this.writePermission(handle);
+      const permitted = await this.writePermission(handle, manual);
       if (permitted !== "granted") return result(permitted === "noActivation" ? "noActivation" : "denied");
       if (generation !== this.generation) return result("refused");
       const before = await handle.getFile();
@@ -365,11 +372,11 @@ export class FileService {
     }
   }
 
-  async replace(target, request, generation) {
+  async replace(target, request, generation, manual) {
     if (this.writing.has(target.entry)) return result("busy");
     this.writing.set(target.entry, target);
     try {
-      const allowed = await this.writePermission(target.handle);
+      const allowed = await this.writePermission(target.handle, manual);
       if (allowed !== "granted") return result(allowed === "noActivation" ? "noActivation" : "denied");
       if (generation !== this.generation) return result("refused");
       const written = await this.write(target, request.source, request.overwrite ? null : request, generation);
@@ -447,7 +454,7 @@ export class FileService {
     }
   }
 
-  async run(request, handles) {
+  async run(request, handles, manual) {
     const generation = this.generation;
     if (this.active >= SLOTS) return result("refused");
     const target = request.kind === FILE_REPLACE ? handles[0] : undefined;
@@ -459,7 +466,7 @@ export class FileService {
       if (bytes !== undefined) {
         const limit = this.maxSaveBytes;
         if (bytes.length > limit) return tooLarge({ count: bytes.length, limit });
-        request = { ...request, source: { bytes: bytes.slice() } };
+        request = { ...request, source: { bytes } };
       } else {
         const file = handles[request.kind === FILE_REPLACE ? 1 : 0];
         if (length > BigInt(this.maxFileBytes)) return tooLarge({ count: length, limit: this.maxFileBytes });
@@ -475,15 +482,15 @@ export class FileService {
     this.active += 1;
     try {
       if (request.kind === FILE_REPLACE) {
-        return await this.replace(target, request, generation);
+        return await this.replace(target, request, generation, manual);
       }
       if (request.kind === FILE_SAVE_AS && !this.saveInPlace) {
-        if (!this.hasActivation()) return result("noActivation");
+        if (!this.hasActivation(manual)) return result("noActivation");
         const { blob = new Blob([request.source.bytes]) } = request.source;
         this.download({ name: request.name, type: blob.type, blob });
         return result("downloaded");
       }
-      return await this.choose(request, generation);
+      return await this.choose(request, generation, manual);
     } catch (error) {
       return unavailable(error);
     } finally {

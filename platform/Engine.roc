@@ -2,6 +2,8 @@ import WebEffects
 import FileType
 import engine.Engine as SharedEngine
 import Layout
+import FileInternal
+import FileType as CheckedFileType
 import Web
 
 ## The Web platform’s Engine API forwards to the shared engine package.
@@ -405,7 +407,7 @@ Engine := [].{
 	Handler(ctx) : SharedEngine.Handler(ctx)
 
 	## File events use that same family with received handles and refusals.
-	FilesHandler(ctx) : SharedEngine.FilesHandler(ctx)
+	FilesHandler(ctx) : HandlerOf(ctx, Received)
 
 	## A file the user gave the app, or a range of one (`File.slice`): a handle
 	## with its `name`, `size` and `mime` type, never its bytes on the page. Send
@@ -414,16 +416,29 @@ Engine := [].{
 	## for. For a small file, `read_bytes({})` and `read_utf8({})` ask for its
 	## bytes on the page instead. A file stays available while any value holds
 	## it, and is released when nothing does.
-	File : SharedEngine.File
+	File : FileInternal.File
+
+	## A permitted entry and the snapshot its next replacement expects.
+	SaveTarget : FileInternal.SaveTarget
+
+	## Picker and handoff file metadata checked by its constructor.
+	FileType : CheckedFileType
+
+	## Why the browser refused permission to open or write a file.
+	DeniedReason : FileInternal.DeniedReason
+
+	## A failed confirmation of whether a write committed or a committed
+	## write whose snapshot could not be returned.
+	UncertainReason : FileInternal.UncertainReason
 
 	## The files one event delivered, and how many more it carried than the
 	## instance could hold (they were not delivered).
-	Received : SharedEngine.Received
+	Received : FileInternal.Received
 
 	## How much a read of a file into the page accepts: `max_bytes`, 8 MiB
 	## unless the app says otherwise (`file.read_bytes({ max_bytes: n })`),
 	## under the page's `maxFileBytes` ceiling.
-	ReadProps : SharedEngine.ReadProps
+	ReadProps : FileInternal.ReadProps
 
 	## Browser cache policy for HTTP and downloaded files.
 	Cache : SharedEngine.Cache
@@ -443,10 +458,10 @@ Engine := [].{
 	HttpFailure : SharedEngine.HttpFailure
 
 	## A fetched response, with its body retained as a file handle.
-	Fetched : SharedEngine.Fetched
+	Fetched : FileInternal.Fetched
 
 	## Why a fetch produced no response file.
-	FetchFailure : SharedEngine.FetchFailure
+	FetchFailure : FileInternal.FetchFailure
 
 	## Errors for an app that explicitly classifies a fetched response's status
 	## and keeps only a 2xx file body. File.fetch itself returns every status.
@@ -548,30 +563,30 @@ Engine := [].{
 
 	## Ask for a URL backed by the file's retained browser handle.
 	object_url : File -> Ask(Str, FileError)
-	object_url = SharedEngine.object_url
+	object_url = FileInternal.File.object_url
 
 	## Ask for the digest of the file or range, without copying it into the page.
 	sha256 : File -> Ask(List(U8), FileError)
-	sha256 = SharedEngine.sha256
+	sha256 = FileInternal.File.sha256
 
 	## Read a bounded file or range into the page as bytes.
 	read_bytes : File, ReadProps -> Ask(List(U8), FileError)
-	read_bytes = SharedEngine.read_bytes
+	read_bytes = FileInternal.File.read_bytes
 
 	## Read a bounded file or range into the page as UTF-8 text.
 	read_utf8 : File, ReadProps -> Ask(Str, FileError)
-	read_utf8 = SharedEngine.read_utf8
+	read_utf8 = FileInternal.File.read_utf8
 
 	## Send a file or range as the body of an HTTP request.
 	upload : File, UploadProps -> Ask(Response, HttpFailure)
-	upload = SharedEngine.upload
+	upload = FileInternal.File.upload
 
 	## Fetch an HTTP response whose body stays outside the page as a file.
 	fetch : FetchProps -> Ask(Fetched, FetchFailure)
-	fetch = SharedEngine.fetch
+	fetch = FileInternal.File.fetch
 
 	## Browser fetch options; only the URL is required.
-	FetchProps : SharedEngine.FetchProps
+	FetchProps : FileInternal.FetchProps
 
 	## HTTP options; only the URL is required.
 	HttpProps : WebEffects.HttpProps
@@ -584,7 +599,7 @@ Engine := [].{
 	## by default), `headers` (none by default) and `timeout` (`Unlimited`
 	## by default, or `Ms(ms)`).
 	## Credentials default to SameOrigin; Include permits credentials across origins.
-	UploadProps : SharedEngine.UploadProps
+	UploadProps : FileInternal.UploadProps
 
 	## A piece of state as context `ctx` sees it, holding an `s`.
 	## `state` makes a local one, `Cell.state` gives a cell as one, and a
@@ -746,7 +761,7 @@ Engine := [].{
 	##
 	## Each tag carries what the tag of the same name in [Request] carries,
 	## and a value written as a tag (`Title("Inbox")`), or built by
-	## `File.save` or a port command's `send`, fits a list of either type.
+	## `File.download` or a port command's `send`, fits a list of either type.
 	Command : SharedEngine.Command
 
 	## The result of an awaited request: an HTTP response (`Http`, with any status),
@@ -811,7 +826,7 @@ Engine := [].{
 	##
 	## A task's job reads files with effects that answer it too, and a task
 	## that passes it on answers `Worker.Error`'s `Failed`.
-	FileError : SharedEngine.FileError
+	FileError : FileInternal.FileError
 
 	## Why a `Work` request produced no answer: the worker's instance faulted
 	## running the job (`Contract`, `ResourceLimit`, `OutOfMemory`, `AppCrash`
@@ -833,7 +848,7 @@ Engine := [].{
 	## A file a task's job is writing: make one with `Files.build!`, append
 	## to it with `append!` and `append_file!`, and `finish!` it into a
 	## [File]. It lives only in the job that opened it.
-	Builder : SharedEngine.Builder
+	Builder : FileInternal.Builder
 
 	## What an effect site does with a result: what it writes, given the value
 	## the request was issued for and its typed result. Make one with `State.on_result`
@@ -1304,7 +1319,7 @@ Engine := [].{
 	## handler with the same generic decisions and reducers as a text handler;
 	## see `Html.file_input`.
 	on_files : [Change, Drop, Paste], FilesHandler(ctx) -> Attr(ctx)
-	on_files = SharedEngine.on_files
+	on_files = FileInternal.on_files
 
 	## What the host drives: an app built with `program` or `program_boot`, bound
 	## as the app's `main`. The platform mounts it with the boot data and runs one
