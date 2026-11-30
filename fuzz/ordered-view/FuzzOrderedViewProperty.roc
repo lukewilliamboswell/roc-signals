@@ -389,10 +389,15 @@ run = |ops| {
 					if now.text - was.text != drawing(key) or now.attrs != was.attrs {
 						crash "ordered-view: ${Str.inspect(op)} wrote ${(now.text - was.text).to_str()} texts and ${(now.attrs - was.attrs).to_str()} attributes, not ${drawing(key).to_str()} texts"
 					}
-				Pick(key) =>
-					if now.attrs - was.attrs != drawing(key) or now.evals - was.evals != drawing(key) or now.text != was.text {
-						crash "ordered-view: ${Str.inspect(op)} cost ${Str.inspect({ evals: now.evals - was.evals, attrs: now.attrs - was.attrs })}, not ${drawing(key).to_str()} of each"
+				Pick(key) => {
+					# A table selection marks the drawn row of the one key it wrote
+					# when one is fewer than the rows a view draws, and every drawn
+					# row (which prune) otherwise.
+					evals = after_views.fold(0, |acc, keys| if (keys.len() > 1) acc + (if (keys.contains(key)) 1 else 0) else acc + keys.len())
+					if now.attrs - was.attrs != drawing(key) or now.evals - was.evals != evals or now.text != was.text {
+						crash "ordered-view: ${Str.inspect(op)} cost ${Str.inspect({ evals: now.evals - was.evals, attrs: now.attrs - was.attrs })}, not ${Str.inspect({ evals, attrs: drawing(key) })}"
 					}
+				}
 				_ => {}
 			}
 		}
@@ -426,6 +431,8 @@ fuzz_target = Fuzz.target_with!({
 		ex("filtered-rows-enter-and-leave", [9, 0, 1, 4, 2, 0, 8, 4, 0, 11, 4, 9, 12, 6, 2]),
 		# Hide, move 3 last, rewrite, show, undo of a rewrite (nothing), remove 3.
 		ex("hidden-rewrite-and-show", [15, 0, 0, 1, 3, 1, 7, 1, 77, 14, 0, 0, 6, 0, 0, 5, 3, 0]),
+		# Found by a campaign: a pick of a key drawn in one view while two views draw one row each.
+		ex("pick-beside-one-row-windows", [10, 0, 1, 8, 0, 0]),
 	],
 	generator: Fuzz.map(Fuzz.list(Fuzz.u8, 240), |bytes| { events: bytes }),
 	test!,
