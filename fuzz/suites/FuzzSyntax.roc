@@ -5,6 +5,7 @@ app [target] {
 	p10: "../reconcile/fuzz-package.roc",
 	p11: "../fx-admission/fuzz-package.roc",
 	p12: "../file-type/fuzz-package.roc",
+	p13: "../table-write-matrix/fuzz-package.roc",
 	p2: "../scm-parse/fuzz-package.roc",
 	p3: "../protocol-facts/fuzz-package.roc",
 	p4: "../url/fuzz-package.roc",
@@ -30,6 +31,7 @@ import p9.FuzzFxCoreProperty
 import p10.FuzzReconcileProperty
 import p11.FuzzFxAdmissionProperty
 import p12.FuzzFileTypeProperty
+import p13.FuzzTableWriteMatrixProperty
 
 target = Star.suite([
 	FuzzLinksProperty.target,
@@ -45,4 +47,5 @@ target = Star.suite([
 	FuzzReconcileProperty.target,
 	FuzzFxAdmissionProperty.target,
 	FuzzFileTypeProperty.target,
+	FuzzTableWriteMatrixProperty.target,
 ])

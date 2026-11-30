@@ -56,6 +56,9 @@ Targets := [].{
 		{ name: "log-explorer", main: "examples/log-explorer/fuzz-index.roc", property: "examples/log-explorer/FuzzLogExplorerProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
 		{ name: "log-scroll-map", main: "examples/log-explorer/fuzz-scroll-map.roc", property: "examples/log-explorer/FuzzLogScrollMapProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
 		{ name: "table-changes", main: "fuzz/table-changes/main.roc", property: "fuzz/table-changes/FuzzTableChangesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "table-write-matrix", main: "fuzz/table-write-matrix/main.roc", property: "fuzz/table-write-matrix/FuzzTableWriteMatrixProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-core", main: "fuzz/fx-core/main.roc", property: "fuzz/fx-core/FuzzFxCoreProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
@@ -427,7 +430,69 @@ Targets := [].{
 		for outcome in List.map2($ready, judged, |target, result| { target, code: result.code, output: result.output }) {
 			$outcomes = $outcomes.append({ name: outcome.target.name, problems: if (outcome.code == 0) [] else ["fuzz smoke ${outcome.target.name}: ${outcome.output.trim()}; see ${o.build_dir}/fuzz-smoke/${outcome.target.name}"] })
 		}
-		Ok($outcomes)
+		lowered = Targets.lowered_replays!(o, fuzzes)?
+		Ok($outcomes.map(|outcome| { ..outcome, problems: outcome.problems.concat(lowered.keep_if(|l| l.name == outcome.name).map(|l| l.problems).join()) }))
+	}
+
+	## Suites whose fixed examples `fuzz-smoke` also replays on builds in
+	## these lowerings, beside its own profile. Their members are
+	## allocation-scaling gates: a lost hold on a column, the route list or
+	## a table's rows has shown under Boxy (`--specialize=no`, the default
+	## of the development and shipping builds) and not in a specialized
+	## build, so each must pass in every lowering an app may ship
+	## (roc-lang/roc#TBD-boxy-cross-module).
+	lowered_suites : List({ suite : Str, builds : List({ label : Str, flags : List(Str) }) })
+	lowered_suites = [
+		{
+			suite: "fuzz/suites/FuzzScaling.roc",
+			builds: [
+				{ label: "size", flags: ["--opt=size"] },
+				{ label: "dev", flags: ["--opt=dev"] },
+				{ label: "speed-specialize-no", flags: ["--opt=speed", "--specialize=no"] },
+				{ label: "speed", flags: ["--opt=speed", "--specialize=yes"] },
+			],
+		},
+	]
+
+	## Build each selected member's lowered suite once per lowering and
+	## replay the member's fixed examples on each build. A failed build, or
+	## a replay that does not pass, is a problem of the member; the profile
+	## its own replay used is still judged by `fuzz_smoke_all!`.
+	lowered_replays! : SpecSuite.Options, List(Fuzz) => Try(List({ name : Str, problems : List(Str) }), _)
+	lowered_replays! = |o, fuzzes| {
+		var $builds = []
+		for entry in Targets.lowered_suites {
+			if fuzzes.any(|member| member.suite == entry.suite) {
+				suite_dir = "${o.build_dir}/fuzz-lowered/${entry.suite.drop_suffix(".roc")}"
+				for build in entry.builds {
+					SpecSuite.fresh_dir!("${suite_dir}/${build.label}")?
+					$builds = $builds.append({ suite: entry.suite, label: build.label, exe: "${suite_dir}/${build.label}/target", job: { program: o.compiler, args: ["build"].concat(build.flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", entry.suite, "--output=${suite_dir}/${build.label}/target"]), cwd: o.root } })
+				}
+			}
+		}
+		if $builds.is_empty() {
+			return Ok([])
+		}
+		built = Proc.parallel!($builds.map(|b| b.job), Proc.compiler_jobs!(FuzzTarget)?)?
+		var $problems = []
+		var $replays = []
+		for (b, result) in List.map2($builds, built, |b, result| (b, result)) {
+			for member in fuzzes.keep_if(|m| m.suite == b.suite) {
+				if result.code != 0 {
+					$problems = $problems.append({ name: member.name, problems: ["fuzz smoke ${member.name} (${b.label}): suite build exited ${result.code.to_str()}: ${result.output.trim()}"] })
+				} else {
+					dir = "${o.build_dir}/fuzz-lowered/${member.name}/${b.label}"
+					SpecSuite.fresh_dir!(dir)?
+					$replays = $replays.append({ name: member.name, label: b.label, job: { program: b.exe, args: ["--target=${member.name}", "check", "--timeout=1800"], cwd: dir } })
+				}
+			}
+		}
+		checked = Proc.parallel!($replays.map(|r| r.job), Proc.cpus!())?
+		for (r, result) in List.map2($replays, checked, |r, result| (r, result)) {
+			Proc.note!("== fuzz-smoke ${r.name} (${r.label}): exit ${result.code.to_str()}")
+			$problems = $problems.append({ name: r.name, problems: Targets.judge("${r.name}", result.code, result.output).map(|p| "${p} (${r.label})") })
+		}
+		Ok($problems)
 	}
 
 	browser! : SpecSuite.Options, Str, List(Str) => Try(List(Str), _)

@@ -769,7 +769,9 @@ sets against exact sets, at indices past 64), `fuzz/table-changes`
 drawn rows, against a filter, a sort and a slice of a plain list),
 `fuzz/fx-core` (`FxCore`'s request lifecycle against a model with an
 explicit depth for every follow-up) and `fuzz/reconcile` (`Reconcile.plan`
-applied to lists of up to thousands of keys). `fuzz/table-changes` and
+applied to lists of up to thousands of keys), and `fuzz/table-write-matrix`
+(every single-key keyed write of `TableCore.Table` and `Engine.Table`, from
+every state one key can be in, against a pure reference). `fuzz/table-changes` and
 `fuzz/view-follow` also replay fixed histories whose every turn states its
 outcome, kept as Roc values beside each target (`ChangeVectors.roc`,
 `FollowVectors.roc`): `roc test` on the target's root replays them against
@@ -814,7 +816,7 @@ not its inputs, carry the value.
 
 Every member is registered in `Targets.fuzz_targets`, with its standalone
 app, canonical property module and suite root, and every run starts from that
-registry. The six shared suite apps live in `fuzz/suites/`. Members with
+registry. The seven shared suite apps live in `fuzz/suites/`. Members with
 standalone builds use their own app as the suite root.
 
 | Suite | Members |
@@ -822,7 +824,8 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
-| `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `view-follow`, `fx-admission`, `fx-core`, `reconcile` |
+| `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -834,6 +837,18 @@ A new target joins an existing suite rather than adding a root: each root is
 one more compile of the engine package in every `check`, `fuzz-smoke` and CI
 shard. Pick a light suite; `fuzz/suites/FuzzRendering.roc` and `fuzz/suites/FuzzLifecycle.roc` carry
 the engine-driving targets and are the slowest to build.
+
+`fuzz/suites/FuzzScaling.roc` is a root of its own because it is built more
+than once. Its members are allocation-scaling gates: mounting n and 4n rows
+in a table view, an `each` and plain children, and folding n and 4n keyed
+writes over an `Engine.Table`, each must request less than six times the
+bytes at 4n, release everything it allocated, and give the expected
+commands or rows. An ownership loss that makes one of these quadratic has
+shown under Boxy (`--specialize=no`) and not in a specialized build, so
+`fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
+`--opt=size`, `--opt=dev`, `--opt=speed --specialize=no` and
+`--opt=speed --specialize=yes`, and replays each selected member's fixed
+examples on every one of those builds, beside its own profile's replay.
 
 The driver builds each selected suite once, verifies its complete
 `--list-targets` inventory, then selects each member with `--target=NAME`.
