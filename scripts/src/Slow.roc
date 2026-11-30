@@ -25,6 +25,7 @@ Slow := [].{
 		{ example: "unsafe-html", spec: "round-trip-html" },
 		{ example: "crypto", spec: "round-trip-lock-and-open" },
 		{ example: "file-effects", spec: "round-trip-open-and-save" },
+		{ example: "handoffs", spec: "round-trip" },
 		{ example: "form-builder", spec: "round-trip-answer-and-reorder" },
 		{ example: "kanban-board", spec: "round-trip-add-and-delete-a-card" },
 		{ example: "data-grid", spec: "round-trip-filter-and-page" },

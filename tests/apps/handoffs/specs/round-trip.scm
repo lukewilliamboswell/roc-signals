@@ -1,4 +1,5 @@
-(test "An empty launch settles and later links can repeat"
+(test "An empty launch accepts later links and releases a file on close"
+  (setup (file "notes.example" "application/example" "notes"))
   (steps
     (expect-text (test-id "status") "No launch")
     (handoff-link deep "example:open?id=1")
@@ -6,4 +7,10 @@
     (handoff-link deep "example:open?id=2")
     (expect-text (test-id "status") "example:open?id=2")
     (handoff-link deep "example:open?id=1")
-    (expect-text (test-id "status") "example:open?id=1")))
+    (expect-text (test-id "status") "example:open?id=1")
+    (handoff project data "notes.example")
+    (expect-text (test-id "status") "notes.example read only")
+    (expect-text (test-id "launch-phase") "Later")
+    (expect-files 1)
+    (click (role button :name "Close file"))
+    (expect-files 0)))
