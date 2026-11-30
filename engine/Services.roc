@@ -32,6 +32,10 @@ Services := [].{
 		exclusive : U64,
 	}
 
+	## The platform's deployment limit applied to a request's plain bytes.
+	## It returns a refusal in the same vocabulary as the request builder.
+	Budget : { kind : U16, payload : List(U8) } -> [None, Refused(List(U8))]
+
 	## The platform's answer and the engine's pre-admission outcomes.
 	Outcome : [Answered({ tag : U16, payload : List(U8), handles : List(HostHandle) }), Progress(Transfer), LocalRefused(List(U8)), Busy, Refused]
 

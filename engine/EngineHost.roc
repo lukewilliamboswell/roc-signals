@@ -27,6 +27,14 @@ EngineHost := [].{
 	## One service answer or the reason the engine refused to admit it.
 	ServiceOutcome : Services.Outcome
 
+	## Set the platform's deployment limits from its opaque mount bytes.
+	## The result checks requests after their own refusal and before exclusivity
+	## and the in-flight cap. A refusal writes no service command bytes.
+	ServiceBudget : Services.Budget
+
+	with_service_budget : Engine.Program(st), (List(U8) -> ServiceBudget) -> Engine.Program(st)
+	with_service_budget = Core.with_service_budget
+
 	## Construct a typed request. Its data crosses the host boundary only
 	## after admission, and its reader stays with the request's owning scope.
 	service_ask : Services.RequestData, (ServiceOutcome -> Try(output, error)) -> Engine.Ask(output, error)

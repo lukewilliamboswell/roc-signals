@@ -3445,7 +3445,7 @@ Core := [].{
 	take_cmds : App(st), List(U8) -> (App(st), List(U8))
 	take_cmds = |App.(AppBody.({ store, root, tx, programs })), buf| {
 		{ cmds, next, free, routes, work, paths, site_free, observations, fx } = tx
-		{ life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
+		{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
 		{ mounting, asked, types, seen: _ } = batch
 		var $cmds = cmds
 		if asked {
@@ -3457,7 +3457,7 @@ Core := [].{
 		} else if $cmds.len() == 1 {
 			$cmds = $cmds.clear()
 		}
-		fx2 = { life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: False, types: [], seen: Dict.empty() } }
+		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: False, types: [], seen: Dict.empty() } }
 		(App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2 }, programs }), $cmds)
 	}
 
@@ -3629,12 +3629,18 @@ Core := [].{
 		{ ..app_program, sections: app_program.sections.append({ section: declaration.section, bytes: declaration.bytes }) }
 	}
 
+	## Record the platform's immutable budget decoder at construction. Its
+	## per-instance predicate is built before any site mounts.
+	with_service_budget : Program(st), (List(U8) -> Services.Budget) -> Program(st)
+	with_service_budget = |app_program, configure| { ..app_program, service_budget: configure }
+
 	Program(st) :: {
 		version : U32,
 		startup : StartupProfile,
 		sections : List(Declaration),
 		ingress : RootIngress(st),
-		init : Catalogue, RootIngress(st), List(U8) -> (App(st), List(U8), List(U8)),
+		service_budget : List(U8) -> Services.Budget,
+		init : Catalogue, RootIngress(st), (List(U8) -> Services.Budget), List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		workers : List(Registration),
 		# Validated once when the static catalogue is authored. This immutable
@@ -3709,7 +3715,7 @@ Core := [].{
 			version: p.version,
 			tasks,
 			keys: || encode_declarations(sections),
-			init: |boot| init({ workers: tasks, ports, media }, p.ingress, boot),
+			init: |boot| init({ workers: tasks, ports, media }, p.ingress, p.service_budget, boot),
 			event: p.event,
 			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
 				if tx.fx.startup.pending {
@@ -3998,19 +4004,21 @@ mount_program = |{ max_inflight, profile, select_entry, build }| {
 			startup: profile,
 			sections: [],
 			ingress: NoIngress,
-			init: |names, ingress, boot| {
+			service_budget: |_| unlimited_services,
+			init: |names, ingress, configure_budget, boot| {
 				empty = boot.is_empty()
 				mounted = match Core.read_boot_raw(boot) {
 					Ok(value) => value
 					Err(message) => crash message
 				}
+				budget = configure_budget(mounted.adapter)
 				match profile {
 					Legacy => {
 						if mounted.startup != Legacy {
 							crash "contract: a legacy program cannot bind an annotated startup frame"
 						}
 						{ start, view } = build({ bytes: mounted.adapter, entry: 0 })
-						finish(mount_initial(max_inflight, names, start, view, enclosing_root(mounted.root), None, ingress), [], [])
+						finish(mount_initial(max_inflight, names, start, view, enclosing_root(mounted.root), None, ingress, budget), [], [])
 					}
 					Deterministic(facts) => {
 						selected = if (empty) { mode: 0.U8, entry: 0.U32 } else match mounted.startup {
@@ -4039,7 +4047,7 @@ mount_program = |{ max_inflight, profile, select_entry, build }| {
 							}
 						}
 						{ start, view } = build({ bytes: mounted.adapter, entry })
-						finish(mount_initial(max_inflight, names, start, view, enclosing_root(actual_root), Some({ mode: selected.mode, entry }), ingress), [], [])
+						finish(mount_initial(max_inflight, names, start, view, enclosing_root(actual_root), Some({ mode: selected.mode, entry }), ingress, budget), [], [])
 					}
 				}
 			},
@@ -4917,9 +4925,9 @@ release_node = |tx, owner| {
 ## Move the registration index out before modifying it, leaving no second
 ## holder in Fx that would make each observed-node change copy the index.
 with_registrations : Fx, (List(U32), LiveObservations -> (List(U32), LiveObservations)) -> Fx
-with_registrations = |{ life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
+with_registrations = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
 	(documents, observations) = change(document_nodes, observed)
-	{ life, document_nodes: documents, observed: observations, refs, focus, ref_pos, cleanups, guard, startup, batch }
+	{ life, budget, document_nodes: documents, observed: observations, refs, focus, ref_pos, cleanups, guard, startup, batch }
 }
 
 ## Release a static node id and its route.
@@ -4979,9 +4987,9 @@ drop_name = |fx, { node, name, path }| if (name.is_empty()) fx else with_refs(
 ## Move the reference indexes and pending checks out of the accumulator so
 ## updates retain one holder for each map, list and reverse-index column.
 with_refs : Fx, (RefMap, List(List(RefOwned)), List(TurnEnd) -> (RefMap, List(List(RefOwned)), List(TurnEnd))) -> Fx
-with_refs = |{ life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
+with_refs = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
 	(names, positions, checks) = change(refs, ref_pos, focus)
-	{ life, document_nodes, observed, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch }
+	{ life, budget, document_nodes, observed, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch }
 }
 
 set_route : Tx, U32, List(U32), U32 -> Tx
@@ -8467,11 +8475,11 @@ mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: Di
 ## `mount_in` for a root whose store starts as `start`: the root
 ## site also takes what it needs of the store's table cells.
 mount_start : U64, Catalogue, Core.Start(st), Elem(Root(st)) -> App(st)
-mount_start = |max, programs, start, elem| mount_initial(max, programs, start, elem, root_enclosing, None, NoIngress)
+mount_start = |max, programs, start, elem| mount_initial(max, programs, start, elem, root_enclosing, None, NoIngress, unlimited_services)
 
 ## Build a cold plan before draining its queued initial reactions.
-mount_initial : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, [None, Some({ mode : U8, entry : U32 })], RootIngress(st) -> App(st)
-mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress| {
+mount_initial : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, [None, Some({ mode : U8, entry : U32 })], RootIngress(st), Services.Budget -> App(st)
+mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, budget| {
 	{ cmds, next, free, routes, work, paths, site_free, observations, fx } = new_tx([])
 	tx0 = {
 		cmds,
@@ -8484,6 +8492,7 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress| 
 		observations,
 		fx: {
 			..fx,
+			budget,
 			life: { ..fx.life, max },
 			startup: {
 				..fx.startup,
@@ -9111,6 +9120,9 @@ Fx : {
 	## carries one value for all of it.
 	life : FxCore.Life(Result),
 
+	## A deployment bound decided once from the platform's mount facts.
+	budget : Services.Budget,
+
 	## Focus names and their live nodes with construction sites, and the checks awaiting the end of the
 	## turn (see [TurnEnd]).
 	document_nodes : List(U32),
@@ -9168,13 +9180,16 @@ PortRequest : [Command(Str, PortMessage), Call(Str, PortMessage, U32), Subscribe
 
 TransitionBatch : { mounting : Bool, asked : Bool, types : List(Str), seen : Dict(Str, {}) }
 
+unlimited_services : Services.Budget
+unlimited_services = |_| None
+
 fx_empty : Fx
-fx_empty = { life: FxCore.empty({}), document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, asked: False, types: [], seen: Dict.empty() } }
+fx_empty = { life: FxCore.empty({}), budget: unlimited_services, document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, asked: False, types: [], seen: Dict.empty() } }
 
 ## Collect a request without allocating an awaited id. Removing the batch from
 ## its holder before updating keeps its hash set and ordered list unique.
 collect_transition : Fx, List(Str) -> Fx
-collect_transition = |{ life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, names| {
+collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, names| {
 	{ mounting, asked, types, seen } = batch
 	var $types = types
 	var $seen = seen
@@ -9186,7 +9201,7 @@ collect_transition = |{ life, document_nodes, observed, refs, focus, ref_pos, cl
 			}
 		}
 	}
-	{ life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: asked or !mounting, types: $types, seen: $seen } }
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: asked or !mounting, types: $types, seen: $seen } }
 }
 
 ## The host node id that marks an event as an effect result.
@@ -9385,8 +9400,8 @@ with_fx = |{ cmds, next, free, routes, work, paths, site_free, observations, fx 
 ## Change the request lifecycle (see `FxCore`) and nothing else of the turn.
 with_life : Tx, (FxCore.Life(Result) -> FxCore.Life(Result)) -> Tx
 with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, fx }, f| {
-	{ life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
-	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } }
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } }
 }
 
 ## Ask the request lifecycle a decision that changes it, and take the
@@ -9394,9 +9409,9 @@ with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, f
 ## together so the lifecycle is handed over uniquely and updated in place.
 life_step : Tx, (FxCore.Life(Result) -> (a, FxCore.Life(Result))) -> (a, Tx)
 life_step = |{ cmds, next, free, routes, work, paths, site_free, observations, fx }, f| {
-	{ life, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
 	(answer, life2) = f(life)
-	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } })
+	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } })
 }
 
 fx_count : Tx, [Delivered, Stale] -> Tx
@@ -9658,10 +9673,14 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 	}
 	{ exclusive, local, busy } = match req {
 		ServiceRequest(sent) => {
-			data = Services.request_data(sent)
+			{ kind, payload, policy, local_refusal, .. } = Services.request_data(sent)
+			refusal = match local_refusal {
+				Refused(_) => local_refusal
+				None => (tx.fx.budget)({ kind, payload })
+			}
 			{
-				exclusive: data.policy.exclusive,
-				local: match data.local_refusal {
+				exclusive: policy.exclusive,
+				local: match refusal {
 					None => None
 					Refused(reason) => Refuse(ServiceResult(Services.result(LocalRefused(reason))))
 				},
@@ -13546,4 +13565,53 @@ expect {
 	(first, _, _) = (driver.ingress)(clicked, [], [], 0, [5], [])
 	(later, _, _) = (driver.ingress)(first, [], [], 1, [7], [])
 	{ value: (cell.get)(Core.split(later).0), turns: Core.work_counters(later).get(w_turns)?, dirty: Core.work_counters(later).get(w_dirty_roots)?, settled: Core.settled(later).is_ok() } == { value: 13, turns: 3, dirty: 3, settled: True }
+}
+
+## Platform mount limits are consulted before the cap. An ask's local
+## refusal takes priority and neither outcome emits command bytes.
+expect {
+	policy = { dispose: Cancel, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }
+	fixture = Core.program_raw(
+		{ max_inflight: 0 },
+		|_| {
+			plan = |_| [None, Refused([9])].map(
+				|local_refusal|
+					Core.make_ask(
+						ServiceRequest(Services.request({ kind: 900, payload: [1, 2], handles: [], policy, local_refusal })),
+						|raw| match raw {
+							ServiceResult(answer) => match Services.outcome(answer) {
+								LocalRefused(reason) => {
+									expected = match local_refusal {
+										Refused(bytes) => bytes
+										None => [7]
+									}
+									if reason != expected {
+										crash "bad test service refusal"
+									}
+									Ok({})
+								}
+								_ => crash "expected local service refusal"
+							}
+							_ => crash "admission cap ran before the platform budget"
+						},
+					),
+			)
+			{ start: Core.no_store, view: Core.watch(Core.const({}), plan, Core.ignore({})) }
+		},
+	)
+	budgeted = Core.with_service_budget(
+		fixture,
+		|adapter| {
+			if adapter != put_section([], 200, [1]) {
+				crash "test service budget did not receive opaque platform boot bytes"
+			}
+			|{ kind, payload }| if (kind == 900 and payload.len() > 1) Refused([7]) else None
+		},
+	)
+	root_record = put_expanded_name([], Html, Unprefixed, "div")
+	boot = put_section(put_section(put_section([], 13, root_record), 14, [0]), 200, [1])
+	(mounted, commands, _) = (Core.driver(budgeted).init)(boot)
+	counters = Core.fx_stats(mounted)
+	{ commands, issued: counters.issued, refused: counters.refused, delivered: counters.delivered, settled: Core.settled(mounted).is_ok() } ==
+		{ commands: [], issued: 0, refused: 2, delivered: 2, settled: True }
 }
