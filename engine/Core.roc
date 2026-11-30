@@ -3103,7 +3103,7 @@ Core := [].{
 	## turn. Generations from cancelled registrations cannot reach new owners.
 	opportunity : App(st), U64 -> App(st)
 	opportunity = |App.(AppBody.({ store, root, tx, programs })), generation| {
-		if tx.fx.startup.pending {
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 			crash "contract: placeholder opportunity before bootstrap acknowledgement"
 		}
 		if tx.fx.startup.armed != Some(generation) {
@@ -3292,9 +3292,36 @@ Core := [].{
 	## they are reused in place. A worker instance of the same module never
 	## mounts; it only runs the catalogue's tasks. Apps build one with
 	## `program` or `program_boot` and bind it as `main`.
+	## Classify a host call before it moves the instance into a turn.
+	bootstrap_gate : { pending : Bool, acknowledgement : Bool } -> [Proceed, Commit, NeedAcknowledgement, DuplicateAcknowledgement]
+	bootstrap_gate = |{ pending, acknowledgement }| match (pending, acknowledgement) {
+		(True, True) => Commit
+		(True, False) => NeedAcknowledgement
+		(False, True) => DuplicateAcknowledgement
+		(False, False) => Proceed
+	}
+
 	## The phase of an external occurrence, checked before a platform decodes
 	## its record or any store decision runs.
 	IngressPhase : [Initial, Later]
+
+	## Classify a root occurrence against the receiver's retained phase.
+	ingress_phase : [NoReceiver, Receives(IngressState)], U8 -> Try({ phase : IngressPhase, next : IngressState }, Str)
+	ingress_phase = |availability, byte| match availability {
+		NoReceiver => Err("no receiver registered")
+		Receives(tracked) => match byte {
+			0 => match tracked {
+				AwaitingInitial => Ok({ phase: Initial, next: InitialReceived })
+				InitialReceived => Err("duplicate Initial")
+				LaterOnly => Err("unexpected Initial")
+			}
+			1 => match tracked {
+				AwaitingInitial => Err("Later before Initial")
+				LaterOnly | InitialReceived => Ok({ phase: Later, next: tracked })
+			}
+			_ => Err("unknown phase byte")
+		}
+	}
 
 	## Attach one receiver to a program with a typed store. The typed payload
 	## stays in a closure held at the store root that captures no store value.
@@ -3322,11 +3349,36 @@ Core := [].{
 	with_service_check : Program(st), (U16, List(U8) -> Try({}, Str)) -> Program(st)
 	with_service_check = |app_program, check_service| { ..app_program, check_service }
 
+	## Validate authored attachment metadata before the declaration can be retained.
+	check_declaration : Core.StartupProfile, List(Declaration), { section : U8, bytes : List(U8), entries : List(EntryRoutes.Path) } -> Try({}, Str)
+	check_declaration = |startup, held, { section, bytes, entries }| {
+		if section == 13 or section == 14 {
+			return Err("section ${section.to_str()} is reserved for engine boot or startup")
+		}
+		if held.any(|existing| existing.section == section) {
+			return Err("section ${section.to_str()} is already attached")
+		}
+		if bytes.len() > 65_536 {
+			return Err("section ${section.to_str()} exceeds 65536 bytes")
+		}
+		match startup {
+			Legacy => {}
+			Deterministic({ paths, .. }) => {
+				for entry in entries {
+					if !paths.contains(entry.text()) {
+						return Err("section ${section.to_str()} refers to undeclared entry ${Str.inspect(entry.text())}")
+					}
+				}
+			}
+		}
+		Ok({})
+	}
+
 	## Attach one immutable platform section at construction. Declaration
 	## references may share a path but each must be present in a fixed catalogue.
 	with_declaration : Program(st), { section : U8, bytes : List(U8), entries : List(EntryRoutes.Path) } -> Program(st)
 	with_declaration = |app_program, declaration| {
-		match check_declaration(app_program.startup, app_program.sections, declaration) {
+		match Core.check_declaration(app_program.startup, app_program.sections, declaration) {
 			Ok(_) => {}
 			Err(reason) => crash "contract: program declaration ${reason}"
 		}
@@ -3388,7 +3440,7 @@ Core := [].{
 	## A service result uses the effect node, so both enter ordinary routing.
 	handle_ingress : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
 	handle_ingress = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, node, handler, record, boxes| {
-		if tx.fx.startup.pending {
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 			crash "contract: bootstrap acknowledgement required before platform event ingress"
 		}
 		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
@@ -3422,7 +3474,7 @@ Core := [].{
 			init: |boot| init({ workers: tasks, ports, check_service }, p.ingress, p.service_budget, boot),
 			event: p.event,
 			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
-				if tx.fx.startup.pending {
+				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 					crash "contract: bootstrap acknowledgement required before program root ingress"
 				}
 				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: buf.clear() }), programs })
@@ -3430,7 +3482,7 @@ Core := [].{
 			},
 			files: |inst, buf, wbuf, node, handler, record, blobs| {
 				App.(AppBody.({ store, root, tx, programs })) = inst
-				if tx.fx.startup.pending {
+				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 					crash "contract: bootstrap acknowledgement required before files ingress"
 				}
 				{ cmds: _, next, free, routes, work, paths, site_free, observations, fx } = tx
@@ -3664,15 +3716,15 @@ result_event : (Catalogue, List(U8) -> Core.Result) -> (Core.App(st), List(U8), 
 result_event = |decode| {
 	|inst, buf, wbuf, node, handler, payload| {
 		Core.App.(AppBody.({ store, root, tx, programs })) = inst
-		if node == fx_node and handler == 0 and payload == [254] {
-			if !tx.fx.startup.pending {
-				crash "contract: bootstrap acknowledgement is not pending"
+		acknowledgement = node == fx_node and handler == 0 and payload == [254]
+		match Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement }) {
+			Commit => {
+				pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
+				return finish(complete_startup(pending), [], wbuf)
 			}
-			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
-			return finish(complete_startup(pending), [], wbuf)
-		}
-		if tx.fx.startup.pending {
-			crash "contract: bootstrap acknowledgement required before ordinary ingress"
+			DuplicateAcknowledgement => crash "contract: bootstrap acknowledgement is not pending"
+			NeedAcknowledgement => crash "contract: bootstrap acknowledgement required before ordinary ingress"
+			Proceed => {}
 		}
 		{ cmds: _, next, free, routes, work, paths, site_free, observations, fx } = tx
 		fresh = Core.App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx }, programs })
@@ -5787,9 +5839,12 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 					(store_inst(tables, Sig.none, b2, ingress), Pending(Root.{ store: end_tables(env.store, tables, wrote) }, Sig.none), t3)
 				}
 				Fire([], 0, 0, RootIngress(phase, record, handles)) => match ingress {
-					NoIngress => crash "contract: no receiver registered at program root ingress"
+					NoIngress => match Core.ingress_phase(NoReceiver, phase) {
+						Err(reason) => crash "contract: ${reason} at program root ingress"
+						Ok(_) => crash "internal: a root ingress has no registered receiver"
+					}
 					Receive(receiver) => {
-						match ingress_phase(receiver.phase, phase) {
+						match Core.ingress_phase(Receives(receiver.phase), phase) {
 							Ok({ phase: accepted, next }) => {
 								(updated, writes) = (receiver.run)(env, accepted, record, handles)
 								store_settle(block, tables, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
@@ -5826,20 +5881,6 @@ RootIngress(st) : [
 	NoIngress,
 	Receive({ phase : IngressState, run : (Root(st), Core.IngressPhase, List(U8), List(Services.HostHandle) -> (Root(st), Sig.Wrote)) }),
 ]
-
-ingress_phase : IngressState, U8 -> Try({ phase : Core.IngressPhase, next : IngressState }, Str)
-ingress_phase = |state, byte| match byte {
-	0 => match state {
-		AwaitingInitial => Ok({ phase: Initial, next: InitialReceived })
-		InitialReceived => Err("duplicate Initial")
-		LaterOnly => Err("unexpected Initial")
-	}
-	1 => match state {
-		AwaitingInitial => Err("Later before Initial")
-		LaterOnly | InitialReceived => Ok({ phase: Later, next: state })
-	}
-	_ => Err("unknown phase byte")
-}
 
 ## The settle check's report of every table cell that its last writing
 ## turn left unrearmed, which a view's own check would miss for a table
@@ -12357,31 +12398,6 @@ read_startup_boot = |bytes| match bytes {
 
 Declaration : { section : U8, bytes : List(U8) }
 
-## Validate authored attachment metadata before the declaration can be retained.
-check_declaration : Core.StartupProfile, List(Declaration), { section : U8, bytes : List(U8), entries : List(EntryRoutes.Path) } -> Try({}, Str)
-check_declaration = |startup, held, { section, bytes, entries }| {
-	if section == 13 or section == 14 {
-		return Err("section ${section.to_str()} is reserved for engine boot or startup")
-	}
-	if held.any(|existing| existing.section == section) {
-		return Err("section ${section.to_str()} is already attached")
-	}
-	if bytes.len() > 65_536 {
-		return Err("section ${section.to_str()} exceeds 65536 bytes")
-	}
-	match startup {
-		Legacy => {}
-		Deterministic({ paths, .. }) => {
-			for entry in entries {
-				if !paths.contains(entry.text()) {
-					return Err("section ${section.to_str()} refers to undeclared entry ${Str.inspect(entry.text())}")
-				}
-			}
-		}
-	}
-	Ok({})
-}
-
 ## The order of attachment does not alter the declarations a host reads.
 encode_declarations : List(Declaration) -> List(U8)
 encode_declarations = |sections| sections
@@ -12504,13 +12520,13 @@ expect {
 ## no phase to advance, and a second Initial or an invalid byte is rejected.
 expect {
 	actual = {
-		initial: ingress_phase(AwaitingInitial, 0),
-		premature: ingress_phase(AwaitingInitial, 1),
-		repeated: ingress_phase(InitialReceived, 0),
-		optional: ingress_phase(LaterOnly, 0),
-		first_later: ingress_phase(LaterOnly, 1),
-		following: ingress_phase(InitialReceived, 1),
-		unknown: ingress_phase(InitialReceived, 255),
+		initial: Core.ingress_phase(Receives(AwaitingInitial), 0),
+		premature: Core.ingress_phase(Receives(AwaitingInitial), 1),
+		repeated: Core.ingress_phase(Receives(InitialReceived), 0),
+		optional: Core.ingress_phase(Receives(LaterOnly), 0),
+		first_later: Core.ingress_phase(Receives(LaterOnly), 1),
+		following: Core.ingress_phase(Receives(InitialReceived), 1),
+		unknown: Core.ingress_phase(Receives(InitialReceived), 255),
 	}
 	actual == {
 		initial: Ok({ phase: Initial, next: InitialReceived }),
@@ -12544,12 +12560,12 @@ expect {
 	attached = [{ section: 15, bytes: [5] }]
 	valid = { section: 16, bytes: [6], entries: [path, path] }
 	checks = [
-		check_declaration(profile, attached, valid),
-		check_declaration(profile, attached, { ..valid, section: 13 }),
-		check_declaration(profile, attached, { ..valid, section: 14 }),
-		check_declaration(profile, attached, { ..valid, section: 15 }),
-		check_declaration(profile, attached, { ..valid, bytes: List.repeat(0, 65_537) }),
-		check_declaration(profile, attached, { ..valid, entries: [absent] }),
+		Core.check_declaration(profile, attached, valid),
+		Core.check_declaration(profile, attached, { ..valid, section: 13 }),
+		Core.check_declaration(profile, attached, { ..valid, section: 14 }),
+		Core.check_declaration(profile, attached, { ..valid, section: 15 }),
+		Core.check_declaration(profile, attached, { ..valid, bytes: List.repeat(0, 65_537) }),
+		Core.check_declaration(profile, attached, { ..valid, entries: [absent] }),
 	]
 	actual = checks.map(|checked| checked.is_ok())
 	actual == [True, False, False, False, False, False] and
