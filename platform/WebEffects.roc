@@ -88,8 +88,12 @@ text_command = |kind, value| EngineHost.service_command({ kind, payload: WebServ
 
 clock : U16, U32, [OneShot, Subscription, OneShotWithProgress] -> Engine.Ask(I64, [Refused])
 clock = |kind, delay, delivery| {
-	if delay > 2147483647 or (delivery == Subscription and delay == 0) {
-		crash "contract: a timer needs 0 to 2147483647 milliseconds and a repeating interval needs at least 1"
+	if delivery == Subscription and delay == 0 {
+		crash "contract: Interval(0) has no period"
+	}
+	if delay > 2147483647 {
+		label = if (delivery == Subscription) "Interval" else "Timer"
+		crash "contract: ${label}(${delay.to_str()}) exceeds 2147483647 ms"
 	}
 	ask(kind, WebServiceWire.put_u32([], delay), { disposal: Cancel, delivery }, read_clock)
 }

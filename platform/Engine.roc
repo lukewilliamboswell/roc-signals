@@ -836,7 +836,7 @@ Engine := [].{
 	## browser's message), the request's `timeout_ms` expired (`Timeout`), the
 	## server answered outside 2xx (`Status`), or the in-flight bound refused the
 	## request (`Refused`).
-	HttpError : SharedEngine.HttpError
+	HttpError : [Network(Str), Timeout, Status(U16), Refused]
 
 	## A file a task's job is writing: make one with `Files.build!`, append
 	## to it with `append!` and `append_file!`, and `finish!` it into a

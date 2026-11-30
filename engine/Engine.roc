@@ -678,49 +678,9 @@ Engine := [].{
 	command : Command -> Ask(output, error)
 	command = Core.command
 
-	## Ask for a 2xx response body, treating other statuses as HttpError.Status.
-	http_body : HttpProps -> Ask(Str, HttpError)
-	http_body = Core.http_body
-
-	## Sample the wall clock once after the delay; Timer(0) is a legal sample.
-	timer : U32 -> Ask(I64, [Refused])
-	timer = Core.timer
-
-	## Sample the wall clock on each interval tick until its site is disposed.
-	interval : U32 -> Ask(I64, [Refused])
-	interval = Core.interval
-
 	## Queue a follow-up in this turn, answered with an empty value.
 	again : {} -> Ask({}, error)
 	again = Core.again
-
-	## Follow the current location after history traversal.
-	popstate : {} -> Ask(Str, [Refused])
-	popstate = Core.popstate
-
-	## Read one local-storage key, distinguishing absence from empty text.
-	storage_get : Str -> Ask(Str, [Missing, Refused])
-	storage_get = Core.storage_get
-
-	## Read one session-storage key with the same absence semantics.
-	session_get : Str -> Ask(Str, [Missing, Refused])
-	session_get = Core.session_get
-
-	## Follow another document's changes to a local-storage key.
-	storage_changes : Str -> Ask([Set(Str), Removed], [Refused])
-	storage_changes = Core.storage_changes
-
-	## Follow browser failures of writes to local/session storage.
-	storage_write_failures : {} -> Ask({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] }, [Refused])
-	storage_write_failures = Core.storage_write_failures
-
-	## Follow browser connectivity changes.
-	online_changes : {} -> Ask(Bool, [Refused])
-	online_changes = Core.online_changes
-
-	## Follow document visibility changes.
-	visibility_changes : {} -> Ask(Bool, [Refused])
-	visibility_changes = Core.visibility_changes
 
 	## Ask for a URL backed by the file's retained browser handle.
 	object_url : File -> Ask(Str, FileError)
@@ -748,13 +708,6 @@ Engine := [].{
 
 	## Browser fetch options; only the URL is required.
 	FetchProps : Core.File.FetchProps
-
-	## HTTP options; only the URL is required.
-	HttpProps : Core.HttpProps
-
-	## Construct a request with explicit browser cache and credential policies.
-	http : HttpProps -> Ask(Response, HttpFailure)
-	http = Core.http
 
 	## How `File.upload` sends a file: `url` (required), `method` (`"POST"`
 	## by default), `headers` (none by default) and `timeout` (`Unlimited`
@@ -994,23 +947,7 @@ Engine := [].{
 		ServiceRequest(ServiceRequest),
 		ServiceCommand(ServiceCommand),
 
-		## `timeout_ms` 0 = no timeout; capped at `max_timeout_ms`.
-		Http({ method : Method, url : Str, headers : List((Str, Str)), body : Str, timeout_ms : U32, cache : Cache, credentials : Credentials }),
-		StorageGet(Str),
-		SessionStorageGet(Str),
-		StorageChanges(Str),
-		StorageWriteFailures,
-		ClipboardWrite({ text : Str, html : [Plain, Html(Str)] }),
-		Timer(U32),
 		Work({ task : Str, input : List(U8), files : List(File), timeout_ms : U32, on_dispose : [Stop, Keep], on_cancel : [Stop, Finish], prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })], refusal : [None, TooDeep, NanKeys] }),
-		Interval(U32),
-		Popstate,
-
-		## Subscriptions to the browser's connectivity (`online`/`offline`)
-		## and page visibility (`visibilitychange`). Each change delivers
-		## `Online(Bool)` or `Visible(Bool)`; the adapter supplies current facts.
-		OnlineChanges,
-		VisibilityChanges,
 
 		## Subscribe to a query listed in ProgramProps.media.
 		Self,
@@ -1099,7 +1036,7 @@ Engine := [].{
 	## message was nested past the port format's bound and nothing was
 	## sent, or a response whose body is a file
 	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
+	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
 
 	## A port message as it crosses: JSON text, the byte blocks its
 	## `{"$bytes":N}` markers name and the files its `{"$file":N}` markers
@@ -1154,13 +1091,6 @@ Engine := [].{
 	## (`Executor`). The diagnostic goes to the page's console, never into the
 	## result.
 	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
-
-	## Why an HTTP request did not produce a successful response, as `http_body`
-	## reports it: the browser could not reach the server (`Network`, with the
-	## browser's message), the request's `timeout_ms` expired (`Timeout`), the
-	## server answered outside 2xx (`Status`), or the in-flight bound refused the
-	## request (`Refused`).
-	HttpError : [Network(Str), Timeout, Status(U16), Refused]
 
 	## A file a task's job is writing: make one with `Files.build!`, append
 	## to it with `append!` and `append_file!`, and `finish!` it into a
@@ -1849,10 +1779,6 @@ expect {
 		Fetch(props) => props.method == "GET"
 		_ => False
 	}
-	default_http = match Engine.http({ url: "/" }).sent() {
-		Http(props) => props.method == "GET"
-		_ => False
-	}
 	file = Core.held_file(Box.box(1.U64))
 	default_upload = match file.upload({ url: "/" }).sent() {
 		Upload(props) => props.method == "POST"
@@ -1866,5 +1792,5 @@ expect {
 		Fetch(props) => props.method == method
 		_ => False
 	}
-	default_fetch and default_http and default_upload and shared
+	default_fetch and default_upload and shared
 }

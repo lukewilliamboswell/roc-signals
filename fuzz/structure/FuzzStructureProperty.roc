@@ -256,7 +256,7 @@ flat = |n, g, inner| match n {
 			} else if k == 2 or pure {
 				Core.resource(v, { init: 0.U64, pending: |_, a| a + 7, plan: |_| [], resolve: |s, _, _| s }, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
 			} else if k == 3 {
-				Core.resource(v, { init: 0.U64, pending: |_, a| a * 10, plan: |_| [Core.timer(10)], resolve: |s, _, _| s + 1 }, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
+				Core.resource(v, { init: 0.U64, pending: |_, a| a * 10, plan: |_| [WebEngine.timer(10)], resolve: |s, _, _| s + 1 }, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
 			} else {
 				Core.resource(v, job_cfg, |r| Core.element("div", [], [show(r), layer(body, { vals: lifted.append(r), wrs: lwrs, pure })]))
 			}
@@ -578,7 +578,12 @@ turns_at = 30
 half_seen : U64, List(U64), List(Dom.FxCmd), U64 -> Try({}, Str)
 half_seen = |held, written, fx, turns| {
 	for cmd in fx {
-		match (match cmd { ServiceCommand(service) => Dom.web_service_command(service) _ => cmd }) {
+		match (
+			match cmd {
+				ServiceCommand(service) => Dom.web_service_command(service)
+				_ => cmd
+			}
+		) {
 			Title(title) =>
 				if unpaired(title) {
 					return Err("a watch was issued for \"${title}\", a derived value beside a layer it does not follow")

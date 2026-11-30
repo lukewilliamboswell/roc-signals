@@ -1,4 +1,6 @@
 import engine.Core
+import engine.EngineHost
+import pf.Engine
 import pf.Dom
 import pf.SpecRunner
 
@@ -104,28 +106,26 @@ url_of = |scope, v, at| "/n/${scope.to_str()}/${v.n.to_str()}/${at.to_str()}"
 
 request_of : U64, V, U64, Kind -> Core.Request
 request_of = |scope, v, at, kind| match kind {
-	Kept => Core.http({ url: url_of(scope, v, at) }).sent()
-	Scoped => Timer(10)
-	Sub => Interval(50)
+	Kept => Engine.http({ url: url_of(scope, v, at) }).sent()
+	Scoped => Engine.timer(10).sent()
+	Sub => Engine.interval(50).sent()
 }
 
-plan_of : Policy, U64 -> (V -> List(Core.Ask(Core.Result, [])))
+plan_of : Policy, U64 -> (V -> List(Core.Ask(U64, [])))
 plan_of = |policy, scope| |v| {
 	var $asks = []
 	var $at = 0.U64
 	for kind in kinds_of(policy, v.plan) {
-		$asks = $asks.append(Core.raw(request_of(scope, v, $at, kind)))
+		$asks = $asks.append(EngineHost.make_ask(request_of(scope, v, $at, kind), |result| Ok(result_code(result))))
 		$at = $at + 1
 	}
 	$asks
 }
 
 result_code : Core.Result -> U64
-result_code = |res| match res {
-	Http(_) => 1
-	Timeout => 2
-	Fired(_) => 3
-	Refused => 4
+result_code = |result| match EngineHost.service_outcome(result) {
+	Ok(Answered({ payload: [code], .. })) => code.to_u64()
+	Ok(Refused) => 4
 	_ => 5
 }
 
@@ -133,12 +133,12 @@ result_code = |res| match res {
 code : U64, V, U64 -> U64
 code = |scope, v, rc| (scope + 1) * 100000 + v.n * 10 + rc
 
-answer : Try(Core.Result, []) -> Core.Result
+answer : Try(U64, []) -> U64
 answer = |r| match r {
 	Ok(res) => res
 }
 
-site : Policy, Core.Signal(ctx, V), (V -> List(Core.Ask(Core.Result, []))), Core.Reaction(ctx, V, Try(Core.Result, [])) -> Core.Elem(ctx)
+site : Policy, Core.Signal(ctx, V), (V -> List(Core.Ask(U64, []))), Core.Reaction(ctx, V, Try(U64, [])) -> Core.Elem(ctx)
 site = |policy, v, plan, react| match policy {
 	Watch => Core.watch(v, plan, react)
 	Latest => Core.watch_latest(v, plan, react)
@@ -160,8 +160,8 @@ page = |policies, writes_to| {
 			_ => { ..r, vs: { n: r.vs.n + 1, plan } }
 		}
 	}
-	add = |scope| |s, v, res| s + code(scope, v, result_code(answer(res)))
-	log = |scope| |r, v, res| { ..r, log: r.log + code(scope, v, result_code(answer(res))) }
+	add = |scope| |s, v, res| s + code(scope, v, answer(res))
+	log = |scope| |r, v, res| { ..r, log: r.log + code(scope, v, answer(res)) }
 	Core.state(
 		{ va: { n: 0, plan: 0 }, vb: { n: 0, plan: 0 }, vs: { n: 0, plan: 0 }, shown_a: True, shown_b: True, shown_s: True, log: 0 },
 		|st| Core.element(
@@ -393,7 +393,7 @@ toggle = |m, scope| {
 	}
 }
 
-deliver : M, U32, Core.Result -> M
+deliver : M, U32, U64 -> M
 deliver = |m, id, res| match m.live.find_first(|r| r.id == id) {
 	Err(_) => { ..m, stale: m.stale + 1 }
 	Ok(req) => {
@@ -402,7 +402,7 @@ deliver = |m, id, res| match m.live.find_first(|r| r.id == id) {
 		} else {
 			{ ..m, delivered: m.delivered + 1, retired: m.retired + 1, live: m.live.drop_if(|r| r.id == id) }
 		}
-		if (runs(m1, req)) react(m1, req, result_code(res)) else m1
+		if (runs(m1, req)) react(m1, req, res) else m1
 	}
 }
 
@@ -492,7 +492,7 @@ run_session = |bytes| {
 	t = setup(2)
 	writes_to = [if (t % 2 == 0) 0 else root_target, if (t // 2 % 3 == 0) 1 else if (t // 2 % 3 == 1) 0 else root_target, if (t // 6 % 2 == 0) 2 else root_target]
 	(initial, mounted) = Core.take_cmds(Core.mount_with(cap, page(policies, writes_to)), [])
-	(dom0, _, fx0) = Dom.apply_fx(Dom.new({}), mounted)
+	(dom0, _, fx0) = apply_web_fx(Dom.new({}), mounted)
 	m0 = { cap, policies, writes_to, shown: [True, True, True], mounts: [1, 1, 1], steps: [1, 1, 1], values: List.repeat({ n: 0, plan: 0 }, 3), states: [0, 0, 0], log: 0, next: 1, live: [], fx: [], issued: 0, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0, retired: 0, readopted: 0 }
 	check({ engine: initial, dom: dom0, effects: fx0 }, m0, "mount")
 	var $engine = initial
@@ -517,11 +517,12 @@ run_session = |bytes| {
 			(click($engine, $dom, label, ""), toggle(m, scope), label)
 		} else {
 			id = pick(m, arg // 3)
-			res = if (op == 2) Http({ status: 200, headers: [], body: "" }) else if (op == 3) Timeout else Fired(arg.to_i64())
-			(Core.result($engine, id, res), deliver(m, id, res), "result ${result_code(res).to_str()} for ${id.to_str()}")
+			res = if (op == 2) 1.U64 else if (op == 3) 2 else 3
+			record = [32, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, res.to_u8_wrap()]
+			(Core.receive_service($engine, id, record), deliver(m, id, res), "result ${res.to_str()} for ${id.to_str()}")
 		}
 		(taken, commands) = Core.take_cmds(engine, [])
-		(dom, _, effects) = Dom.apply_fx($dom, commands)
+		(dom, _, effects) = apply_web_fx($dom, commands)
 		check({ engine: taken, dom, effects }, next, "step ${($i // 2).to_str()} ${what}")
 		$engine = taken
 		$dom = dom
@@ -564,3 +565,18 @@ expect {
 ## At a cap of one, a plan's second request is refused, and its refusal
 ## reaches the reaction in the same call.
 expect NestedModel.run([0, 0, 0, 0, 12, 0, 12]).refused >= 1
+
+apply_web_fx : Dom.Model, List(U8) -> (Dom.Model, List(U8), List(Dom.FxCmd))
+apply_web_fx = |dom, bytes| {
+	(drawn, ops, commands) = Dom.apply_fx(dom, bytes)
+	(
+		drawn,
+		ops,
+		commands.map(
+			|command| match command {
+				ServiceAsk(request) => Dom.web_service_ask(request)
+				_ => command
+			},
+		),
+	)
+}

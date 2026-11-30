@@ -987,25 +987,6 @@ Core := [].{
 		Ms(ms) => ms
 	}
 
-	## HTTP options with browser defaults, for an effect site’s plan. A
-	## finite timeout is at least one millisecond; Ms(0) is a contract error.
-	HttpProps := { url : Str, method : Web.Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "", timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
-
-	## Build an HTTP request without repeating its default method, body or policies.
-	http : HttpProps -> Ask(Response, HttpFailure)
-	http = |props| Core.make_ask(
-		Http({
-			method: props.method,
-			url: props.url,
-			headers: props.headers,
-			body: props.body,
-			timeout_ms: Core.timeout_wire(props.timeout),
-			cache: props.cache,
-			credentials: props.credentials,
-		}),
-		read_http_response,
-	)
-
 	## How to send a file as an HTTP body (`File.upload`):
 	##
 	## - `url`: where to send it; required.
@@ -1668,23 +1649,7 @@ Core := [].{
 		ServiceRequest(ServiceRequest),
 		ServiceCommand(ServiceCommand),
 
-		## `timeout_ms` 0 = no timeout; capped at `max_timeout_ms`.
-		Http({ method : Web.Method, url : Str, headers : List((Str, Str)), body : Str, timeout_ms : U32, cache : Cache, credentials : Credentials }),
-		StorageGet(Str),
-		SessionStorageGet(Str),
-		StorageChanges(Str),
-		StorageWriteFailures,
-		ClipboardWrite({ text : Str, html : [Plain, Html(Str)] }),
-		Timer(U32),
 		Work({ task : Str, input : List(U8), files : List(File), timeout_ms : U32, on_dispose : [Stop, Keep], on_cancel : [Stop, Finish], prepared : [Unprepared, Prepared({ name : Str, input_len : U64, input_files : U64 })], refusal : [None, TooDeep, NanKeys] }),
-		Interval(U32),
-		Popstate,
-
-		## Subscriptions to the browser's connectivity (`online`/`offline`)
-		## and page visibility (`visibilitychange`). Each change delivers
-		## `Online(Bool)` or `Visible(Bool)`; the adapter supplies current facts.
-		OnlineChanges,
-		VisibilityChanges,
 
 		Self,
 
@@ -1803,7 +1768,7 @@ Core := [].{
 	## (`FileFailed`), or a port's answer or message (`PortAnswer`) or why
 	## there is none (`PortFailed`), or a response whose body is a file
 	## (`Fetched`).
-	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Value(Str), Missing, Fired(I64), Location(Str), Online(Bool), Visible(Bool), Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File }), Copied, ClipboardFailed([NotAllowed, Unavailable]), StorageFailed({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] })]
+	Result : [ServiceResult(ServiceResult), Http({ status : U16, headers : List((Str, Str)), body : Str }), Network(Str), Timeout, Now, Refused, Work({ output : List(U8), files : List(File) }), WorkLost(WorkFault), WorkRefused([TooDeep, NanKeys]), PortRefused([TooDeep]), FileFailed(FileError), FileBytes(List(U8)), FileText(Str), Digest(List(U8)), FileUrl(Str), PortAnswer(PortMessage), PortFailed(PortFailure), Fetched({ status : U16, headers : List((Str, Str)), body : File })]
 
 	## A port message as it crosses: JSON text, the byte blocks its
 	## `{"$bytes":N}` markers name, and the files its `{"$file":N}` markers
@@ -1936,23 +1901,6 @@ Core := [].{
 	## Why a fetch produced no response file.
 	FetchFailure : [Network(Str), Timeout, TooLarge, Refused]
 
-	## Ask for the body of a successful HTTP response; non-2xx statuses are errors.
-	http_body : HttpProps -> Ask(Str, HttpError)
-	http_body = |props| Core.http(props).map(
-		|raw_result| match raw_result {
-			Ok(response) => if (response.status >= 200 and response.status < 300) Ok(response.body) else Err(Status(response.status))
-			Err(error) => Err(error)
-		},
-	)
-
-	## Sample the wall clock once after the given delay; zero is legal.
-	timer : U32 -> Ask(I64, [Refused])
-	timer = |ms| Core.make_ask(Timer(ms), read_fired)
-
-	## Sample the wall clock at every tick until the site's interval is cancelled.
-	interval : U32 -> Ask(I64, [Refused])
-	interval = |ms| Core.make_ask(Interval(ms), read_fired)
-
 	## Queue one follow-up in the same turn; it has no failure result.
 	again : {} -> Ask({}, error)
 	again = |_| Core.make_ask(
@@ -1962,89 +1910,6 @@ Core := [].{
 			_ => crash "contract: again received a result other than Now"
 		},
 	)
-
-	## Follow the current location after browser history traversal.
-	popstate : {} -> Ask(Str, [Refused])
-	popstate = |_| Core.make_ask(
-		Popstate,
-		|raw_result| match raw_result {
-			Location(value) => Ok(value)
-			Refused => Err(Refused)
-			_ => crash "contract: popstate received a non-location result"
-		},
-	)
-
-	## Read one local-storage key, distinguishing absence from an empty value.
-	storage_get : Str -> Ask(Str, [Missing, Refused])
-	storage_get = |key| Core.make_ask(StorageGet(key), read_storage)
-
-	## Read one session-storage key with the same absence semantics.
-	session_get : Str -> Ask(Str, [Missing, Refused])
-	session_get = |key| Core.make_ask(SessionStorageGet(key), read_storage)
-
-	## Follow another document's writes to the key, including removal.
-	storage_changes : Str -> Ask([Set(Str), Removed], [Refused])
-	storage_changes = |key| Core.make_ask(
-		StorageChanges(key),
-		|raw_result| match raw_result {
-			Value(value) => Ok(Set(value))
-			Missing => Ok(Removed)
-			Refused => Err(Refused)
-			_ => crash "contract: storage_changes received a non-storage result"
-		},
-	)
-
-	## Follow failed local/session writes reported by the browser service.
-	storage_write_failures : {} -> Ask({ store : [Local, Session], key : Str, reason : [Quota, Unavailable] }, [Refused])
-	storage_write_failures = |_| Core.make_ask(
-		StorageWriteFailures,
-		|raw_result| match raw_result {
-			StorageFailed(value) => Ok(value)
-			Refused => Err(Refused)
-			_ => crash "contract: storage_write_failures received another result"
-		},
-	)
-
-	## Follow browser connectivity changes.
-	online_changes : {} -> Ask(Bool, [Refused])
-	online_changes = |_| Core.make_ask(
-		OnlineChanges,
-		|raw_result| match raw_result {
-			Online(value) => Ok(value)
-			Refused => Err(Refused)
-			_ => crash "contract: online_changes received another result"
-		},
-	)
-
-	## Follow document visibility changes.
-	visibility_changes : {} -> Ask(Bool, [Refused])
-	visibility_changes = |_| Core.make_ask(
-		VisibilityChanges,
-		|raw_result| match raw_result {
-			Visible(value) => Ok(value)
-			Refused => Err(Refused)
-			_ => crash "contract: visibility_changes received another result"
-		},
-	)
-
-	## Why an HTTP request did not produce a successful response, as `http_text`
-	## reports it: the browser could not reach the server (`Network`, with the
-	## browser's message), the request's `timeout_ms` expired (`Timeout`), the
-	## server answered outside 2xx (`Status`), or the in-flight bound refused the
-	## request (`Refused`).
-	HttpError : [Network(Str), Timeout, Status(U16), Refused]
-
-	## An HTTP result as the body of a 2xx response or a typed [HttpError]. Apps
-	## that classify statuses themselves match on `Http` directly. Any result that
-	## is not from an HTTP request is a contract error.
-	http_text : Result -> Try(Str, HttpError)
-	http_text = |res| match res {
-		Http({ status, body, .. }) => if (status >= 200 and status < 300) Ok(body) else Err(Status(status))
-		Network(message) => Err(Network(message))
-		Timeout => Err(Timeout)
-		Refused => Err(Refused)
-		_ => crash "contract: http_text was given a result that is not an HTTP result"
-	}
 
 	## Why a `File.fetch` produced no file, as `fetched` reports it: the
 	## browser could not reach the server (`Network`), the request's timeout
@@ -3125,6 +2990,10 @@ Core := [].{
 		ended = (programs.ports.ends)(res)
 		final_result(App.(AppBody.{ store, root, tx, programs }), { id, res, ended })
 	}
+
+	## Deliver platform bytes with no attachments to a mounted fixture.
+	receive_service : App(st), U32, List(U8) -> App(st)
+	receive_service = |instance, id, record| deliver_service(instance, { id, record, handles: [] })
 
 	## Deliver a sampled transfer through its live request’s owning path without
 	## retiring the request. An unsolicited report is a contract error.
@@ -8102,9 +7971,6 @@ derive_settle = |input, block, depth, out, tx| {
 # design.md, Appendix B).
 
 ## A browser timer stores a signed 32-bit millisecond delay.
-max_browser_timer_ms : U32
-max_browser_timer_ms = 2147483647
-
 ## Largest per-request HTTP timeout or work timeout the host will arm (10
 ## minutes).
 max_timeout_ms : U32
@@ -8400,11 +8266,6 @@ decode_res_with = |b, port_res| {
 	tag = b.first() ?? crash "contract: empty effect result"
 	text = |n| Str.from_utf8(b.drop_first(n)) ?? crash "contract: effect result text is not UTF-8"
 	bare = |r| if (b.len() == 1) r else crash "contract: effect result tag ${tag.to_str()} carries unexpected bytes"
-	flag = || match b {
-		[_, 0] => Bool.False
-		[_, 1] => Bool.True
-		_ => crash "contract: effect result tag ${tag.to_str()} needs one byte 0 or 1"
-	}
 	if tag == 1 {
 		if b.len() < 7 {
 			crash "contract: truncated HTTP effect result"
@@ -8426,34 +8287,6 @@ decode_res_with = |b, port_res| {
 		bare(Timeout)
 	} else if tag == 2 {
 		Network(text(1))
-	} else if tag == 3 {
-		Value(text(1))
-	} else if tag == 4 {
-		bare(Missing)
-	} else if tag == 5 {
-		if b.len() != 9 {
-			crash "contract: effect result tag 5 needs exactly eight timestamp bytes"
-		}
-		Fired(get_u64(b, 1, "Fired timestamp").to_i64_wrap())
-	} else if tag == 6 {
-		Location(text(1))
-	} else if tag == 8 {
-		Online(flag())
-	} else if tag == 9 {
-		Visible(flag())
-	} else if tag == 23 {
-		bare(Copied)
-	} else if tag == 24 {
-		match b {
-			[_, 1] => ClipboardFailed(NotAllowed)
-			[_, 2] => ClipboardFailed(Unavailable)
-			_ => crash "contract: ClipboardFailed needs one reason byte, 1 or 2"
-		}
-	} else if tag == 25 {
-		match b {
-			[_, store, reason, ..] if (store == 1 or store == 2) and (reason == 1 or reason == 2) => StorageFailed({ store: if (store == 1) Local else Session, reason: if (reason == 1) Quota else Unavailable, key: text(3) })
-			_ => crash "contract: StorageFailed needs store and reason bytes, each 1 or 2"
-		}
 	} else if tag == 11 {
 		match b {
 			[_, class] => WorkLost(work_fault(class))
@@ -8906,7 +8739,7 @@ progress_interval = |reaction| match reaction.progress {
 supports_progress : Request -> Bool
 supports_progress = |request| match request {
 	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == OneShotWithProgress
-	Http(_) | Upload(_) | Fetch(_) => True
+	Upload(_) | Fetch(_) => True
 	_ => False
 }
 
@@ -9050,29 +8883,22 @@ fx_count = |tx, k| with_life(
 is_sub : Request -> Bool
 is_sub = |req| match req {
 	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == Subscription
-	Interval(_) => True
-	Popstate => True
-	OnlineChanges => True
-	VisibilityChanges => True
-	StorageChanges(_) => True
-	StorageWriteFailures => True
 	PortSubscribe(_) => True
 	_ => False
 }
 
-## Every subscription kind takes the same pre-admission rejection path for
-## keep_current; a one-shot zero timer remains an ordinary legal request.
+## A subscription is identified by its declared policy. A one-shot service
+## and a same-turn follow-up may both be used from keep_current.
 expect {
-	message = { json: "null", blobs: [], files: [] }
-	kinds = [Interval(1), Popstate, OnlineChanges, VisibilityChanges, StorageChanges("key"), StorageWriteFailures, PortSubscribe({ port: "events", message, refusal: None })]
-	kinds.all(is_sub) and !is_sub(Timer(0)) and !is_sub(Self)
+	is_sub((test_ask(Subscription)).sent()) and !is_sub((test_ask(OneShot)).sent()) and !is_sub(Self)
 }
 
 expect {
-	page = Core.keep_current(Core.const({}), |_| [Core.timer(0)], Core.ignore({}))
+	ask = test_ask(OneShot)
+	page = Core.keep_current(Core.const({}), |_| [ask], Core.ignore({}))
 	(mounted, bytes) = Core.take_cmds(Core.mount(page), [])
-	timer_bytes = put_fx([], 1, Timer(0))
-	Core.fx_live(mounted) == [1] and bytes.drop_first(bytes.len() - timer_bytes.len()) == timer_bytes and Core.settled(mounted).is_ok()
+	answer = put_req([], 1, ask.sent(), 0)
+	Core.fx_live(mounted) == [1] and bytes.drop_first(bytes.len() - answer.len()) == answer and Core.settled(mounted).is_ok()
 }
 
 ## Requests that survive their site's disposal (design.md: an admitted
@@ -9083,11 +8909,7 @@ expect {
 is_kept : Request -> Bool
 is_kept = |req| match req {
 	ServiceRequest(sent) => Services.request_data(sent).policy.dispose == Keep
-	Http(_) => True
 	Upload(_) => True
-	StorageGet(_) => True
-	SessionStorageGet(_) => True
-	ClipboardWrite(_) => True
 	PortCall(_) => True
 	Fetch(_) => True
 	_ => False
@@ -9095,16 +8917,6 @@ is_kept = |req| match req {
 
 min_u32 : U32, U32 -> U32
 min_u32 = |a, b| if (a < b) a else b
-
-## Check request contracts before admission, while the issuing site's path
-## is available. The encoder only writes requests that passed this boundary.
-request_problem : Request -> Try({}, Str)
-request_problem = |request| match request {
-	Timer(ms) if ms > max_browser_timer_ms => Err("contract: Timer(${ms.to_str()}) is longer than a browser timer holds (2147483647 ms, about 24.8 days); the browser would fire it at once")
-	Interval(0) => Err("contract: Interval(0) has no period; the browser would fire it as fast as it can, a turn each time")
-	Interval(ms) if ms > max_browser_timer_ms => Err("contract: Interval(${ms.to_str()}) is longer than a browser timer holds (2147483647 ms, about 24.8 days); the browser would fire it as fast as it can, a turn each time")
-	_ => Ok({})
-}
 
 ## File.upload shares the public request family: an upload method that
 ## cannot carry a body is not a `Web.UploadMethod`, so none reaches
@@ -9117,21 +8929,13 @@ expect {
 		|method| {
 			checked = Web.UploadMethod.from_str(method) ?? crash "valid method in upload contract expect"
 			request = file.upload({ url: "/upload", method: checked }).sent()
-			request_problem(request).is_ok() and match request {
+			match request {
 				Upload(props) => props.method.text() == method
 				_ => False
 			}
 		},
 	)
 	refused and accepted
-}
-
-## Timer limits are contracts before admission; zero is legal only for the
-## one-shot timer, and the browser's largest delay remains valid for both.
-expect {
-	request_problem(Timer(0)).is_ok() and request_problem(Interval(0)).is_err() and
-		request_problem(Timer(max_browser_timer_ms)).is_ok() and request_problem(Interval(max_browser_timer_ms)).is_ok() and
-			request_problem(Timer(max_browser_timer_ms + 1)).is_err() and request_problem(Interval(max_browser_timer_ms + 1)).is_err()
 }
 
 ## An admitted request's `FX` command (design.md, Appendix B). A port
@@ -9154,26 +8958,6 @@ put_fx_progress : List(U8), U32, Request, U32 -> List(U8)
 put_fx_progress = |c, id, req, progress_ms| {
 	head = put_u32(c.append(13), id)
 	match req {
-		Http({ method, url, headers, body, timeout_ms, cache, credentials }) => {
-			var $b = put_u32(put_str(put_str(head.append(1), method.text()), url), headers.len().to_u32_wrap())
-			for (k, v) in headers {
-				$b = put_str(put_str($b, k), v)
-			}
-			put_http_options(put_u32(put_str($b, body), min_u32(timeout_ms, max_timeout_ms)), cache, credentials, progress_ms)
-		}
-		StorageGet(k) => put_str(head.append(2), k)
-		SessionStorageGet(key) => put_str(head.append(17), key)
-		StorageChanges(key) => put_str(head.append(18), key)
-		StorageWriteFailures => head.append(20)
-		ClipboardWrite({ text, html }) => match html {
-			Plain => put_str(head.append(19), text).append(0)
-			Html(markup) => put_str(put_str(head.append(19), text).append(1), markup)
-		}
-		Timer(ms) => put_u32(head.append(3), ms)
-		Interval(ms) => put_u32(head.append(4), ms)
-		Popstate => head.append(5)
-		OnlineChanges => head.append(6)
-		VisibilityChanges => head.append(7)
 		Work({ task, input, files, timeout_ms, on_cancel, prepared, .. }) => put_work(head, task, input, files, timeout_ms, on_cancel, prepared)
 		ReadBytes({ file, max_bytes }) => put_u64(put_file(head.append(11).append(1), file), max_bytes)
 		ReadUtf8({ file, max_bytes }) => put_u64(put_file(head.append(11).append(2), file), max_bytes)
@@ -9215,10 +8999,6 @@ fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, 0)
 
 fx_admit_progress : Tx, List(U32), Request, U32 -> (U32, Tx)
 fx_admit_progress = |tx, path, req, progress_ms| {
-	match request_problem(req) {
-		Ok(_) => {}
-		Err(message) => crash "${message} (site ${show_path(path)})"
-	}
 	{ exclusive, local, busy } = match req {
 		ServiceRequest(sent) => {
 			{ kind, payload, policy, local_refusal, .. } = Services.request_data(sent)
@@ -10479,7 +10259,7 @@ expect {
 			"div",
 			[],
 			[
-				Core.watch(Core.const({}), |_| List.repeat(Core.timer(1), 4200), seen.on_result(|n, _, _| n + 1)),
+				Core.watch(Core.const({}), |_| List.repeat(test_ask(OneShot), 4200), seen.on_result(|n, _, _| n + 1)),
 				Core.watch(seen.signal(), |n| if (n >= 1 and n <= 100) [Core.again({})] else [], Core.ignore({})),
 			],
 		),
@@ -11251,7 +11031,7 @@ expect {
 			Core.table_view(todos, { query: Core.const({}), plan, window: win.signal() }, |_, row| Core.element("p", [], [row_part(row)])),
 		],
 	)
-	ok = Http({ status: 200, headers: [], body: "" })
+	ok = ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))
 	answered = |row_part, button, report| {
 		dropped = Core.event(Core.mount_store(32, store.initial(), page(row_part)), button, button - 2, "")
 		reported = if (report) Core.progress(dropped, 1, { direction: Receiving, done: 1, total: Known(2) }) else dropped
@@ -11260,8 +11040,8 @@ expect {
 		stats = Core.fx_stats(done)
 		{ seen: (seen.get)(st), delivered: stats.delivered, skipped: stats.skipped, reparented: stats.reparented, progress: Core.work_counters(done).get(47) ?? 0, settled: Core.settled(done).is_ok() }
 	}
-	current = |row| Core.keep_current(row.signal(), |r| [Core.http({ url: "/x/${r}" })], counted.with_progress({}, Core.store_progress(|_, _| [seen.update(|n| n + 10)])))
-	reading = |row| Core.watch(row.signal(), |r| [Core.http({ url: "/x/${r}" })], Core.store_reaction_by(row.signal(), |r, _, _| [seen.update(|n| n + 1 + r.count_utf8_bytes())]))
+	current = |row| Core.keep_current(row.signal(), |_| [test_ask(OneShotWithProgress)], counted.with_progress({}, Core.store_progress(|_, _| [seen.update(|n| n + 10)])))
+	reading = |row| Core.watch(row.signal(), |_| [test_ask(OneShotWithProgress)], Core.store_reaction_by(row.signal(), |r, _, _| [seen.update(|n| n + 1 + r.count_utf8_bytes())]))
 	answered(current, 2, True) == { seen: 0, delivered: 1, skipped: 2, reparented: 1, progress: 1, settled: True }
 		and answered(reading, 2, False) == { seen: 0, delivered: 1, skipped: 1, reparented: 1, progress: 0, settled: True }
 		and answered(current, 3, True) == { seen: 11, delivered: 1, skipped: 0, reparented: 1, progress: 1, settled: True }
@@ -11600,7 +11380,7 @@ expect {
 							0.U64,
 							|local| Core.watch(
 								Core.const({}),
-								|_| [Core.http({ url: "/kept" })],
+								|_| [test_ask(OneShotWithProgress)],
 								local.on_result(|value, _, _| value + 1).with_progress({}, local.on_progress(|value, _, _| value + 1)),
 							),
 						),
@@ -11613,7 +11393,7 @@ expect {
 	first = Core.progress(mounted, 1, { direction: Receiving, done: 1, total: Known(2) })
 	hidden = Core.event(first, 2, 0, "")
 	reported = Core.progress(hidden, 1, { direction: Receiving, done: 2, total: Known(2) })
-	answered = Core.result(reported, 1, Timeout)
+	answered = Core.result(reported, 1, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
 	stats = Core.fx_stats(answered)
 	{ live_after_report: Core.fx_live(reported), live_after_answer: Core.fx_live(answered), progress: Core.work_counters(answered).get(47), delivered: stats.delivered, skipped: stats.skipped, reparented: stats.reparented, settled: Core.settled(answered).is_ok() } == {
 		live_after_report: [1],
@@ -11624,13 +11404,6 @@ expect {
 		reparented: 1,
 		settled: True,
 	}
-}
-
-## The HTTP builder preserves explicit policy choices and defaults only what
-## was omitted; progress is requested by a reaction rather than request data.
-expect {
-	request = Core.http({ url: "/status", cache: NoStore, credentials: Include, timeout: Ms(300) }).sent()
-	request == Http({ method: "GET", url: "/status", headers: [], body: "", timeout_ms: 300, cache: NoStore, credentials: Include })
 }
 
 ## A posted transfer reports against its original item, without passing a
@@ -11645,7 +11418,7 @@ expect {
 				[
 					Core.element("button", [Core.on("click", state.update(|value| { ..value, box: value.box.post(9.U64) }))], []),
 					Core.text_s(state.signal().map(|value| value.count.to_str())),
-					Core.on_post(state.signal().map(|value| value.box), |_| [Core.http({ url: "/post" })], Core.ignore({}).with_progress({}, state.on_progress(|value, item, transfer| { ..value, count: item + transfer.done }))),
+					Core.on_post(state.signal().map(|value| value.box), |_| [test_ask(OneShotWithProgress)], Core.ignore({}).with_progress({}, state.on_progress(|value, item, transfer| { ..value, count: item + transfer.done }))),
 				],
 			),
 		),
@@ -11677,7 +11450,7 @@ expect {
 				Core.text_s(Core.Signal.map2(local.signal(), cell.signal(), |value, shared| "${value.to_str()}/${shared.to_str()}")),
 				Core.watch(
 					Core.const({}),
-					|_| [Core.http({ url: "/composed" })],
+					|_| [test_ask(OneShotWithProgress)],
 					Core.ignore({}).with_progress({ every_ms: 300 }, local.on_progress(|value, _, _| value + 1))
 						.also(Core.ignore({}).with_progress({ every_ms: 100 }, local.on_progress(|value, _, _| value * 2)))
 						.also(Core.ignore({}).with_progress({ every_ms: 200 }, Core.store_progress(|_, transfer| [cell.set(transfer.done)]))),
@@ -11687,7 +11460,7 @@ expect {
 	)
 	(before, mount) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
 	(after, commands) = Core.take_cmds(Core.progress(before, 1, { direction: Receiving, done: 9, total: Unknown }), [])
-	{ interval: mount.drop_first(mount.len() - 4), commands, writes: Core.work_counters(after).get(27), progress: Core.work_counters(after).get(47), delivered: Core.fx_stats(after).delivered, settled: Core.settled(after).is_ok() } == {
+	{ interval: mount.sublist({ start: mount.len() - 12, len: 4 }), commands, writes: Core.work_counters(after).get(27), progress: Core.work_counters(after).get(47), delivered: Core.fx_stats(after).delivered, settled: Core.settled(after).is_ok() } == {
 		interval: [100, 0, 0, 0],
 		commands: [0, 12, 2, 0, 0, 0, 3, 0, 0, 0, '4', '/', '9'],
 		writes: Ok(2),
@@ -11699,28 +11472,6 @@ expect {
 
 ## Typed timeouts distinguish a positive duration from the wire's zero sentinel.
 expect Core.timeout_wire(Unlimited) == 0 and Core.timeout_wire(Ms(1)) == 1 and Core.timeout_wire(Ms(4294967295)) == 4294967295
-
-## Zero remains a legal one-shot clock sample; both timers keep the largest
-## browser delay exactly, without a signed conversion or the timeout cap.
-expect {
-	{ zero: put_fx([], 1, Timer(0)), one: put_fx([], 1, Timer(1)), timer_max: put_fx([], 1, Timer(2147483647)), interval_one: put_fx([], 1, Interval(1)), interval_max: put_fx([], 1, Interval(2147483647)) } == {
-		zero: [13, 1, 0, 0, 0, 3, 0, 0, 0, 0],
-		one: [13, 1, 0, 0, 0, 3, 1, 0, 0, 0],
-		timer_max: [13, 1, 0, 0, 0, 3, 255, 255, 255, 127],
-		interval_one: [13, 1, 0, 0, 0, 4, 1, 0, 0, 0],
-		interval_max: [13, 1, 0, 0, 0, 4, 255, 255, 255, 127],
-	}
-}
-
-## Raw requests retain zero as no timeout, and positive typed durations are
-## still capped by the existing ten-minute wire policy when they are issued.
-expect {
-	raw = Http({ method: "GET", url: "/timeout", headers: [], body: "", timeout_ms: 0, cache: Default, credentials: SameOrigin })
-	wide = Core.http({ url: "/timeout", timeout: Ms(4294967295) }).sent()
-	unlimited = put_fx([], 1, raw)
-	capped = put_fx([], 1, wide)
-	unlimited.drop_first(unlimited.len() - 10) == [0, 0, 0, 0, 1, 1, 0, 0, 0, 0] and capped.drop_first(capped.len() - 10) == [192, 39, 9, 0, 1, 1, 0, 0, 0, 0] and Core.http({ url: "/timeout" }).sent() == raw
-}
 
 read_http_response : Result -> Try(Core.Response, Core.HttpFailure)
 read_http_response = |result| match result {
@@ -11741,37 +11492,23 @@ read_fetch_response = |result| match result {
 	_ => crash "contract: fetch ask received a non-fetch result"
 }
 
-read_fired : Result -> Try(I64, [Refused])
-read_fired = |result| match result {
-	Fired(at) => Ok(at)
-	Refused => Err(Refused)
-	_ => crash "contract: timer ask received a non-timer result"
-}
-
-read_storage : Result -> Try(Str, [Missing, Refused])
-read_storage = |result| match result {
-	Value(value) => Ok(value)
-	Missing => Err(Missing)
-	Refused => Err(Refused)
-	_ => crash "contract: storage ask received a non-storage result"
-}
-
-## Mapping an ask preserves its request and transforms only its typed result.
+## Mapping an ask preserves its request and transforms its typed answer.
 expect {
-	Core.Ask.({ request, read }) = Core.http_body({ url: "/mapped" })
-		.map_ok(|body| body.count_utf8_bytes())
-		.map_err(Str.inspect)
-		.map(|answer| answer.map_ok(|length| length + 1))
-	actual = {
-		request,
-		answers: [read(Http({ status: 201, headers: [], body: "abc" })), read(Http({ status: 503, headers: [], body: "ignored" })), read(Refused)],
-	}
-	expected = {
-		request: Http({ method: "GET", url: "/mapped", headers: [], body: "", timeout_ms: 0, cache: Default, credentials: SameOrigin }),
-		answers: [Ok(4), Err("Status(503)"), Err("Refused")],
-	}
-	actual == expected
+	ask = test_ask(OneShot)
+	Core.Ask.({ request, read }) = ask.map_ok(|_| 3.U64).map_err(Str.inspect).map(|answer| answer.map_ok(|length| length + 1))
+	ok = ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))
+	{ same: request == ask.sent(), answers: [read(ok), read(Refused)] } == { same: True, answers: [Ok(4), Err("Refused")] }
 }
+
+test_ask : [OneShot, Subscription, OneShotWithProgress] -> Core.Ask({}, [Refused])
+test_ask = |delivery| Core.make_ask(
+	ServiceRequest(Services.request({ kind: 1, payload: [], handles: [], policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery, exclusive: 0 }, local_refusal: None })),
+	|result| match result {
+		ServiceResult(_) => Ok({})
+		Refused => Err(Refused)
+		_ => crash "the fixture received an unexpected result"
+	},
+)
 
 ## Explicit static addresses take priority over descendant text; dynamic
 ## labels are not sampled to make an error more descriptive.
@@ -12689,4 +12426,3 @@ expect {
 }
 
 ## A timer result preserves the exact signed timestamp carried by its adapter.
-expect Core.decode_res(put_u64([5], (-123.I64).to_u64_wrap())) == Fired(-123)
