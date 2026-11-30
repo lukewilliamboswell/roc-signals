@@ -13,6 +13,7 @@ Handoff := [].{
 	## deliver to an existing client. Multiple permits opening new clients.
 	Props := { instances : [Single, Multiple] ?? Single }
 
+	## A handoff destination names an entry in the startup catalogue.
 	Path : Engine.EntryPath
 
 	## The app's declared file and link handoffs, checked once at construction.

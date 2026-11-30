@@ -12,6 +12,7 @@ import WorkerRuntime
 ## handing it to the pure engine. It stores no mounted application data.
 ProgramCore := [].{
 
+	## The shared program plus the Web declarations and worker registrations used at the host boundary.
 	Program(st) :: { shared : Shared.Program(st), snapshot_declarations : List(U8), has_handoffs : Bool, ports : PortRegistry.Registry, workers : List(WorkerRuntime.Registration), worker_names : List(Str) }.{
 
 		## Declare the named services that mount's JavaScript supplies. They are

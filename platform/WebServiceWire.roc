@@ -5,8 +5,14 @@ WebServiceWire := [].{
 
 	## Network policies carry the browser's cache and credential choices.
 	Cache : [Default, NoStore, Reload, NoCache, ForceCache]
+
+	## Browser credential policy carried by the HTTP and upload requests.
 	Credentials : [SameOrigin, Include]
+
+	## Transport failures before an HTTP response is available.
 	HttpFailure : [Network(Str), Timeout, Refused]
+
+	## An HTTP response retains its actual status and readable headers.
 	Response : { status : U16, headers : List((Str, Str)), body : Str }
 
 	## Append a little-endian length or integer operand.

@@ -7,15 +7,19 @@ import WebServiceWire
 ## their tokens to the Web executor. Only the readable ranges cross.
 PortWire := [].{
 
+	## Service command kind for a typed port send.
 	command : U16
 	command = 107
 
+	## Service command kind for a send refused before transport.
 	unsent : U16
 	unsent = 108
 
+	## Service request kind for one port answer.
 	call : U16
 	call = 9
 
+	## Service request kind for a port subscription that can report multiple messages.
 	subscribe : U16
 	subscribe = 10
 

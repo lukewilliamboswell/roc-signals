@@ -39,10 +39,13 @@ Services := [].{
 	## The platform's answer and the engine's pre-admission outcomes.
 	Outcome : [Answered({ tag : U16, payload : List(U8), handles : List(HostHandle) }), Progress(Transfer), LocalRefused(List(U8)), Busy, Refused]
 
+	## A nonterminal byte-count report in one direction of a service transfer.
 	Transfer : { direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }
 
+	## The service command's kind, exact payload and owned handle references.
 	CommandData : { kind : U16, payload : List(U8), handles : List(HostHandle) }
 
+	## The encoded service request and the policy the engine applies before admission.
 	RequestData : { kind : U16, payload : List(U8), handles : List(HostHandle), policy : Policy, local_refusal : [None, Refused(List(U8))] }
 
 	## Data sent by a typed platform ask. The handles stay private.
@@ -74,21 +77,27 @@ Services := [].{
 		is_eq : _
 	}
 
+	## Retain the encoded request with its admission and lifetime policy.
 	request : RequestData -> Request
 	request = |data| Request.(data)
 
+	## Read the request's payload, handles and policy at the service boundary.
 	request_data : Request -> RequestData
 	request_data = |Request.(data)| data
 
+	## Hold the operands and handles for a service that expects no answer.
 	command : CommandData -> Command
 	command = |data| Command.(data)
 
+	## Read the operands and handles when encoding the command batch.
 	command_data : Command -> CommandData
 	command_data = |Command.(data)| data
 
+	## Wrap an outcome for ordinary effect routing to its owning scope.
 	result : Outcome -> Result
 	result = |value| Result.(value)
 
+	## Give the retained platform reader the routed outcome and any returned handles.
 	outcome : Result -> Outcome
 	outcome = |Result.(value)| value
 

@@ -5,23 +5,37 @@ import FileInternal
 ## snapshots have independent lifetimes, just as they do in the browser.
 SpecFiles := [].{
 
+	## A fixture entry's write permission, including a permission prompt the spec controls.
 	Permission : [ReadOnly, Granted, Prompt, Denied]
+
+	## The current file revision. Its id remains stable when its contents change.
 	Entry : { id : U64, name : Str, mime : Str, bytes : List(U8), modified : I64, permission : Permission }
+
+	## A file revision with the save-target ownership that accompanies its answer.
 	Snapshot : { file : Entry, target : [ReadOnly, Minted, Rebasing] }
+
+	## Write data captured when a request starts, or the failure recorded during capture.
 	Source : [Bytes(List(U8)), Snapshot({ file : Entry, start : U64, len : U64 }), Unreadable, TooLarge({ count : U64, limit : U64 })]
+
+	## The selected operands held until the spec answers a file operation.
 	Pending : [
 		Open({ multiple : Bool, writable : Bool }),
 		Replace({ entry : U64, name : Str, size : U64, modified : I64, overwrite : Bool, source : Source }),
 		SaveAs({ suggested : Str, source : Source }),
 	]
+
+	## The modeled file outcome before the runner mints its handles and frames the result.
 	Reply : [
 		Result({ tag : U16, payload : List(U8) }),
 		Opened(List(Snapshot)),
 		Saved(Snapshot),
 		Downloaded({ name : Str, bytes : List(U8) }),
 	]
+
+	## Fixture entries, immutable Blob snapshots and the save targets that refer to entries.
 	Model : { entries : Dict(Str, Entry), blobs : Dict(U64, Entry), target_names : Dict(U64, Str), saves : List(Entry), next : U64 }
 
+	## Start a fresh filesystem with no entries or live resource handles.
 	empty : Model
 	empty = { entries: Dict.empty(), blobs: Dict.empty(), target_names: Dict.empty(), saves: [], next: 1 }
 
@@ -43,15 +57,18 @@ SpecFiles := [].{
 		Ok({ ..model, entries: model.entries.insert(name, { ..entry, bytes: text.to_utf8(), modified: entry.modified + 1 }) })
 	}
 
+	## Change the permission on the named entry without advancing its content revision.
 	permission : Model, { name : Str, value : Permission } -> Try(Model, Str)
 	permission = |model, { name, value }| {
 		entry = SpecFiles.find_entry(model, name)?
 		Ok({ ..model, entries: model.entries.insert(name, { ..entry, permission: value }) })
 	}
 
+	## Resolve an exact fixture name or identify the missing file in the spec error.
 	find_entry : Model, Str -> Try(Entry, Str)
 	find_entry = |model, name| model.entries.get(name).map_err(|_| "there is no file named ${Str.inspect(name)}")
 
+	## Make snapshots for the ordered selection and admit save targets where permission allows.
 	open : Model, { multiple : Bool, writable : Bool, save_in_place : Bool, selection : [Chosen(List(Str)), Canceled] } -> Try(Reply, Str)
 	open = |model, { multiple, writable, save_in_place, selection }| match selection {
 		Canceled => Ok(Result({ tag: 1, payload: [] }))
@@ -69,6 +86,7 @@ SpecFiles := [].{
 		}
 	}
 
+	## Check permission and the captured base before committing a complete new revision.
 	replace : Model, { entry : U64, name : Str, size : U64, modified : I64, overwrite : Bool, source : Source, active : Bool } -> { model : Model, reply : Reply }
 	replace = |model, { entry: entry_id, name, size, modified, overwrite, source: contents, active }| {
 		file = SpecFiles.find_entry(model, name) ?? return { model, reply: Result({ tag: 3, payload: [] }) }
@@ -85,6 +103,7 @@ SpecFiles := [].{
 		commit(model, file, contents, Rebasing)
 	}
 
+	## Apply the chosen save outcome. Validate its destination and retain the supplied write source.
 	save_as : Model, { suggested : Str, source : Source, save_in_place : Bool, selection : [SaveAt(Str), Canceled, Downloaded], busy : List(Str) } -> Try({ model : Model, reply : Reply }, Str)
 	save_as = |model, { suggested, source: contents, save_in_place, selection, busy }| match selection {
 		Canceled if save_in_place => Ok({ model, reply: Result({ tag: 1, payload: [] }) })

@@ -2,6 +2,7 @@
 ## environment result and the engine's platform service budget.
 FileCapabilities := [].{
 
+	## The Web boot section carrying file-service deployment limits.
 	section : U8
 	section = 15
 
@@ -10,8 +11,10 @@ FileCapabilities := [].{
 	maximum : U64
 	maximum = 67108864
 
+	## Whether the host can save in place and how much it lets a save transfer.
 	Config : { save_in_place : Bool, max_save_bytes : U64 }
 
+	## The file-service limits used when a host supplies no boot bytes.
 	defaults : Config
 	defaults = { save_in_place: False, max_save_bytes: 8388608 }
 

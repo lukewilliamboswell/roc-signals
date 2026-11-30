@@ -2773,6 +2773,7 @@ Core := [].{
 	with_service_budget : Program(st), (List(U8) -> Services.Budget) -> Program(st)
 	with_service_budget = |app_program, configure| { ..app_program, service_budget: configure }
 
+	## A mount recipe holding the view and store initializer, declarations and platform admissions.
 	Program(st) :: {
 		version : U32,
 		startup : StartupProfile,

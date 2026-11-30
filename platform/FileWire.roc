@@ -6,8 +6,11 @@ import WorkerRuntime
 ## The Web worker codec specialization. The generic CBOR codec knows only
 ## handles and the scope the receiving instance supplies.
 FileWire := [].{
+
+	## The receiving context a Web wire codec uses to interpret an attached file.
 	Scope : FileInternal.Scope
 
+	## The codec constraints for encoding and decoding a value with Web file attachments.
 	a.Sendable :
 		where [
 			a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc(FileInternal.Scope) -> Try(WireCodec.Enc(FileInternal.Scope), [])),

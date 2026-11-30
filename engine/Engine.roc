@@ -1645,6 +1645,7 @@ Engine := [].{
 	## Internal lowering shared with the platform-facing EngineHost namespace.
 	ProgramBuilder := [].{
 
+		## Build a boot-dependent store and view from the platform's checked mount bytes.
 		raw_store : Core.MountProps, (List(U8) -> { start : Store(st, h), view : Elem(StoreRoot(st)) }) -> Program(st)
 		raw_store = |cfg, build| Core.program_raw(
 			cfg,
@@ -1653,6 +1654,7 @@ Engine := [].{
 			},
 		)
 
+		## Build a store and view from the selected entry after checking the platform's startup bytes.
 		startup_store : Core.MountProps, Entries(route), { check : List(U8) -> {}, start : route -> Store(st, h), view : route -> Elem(StoreRoot(st)) } -> Program(st)
 		startup_store = |cfg, catalogue, { check, start, view }| Core.program_startup_raw(cfg, catalogue, { check, start: |route| start(route).s.initial(), view })
 	}

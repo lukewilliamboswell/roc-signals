@@ -1408,6 +1408,7 @@ Dom := [].{
 		_ => crash "contract: a file service needs exactly one Blob handle"
 	}
 
+	## Check that a decoded service operand consumed its entire framed payload.
 	service_end : List(U8), U64 -> {}
 	service_end = |payload, at| if (at == payload.len()) {} else crash "contract: incorrect Web service payload length"
 

@@ -4,7 +4,10 @@ import pf.Engine
 
 Brand := [Construction]
 
-store = Engine.store(Construction, Engine.table(Engine.Table.empty({})))
+empty : Engine.Table(U64, Str)
+empty = Engine.Table.empty({})
+
+store = Engine.store(Construction, Engine.table(empty))
 
 main : Engine.Program
 main = Engine.program_store({}, |_| store, |_| Engine.element("table", [], [Engine.table_view(store.cells(), {

@@ -32,6 +32,7 @@ EngineHost := [].{
 	## and the in-flight cap. A refusal writes no service command bytes.
 	ServiceBudget : Services.Budget
 
+	## Install the platform's function from mount bytes to request admission limits.
 	with_service_budget : Engine.Program(st), (List(U8) -> ServiceBudget) -> Engine.Program(st)
 	with_service_budget = Core.with_service_budget
 

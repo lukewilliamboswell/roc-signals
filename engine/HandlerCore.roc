@@ -2,6 +2,8 @@ import Core
 import SignalCore
 
 HandlerCore := [].{
+
+	## Carries the handler's typed context and event payload across the authoring boundary.
 	HandlerOf(ctx, p) :: { h : Core.HandlerOf(ctx, p) }.{
 
 		## Convert an incoming payload using a signal read when the event arrives,

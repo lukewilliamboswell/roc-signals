@@ -7,15 +7,19 @@ import WebServiceWire
 ## the ordinary engine effect lifecycle and their typed readers own decoding.
 WebEnvironment := [].{
 
+	## Service kind used to subscribe to a declared media query.
 	media_kind : U16
 	media_kind = 16
 
+	## Service kind used to read the live browser environment.
 	snapshot_kind : U16
 	snapshot_kind = 22
 
+	## Result tag for the current match of one media query.
 	media_answer : U16
 	media_answer = 22
 
+	## Result tag for an encoded browser environment snapshot.
 	snapshot_answer : U16
 	snapshot_answer = 31
 

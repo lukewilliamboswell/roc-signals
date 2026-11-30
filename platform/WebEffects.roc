@@ -6,8 +6,13 @@ import WebServiceWire
 ## Pure authoring operations for the browser's general page services.
 WebEffects := [].{
 
+	## Browser cache behavior selected for an HTTP request.
 	Cache : WebServiceWire.Cache
+
+	## Whether the browser may send credentials across origins.
 	Credentials : WebServiceWire.Credentials
+
+	## Configure a text HTTP request. Method literals are checked and timeouts are per request.
 	HttpProps := { url : Str, method : Web.Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "", timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
 
 	## Send an HTTP request. The app classifies every returned status.

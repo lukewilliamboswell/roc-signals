@@ -544,6 +544,7 @@ FileInternal := [].{
 	## supplied by a file's receiving instance.
 	Scope :: ScopeData
 
+	## Metadata a wire attachment carries separately from its instance-local Blob handle.
 	ScopeData : { name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }
 
 	## Only a read-only file is reconstructed from an attachment.
@@ -630,15 +631,19 @@ FileInternal := [].{
 	event_kind : U8
 	event_kind = 2
 
+	## Request kind for opening one file or a selection through a picker.
 	open_kind : U16
 	open_kind = 60
 
+	## Request kind for replacing an existing entry through its save target.
 	replace_kind : U16
 	replace_kind = 61
 
+	## Request kind for writing through a picker or its download fallback.
 	save_as_kind : U16
 	save_as_kind = 62
 
+	## Command kind for downloading a Blob or range without an answer.
 	download_kind : U16
 	download_kind = 63
 
@@ -654,6 +659,7 @@ FileInternal := [].{
 		Download({ name : Str, start : U64, len : U64 }),
 	]
 
+	## Read file operands and check how many handles accompany the request.
 	decode_request : { kind : U16, payload : List(U8), handles : U64 } -> Try(Request, Str)
 	decode_request = |{ kind, payload, handles }| read_request({ kind, payload, handles: Counted(handles) })
 

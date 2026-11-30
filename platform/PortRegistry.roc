@@ -53,6 +53,7 @@ PortRegistry := [].{
 		Ok(decls)
 	}
 
+	## Registration lookup and its encoded declaration section come from one catalogue.
 	Registry : { registrations : List(Registration), bytes : List(U8) }
 
 	## Build both the catalogue and the immutable declaration section while

@@ -6,7 +6,11 @@ import WebServiceWire
 ## Web worker registration and the adapters at the page and worker
 ## boundaries. It preserves the prepared state's one opaque box.
 WorkerRuntime := [].{
+
+	## The Web platform file whose Blob handle the worker adapter transfers.
 	File : FileInternal.File
+
+	## Hosted file operations supplied by the Web platform to a running job.
 	JobEffects : FileInternal.JobEffects
 
 	## Worker faults are platform results, apart from a task's own answer.
@@ -170,6 +174,7 @@ WorkerRuntime := [].{
 	service_kind : U16
 	service_kind = 8
 
+	## Encoded task input and its file handles, timeout and lifetime rules.
 	RequestProps : {
 		task : Str,
 		input : List(U8),
@@ -181,6 +186,7 @@ WorkerRuntime := [].{
 		refusal : [None, TooDeep, NanKeys],
 	}
 
+	## Frame a worker request, carrying any codec or file-count refusal to admission.
 	request : RequestProps -> Engine.Request
 	request = |props| {
 		local_refusal = match props.refusal {
@@ -207,6 +213,7 @@ WorkerRuntime := [].{
 		if (names.contains(name)) Ok({}) else Err("worker task ${Str.inspect(name)} is not registered; add its registration to with_workers")
 	}
 
+	## A worker completion or the reason no task answer was delivered.
 	Outcome : [Reply({ output : List(U8), files : List(File) }), Timeout, Refused, TooDeep, NanKeys, Lost(WorkFault)]
 
 	## Strictly interpret a worker answer from the generic effect channel.

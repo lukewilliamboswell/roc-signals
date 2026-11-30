@@ -10,6 +10,8 @@ WireCodec := [].{
 	## A platform handle with the typed context the platform assigned.
 	## A receiving instance supplies its own handle and context for each slot.
 	Attachment(scope) :: AttachmentData(scope).{
+
+		## Compare the attachment's handle and the context supplied by its platform.
 		is_eq : _
 	}
 
@@ -29,6 +31,8 @@ WireCodec := [].{
 	## Inline fields a platform attaches to a resource reference. A
 	## platform chooses the field count and kinds when it declares a codec.
 	Field : [Number(U64), Text(Str), Bytes(List(U8))]
+
+	## The metadata shapes a platform's attachment reader expects, in wire order.
 	FieldKind : [Number, Text, Bytes]
 
 	## A malformed payload's byte position, or a missing required field name.

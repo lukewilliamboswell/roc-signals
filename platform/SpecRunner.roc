@@ -762,6 +762,7 @@ SpecRunner := [].{
 		Ok(if ($start_entry.is_empty()) spec else { ..spec, environment: { ..environment, url: $start_entry } })
 	}
 
+	## Resolve a startup file handoff to the entry path declared for its kind.
 	file_handoff_entry : Handoff.Declared, List({ name : Str, mime : Str, text : Str, repeat : U64, writable : Bool }), Scm.FileHandoff -> Try(Handoff.Path, Str)
 	file_handoff_entry = |catalogue, files, { kind, file, access, .. }| {
 		row = catalogue.kinds.find_first(|item| item.name == kind) ? |_| "no declared file handoff ${Str.inspect(kind)}"
@@ -799,6 +800,7 @@ SpecRunner := [].{
 	encode_startup_mount : Scm.Environment, Scm.MountRoot, List(U8) -> List(U8)
 	encode_startup_mount = |env, mount_root, startup| SpecRunner.mount_with_file_limit(env, { root: mount_root, startup, maximum: FileCapabilities.defaults.max_save_bytes })
 
+	## Encode the environment, mount root, startup selection and file deployment limits for init.
 	mount_with_file_limit : Scm.Environment, { root : Scm.MountRoot, startup : List(U8), maximum : U64 } -> List(U8)
 	mount_with_file_limit = |env, { root: mount_root, startup, maximum }| SpecRunner.encode_environment_prefix(env)
 		.concat(SpecRunner.put_section([], { tag: 13, body: SpecRunner.root_bytes(mount_root) }))
@@ -809,12 +811,15 @@ SpecRunner := [].{
 	encode_environment : Scm.Environment -> List(U8)
 	encode_environment = |env| SpecRunner.environment_with_file_limit(env, FileCapabilities.defaults.max_save_bytes)
 
+	## Encode a fact snapshot with limits and without mount-only sections.
 	environment_with_file_limit : Scm.Environment, U64 -> List(U8)
 	environment_with_file_limit = |env, maximum| SpecRunner.encode_environment_prefix(env).concat(SpecRunner.file_capabilities(env, maximum))
 
+	## Append the file capability section in the Web decoder's framing.
 	file_capabilities : Scm.Environment, U64 -> List(U8)
 	file_capabilities = |env, maximum| SpecRunner.put_section([], { tag: FileCapabilities.section, body: FileCapabilities.encode({ save_in_place: env.save_in_place, max_save_bytes: maximum }) })
 
+	## Encode the sections both a mount and an environment answer carry.
 	encode_environment_prefix : Scm.Environment -> List(U8)
 	encode_environment_prefix = |env| {
 		var $storage = SpecRunner.put_u32([SpecRunner.flag_byte(env.storage_available)], env.storage.len().to_u32_wrap())
@@ -1378,6 +1383,7 @@ SpecRunner := [].{
 		{ ..b, pending: b.pending.append({ id, url: "", body: "", kind: FileOperation({ request: started, active: b.transient_activation }) }), issued: b.issued.append(id) }
 	}
 
+	## Capture the requested file bytes or snapshot while the source handle is still live.
 	save_source : Browser, FileInternal.ContentsRequest, List(U64) -> SpecFiles.Source
 	save_source = |b, contents, tokens| match contents {
 		Inline(bytes) => if (bytes.len() > b.settings.max_save_bytes) TooLarge({ count: bytes.len(), limit: b.settings.max_save_bytes }) else Bytes(bytes)
@@ -5236,6 +5242,7 @@ SpecRunner := [].{
 		{ ..state, browser: { ..browser, file_model } }
 	}
 
+	## Check whether an issued occurrence still names a pending file operation.
 	is_file_pending : S(state), U64 -> Bool
 	is_file_pending = |s, occurrence| match s.browser.issued.get(occurrence - 1) {
 		Ok(id) => s.browser.pending.any(
@@ -5279,6 +5286,7 @@ SpecRunner := [].{
 		Ok(SpecRunner.answer_file!(program, host, rest, id, outcome.reply))
 	}
 
+	## Mint handles for modeled file snapshots before delivering their result.
 	answer_file! : Program(state), Host, S(state), U32, SpecFiles.Reply => S(state)
 	answer_file! = |program, host, s, id, reply| {
 		match reply {
@@ -5343,6 +5351,7 @@ SpecRunner := [].{
 		SpecRunner.file_result(program, { ..s, browser: { ..browser, file_model: $model } }, id, { tag: 0, payload: $payload, handles: $handles })
 	}
 
+	## Stage the file answer and its handle boxes through the shared service result entry.
 	file_result : Program(state), S(state), U32, { tag : U16, payload : List(U8), handles : List(Box(U64)) } -> S(state)
 	file_result = |program, state, id, { tag, payload, handles }| {
 		record = SpecRunner.service_result({ tag, count: handles.len(), payload })
@@ -5352,6 +5361,7 @@ SpecRunner := [].{
 		{ ..SpecRunner.drain_focus(program, SpecRunner.answer_gets(program, next)), draining: False }
 	}
 
+	## Consume the single held initial handoff and deliver it after the cold frame.
 	initial_handoff! : Program(state), Host, S(state) => Try(S(state), Str)
 	initial_handoff! = |program, host, s| match s.browser.initial_handoff {
 		Delivered => Err("no initial handoff is waiting")
@@ -5365,6 +5375,7 @@ SpecRunner := [].{
 		}
 	}
 
+	## Encode the file handoff and mint the permitted file and save target handles.
 	file_handoff! : Program(state), Host, S(state), U8, Scm.FileHandoff => Try(S(state), Str)
 	file_handoff! = |program, host, s, phase, { kind, file: name, access, count }| {
 		browser = s.browser
@@ -5401,9 +5412,11 @@ SpecRunner := [].{
 		Ok(SpecRunner.send_handoff(program, ready, phase, $record, $handles))
 	}
 
+	## Write the imported, capacity-refused and unreadable counts in ingress order.
 	handoff_counts : List(U8), { minted : U64, refused : U64, unreadable : U64 } -> List(U8)
 	handoff_counts = |head, { minted, refused, unreadable }| SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(head, minted.to_u32_wrap()), refused.to_u32_wrap()), unreadable.to_u32_wrap())
 
+	## Resolve the declared scheme and encode the accepted URL or its typed refusal.
 	link_handoff : Program(state), S(state), { kind : Str, url : Str } -> Try(S(state), Str)
 	link_handoff = |program, s, { kind, url }| {
 		catalogue = s.browser.handoffs.kinds
@@ -5425,6 +5438,7 @@ SpecRunner := [].{
 		Ok(SpecRunner.send_handoff(program, s, 1, record, []))
 	}
 
+	## Enter through root ingress, then settle the focus and storage effects it issues.
 	send_handoff : Program(state), S(state), U8, List(U8), List(Box(U64)) -> S(state)
 	send_handoff = |program, state, phase, record, handles| {
 		next = SpecRunner.engine_call({ ..state, draining: True, turns: 0 }, |inst, buf, work| (program.ingress)(inst, buf, work, phase, record, handles))

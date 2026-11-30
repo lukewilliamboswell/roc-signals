@@ -2376,6 +2376,7 @@ Scm := [].{
 		{ name: "expect-downloads", parse: |form, args| Ok(ExpectDownloads(Scm.unsigned(Scm.arg(Scm.arity(form, args, 1)?, 0), "the save count")?)) },
 	]
 
+	## Read one file handoff and bound the number of copies before either runner runs it.
 	file_handoff : Sx, List(Sx) -> Try(FileHandoff, Problem)
 	file_handoff = |form, args| {
 		if args.len() < 3 or args.len() > 4 {
@@ -2397,6 +2398,7 @@ Scm := [].{
 		Ok({ kind, file, access, count })
 	}
 
+	## Read the catalogue's bare symbol. Declaration checks resolve it before replay.
 	handoff_kind : Sx -> Try(Str, Problem)
 	handoff_kind = |operand| match operand {
 		Sym(kind, _) => Ok(kind)
@@ -2431,12 +2433,14 @@ Scm := [].{
 		Ok(AnswerSaveAs({ occurrence, selection }))
 	}
 
+	## Read a fixture name and its replacement text for a filesystem change.
 	named_contents : Sx, List(Sx) -> Try({ name : Str, text : Str }, Problem)
 	named_contents = |form, args| {
 		a = Scm.arity(form, args, 2)?
 		Ok({ name: Scm.string(Scm.arg(a, 0), "the file name")?, text: Scm.string(Scm.arg(a, 1), "the file contents")? })
 	}
 
+	## Read a one-based save or download observation and its expected contents.
 	file_log_at : Sx, List(Sx) -> Try({ index : U64, name : Str, text : Str }, Problem)
 	file_log_at = |form, args| {
 		a = Scm.arity(form, args, 3)?
@@ -3064,6 +3068,7 @@ Scm := [].{
 	pos_fields : Pos -> List({ key : Str, value : JsonOut.Value })
 	pos_fields = |pos| [JsonOut.field("line", Nat(pos.line)), JsonOut.field("column", Nat(pos.column))]
 
+	## Emit the parser's typed handoff operands for browser replay.
 	handoff_file_json : FileHandoff -> List({ key : Str, value : JsonOut.Value })
 	handoff_file_json = |{ kind, file, access, count }| [
 		JsonOut.field("kind", Text(kind)),

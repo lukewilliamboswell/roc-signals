@@ -44,7 +44,14 @@ Checks := [].{
 	app_expects! = |o| {
 		dirs = SpecSuite.app_dirs!()?
 		flags = CompilerProfile.build_cache(o.nightly).flags
-		results = Proc.parallel!(dirs.map(|dir| { program: o.compiler, args: ["test"].concat(flags).append("${dir}/main.roc"), cwd: o.root }), Proc.compiler_jobs!(App)?)?
+		jobs = dirs.map(
+			|dir| {
+				main = "${dir}/main.roc"
+				lowering = CompilerProfile.app_lowering(o.nightly, main, { target: "native", opt: "dev" })
+				{ program: o.compiler, args: ["test"].concat(flags).concat(lowering).append(main), cwd: o.root }
+			},
+		)
+		results = Proc.parallel!(jobs, Proc.compiler_jobs!(App)?)?
 		Ok(List.map2(dirs, results, |dir, r| if (r.code == 0) [] else ["roc test ${dir}/main.roc failed: ${r.output.trim()}"]).join())
 	}
 
@@ -77,10 +84,10 @@ Checks := [].{
 			{ name: "web-text-tag", expectation: Rejected(["This argument has the type: Str But the function needs the first argument to be: Engine.Tag"]) },
 			{ name: "web-interpolation", expectation: Rejected(["Web.AttrName"]) },
 			{ name: "web-shared-constant", expectation: Rejected(["AttrName", "Str"]) },
-			{ name: "web-method-request", expectation: Rejected(["Fetch({ cache: [Default, ForceCache, NoCache, NoStore, Reload], credentials: [Include, SameOrigin], headers: List((Str, Str)), method: Str,", "But the annotation says it should be: Engine.Request"]) },
-			{ name: "web-method-upload", expectation: Rejected(["method: Str ?? …", "But upload needs the first argument to be: Core.UploadProps"]) },
+			{ name: "web-method-request", expectation: Rejected(["produces the tag Fetch but the annotated tag union does not list it", "But the annotation says it should be: Engine.Request"]) },
+			{ name: "web-method-upload", expectation: Rejected(["method: Str ?? …", "But upload needs the first argument to be: FileInternal.UploadProps"]) },
 			{ name: "web-upload-get", expectation: Rejected(["GET carries no body, so it cannot upload a file"]) },
-			{ name: "web-method-sent", expectation: Rejected(["The first branch is: Web.Method But the match is expected to have the type: Str"]) },
+			{ name: "web-method-sent", expectation: Rejected(["Core.Request", "Fetch({ method: Web.Method })"]) },
 			{ name: "web-public-family", expectation: Compiles },
 			{ name: "vocabulary-tag-typo", expectation: Rejected(["did you mean \"div\"", "Web.Tag.from_str"]) },
 			{ name: "vocabulary-tag-unknown", expectation: Rejected(["pinned roc-parser vocabulary", "Web.Tag.from_str"]) },
@@ -120,10 +127,10 @@ Checks := [].{
 			{ name: "ask-reaction-type", expectation: Rejected(["type mismatch"]) },
 			{ name: "ask-mixed-plan", expectation: Rejected(["incompatible types"]) },
 			{ name: "ask-await-command", expectation: Rejected(["Engine.Command"]) },
-			{ name: "crypto-key-forge", expectation: Rejected(["cannot use opaque nominal type", "Core.CryptoKey"]) },
+			{ name: "crypto-key-forge", expectation: Rejected(["cannot use opaque nominal type", "WebCrypto.Key"]) },
 			{ name: "crypto-key-token", expectation: Rejected(["This token method is being called on a value whose type doesn't have that method"]) },
-			{ name: "crypto-key-worker", expectation: Rejected(["method named encoder_for", "Core.CryptoKey"]) },
-			{ name: "crypto-key-port", expectation: Rejected(["method named encoder_for", "Core.CryptoKey"]) },
+			{ name: "crypto-key-worker", expectation: Rejected(["method named encoder_for", "WebCrypto.Key"]) },
+			{ name: "crypto-key-port", expectation: Rejected(["method named encoder_for", "WebCrypto.Key"]) },
 			{ name: "ask-private-constructor", expectation: Rejected(["cannot use opaque nominal type", "You're attempting to create an instance of Core.Ask, but it's an opaque type."]) },
 			{ name: "startup-reserved-literal", expectation: Rejected(["reserved for startup transport"]) },
 			{ name: "startup-reserved-computed", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["reserved for startup transport"] }) },
@@ -158,7 +165,7 @@ Checks := [].{
 			{ name: "mount-two-handlers", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"click\" event on one <button> at site /0 (element /, \"Save\")"] }) },
 			{ name: "mount-empty-row-handlers", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["two handlers", "row template", "site /0"] }) },
 			{ name: "mount-row-shape", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["row template must be a single element", "site /0"] }) },
-			{ name: "mount-table-row-shape", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["a table view row template must be a single element", "site /0"] }) },
+			{ name: "mount-table-row-shape", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["a held view row template must be a single element", "site /0"] }) },
 			{ name: "mount-app-crash", expectation: ConstantCrash({ at: "main = Engine.program(|| crash \"first page failed\")", rules: ["The crash happened with this message: first page failed"] }) },
 			{ name: "mount-inline-expect", expectation: ConstantExpect({ at: "expect boot.url != \"/\"", rules: ["expect failed"] }) },
 			{ name: "mount-unreached-nested-row", expectation: Compiles },
@@ -222,7 +229,7 @@ Checks := [].{
 			{ name: "markup-table-row-outside", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> under <div>: a table part needs its table context"] }) },
 			{ name: "construction-raw-svg-colon", expectation: Compiles },
 			{ name: "construction-raw-svg-colon-refused", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: raw <:foo> cannot be created under <svg>", "must begin with an ASCII letter", "at site / (element /0)"] }) },
-			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a table view at site /0"] }) },
+			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a held view at site /0"] }) },
 			{ name: "construction-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now at site /0"] }) },
 			{ name: "construction-row-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now in the row template of an each at site /0"] }) },
 		]
