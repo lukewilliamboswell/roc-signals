@@ -121,28 +121,10 @@ ApiDocs := [].{
 	## exactly once in the published `main.roc`.
 	BaselineRepair : { version : Str, sha256 : Str, reason : Str, edits : List({ before : Str, after : Str }) }
 
-	## The reviewed repairs of published baselines; empty once the latest
+	## The reviewed repairs of published baselines, empty when the latest
 	## release is one `roc bump` reads as it shipped.
-	##
-	## 0.7.0's `Wire.Sendable` constraint names the unexposed `WorkerCodec`
-	## types. The extraction workaround adds
-	## that module to a copy of the published root, without changing the
-	## bundle or exposing it to apps. The digest binds the repair to the
-	## exact published asset. Upstream:
-	## https://github.com/roc-lang/roc/issues/13080. Once 0.7.0 is no longer
-	## the latest release, `baseline_plan` fails until this entry is retired.
 	baseline_repairs : List(BaselineRepair)
-	baseline_repairs = [
-		{
-			version: "0.7.0",
-			sha256: "1bb78910b615189810ed7b1ed0adb4cef8d0117c065385aba4f6c40de99fd790",
-			reason: "WorkerCodec is exposed in the baseline copy because Wire.Sendable names its types (roc-lang/roc#13022, roc-lang/roc#13080)",
-			edits: [
-				{ before: "Wire, Worker]\n", after: "Wire, WorkerCodec, Worker]\n" },
-				{ before: "import Wire\nimport Worker\n", after: "import Wire\nimport Worker\nimport WorkerCodec\n" },
-			],
-		},
-	]
+	baseline_repairs = []
 
 	## The web platform uses Roc's bare hash filename. The CLI and engine
 	## each have their own prefixed bundle in the same release.
@@ -389,13 +371,15 @@ expect {
 	actual == expected
 }
 
-## 0.7.0's repair adds exactly `WorkerCodec` to the exposed modules of its
-## published root, and nothing else.
+## A reviewed repair changes only the stated expose and import clauses.
 expect {
-	repair = ApiDocs.baseline_repairs.find_first(|r| r.version == "0.7.0")?
-	published = "platform \"\"\n\trequires {}\n\texposes [Base64, Clipboard, Engine, Files, Html, Layout, Order, Port, PortJson, Svg, Url, Web, WebCrypto, Wire, Worker]\n\tpackages {}\n\tprovides {}\nimport Core\nimport Wire\nimport Worker\n"
-	repaired = ApiDocs.repaired_root(published, repair.edits)?
-	{ before: ApiDocs.modules(published)?, after: ApiDocs.modules(repaired)? } == { before: ["Base64", "Clipboard", "Engine", "Files", "Html", "Layout", "Order", "Port", "PortJson", "Svg", "Url", "Web", "WebCrypto", "Wire", "Worker"], after: ["Base64", "Clipboard", "Engine", "Files", "Html", "Layout", "Order", "Port", "PortJson", "Svg", "Url", "Web", "WebCrypto", "Wire", "WorkerCodec", "Worker"] }
+	published = "platform \"\"\n\trequires {}\n\texposes [Wire]\n\tpackages {}\n\tprovides {}\nimport Wire\n"
+	edits = [
+		{ before: "exposes [Wire]\n", after: "exposes [Wire, Codec]\n" },
+		{ before: "import Wire\n", after: "import Wire\nimport Codec\n" },
+	]
+	repaired = ApiDocs.repaired_root(published, edits)?
+	repaired == "platform \"\"\n\trequires {}\n\texposes [Wire, Codec]\n\tpackages {}\n\tprovides {}\nimport Wire\nimport Codec\n"
 }
 
 ## An edit whose text is missing or repeated refuses the baseline rather

@@ -201,10 +201,8 @@ published baseline. A release `roc bump` cannot read as it shipped is compared
 through one reviewed repair, recorded in `ApiDocs.baseline_repairs`: the gate
 downloads the published bundle, refuses it unless its SHA-256 is the recorded
 one, makes the repair's exact edits to its `main.roc` and says so in its
-output. 0.7.0 is repaired by exposing `WorkerCodec`, because `roc bump` cannot
-extract an API whose signatures name a type from an unexposed module. A repair
-kept after its release is no longer the latest fails the gate until it is
-removed.
+output. A repair kept after its release is no longer the latest fails the gate
+until it is removed. The gate reads 0.8.0 as published.
 
 The candidate comparison bundles the local engine, stages the Web root
 with a versioned engine URL and warms Roc's package cache with the archive.
