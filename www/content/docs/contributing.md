@@ -25,7 +25,12 @@ current Roc nightly as `roc` (see [Compilers](#compilers)). `blueprint shell`
 opens a shell with the tools on `PATH`.
 
 The platform and tooling pin the published roc-parser 6.0.0-rc.5 package.
-Roc downloads it automatically; no sibling parser checkout or setup task is needed.
+Blueprint's `RocPackages` list fills Roc's package cache with the published
+bundles, including transitive dependencies. The normal task environments
+reuse that cache. Linux CI warms it once with
+`blueprint run cache-roc-packages` and restores it for the parallel jobs and
+release build. A cold cache still fetches pinned archives from their release
+URLs. No sibling parser checkout is needed.
 
 Chrome is the machine's `google-chrome` for now, because blueprint cannot yet
 unpack Chrome for Testing's zip archives; `Blueprint.roc` has the pinned

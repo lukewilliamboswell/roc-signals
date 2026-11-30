@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run an Actions step again only when Roc reports a package download failure.
+# Retry an Actions step only when Roc or Blueprint reports a package download failure.
 # The retry has to run before Roc and Blueprint can load their own packages.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ for attempt in 1 2 3; do
     if [[ $status -eq 0 ]]; then
         exit 1
     fi
-    if [[ $attempt -eq 3 ]] || ! grep -Fxq 'Error: DownloadFailed.' "$log"; then
+    if [[ $attempt -eq 3 ]] || ! grep -Eq '^(Error: DownloadFailed\.|.*could not download Roc package .+; nothing was published)$' "$log"; then
         exit "$status"
     fi
     printf 'Roc package download failed on attempt %s of 3. Retrying.\n' "$attempt"
