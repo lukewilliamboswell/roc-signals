@@ -349,7 +349,7 @@ Checks := [].{
 			name = source.split_on("/").last() ?? source
 			Path.copy!(Path.utf8(source), Path.utf8("${staged_platform}/${name}"))?
 		}
-		for file in PlatformTest.spec_inputs.append("handoff-icon.png") {
+		for file in PlatformTest.spec_inputs.concat(SpecSuite.web_source_assets) {
 			parent = Str.join_with(file.split_on("/").drop_last(1), "/")
 			Path.create_all!(Path.utf8("${staged_platform}/${parent}"))?
 			Path.copy!(Path.utf8("${o.root}/platform/${file}"), Path.utf8("${staged_platform}/${file}"))?

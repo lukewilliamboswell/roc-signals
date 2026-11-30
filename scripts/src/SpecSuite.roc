@@ -18,6 +18,10 @@ SpecSuite := [].{
 	runtime_files : List(Str)
 	runtime_files = ["runtime.mjs", "worker.mjs", "environment.mjs", "startup.mjs", "file-service.mjs", "handoffs.mjs"]
 
+	## Files imported as values by the Web platform's Roc source.
+	web_source_assets : List(Str)
+	web_source_assets = ["handoff-icon.png"]
+
 	## Copy every runtime file from `root`'s `platform/` into `dir`.
 	copy_runtime! : Str, Str => Try({}, _)
 	copy_runtime! = |root, dir| {

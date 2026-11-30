@@ -102,6 +102,9 @@ ApiDocs := [].{
 				Path.copy!(Path.utf8(file), Path.utf8("${stage}/${name}"))?
 			}
 		}
+		for file in SpecSuite.web_source_assets {
+			Path.copy!(Path.utf8("${o.root}/platform/${file}"), Path.utf8("${stage}/${file}"))?
+		}
 		Release.pin_engine!(o.root, stage, url)?
 		result = Proc.merged!({
 			program: o.node,
