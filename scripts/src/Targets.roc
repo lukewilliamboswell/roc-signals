@@ -8,7 +8,7 @@ import CompilerProfile
 ## js-framework-benchmark check.
 ##
 ## Every property remains beside the modules and saved inputs it tests, with a
-## thin standalone roc-star app. Six repository suite roots share the compiler
+## thin standalone roc-star app. The apps in fuzz/suites share the compiler
 ## work; the member registry names its standalone root, canonical property
 ## module and suite explicitly. Selection, reports and failures stay per member.
 ## Platform properties use the private engine package; example properties
@@ -18,49 +18,49 @@ Targets := [].{
 
 	fuzz_targets : List(Fuzz)
 	fuzz_targets = [
-		{ name: "links", main: "fuzz/links/main.roc", property: "fuzz/links/FuzzLinksProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "file-type", main: "fuzz/file-type/main.roc", property: "fuzz/file-type/FuzzFileTypeProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "base64", main: "fuzz/base64/main.roc", property: "fuzz/base64/FuzzBase64Property.roc", suite: "FuzzSyntax.roc" },
-		{ name: "crypto", main: "fuzz/crypto/main.roc", property: "fuzz/crypto/FuzzCryptoProperty.roc", suite: "FuzzCodecs.roc" },
-		{ name: "boot", main: "fuzz/boot/main.roc", property: "fuzz/boot/FuzzBootProperty.roc", suite: "FuzzCodecs.roc" },
-		{ name: "scm-parse", main: "fuzz/scm-parse/main.roc", property: "fuzz/scm-parse/FuzzScmParseProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "protocol-facts", main: "fuzz/protocol-facts/main.roc", property: "fuzz/protocol-facts/FuzzProtocolFactsProperty.roc", suite: "FuzzSyntax.roc" },
+		{ name: "links", main: "fuzz/links/main.roc", property: "fuzz/links/FuzzLinksProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "file-type", main: "fuzz/file-type/main.roc", property: "fuzz/file-type/FuzzFileTypeProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "base64", main: "fuzz/base64/main.roc", property: "fuzz/base64/FuzzBase64Property.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "crypto", main: "fuzz/crypto/main.roc", property: "fuzz/crypto/FuzzCryptoProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "boot", main: "fuzz/boot/main.roc", property: "fuzz/boot/FuzzBootProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "scm-parse", main: "fuzz/scm-parse/main.roc", property: "fuzz/scm-parse/FuzzScmParseProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "protocol-facts", main: "fuzz/protocol-facts/main.roc", property: "fuzz/protocol-facts/FuzzProtocolFactsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "service-effects", main: "fuzz/service-effects/main.roc", property: "fuzz/service-effects/FuzzServiceEffectsProperty.roc", suite: "fuzz/service-effects/main.roc" },
 		{ name: "service-wire", main: "fuzz/service-wire/main.roc", property: "fuzz/service-wire/FuzzServiceWireProperty.roc", suite: "fuzz/service-wire/main.roc" },
-		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "FuzzCodecs.roc" },
-		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "FuzzRendering.roc" },
-		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "FuzzRendering.roc" },
-		{ name: "markup", main: "fuzz/markup/main.roc", property: "fuzz/markup/FuzzMarkupProperty.roc", suite: "FuzzRendering.roc" },
+		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
+		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
+		{ name: "markup", main: "fuzz/markup/main.roc", property: "fuzz/markup/FuzzMarkupProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "ingress-phases", main: "fuzz/ingress-phases/main.roc", property: "fuzz/ingress-phases/FuzzIngressPhasesProperty.roc", suite: "fuzz/ingress-phases/main.roc" },
 		{ name: "declarations", main: "fuzz/declarations/main.roc", property: "fuzz/declarations/FuzzDeclarationsProperty.roc", suite: "fuzz/declarations/main.roc" },
 		{ name: "root-ingress", main: "fuzz/root-ingress/main.roc", property: "fuzz/root-ingress/FuzzRootIngressProperty.roc", suite: "fuzz/root-ingress/main.roc" },
-		{ name: "startup-placeholders", main: "fuzz/startup-placeholders/main.roc", property: "fuzz/startup-placeholders/FuzzStartupPlaceholdersProperty.roc", suite: "FuzzLifecycle.roc" },
-		{ name: "table-view", main: "fuzz/table-view/main.roc", property: "fuzz/table-view/FuzzTableViewProperty.roc", suite: "FuzzLifecycle.roc" },
-		{ name: "masks", main: "fuzz/masks/main.roc", property: "fuzz/masks/FuzzMasksProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "result-readers", main: "fuzz/result-readers/main.roc", property: "fuzz/result-readers/FuzzResultReadersProperty.roc", suite: "FuzzCodecs.roc" },
+		{ name: "startup-placeholders", main: "fuzz/startup-placeholders/main.roc", property: "fuzz/startup-placeholders/FuzzStartupPlaceholdersProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "table-view", main: "fuzz/table-view/main.roc", property: "fuzz/table-view/FuzzTableViewProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "masks", main: "fuzz/masks/main.roc", property: "fuzz/masks/FuzzMasksProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "result-readers", main: "fuzz/result-readers/main.roc", property: "fuzz/result-readers/FuzzResultReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "handoff-wire", main: "fuzz/handoff-wire/main.roc", property: "fuzz/handoff-wire/FuzzHandoffWireProperty.roc", suite: "fuzz/handoff-wire/main.roc" },
-		{ name: "port-json", main: "fuzz/port-json/main.roc", property: "fuzz/port-json/FuzzPortJsonProperty.roc", suite: "FuzzCodecs.roc" },
-		{ name: "url", main: "fuzz/url/main.roc", property: "fuzz/url/FuzzUrlProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "names", main: "fuzz/names/main.roc", property: "fuzz/names/FuzzNamesProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "form-builder", main: "examples/form-builder/fuzz-rules.roc", property: "examples/form-builder/FuzzFormBuilderProperty.roc", suite: "FuzzExampleData.roc" },
-		{ name: "kanban-board", main: "examples/kanban-board/fuzz-board.roc", property: "examples/kanban-board/FuzzKanbanBoardProperty.roc", suite: "FuzzExampleData.roc" },
-		{ name: "data-grid", main: "examples/data-grid/fuzz-rows.roc", property: "examples/data-grid/FuzzDataGridProperty.roc", suite: "FuzzExampleData.roc" },
-		{ name: "markdown-editor", main: "examples/markdown-editor/fuzz-sections.roc", property: "examples/markdown-editor/FuzzMarkdownEditorProperty.roc", suite: "FuzzExampleText.roc" },
-		{ name: "markdown-html", main: "examples/markdown-editor/fuzz-html.roc", property: "examples/markdown-editor/FuzzMarkdownHtmlProperty.roc", suite: "FuzzExampleText.roc" },
-		{ name: "conduit", main: "examples/conduit/fuzz-routes.roc", property: "examples/conduit/FuzzConduitProperty.roc", suite: "FuzzExampleText.roc" },
-		{ name: "field-notes", main: "examples/field-notes/fuzz-outbox.roc", property: "examples/field-notes/FuzzFieldNotesProperty.roc", suite: "FuzzExampleText.roc" },
-		{ name: "spreadsheet-lite", main: "examples/spreadsheet-lite/fuzz-formulas.roc", property: "examples/spreadsheet-lite/FuzzSpreadsheetLiteProperty.roc", suite: "FuzzExampleData.roc" },
-		{ name: "fx-channel", main: "tests/apps/effects/fuzz-channel.roc", property: "tests/apps/effects/FuzzFxChannelProperty.roc", suite: "FuzzLifecycle.roc" },
-		{ name: "controls", main: "tests/apps/controls/fuzz-controls.roc", property: "tests/apps/controls/FuzzControlsProperty.roc", suite: "FuzzLifecycle.roc" },
-		{ name: "csv-converter", main: "examples/csv-converter/fuzz-csv.roc", property: "examples/csv-converter/FuzzCsvConverterProperty.roc", suite: "FuzzExampleText.roc" },
-		{ name: "log-explorer", main: "examples/log-explorer/fuzz-index.roc", property: "examples/log-explorer/FuzzLogExplorerProperty.roc", suite: "FuzzExampleData.roc" },
-		{ name: "log-scroll-map", main: "examples/log-explorer/fuzz-scroll-map.roc", property: "examples/log-explorer/FuzzLogScrollMapProperty.roc", suite: "FuzzExampleData.roc" },
-		{ name: "table-changes", main: "fuzz/table-changes/main.roc", property: "fuzz/table-changes/FuzzTableChangesProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "fx-core", main: "fuzz/fx-core/main.roc", property: "fuzz/fx-core/FuzzFxCoreProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "reconcile", main: "fuzz/reconcile/main.roc", property: "fuzz/reconcile/FuzzReconcileProperty.roc", suite: "FuzzSyntax.roc" },
-		{ name: "million-row-explorer-aggregates", main: "examples/million-row-explorer/fuzz-aggregates.roc", property: "examples/million-row-explorer/FuzzMillionRowExplorerAggregatesProperty.roc", suite: "FuzzExampleData.roc" },
+		{ name: "port-json", main: "fuzz/port-json/main.roc", property: "fuzz/port-json/FuzzPortJsonProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "url", main: "fuzz/url/main.roc", property: "fuzz/url/FuzzUrlProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "names", main: "fuzz/names/main.roc", property: "fuzz/names/FuzzNamesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "form-builder", main: "examples/form-builder/fuzz-rules.roc", property: "examples/form-builder/FuzzFormBuilderProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
+		{ name: "kanban-board", main: "examples/kanban-board/fuzz-board.roc", property: "examples/kanban-board/FuzzKanbanBoardProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
+		{ name: "data-grid", main: "examples/data-grid/fuzz-rows.roc", property: "examples/data-grid/FuzzDataGridProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
+		{ name: "markdown-editor", main: "examples/markdown-editor/fuzz-sections.roc", property: "examples/markdown-editor/FuzzMarkdownEditorProperty.roc", suite: "fuzz/suites/FuzzExampleText.roc" },
+		{ name: "markdown-html", main: "examples/markdown-editor/fuzz-html.roc", property: "examples/markdown-editor/FuzzMarkdownHtmlProperty.roc", suite: "fuzz/suites/FuzzExampleText.roc" },
+		{ name: "conduit", main: "examples/conduit/fuzz-routes.roc", property: "examples/conduit/FuzzConduitProperty.roc", suite: "fuzz/suites/FuzzExampleText.roc" },
+		{ name: "field-notes", main: "examples/field-notes/fuzz-outbox.roc", property: "examples/field-notes/FuzzFieldNotesProperty.roc", suite: "fuzz/suites/FuzzExampleText.roc" },
+		{ name: "spreadsheet-lite", main: "examples/spreadsheet-lite/fuzz-formulas.roc", property: "examples/spreadsheet-lite/FuzzSpreadsheetLiteProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
+		{ name: "fx-channel", main: "tests/apps/effects/fuzz-channel.roc", property: "tests/apps/effects/FuzzFxChannelProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "controls", main: "tests/apps/controls/fuzz-controls.roc", property: "tests/apps/controls/FuzzControlsProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "csv-converter", main: "examples/csv-converter/fuzz-csv.roc", property: "examples/csv-converter/FuzzCsvConverterProperty.roc", suite: "fuzz/suites/FuzzExampleText.roc" },
+		{ name: "log-explorer", main: "examples/log-explorer/fuzz-index.roc", property: "examples/log-explorer/FuzzLogExplorerProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
+		{ name: "log-scroll-map", main: "examples/log-explorer/fuzz-scroll-map.roc", property: "examples/log-explorer/FuzzLogScrollMapProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
+		{ name: "table-changes", main: "fuzz/table-changes/main.roc", property: "fuzz/table-changes/FuzzTableChangesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "fx-core", main: "fuzz/fx-core/main.roc", property: "fuzz/fx-core/FuzzFxCoreProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "reconcile", main: "fuzz/reconcile/main.roc", property: "fuzz/reconcile/FuzzReconcileProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "million-row-explorer-aggregates", main: "examples/million-row-explorer/fuzz-aggregates.roc", property: "examples/million-row-explorer/FuzzMillionRowExplorerAggregatesProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
 	]
 
 	## One compiler job for each selected suite, in first-member order. Members
@@ -151,7 +151,8 @@ Targets := [].{
 
 	## Whether a Roc file is a fuzz target, from its path and its text: a
 	## `main.roc` one directory below `fuzz/`, a file named `fuzz-<subject>.roc`,
-	## or any app whose header names a roc-star release as its platform.
+	## a suite app in fuzz/suites, or an app with a roc-star release in its
+	## opening lines.
 	is_target : Str, Str -> Bool
 	is_target = |path, text| {
 		first = text.split_on("\n").find_first(|line| !line.trim().is_empty() and !line.trim().starts_with("#")) ?? ""
@@ -161,8 +162,9 @@ Targets := [].{
 		parts = path.split_on("/")
 		name = parts.last() ?? path
 		under_fuzz = parts.len() == 3 and parts.first() == Ok("fuzz") and name == "main.roc"
+		under_suites = parts.len() == 3 and parts.first() == Ok("fuzz") and parts.get(1) == Ok("suites") and first.starts_with("app ")
 		header = text.split_on("\n").take_first(4)
-		under_fuzz or (name.starts_with("fuzz-") and name.ends_with(".roc")) or header.any(|line| line.contains("/roc-star/releases/download/"))
+		under_fuzz or under_suites or (name.starts_with("fuzz-") and name.ends_with(".roc")) or header.any(|line| line.contains("/roc-star/releases/download/"))
 	}
 
 	## A fuzz target in the tree that no task builds or replays, with the
@@ -179,7 +181,7 @@ Targets := [].{
 	skip_line = |{ main, reason }| "SKIP fuzz target ${main}: ${reason}"
 
 	## Every way the registry and the tree disagree: a target file neither
-	## listed nor skipped, a listed or skipped file that is not a target in
+	## listed nor skipped, a registered app that is not a target in
 	## the tree, a file both listed and skipped, a skip without a reason, and
 	## any name or file listed twice. Any other task that accounts for fuzz
 	## targets uses this same comparison.
@@ -189,8 +191,10 @@ Targets := [].{
 		names = listed.map(|t| t.name)
 		skips = skipped.map(|t| t.main)
 		known = mains.concat(skips)
-		unlisted = found.keep_if(|f| !known.contains(f)).map(|f| "${f} is a fuzz target that neither Targets.fuzz_targets lists nor Targets.fuzz_skipped skips with a reason, so no task builds or replays it")
-		gone = known.keep_if(|m| !found.contains(m)).map(|m| "the Targets registry names ${m}, which is not a fuzz target in the tree")
+		shared_suites = Targets.suite_builds(listed).map(|suite| suite.main).drop_if(|main| known.contains(main))
+		registered_apps = known.concat(shared_suites)
+		unlisted = found.keep_if(|f| !registered_apps.contains(f)).map(|f| "${f} is a fuzz target that neither Targets.fuzz_targets lists nor Targets.fuzz_skipped skips with a reason, so no task builds or replays it")
+		gone = registered_apps.keep_if(|m| !found.contains(m)).map(|m| "the Targets registry names ${m}, which is not a fuzz target in the tree")
 		both = skips.keep_if(|m| mains.contains(m)).map(|m| "${m} is both listed in Targets.fuzz_targets and skipped in Targets.fuzz_skipped")
 		reasonless = skipped.keep_if(|t| t.reason.trim() == "").map(|t| "Targets.fuzz_skipped skips ${t.main} without a reason")
 		twice = |list, what| list.keep_if(|x| list.keep_if(|y| y == x).len() > 1).fold([], |acc, x| if (acc.contains(x)) acc else acc.append(x)).map(|x| "the Targets registry names the ${what} ${x} more than once")
@@ -318,7 +322,7 @@ Targets := [].{
 		# Bound compiler memory and compile time on hosted runners while
 		# keeping the speed optimizer and every replay. Related specialization
 		# costs are tracked in roc-lang/roc#13412 and roc-lang/roc#13413.
-		args = if ["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"].contains(o.nightly) and ["FuzzRendering.roc", "FuzzLifecycle.roc"].contains(t.suite) {
+		args = if ["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"].contains(o.nightly) and ["fuzz/suites/FuzzRendering.roc", "fuzz/suites/FuzzLifecycle.roc"].contains(t.suite) {
 			build_args.append("--specialize=no")
 		} else {
 			build_args
@@ -720,3 +724,14 @@ expect {
 ## Only real package manifests bypass app discovery, never an app with that name.
 expect !Targets.is_target("fuzz/dom/fuzz-package.roc", "## Private members\npackage [Property] { star: platform \"release\" }\n")
 expect Targets.is_target("fuzz/dom/fuzz-package.roc", "app [target] {}\n")
+
+## Discovery accounts for a shared suite and still requires its registered file.
+expect {
+	entry = "fuzz/suites/FuzzSyntax.roc"
+	member = { name: "links", main: "fuzz/links/main.roc", property: "fuzz/links/FuzzLinksProperty.roc", suite: entry }
+	Targets.registry_problems([member], [], [member.main, entry]).is_empty() and
+		Targets.registry_problems([member], [], [member.main]) == ["the Targets registry names fuzz/suites/FuzzSyntax.roc, which is not a fuzz target in the tree"]
+}
+
+## A suite is discovered even when its platform appears after its member packages.
+expect Targets.is_target("fuzz/suites/FuzzSyntax.roc", "## Suite app\napp [target] {\n\tp0: \"../links/fuzz-package.roc\",\n\tp1: \"../base64/fuzz-package.roc\",\n\tstar: platform \"https://example.org/roc-star/releases/download/v1/star.tar.zst\",\n}\n")

@@ -4398,7 +4398,7 @@ know nothing of the platform.
   site holds only requests of its current value and its own mount, and the
   counter law ([Counters](#counters)) after every call.
 - **Pure cores** have targets of their own with no engine in the loop,
-  built in the `FuzzSyntax.roc` suite. Each core is a module that shares
+  built in the `fuzz/suites/FuzzSyntax.roc` suite. Each core is a module that shares
   nothing with the sites, so its target calls it directly with inputs no
   app would reach:
   - `fuzz/masks` holds `Sig`'s read signatures and write sets to exact

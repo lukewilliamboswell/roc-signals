@@ -814,17 +814,17 @@ not its inputs, carry the value.
 
 Every member is registered in `Targets.fuzz_targets`, with its standalone
 app, canonical property module and suite root, and every run starts from that
-registry. Six suite apps at the repository's root share builds across
-the 35 members:
+registry. The six shared suite apps live in `fuzz/suites/`. Members with
+standalone builds use their own app as the suite root.
 
 | Suite | Members |
 |---|---|
-| `FuzzRendering.roc` | `structure`, `dom`, `markup` |
-| `FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls` |
-| `FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
-| `FuzzSyntax.roc` | `links`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `view-follow`, `fx-core`, `reconcile` |
-| `FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
-| `FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
+| `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
+| `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls` |
+| `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
+| `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `view-follow`, `fx-admission`, `fx-core`, `reconcile` |
+| `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
+| `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
 The examples' members import only their own pure modules. A `fuzz-package.roc` manifest exposes
 private property modules to a suite; it adds no application API and does not
@@ -832,7 +832,7 @@ ship in the examples archive.
 
 A new target joins an existing suite rather than adding a root: each root is
 one more compile of the engine package in every `check`, `fuzz-smoke` and CI
-shard. Pick a light suite; `FuzzRendering.roc` and `FuzzLifecycle.roc` carry
+shard. Pick a light suite; `fuzz/suites/FuzzRendering.roc` and `fuzz/suites/FuzzLifecycle.roc` carry
 the engine-driving targets and are the slowest to build.
 
 The driver builds each selected suite once, verifies its complete

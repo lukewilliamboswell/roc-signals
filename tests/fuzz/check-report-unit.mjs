@@ -53,7 +53,11 @@ async function refused(label, mutate, expected, fixtureOptions) {
 function cli(test, overrides = {}) {
   const options = { ...test.options, ...overrides };
   const entry = overrides.entry ?? "entry.roc";
-  if (entry !== "entry.roc") fs.copyFileSync(path.join(test.directory, "entry.roc"), path.join(test.directory, entry));
+  if (entry !== "entry.roc") {
+    const source = path.join(test.directory, entry);
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.copyFileSync(path.join(test.directory, "entry.roc"), source);
+  }
   return spawnSync(process.execPath, [helper,
     "--report-dir", options.reportDir, "--target", options.target, "--profile", options.profile,
     "--binary", options.binary, "--check-exit", String(options.exitCode), "--build-exit", String(overrides.buildExit ?? 0),
@@ -182,12 +186,12 @@ try {
   }
   for (const compilerVersion of ["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"]) {
     for (const [overrides, status] of [
-      [{ entry: "FuzzRendering.roc", compilerFlags: ["--specialize=no"] }, 0],
-      [{ entry: "FuzzRendering.roc" }, 1],
-      [{ entry: "FuzzLifecycle.roc", compilerFlags: ["--specialize=no"] }, 0],
-      [{ entry: "FuzzLifecycle.roc" }, 1],
+      [{ entry: "fuzz/suites/FuzzRendering.roc", compilerFlags: ["--specialize=no"] }, 0],
+      [{ entry: "fuzz/suites/FuzzRendering.roc" }, 1],
+      [{ entry: "fuzz/suites/FuzzLifecycle.roc", compilerFlags: ["--specialize=no"] }, 0],
+      [{ entry: "fuzz/suites/FuzzLifecycle.roc" }, 1],
       [{ entry: "entry.roc", compilerFlags: ["--specialize=no"] }, 1],
-      [{ entry: "FuzzRendering.roc", compilerVersion: "unit-test", compilerFlags: ["--specialize=no"] }, 1],
+      [{ entry: "fuzz/suites/FuzzRendering.roc", compilerVersion: "unit-test", compilerFlags: ["--specialize=no"] }, 1],
     ]) {
       const result = cli(fixture(), { compilerVersion, ...overrides });
       assert.equal(result.status, status, result.stderr);

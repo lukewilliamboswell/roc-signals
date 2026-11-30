@@ -1197,7 +1197,7 @@ S : { eng : Core.App(Live), dom : Dom.Model, model : Model }
 ## Mount the app through its program's driver, as a host does.
 mount : {} -> S
 mount = |{}| {
-	program = Engine.program_store({ storage_keys: [], max_inflight: 8 }, |_| started({}), |_| page({}))
+	program = Engine.program_store({ max_inflight: 8 }, || started({}), || page({}))
 	(eng, cmds, _) = (Core.driver(program).init)([])
 	{ eng, dom: Dom.apply(Dom.new({}), cmds), model: model_start }
 }

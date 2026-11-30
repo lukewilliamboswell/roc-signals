@@ -1,10 +1,10 @@
 ## Independently selectable properties sharing one native build.
 app [target] {
-	p0: "fuzz/wire/fuzz-package.roc",
-	p1: "fuzz/port-json/fuzz-package.roc",
-	p2: "fuzz/boot/fuzz-package.roc",
-	p3: "fuzz/result-readers/fuzz-package.roc",
-	p4: "fuzz/crypto/fuzz-package.roc",
+	p0: "../wire/fuzz-package.roc",
+	p1: "../port-json/fuzz-package.roc",
+	p2: "../boot/fuzz-package.roc",
+	p3: "../result-readers/fuzz-package.roc",
+	p4: "../crypto/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0-rc1/47WEERg4Tv2vSQ2YZhenqkxy2TEE38sJpfUkX1UgsRR8.tar.zst",
 }
 

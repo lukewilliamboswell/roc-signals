@@ -2,6 +2,7 @@ import star.Fuzz
 import engine.Core
 import engine.Engine
 import pf.Dom
+import pf.ProgramCore
 import pf.Scm
 import pf.SpecRunner
 import ControlsApp
@@ -111,7 +112,7 @@ many! = |n| {
 ## as propagation and command counters, rather than only an emitted command.
 reference_focus! : List(U8) => Fuzz.Outcome
 reference_focus! = |events| {
-	program = Core.driver(ControlsApp.program)
+	program = ProgramCore.driver(ControlsApp.program)
 	var $s = SpecRunner.start(program, { name: "reference history", setup: [], steps: [] }) ?? crash "reference history did not mount"
 	var $has_a = True
 	var $names = PerRow
@@ -180,7 +181,7 @@ reference_focus! = |events| {
 ## also checks propagation and the command work counters.
 attribute_presence! : List(U8) => Fuzz.Outcome
 attribute_presence! = |events| {
-	program = Core.driver(ControlsApp.program)
+	program = ProgramCore.driver(ControlsApp.program)
 	var $s = SpecRunner.start(program, { name: "attribute history", setup: [], steps: [] }) ?? crash "attribute history did not mount"
 	var $presence = Absent
 	var $has_a = True
@@ -281,7 +282,7 @@ pointer_place = |pointer| match pointer.at {
 
 pointer_history! : List(U8) => Fuzz.Outcome
 pointer_history! = |events| {
-	program = Core.driver(Engine.program(|| pointer_view({})))
+	program = ProgramCore.driver(ProgramCore.program(|| pointer_view({})))
 	var $state = SpecRunner.start(program, { name: "pointer history", setup: [], steps: [] }) ?? crash "pointer history: mount failed"
 	var $expected = pointer_counts
 	var $down = False
@@ -463,7 +464,7 @@ has_ancestor = |dom, { target, root }| {
 ## The finite fixture has fewer than sixteen native callbacks per generated action.
 top_layer_history : List(U8) -> {}
 top_layer_history = |events| {
-	base = Core.driver(Engine.program(|| TopLayerApp.view({})))
+	base = ProgramCore.driver(ProgramCore.program(|| TopLayerApp.view({})))
 	button = |name| Role({ role: "button", name })
 	var $state = SpecRunner.mount_in(base, {})
 	var $modal = NoModal
@@ -769,7 +770,7 @@ expect {
 ## values; remove/reorder histories must never resolve an obsolete choice.
 typed_history : List(U8) -> {}
 typed_history = |events| {
-	program = Core.driver(Engine.program(|| TypedControlsApp.view({})))
+	program = ProgramCore.driver(ProgramCore.program(|| TypedControlsApp.view({})))
 	var $state = SpecRunner.mount_in(program, {})
 	var $teal = True
 	var $revision = 0.U64
