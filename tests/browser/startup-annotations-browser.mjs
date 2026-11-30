@@ -181,7 +181,8 @@ try {
     const section = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
     const htmlName = local => [0, ...text(''), ...text(local)];
     const startupDeclaration = [1, ...htmlName('div'), ...word(3), ...text('/'), ...text('/a/'), ...text('/b/'), ...word(0xffffffff)];
-    const declarations = [...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolSection, ...section(14, startupDeclaration)];
+    const handoffDeclaration = section(16, [0, ...word(0)]);
+    const declarations = [...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolSection, ...section(14, startupDeclaration), ...handoffDeclaration];
     const coldGet = [13, ...word(9), 2, ...text('example')];
     const batch = [0, 28, 1, ...word(2),
       8, ...word(1), ...word(0), ...word(0), ...htmlName('p'), 0,
@@ -192,13 +193,13 @@ try {
       ...coldGet, 29];
     const f = fixture(), memory = new WebAssembly.Memory({ initial: 4 }); let length = 0; const calls = [], effects = [];
     const write = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; };
-    const host = { memory, protocol_version: () => 23, dbg_len: () => 0, dbg_ptr: () => 0,
+    const host = { memory, protocol_version: () => 24, dbg_len: () => 0, dbg_ptr: () => 0,
       boot_keys() { write(declarations); }, cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 200000,
       init() { calls.push('init'); write(batch); return 0; },
       event(node, handler) { const payload = new Uint8Array(memory.buffer, 200000, 1)[0]; calls.push([handler, payload]); write(handler === 0 && payload === 254 ? [0, 30] : []); return 0; },
       keys_released: () => 0, files_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
     };
-    const neutralDeclarations = [...section(2, [...word(1), ...text('example')]), ...section(5, word(0)), ...section(6, [...word(1), ...text('(color)')]), ...section(10, [0, 0]), ...section(11, [...word(1), ...text('draft')]), ...protocolSection, ...section(14, startupDeclaration)];
+    const neutralDeclarations = [...section(2, [...word(1), ...text('example')]), ...section(5, word(0)), ...section(6, [...word(1), ...text('(color)')]), ...section(10, [0, 0]), ...section(11, [...word(1), ...text('draft')]), ...protocolSection, ...section(14, startupDeclaration), ...handoffDeclaration];
     const domOnly = batch.slice(0, -coldGet.length - 1);
     const throwingCounts = { local: 0, session: 0, localRead: 0, sessionRead: 0, online: 0, visible: 0, matchMedia: 0, now: 0, seed: 0, languages: 0, timeZone: 0 };
     const throwingEnvironment = Object.fromEntries(['online', 'visible', 'matchMedia', 'now', 'seed', 'languages', 'timeZone'].map(key => [key, () => { throwingCounts[key]++; throw new Error('deliberately unavailable ' + key); }]));
@@ -235,7 +236,7 @@ try {
     check('snapshot callback sees cold and acknowledgement writes and current history', snapshotPayload[0] === 31 && stringAt(sections.get(1), 0).text === '/after-ack?query#fragment' && localKey.text === 'example' && localValue.text === 'ack' && !sections.has(13) && !sections.has(14) && Object.values(reads).every(count => count === 1));
     sampledRuntime.unmount(); sampled.root.remove(); history.replaceState(null, '', originalLocation);
     const legacyRoot = document.createElement('div'); document.body.append(legacyRoot);
-    const legacyDeclarations = [...declarations.slice(0, declarations.length - 5 - startupDeclaration.length), ...section(14, [0])];
+    const legacyDeclarations = [...declarations.slice(0, declarations.length - 5 - startupDeclaration.length - handoffDeclaration.length), ...section(14, [0]), ...handoffDeclaration];
     const legacyHost = { ...host, boot_keys() { write(legacyDeclarations); }, init() { write([0, 31, 1, 1, 0, 0, 0, 0, 0, 0, 0]); return 0; } };
     const legacyRuntime = new RocEngineRuntime(legacyHost, legacyRoot, { manualEffects: true }); legacyRuntime.mount();
     check('ordinary legacy construction can register placeholder opportunities', !legacyRuntime.poisoned && legacyRuntime.opportunity?.generation === 1n && legacyRuntime.startupPhase === 'plain');
@@ -335,7 +336,7 @@ try {
     const instantiate = WebAssembly.instantiate;
     try { WebAssembly.instantiate = async () => ({ exports: freshHost }); await failedRuntime.recover(); }
     finally { WebAssembly.instantiate = instantiate; }
-    check('explicit recovery creates a fresh frame at the same catalogue entry', !failedRuntime.poisoned && failedRuntime.startupEntry === 2 && failedRuntime.lookup(1) !== broken.p && JSON.stringify(recoveredBoot.slice(-11)) === JSON.stringify([14, 6, 0, 0, 0, 1, 0, 2, 0, 0, 0]));
+    check('explicit recovery creates a fresh frame at the same catalogue entry', !failedRuntime.poisoned && failedRuntime.startupEntry === 2 && failedRuntime.lookup(1) !== broken.p && JSON.stringify(recoveredBoot.slice(-21, -10)) === JSON.stringify([14, 6, 0, 0, 0, 1, 0, 2, 0, 0, 0]));
     check('recovery restores its fault gate before cold focus effects', !broken.root.hasAttribute('inert') && document.activeElement === failedRuntime.lookup(1));
     failedRuntime.unmount(); broken.root.remove();
     const rowRoot = document.createElement('div'); rowRoot.setAttribute('data-roc-frame', '1:2:build');
@@ -414,7 +415,7 @@ try {
       ['duplicate route paths', [1, ...htmlName('div'), ...word(2), ...text('/'), ...text('/'), ...word(0xffffffff)]],
       ['invalid fallback entry', [1, ...htmlName('div'), ...word(1), ...text('/'), ...word(2)]],
     ]) {
-      write([...declarations.slice(0, declarations.length - 5 - startupDeclaration.length), ...section(14, body)]);
+      write([...declarations.slice(0, declarations.length - 5 - startupDeclaration.length - handoffDeclaration.length), ...section(14, body), ...handoffDeclaration]);
       const x = { ...host, boot_keys() {} }; let error = null;
       try { readDeclarations(x); } catch (caught) { error = caught; }
       check(name, error?.message.includes('section 14'));

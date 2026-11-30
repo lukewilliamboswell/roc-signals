@@ -14,7 +14,7 @@ import Targets
 ##   spec runner's link inputs for every system it builds for (Linux
 ##   x86-64, macOS on Apple silicon and Intel, Windows x86-64),
 ##   `runtime.mjs`, its fact readers `environment.mjs`, startup binder
-##   `startup.mjs`, `file-service.mjs` and `worker.mjs`;
+##   `startup.mjs`, `file-service.mjs`, `handoffs.mjs` and `worker.mjs`;
 ## - the pure engine package, `engine-<hash>.tar.zst`, for other platforms;
 ## - The runtime's JavaScript modules on their own, for pages that load an app
 ##   (the runtime loads the worker script from beside itself);
@@ -279,7 +279,7 @@ Release := [].{
 		\\
 		\\`Html.link` now requires `Web.Link`. Literal destinations are checked during compilation; computed destinations use `Web.Link.from_str` and explicitly handle `UnsupportedScheme`. `Html.href` and `Html.href_s` support custom layouts and explicit absence. Raw attributes keep their semantics.
 		\\
-		\\`Engine.on_click` and button helpers receive `Engine.Click`, carrying modifiers and nearest-link authored href, target and download presence. Use `on_click_with` for synchronous policies. Generic `on("click", ...)` retains its text payload. Rebuild modules with this release's protocol 23 runtime, startup helper and worker.
+		\\`Engine.on_click` and button helpers receive `Engine.Click`, carrying modifiers and nearest-link authored href, target and download presence. Use `on_click_with` for synchronous policies. Generic `on("click", ...)` retains its text payload. Rebuild modules with this release's protocol 24 runtime, startup helper and worker.
 		\\
 		\\`Html.unsafe_html` imports HTML into a stable wrapper without escaping, validation or sanitization. Imported descendants are opaque to specs and receive no engine lifecycle. Pictures containing the wrapper are refused, including empty initial content.
 		\\
@@ -308,7 +308,7 @@ Release := [].{
 		\\app [main] { pf: platform "${bundle_url}" }
 		\\```
 		\\
-		\\Load apps with this release's `runtime.mjs`, served beside `environment.mjs`, `startup.mjs`, `file-service.mjs` and `worker.mjs`.
+		\\Load apps with this release's `runtime.mjs`, served beside `environment.mjs`, `startup.mjs`, `file-service.mjs`, `handoffs.mjs` and `worker.mjs`.
 		\\
 		\\## Start an app
 		\\

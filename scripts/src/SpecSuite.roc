@@ -16,7 +16,7 @@ SpecSuite := [].{
 	## runtime copies all of them side by side (`copy_runtime!`); the browser
 	## tests serve the same list (`tests/browser/args.mjs`).
 	runtime_files : List(Str)
-	runtime_files = ["runtime.mjs", "worker.mjs", "environment.mjs", "startup.mjs", "file-service.mjs"]
+	runtime_files = ["runtime.mjs", "worker.mjs", "environment.mjs", "startup.mjs", "file-service.mjs", "handoffs.mjs"]
 
 	## Copy every runtime file from `root`'s `platform/` into `dir`.
 	copy_runtime! : Str, Str => Try({}, _)

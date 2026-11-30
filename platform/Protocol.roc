@@ -5,7 +5,7 @@ Protocol := [].{
 
 	## A consumer's supported framing version, checked independently of Core.
 	version : U32
-	version = 23
+	version = 24
 
 	## One named byte value; the name carries no executable protocol behavior.
 	Code : { code : U8, name : Str }
@@ -56,6 +56,8 @@ Protocol := [].{
 		{ code: 29, name: "STARTUP_ACK" },
 		{ code: 30, name: "STARTUP_COMPLETE" },
 		{ code: 31, name: "OPPORTUNITY" },
+		{ code: 32, name: "SERVICE_FX" },
+		{ code: 33, name: "SERVICE_CMD" },
 	]
 
 	## Trace labels do not validate commands. A decoder rejects unknown bytes at

@@ -3,7 +3,7 @@
 import { protocolFixtureSection } from "./protocol-fixture.mjs";
 export const word = n => [n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24];
 const section = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
-export const pictureDeclarations = [section(2, word(0)), section(5, word(0)), section(6, word(0)), section(10, [110, 1]), section(11, word(0)), [...protocolFixtureSection], section(14, [0])].flat();
+export const pictureDeclarations = [section(2, word(0)), section(5, word(0)), section(6, word(0)), section(10, [110, 1]), section(11, word(0)), [...protocolFixtureSection], section(14, [0]), section(16, [0, ...word(0)])].flat();
 const leb = n => { const out = []; do { const byte = n & 127; n >>>= 7; out.push(byte | (n ? 128 : 0)); } while (n); return out; };
 const text = value => { const b = [...new TextEncoder().encode(value)]; return [...leb(b.length), ...b]; };
 const vector = values => [...leb(values.length), ...values.flat()];

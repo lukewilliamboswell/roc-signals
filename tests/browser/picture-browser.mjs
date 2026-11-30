@@ -11,7 +11,7 @@ const files = runtimeFiles(options.runtime);
 const word = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
 const string = value => { const bytes = [...new TextEncoder().encode(value)]; return [...word(bytes.length), ...bytes]; };
 const section = (tag, bytes) => [tag, ...word(bytes.length), ...bytes];
-const declarations = [section(2, word(0)), section(5, word(0)), section(6, word(0)), section(10, [110, 1]), section(11, word(0)), [...protocolFixtureSection], section(14, [0])].flat();
+const declarations = [section(2, word(0)), section(5, word(0)), section(6, word(0)), section(10, [110, 1]), section(11, word(0)), [...protocolFixtureSection], section(14, [0]), section(16, [0, ...word(0)])].flat();
 // A tiny test-owned real module gives recovery a fresh instance. The module
 // exposes fixed declaration and empty mount buffers; no app/compiler is used.
 const leb = n => { const out = []; do { const b = n & 127; n >>>= 7; out.push(b | (n ? 128 : 0)); } while (n); return out; };
