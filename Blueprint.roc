@@ -10,8 +10,9 @@
 #
 # Every pinned tool is a fetched release, so no environment starts Nix. Two
 # Roc compilers have two jobs (roc-automation's model): `roc-stable`, the
-# numbered Roc release pinned below, runs the scripts; `roc`, the latest Roc
-# nightly, checks, builds and tests the platform, the examples and the tests. `roc` is never pinned: CI
+# numbered Roc release pinned below, runs the scripts and checks each release
+# before it is published; `roc`, the latest Roc nightly, checks, builds and
+# tests the platform, the examples and the tests. `roc` is never pinned: CI
 # installs it with roc-lang/setup-roc, and a contributor installs the current
 # nightly as `roc`, so the environments expect it on PATH.
 app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0-rc.1/FwWWY6PczB7QsUoWKgaLTuBGGajLjfA4MhaLD36sJxrN.tar.zst" }
@@ -34,7 +35,9 @@ roc_docs_program = Fetch("roc-docs", Recipes.file("https://github.com/lukewillia
 
 # The scripts' tooling compiler (`roc-stable`), the numbered Roc release
 # `roc_stable` below downloads: every script's `roc` header field names this
-# release, and `check` fails until they match. Nothing else is pinned to it.
+# release, and `check` fails until they match. The release workflow also
+# checks the release it builds with it (`release-candidate`). Nothing else is
+# pinned to it.
 roc_stable_program = Fetch("roc-stable", roc_stable)
 
 # RocPackages includes transitive bundles. The Blueprint configuration's own
@@ -70,6 +73,8 @@ config = [
 	Environment("site", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, zola_program, roc_docs_program, node_program, Fetch("tailwindcss", tailwind)]), Expect(["roc", "sha256sum", "google-chrome"])]),
 	# Building the release assets, API docs included.
 	Environment("release", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program, roc_docs_program]), Expect(["roc", "zip", "curl", "tar", "zstd", "sha256sum"])]),
+	# Checking built release assets with `roc-stable` alone: no `roc` here.
+	Environment("release-candidate", [Programs([roc_stable_program, node_program]), Expect(["unzip", "tar"])]),
 	Shell("default", [Use("engine")]),
 	# The per-pull-request gate: formatting, roc test, every fuzz target's
 	# fixed examples, the docs samples, every app's specs natively and in
@@ -106,6 +111,9 @@ config = [
 	Task("fuzz", [Use("engine"), Run(["scripts/fuzz.roc", "--"])]),
 	# The release assets: `blueprint run release -- --version 0.3.0`.
 	Task("release", [Use("release"), Run(["scripts/release.roc", "--"])]),
+	# The built release with `roc-stable`, the numbered Roc release, before it
+	# is published: `blueprint run release-candidate -- dist-release`.
+	Task("release-candidate", [Use("release-candidate"), Run(["node", "tests/release/candidate.mjs", "roc-stable", "--"])]),
 	# Build the site into dist/: `-- --base-url http://127.0.0.1:8000/roc-signals` for serve.
 	Task("site", [Use("site"), Run(["scripts/site.roc", "--"])]),
 	# API documentation and coverage alone, without shipping app builds.

@@ -4603,9 +4603,12 @@ architecture are recorded here:
   The Web archive contains the Wasm host and runtime and the native spec
   runner with its link inputs for Linux x86-64, macOS and Windows. The release
   also publishes `runtime.mjs`, an examples archive naming that bundle, and the
-  generated API docs; `check` builds the same assets as a dry run. The shared
-  roc-automation nightly runner builds the latest release's examples with the
-  latest Roc nightly. Changing `roc-stable` is a maintainer's pull request.
+  generated API docs; `check` builds the same assets as a dry run. Before a
+  release is published, its examples are built and mounted against its own
+  bundles with `roc-stable`, so it works with both the nightly that built it
+  and the numbered Roc release. The shared roc-automation nightly runner
+  builds the latest release's examples with the latest Roc nightly. Changing
+  `roc-stable` is a maintainer's pull request.
 - **Docs samples compile.** Every Roc sample in the documentation is a file
   that `check` type-checks, and a sample app's specs run in both runners.
 - **Documentation stays on the site.** Contributor and user documentation live

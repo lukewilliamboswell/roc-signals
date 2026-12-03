@@ -1139,7 +1139,7 @@ The repository follows roc-automation's three-compiler model:
 | Compiler | Selected by | Used for |
 |---|---|---|
 | Blueprint's own | The `blueprint` release `Blueprint.roc` names | Evaluating `Blueprint.roc` |
-| `roc-stable` | The Roc release in `Blueprint.roc`'s `roc_stable` recipe | Running and checking the scripts under `scripts/`, except the keyboard oracle's exporter `scripts/unicode_symbols.roc`, which imports the platform and is built by `roc` |
+| `roc-stable` | The Roc release in `Blueprint.roc`'s `roc_stable` recipe | Running and checking the scripts under `scripts/`, except the keyboard oracle's exporter `scripts/unicode_symbols.roc`, which imports the platform and is built by `roc`; checking each release before it is published |
 | `roc`, the latest Roc nightly | Nothing: whatever `roc-lang/nightlies` published last | Checking, building and testing the platform, the examples, the tests and the docs samples |
 
 The platform floats on purpose: the question each pull request answers is
@@ -1262,6 +1262,17 @@ The workflow builds the assets with `blueprint run release` and creates a draft 
 - notes stating both compilers (the `roc` nightly that built and tested it,
   and `roc-stable`), to which the maintainer adds the narrative on GitHub
   before publishing.
+
+Before the draft is created, a second job checks the same assets with
+`roc-stable`, the numbered Roc release, alone:
+`blueprint run release-candidate -- dist-release` (`tests/release/candidate.mjs`)
+checks, builds and mounts every app of the examples archive exactly as its
+`spec.json` names it, against the candidate platform and engine bundles
+served from loopback in place of their release URLs, and runs the engine
+package contract on them. The draft is created only when both jobs pass, so
+a release works with the nightly that built it and with the latest numbered
+Roc release that `roc-stable` names. Run the same task on a local
+`blueprint run release` output to check it before dispatching.
 
 For a version `X.Y.Z` the task also runs the API comparison with
 `roc bump --expect X.Y.Z`, so a release whose number is smaller than its API

@@ -334,7 +334,7 @@ Release := [].{
 		\\## Compilers
 		\\
 		\\- Built and tested with `${compiler}`, the Roc nightly resolved for this release.
-		\\- Release tooling ran on `${tooling}` (`roc-stable`).
+		\\- Release tooling ran on `${tooling}` (`roc-stable`), which also checked, built and mounted the archived examples against this release's bundles before it was published.
 		\\${Release.store_ownership}
 
 	## What the platform cannot yet promise about in-place writes, under every
