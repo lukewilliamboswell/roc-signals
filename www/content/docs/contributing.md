@@ -1094,11 +1094,11 @@ build on this nightly, use `roc build --target=wasm32 --opt=size main.roc`;
 `signals.roc serve` selects it automatically. Native builds are unaffected.
 The shipping optimizer makes development rebuilds slower on this nightly.
 
-On `nightly-2026-11-27-f79ae91`, the cached compiler path can crash on
-app builds and tests, even with a fresh cache
-([roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572)).
+On `nightly-2026-11-27-f79ae91` and `nightly-2026-11-30-67e986d`, the
+cached compiler path can crash on app builds and tests, even with a fresh
+cache ([roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572)).
 The app builders, app expectations and `signals.roc` use `--no-cache`
-for this nightly, selected by the `app-build` row in
+for these nightlies, selected by the `app-build` row in
 `cli/compiler-profiles.tsv`. Raw commands on this nightly may also need
 `--no-cache`. The same optimization modes and behavior checks still run.
 
