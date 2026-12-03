@@ -139,6 +139,7 @@ These are the development environment's Blueprint tasks, not an app's
 | `blueprint run startup-browsers -- [--with-deps]` | The small startup boundary corpus in Chromium, Firefox and WebKit: independent malformed-wire/native-state controls plus native prerendered HTML adopted by the same typed app compiled to Wasm. Builds only that app; the full SCM suite keeps its native/Chrome validation |
 | `blueprint run fuzz-smoke -- [TARGET...]` | Every registered fuzz target's fixed examples on plain optimized native builds, or the named targets; `-- --shard K/N` runs shard K of N, as CI does; never explores |
 | `blueprint run sizes -- [--runtime-only]` | Check shipped JavaScript Brotli sizes (gzip is reported); without the flag, also build and report each example's shipping module and development-only scripts |
+| `blueprint run scaling -- [--smoke] [--lowering LABEL]... [GATE...]` | The engine's scaling gates (`fuzz/suites/EngineBench.roc`), local only: builds the suite in each lowering (`size`, `dev`, `speed-specialize-no`, `speed`) with the `roc` on PATH, checks each gate's fixed examples and runs every `bench` workload against its `max_growth`, then prints a growth table; `--smoke` runs the fixed examples only (see [Scaling gates](#scaling-gates)) |
 | `blueprint run fuzz -- [--time S] [TARGET...]` | A fuzz campaign (600 s of exploration per target by default), local only: CI never runs one |
 | `blueprint run api` | Build and audit the API reference alone, including methods inherited through public aliases, without rebuilding the site examples |
 | `blueprint run site -- [--base-url URL] [--tool-url URL]` | Build the website, the API docs and the example apps into `dist/`; check sample highlighting, copying, themes and contrast in Chrome |
@@ -850,7 +851,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `wire-encode-scaling`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -873,7 +874,11 @@ writes over an `Engine.Table`, and the spec runner's own work over n and
 `Dom.roc` oracle, rendering the model they build as a diagnostic and as a
 parsed-back picture, and parsing a `.scm` spec), each must request less than six times the
 bytes at 4n, release everything it allocated, and give the expected
-commands, rows or output. An ownership loss that makes one of these quadratic has
+commands, rows or output; and one keyed write of a table drawn through a
+table view (`keyed-turn-scaling`), which must request at most a fixed few
+more bytes at 4n, retain no more, and emit the same commands. The last is
+the property half of a scaling gate whose `bench` workloads run only
+locally ([Scaling gates](#scaling-gates)). An ownership loss that makes one of these quadratic has
 shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
 `--opt=size`, `--opt=dev`, `--opt=speed --specialize=no` and
@@ -1128,6 +1133,81 @@ Boxy (on Roc 0.1.0) copies the table's rows, the store cell's list and the
 local state's list, and asserts only the small write, printing the three
 copies beside their defect. When a fix lands, move the write into the
 lowering's asserted list in the script. The guard checks teardown too.
+
+### Scaling gates
+
+The engine advertises work proportional to what a turn changes
+(engine/design.md's complexity budget). Its scaling gates hold real turns
+of app-like programs to that, in every lowering an app may ship, because
+the copies that broke it have depended on whole-program ownership and
+shown in one lowering and not another. A gate drives the engine as the
+host does (`fuzz/scaling-harness/EngineTurn.roc`): it mounts a program
+with a store of real cells and tables and a table view, finds its controls
+in the `Dom.roc` oracle by test id, and clicks one through the driver's
+`event` with the instance moved in, so the turn it measures receives the
+instance uniquely held. Each gate has two halves, which catch different
+regressions:
+
+- **A property** (`EngineTurn.gate!`), whose fixed examples mount the page
+  at n and 4n rows and measure the turn's allocator traffic: the same
+  commands at both sizes, no more retained, and requested bytes within a
+  fixed slack (`Flat`) or below a ratio (`Below`). It catches a copy,
+  which costs bytes in proportion to what it copies. It is a member of
+  `fuzz/suites/FuzzScaling.roc`, so `fuzz-smoke` replays it in CI in its
+  own profile and in the four lowerings of `Targets.lowered_suites`.
+- **`bench` workloads** (`EngineTurn.workload`, roc-star's `Bench.in_place`),
+  which sweep the turn over sizes a factor of 16 apart
+  (`EngineTurn.sizes`) and fit its retired instructions against the
+  workload's declared `max_growth`. They catch a scan that allocates
+  nothing, which no byte count sees, but miss a copy: `memcpy` moves a
+  whole table in fewer instructions than the turn's fixed cost. They live
+  in `fuzz/suites/EngineBench.roc` and run only locally.
+
+`blueprint run scaling` builds `EngineBench.roc` in each lowering, one at
+a time, with the `roc` on PATH (put a nightly first on PATH to measure
+it), checks every property's fixed examples, and runs each workload with
+`bench --fail-on=max-growth,super-linear`. It also holds each workload's
+requested bytes to its `max_growth`, which `bench` reports but does not
+enforce. It ends with a table of every workload's growth for a pull
+request; `bench`'s reports, with the functions that grow and the sites
+that copy, stay under `.build/scaling/<lowering>/bench/`. `--smoke` runs
+the properties only, `--lowering size` one lowering, and naming gates
+runs those. A full run takes a few minutes per compiler.
+
+A compiler defect that makes a gate copy in some builds is declared in
+`Scaling.known_defects`, for an exact compiler (`roc version`), the
+suite apps and lowerings it shows in (a copy that follows whole-program
+ownership can show in one suite and not another) and the gate's subjects, naming its row in
+design.md's compiler limitations. In those builds the gate's allocation
+rule is expected to fail: the run prints `XFAIL` with the defect, and
+fails with `XPASS` once the defect no longer shows, so the entry is
+removed with the fix. Nothing else is excused: a failure of another rule,
+another subject or another build fails the task, and so does a failed
+example that did not crash. `fuzz-smoke` judges the gates' replays
+against the same table.
+
+To add a workload:
+
+1. Write the program in the gate's property module (or a new member beside
+   `fuzz/keyed-turn-scaling/`, registered in `Targets.fuzz_targets` with
+   suite `fuzz/suites/FuzzScaling.roc` and added to
+   `fuzz/suites/EngineBench.roc`): a store, the site under test, and a
+   button with a test id whose handler is the turn to measure, with
+   `before` controls for any warm-up that puts the page in a session's
+   steady state.
+2. Give the property an example per case at two sizes from
+   `EngineTurn.sizes` that calls `EngineTurn.gate!` with the byte rule the
+   design budgets (`Flat(64)` for work independent of the size,
+   `Below(5)` for linear work) and `Same` commands where the turn draws
+   the same change at every size.
+3. Add `EngineTurn.workload({ name, cases: EngineTurn.sizes, setup, max_growth })`
+   to the module's `workloads`, with the budget's class as `max_growth`.
+4. Run `blueprint run scaling -- GATE` with Roc 0.1.0 and with the latest
+   nightly. Where a compiler defect fails it, list the defect in design.md's
+   compiler limitations and in `Scaling.known_defects`, never by loosening
+   the rule.
+5. Prove the gate: seed the regression it exists to catch (a pass over the
+   table, a copy) and show it fail, then revert.
 
 ## Compilers
 
