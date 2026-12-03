@@ -358,7 +358,7 @@ Release := [].{
 		\\
 		\\## Store ownership
 		\\
-		\\The instance holds its store as plain data beside its sites and moves it through each turn. A check compares the bytes a sparse write requests at two sizes, in a development and a shipping (`--opt=size`) build. Built with `--specialize=yes`, a keyed write of a table, a write of one element of a list in a store cell or in a local state, and a small write are all in place. Built with Boxy, which Roc 0.1.0 uses for development and `--opt=size` builds by default, only the small write is in place: the other three copy the value they write. This is a compiler limitation, not yet filed upstream, and not different reactive semantics.
+		\\The instance holds its store as plain data beside its sites and moves it through each turn. A check compares the bytes a sparse write requests at two sizes, in a development and a shipping (`--opt=size`) build. Built with `--specialize=yes`, a keyed write of a table, a write of one element of a list in a store cell or in a local state, and a small write are all in place. Built with Boxy, which Roc 0.1.0 uses for development and `--opt=size` builds by default, only the small write is in place: the other three copy the value they write. This is a limitation of Roc 0.1.0 that later compilers fix, not different reactive semantics.
 }
 
 ## Examples name the released bundle instead of the working tree.

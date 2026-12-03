@@ -51,7 +51,7 @@ Scaling := [].{
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: keyed_turn(["put", "update", "remove", "insert-at-end", "update-outside-window"]),
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0)\": a keyed write of a table copies its rows under Boxy (not yet filed upstream)",
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of a table copies its rows under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",

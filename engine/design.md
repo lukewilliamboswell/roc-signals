@@ -792,8 +792,8 @@ platform is built with fall short of it (see
   write beside them are all in place, in development and shipping
   (`--opt=size`) builds;
 - with Boxy, which lowers those builds by default, the small write is in
-  place and the other three copy the value written on each write; on Roc
-  0.1.0 that is not yet filed upstream, and the nightlies since 2026-11-27
+  place and the other three copy the value written on each write; that is a
+  defect of Roc 0.1.0 alone, and the nightlies since 2026-11-27
   cannot lower the fixture with Boxy at all (roc-lang/roc#13619). A table
   view's ordered keys are captured by a boxed site closure as a local
   state is, which the guard does not measure.
