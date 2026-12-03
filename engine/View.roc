@@ -266,37 +266,47 @@ absorb = |view, table, record| {
 		_ => False
 	}
 	placed = |key, row| if (keep(key, row)) Placed(sort(key, row)) else Out
-	step = record.fold(
-		{ seq, moved: False, touched: [], placed: 0 },
-		|acc, key, before| {
-			(old, was) = match before {
-				Was(row) => (placed(key, row), 1)
-				Absent => (Out, 0)
-			}
-			(new, is) = match table.get(key) {
-				Ok(row) => (placed(key, row), 1)
-				Err(Missing) => (Out, 0)
-			}
-			count = acc.placed + was + is
-			match (old, new) {
-				(Placed(a), Placed(b)) =>
-					if compare(a, b) == Same {
-						{ seq: acc.seq, moved: acc.moved, touched: if (in_window(b)) acc.touched.append(key) else acc.touched, placed: count }
-					} else {
-						{
-							seq: acc.seq.remove(a, compare).insert({ sort: b, key }, compare, site),
-							moved: acc.moved or reaches_window(a) or reaches_window(b),
-							touched: acc.touched,
-							placed: count,
-						}
+	# A loop over the written keys, not a fold whose state was a record
+	# holding the ordered keys: under Boxy that state reached each step
+	# shared, so every placement copied the chunk it changed and the list
+	# of chunks, a cost in the table's size (roc-lang/roc#13624; the
+	# keyed-turn scaling gate holds it).
+	var $seq = seq
+	var $moved = False
+	var $touched = []
+	var $placed = 0
+	for (key, before) in record.to_list() {
+		(old, was) = match before {
+			Was(row) => (placed(key, row), 1)
+			Absent => (Out, 0)
+		}
+		(new, is) = match table.get(key) {
+			Ok(row) => (placed(key, row), 1)
+			Err(Missing) => (Out, 0)
+		}
+		$placed = $placed + was + is
+		match (old, new) {
+			(Placed(a), Placed(b)) =>
+				if compare(a, b) == Same {
+					if in_window(b) {
+						$touched = $touched.append(key)
 					}
-				(Placed(a), Out) => { seq: acc.seq.remove(a, compare), moved: acc.moved or reaches_window(a), touched: acc.touched, placed: count }
-				(Out, Placed(b)) => { seq: acc.seq.insert({ sort: b, key }, compare, site), moved: acc.moved or reaches_window(b), touched: acc.touched, placed: count }
-				(Out, Out) => { seq: acc.seq, moved: acc.moved, touched: acc.touched, placed: count }
+				} else {
+					$seq = $seq.remove(a, compare).insert({ sort: b, key }, compare, site)
+					$moved = $moved or reaches_window(a) or reaches_window(b)
+				}
+			(Placed(a), Out) => {
+				$seq = $seq.remove(a, compare)
+				$moved = $moved or reaches_window(a)
 			}
-		},
-	)
-	{ view: { site, query, seq: step.seq, window, shown, version: TableCore.version(table) }, reached: step.moved, touched: if (step.moved) [] else step.touched, placed: step.placed }
+			(Out, Placed(b)) => {
+				$seq = $seq.insert({ sort: b, key }, compare, site)
+				$moved = $moved or reaches_window(b)
+			}
+			(Out, Out) => {}
+		}
+	}
+	{ view: { site, query, seq: $seq, window, shown, version: TableCore.version(table) }, reached: $moved, touched: if ($moved) [] else $touched, placed: $placed }
 }
 
 ## The changes that turn the window `old` into `new`: `Left` for rows that
