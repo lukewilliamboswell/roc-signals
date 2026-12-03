@@ -16,7 +16,8 @@ import engine.WireCodec
 ## written, so a 1 MB payload took seconds to encode
 ## (https://github.com/lukewilliamboswell/roc-signals/issues/325). Under
 ## Boxy (`--opt=size`, `--opt=dev`) every derived encode of refcounted items
-## still does, a compiler defect listed in design.md's compiler limitations,
+## still does, a compiler defect (https://github.com/roc-lang/roc/issues/13667)
+## listed in design.md's compiler limitations,
 ## so this target is replayed in the specialized fuzz profile of
 ## `FuzzCodecs`. Move it into `FuzzScaling`, whose members
 ## `Targets.lowered_suites` replays in every lowering, once the compiler is
