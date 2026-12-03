@@ -2121,8 +2121,10 @@ a later field breaks neither a program nor a pure test that builds one.
 
 The mount's `environment` option supplies read-only fact readers, each
 optional: `online()`, `visible()`, `matchMedia(query)`, `now()`, `seed()`,
-`languages()` and `timeZone(days)`; the last four are described under
-[Time, entropy and locale](#time-entropy-and-locale). `online()` and
+`languages()`, `timeZone(days)` and `primaryModifier()`; four are described under
+[Time, entropy and locale](#time-entropy-and-locale), and the last, which
+answers `"Control"` or `"Meta"` once at mount, under
+[Keyboard input](#keyboard-input). `online()` and
 `visible()` are called at boot and on their browser events for live
 subscriptions. `matchMedia(query)` is called at boot for each
 declared query and when its subscription is created; that subscription
@@ -2831,8 +2833,10 @@ and a malformed payload is a `contract` fault naming the site.
 `Keymap`, an optional `on: Down|Up` (default `Down`) and `stop` (default
 false). `Key` carries `key`, `code`, Ctrl, Alt, Shift, Meta, repeat and
 composing flags, and `heard`, the original declared `Chord` that matched.
-`Chord.plain` and its modifier methods build chords; `primary` returns
-Ctrl and Meta alternatives. The ordinary handler constructors and `also`
+`Chord.plain` and its modifier methods build chords; `primary` requires
+the system's shortcut modifier, Meta (Command) on macOS and iOS and Ctrl
+elsewhere, and never the other one, as browsers' own shortcuts and
+Playwright's `ControlOrMeta` do. The ordinary handler constructors and `also`
 serve this payload too. `Html.on_keydown` is removed, and a text
 handler cannot be attached to `keydown` or `keyup` at all: the event type
 is refused where it is made, a literal when the app is checked
@@ -2874,6 +2878,24 @@ under `every` it is the event's own chord. Missing or empty event keys do
 not dispatch. A key or code that is not well-formed Unicode names no key a
 chord can name, so no keymap hears it, `every` included: any page script can
 dispatch such an event, and it is external input, never a fault.
+
+The system is a browser fact, not app meaning. The runtime reads it once
+at mount through the environment's `primaryModifier()` reader (default:
+`navigator.userAgentData.platform`, else `navigator.platform`; an Apple
+system is Meta, any other Ctrl), carries it in boot (`Boot.primary_modifier`,
+section 18) for apps that show shortcut hints, and keeps it for the
+instance. A primary chord crosses the wire as its own flag, not as Ctrl or
+Meta: the engine never resolves it, so a keymap is the same value on every
+system, a prerendered frame and its binding agree, and a keymap signal never
+changes when the fact arrives. Matching resolves the flag against the
+instance's fact as it indexes a rendered map, exactly as the native oracle
+does against the spec's `(primary-modifier …)`. The resolved modifier then
+follows the ordinary exact rule: `Chord.plain("b").primary()` on a Mac
+hears Cmd+B and not Ctrl+B, which a macOS text field keeps for moving the
+caret. `heard` is the declared primary chord, so a handler compares it with
+`Chord.plain("b").primary()`; it is not equal to the Ctrl or Meta chord it
+resolved to. A chord with `primary` and an explicit `with_ctrl` or
+`with_meta` requires both modifiers on the system where they differ.
 
 A matching entry decides prevention synchronously. A policy is matched
 against the DOM the browser dispatched over; the turn that delivers the
@@ -3994,6 +4016,9 @@ steps deliver nothing and fire no timer. `run-effect` and `tick-interval`
 use the clock as it stands; timer order is issue order, never time order.
 
 `(seed N)` takes a U128; each new document uses the next checked value.
+`(primary-modifier ctrl|meta)` names the system's shortcut modifier, `ctrl`
+by default; both runners resolve primary chords with it and the Chrome
+replay installs it as the `primaryModifier()` reader.
 `(languages TAG ...)` supplies one to sixteen strings of at most 64 UTF-8
 bytes. `(time-zone NAME MINUTES (AT MINUTES) ...)` gives a first offset
 from the start of I64 time and ascending changes, true over all I64 time.
@@ -4201,7 +4226,8 @@ to load and mount before releasing the key there; both phases require
 physical browser evidence. `(press "Escape")` instead uses the current
 focus or body. Prefixes
 are `Control`, `Alt`, `Shift` and `Meta`, with exact modifiers. There is no
-platform-dependent `ControlOrMeta`. One US-key table in `Scm.roc` supplies
+platform-dependent `ControlOrMeta`: a spec presses the exact keys, and
+`(primary-modifier meta)` says which of them an app's primary chords hear. One US-key table in `Scm.roc` supplies
 key, code and modifiers to both runners through the emitted JSON. It
 contains printable ASCII, Enter, Escape, Tab, Space, Backspace, Delete,
 arrows, Home, End, PageUp, PageDown and F1–F12. Write `Shift+?` and
@@ -5055,7 +5081,8 @@ StoreRoot(st)                                 # the top context of a program who
 Boot := { url : Str ?? "/", storage : List((Str, Str)) ?? [], online : Bool ?? True,
           visible : Bool ?? True, storage_available : Bool ?? True, media : List((Str, Bool)) ?? [],
           now_ms : I64 ?? 0, seed : U128 ?? 0, languages : List(Str) ?? ["en-US"], zone : Zone ?? utc,
-          session : List((Str, Str)) ?? [], session_available : Bool ?? True }
+          session : List((Str, Str)) ?? [], session_available : Bool ?? True,
+          primary_modifier : [Ctrl, Meta] ?? Ctrl }
 Zone                                          # opaque: made only by boot and utc
 Zone.name : Zone -> Str                       # the browser's IANA name, or ""
 Zone.offset_at : Zone, I64 -> Try(I32, [OutsideZone])   # minutes east of UTC within the span
@@ -5244,7 +5271,7 @@ Key : { key : Str, code : Str, ctrl : Bool, alt : Bool, shift : Bool,
 Chord                                        # opaque; compares with ==
 Chord.plain : Str -> Chord
 Chord.with_ctrl, Chord.with_alt, Chord.with_shift, Chord.with_meta : Chord -> Chord
-Chord.primary : Chord -> List(Chord)         # Ctrl and Meta alternatives
+Chord.primary : Chord -> Chord               # the system's modifier: Meta on Apple systems, else Ctrl
 Keymap                                       # opaque ordered chords with policies
 Keymap.prevent, Keymap.keep : List(Chord) -> Keymap
 Keymap.every : Keymap
@@ -5585,7 +5612,7 @@ a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **24**. The engine declares it
+This appendix is protocol version **25**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5718,6 +5745,7 @@ space. A dash means that section does not occur in that direction.
 | 15 | file-capabilities | — | `save_in_place:u8 max_save_bytes:u32` | Defaults to unavailable and 8 MiB |
 | 16 | handoffs | `instances:u8 n:u32 (form:u8 name:str entry:str body)*n` | — | Mandatory for Web modules, with zero kinds when no receiver is registered |
 | 17 | worker catalogue | `n:u32 (name:str)*n` | — | At most 64 distinct task and preparation names. Omitted for an empty catalogue |
+| 18 | primary-modifier | — | `modifier:u8`: `1` Ctrl, `2` Meta | `environment.primaryModifier()`, default from `navigator`; Ctrl in a spec and in fixed-profile neutral boot |
 
 A fresh profile uses `entry = 0xffffffff` followed by a pathname when the
 host requests path selection. Binding supplies the concrete entry index.
@@ -5782,7 +5810,7 @@ and vocabulary checks apply before acceptance; the JavaScript schema reader
 also bounds each array and text length before constructing its value.
 
 Each applicable section is required exactly once, in ascending tag order:
-boot has 1–4, 6–11, 13 and 14; compiled-module declarations have 2, 5, 6, 10, 11, 12 and 14. The pure engine driver
+boot has 1–4, 6–11, 13, 14, 15 and 18; compiled-module declarations have 2, 5, 6, 10, 11, 12 and 14. The pure engine driver
 retains its internal sections 2, 5, 6, 10, 11 and 14; the native runner reads
 consumer facts directly. Unknown, repeated, out-of-order
 or missing sections are errors; tags are not a compatibility mechanism.
@@ -5807,8 +5835,13 @@ The zone declaration is two bytes and at most 7305 days. Languages carry
 1–16 strings of at most 64 UTF-8 bytes. A zone name has at most 64 bytes, its
 span has `from_ms <= until_ms`, and its 1–128 offsets are strictly ascending,
 inside the inclusive span, with the first exactly at `from_ms`. Each section
-is consumed exactly. Empty boot defaults include time 0, seed 0, `en-US` and
-UTC across the entire I64 range.
+is consumed exactly. Empty boot defaults include time 0, seed 0, `en-US`,
+UTC across the entire I64 range and the Ctrl primary modifier. Section 18
+is boot's last section, after 15; its body is exactly one byte, `1` or `2`,
+and anything else is a `contract` fault naming it. Fixed-profile neutral
+boot carries Ctrl there, but the runtime still matches primary chords with
+the modifier it read at mount: the keymap's wire bytes do not depend on
+the system, so the cold frame and its binding cannot disagree about it.
 Storage declarations have no additional bound or duplicate check; declaring
 a key twice reads it twice. Only existing keys are included in boot pairs.
 `Core.read_boot_media(bytes, queries)` is the total structural decoder; its
@@ -6365,8 +6398,8 @@ its controlled helper.
 Key kind **4** is allowed only on `keydown` and `keyup`, delivered by
 `event`. Its payload is `flags:u8 key:str code:str heard:u8 heard_key:str`.
 `flags` contains Ctrl `1`, Alt `2`, Shift `4`, Meta `8`, repeat `16` and
-composing `32`. `heard` has only the first four modifier bits and names the
-original chord, or the event's chord for `every`. `key` and `heard_key` must be nonempty;
+composing `32`. `heard` has the first four modifier bits and primary `16`,
+and names the original chord, or the event's chord (never primary) for `every`. `key` and `heard_key` must be nonempty;
 code may be empty. Unknown bits, invalid UTF-8, truncation and trailing
 bytes are a routed-site `contract` fault. Dispatch passes over a local
 handler whose rendered keymap does not hear the event, as specified above;
@@ -6443,12 +6476,14 @@ position and is invalidated by a later property decision or target removal.
 
 Rows 4 and 5 are private to `on_key` and `on_document_key`, never exposed
 as `Prop` constructors. Each entry concatenates policy `p` (prevent) or
-`k` (keep), place `a` (anywhere) or `o` (outside text), four modifier
-characters `C/- A/- S/- M/-` without spaces, canonical decimal UTF-8 byte length (zero, or no leading zero),
+`k` (keep), place `a` (anywhere) or `o` (outside text), five modifier
+characters `C/- A/- S/- M/- P/-` without spaces (`P` is primary, resolved
+by the runtime and the oracle against the instance's section 18), canonical decimal UTF-8 byte length (zero, or no leading zero),
 `:`, then the key's bytes. `every` is a final `a*` or `o*`, at most once.
 Zero length is a valid, unhearable declared chord. The empty string hears
 nothing. For example prevent Ctrl+backquote is
-`paC---1:` followed by the backquote byte. A malformed encoding is an
+`paC----1:` followed by the backquote byte, and prevent primary+B is
+`pa----P1:b`. A malformed encoding is an
 `executor` fault. Parsing counts UTF-8 bytes, never UTF-16 code units.
 
 A property on another element, one declared twice, and an ordinary

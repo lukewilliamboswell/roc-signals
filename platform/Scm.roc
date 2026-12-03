@@ -297,6 +297,11 @@ Scm := [].{
 		Seed(U128),
 		Languages(List(Str)),
 		TimeZone(WebBoot.Zone),
+
+		## The system's shortcut modifier, which `Chord.primary` requires:
+		## `(primary-modifier meta)` models macOS or iOS, `ctrl` (the default)
+		## any other system.
+		PrimaryModifier([Ctrl, Meta]),
 		LocalStorage({ key : Str, value : Str }),
 
 		## Local storage cannot be used at all: every access throws, as in a
@@ -388,6 +393,7 @@ Scm := [].{
 				Seed(seed) => { ..env, seed }
 				Languages(languages) => { ..env, languages }
 				TimeZone(zone) => { ..env, zone }
+				PrimaryModifier(modifier) => { ..env, primary_modifier: modifier }
 				InitialLocation(url) => { ..env, url }
 				InitialOnline(value) => { ..env, online: value == Online }
 				InitialVisibility(value) => { ..env, visible: value == Visible }
@@ -436,7 +442,7 @@ Scm := [].{
 	## Every environment section by its wire-table name. The browser replay's
 	## appliers must cover exactly this list, checked with the rest of its grammar.
 	environment_sections : List(Str)
-	environment_sections = ["location", "local-storage", "connectivity", "visibility", "media", "time", "seed", "languages", "time-zone", "session-storage"]
+	environment_sections = ["location", "local-storage", "connectivity", "visibility", "media", "time", "seed", "languages", "time-zone", "session-storage", "primary-modifier"]
 
 	## Full-width seeds are decimal data; larger numeric atoms remain symbols
 	## in the generic s-expression parser and are interpreted only here.
@@ -1100,6 +1106,7 @@ Scm := [].{
 		Seed(_) => { shows: [], needs: [] }
 		Languages(_) => { shows: [], needs: [] }
 		TimeZone(_) => { shows: [], needs: [] }
+		PrimaryModifier(_) => { shows: [], needs: [] }
 		LocalStorage({ key, .. }) => { shows: [Storage({ store: Local, key })], needs: [] }
 		LocalStorageUnavailable => { shows: [], needs: [] }
 		SessionStorage({ key, .. }) => { shows: [Storage({ store: Session, key })], needs: [] }
@@ -1575,6 +1582,16 @@ Scm := [].{
 			other => Err(Scm.bad(sx, "visibility is visible or hidden, got ${other}"))
 		}
 
+	## Validate the system's shortcut modifier. A misspelt one is a source
+	## error rather than the Control default.
+	primary_modifier : Sx -> Try([Ctrl, Meta], Problem)
+	primary_modifier = |sx|
+		match Scm.symbol(sx, "primary modifier")? {
+			"ctrl" => Ok(Ctrl)
+			"meta" => Ok(Meta)
+			other => Err(Scm.bad(sx, "primary-modifier is ctrl or meta, got ${other}"))
+		}
+
 	## Validate the online/offline connectivity vocabulary shared by setup and
 	## reports. This selects an observed browser fact while effect steps retain
 	## control of request outcomes.
@@ -1647,6 +1664,7 @@ Scm := [].{
 		{ name: "seed", parse: |form, args| Ok(Seed(Scm.seed_value(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "languages", parse: |form, args| Ok(Languages(Scm.read_languages(form, args)?)) },
 		{ name: "time-zone", parse: |form, args| Ok(TimeZone(Scm.time_zone(form, args)?)) },
+		{ name: "primary-modifier", parse: |form, args| Ok(PrimaryModifier(Scm.primary_modifier(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "initial-location", parse: |form, args| Ok(InitialLocation(Scm.location(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "initial-visibility", parse: |form, args| Ok(InitialVisibility(Scm.visibility(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "initial-online", parse: |form, args| Ok(InitialOnline(Scm.online(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
@@ -3021,7 +3039,15 @@ Scm := [].{
 		JsonOut.field("online", Bool(env.online)),
 		JsonOut.field("visible", Bool(env.visible)),
 		JsonOut.field("media", Array(env.media.map(|(query, matches)| Array([Text(query), Bool(matches)])))),
+		JsonOut.field("primary_modifier", Text(Scm.primary_modifier_name(env.primary_modifier))),
 	])
+
+	## The spelling of a primary modifier in specs and their emitted JSON.
+	primary_modifier_name : [Ctrl, Meta] -> Str
+	primary_modifier_name = |modifier| match modifier {
+		Ctrl => "ctrl"
+		Meta => "meta"
+	}
 
 	## Emit a semantic address, never a resolved DOM node or engine id.
 	## The browser resolves this locator at its step, preserving the same timing
@@ -3103,6 +3129,7 @@ Scm := [].{
 			Seed(seed) => ("seed", [JsonOut.field("seed", Text(seed.to_str()))])
 			Languages(languages) => ("languages", [JsonOut.field("languages", Array(languages.map(|language| Text(language))))])
 			TimeZone(zone) => ("time-zone", [JsonOut.field("zone", Scm.zone_json(zone))])
+			PrimaryModifier(modifier) => ("primary-modifier", [JsonOut.field("text", Text(Scm.primary_modifier_name(modifier)))])
 			MountRoot(root) => ("mount-root", [JsonOut.field("namespace", Text(root.namespace)), JsonOut.field("prefix", Text(root.prefix)), JsonOut.field("local", Text(root.local))])
 			InitialLocation(url) => ("initial-location", [JsonOut.field("text", Text(url))])
 			InitialVisibility(v) => ("initial-visibility", [JsonOut.field("text", Text(Scm.visibility_name(v)))])
@@ -3410,7 +3437,7 @@ expect {
 		\\${JsonOut.render(Scm.spec_fields("w", spec))}
 	expected =
 		\\[LoseWork({ fault: AppCrash, occurrence: 1 }), TimeOutWork(2), ExpectPendingWork({ count: 3, task: "example.org/search/filter" })]
-		\\{"id":"w","name":"work","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[]},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"lose-work","line":3,"column":5,"count":1,"fault":"app_crash"},{"op":"time-out-work","line":4,"column":5,"count":2},{"op":"expect-pending-work","line":5,"column":5,"task":"example.org/search/filter","count":3}]}
+		\\{"id":"w","name":"work","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[],"primary_modifier":"ctrl"},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"lose-work","line":3,"column":5,"count":1,"fault":"app_crash"},{"op":"time-out-work","line":4,"column":5,"count":2},{"op":"expect-pending-work","line":5,"column":5,"task":"example.org/search/filter","count":3}]}
 	actual == expected
 }
 
@@ -3618,7 +3645,7 @@ expect {
 expect {
 	spec = Scm.parse("(test \"j\" (setup (local-storage \"k\" \"v\")) (steps (expect-checked (role checkbox :name \"A\") true)))")?
 	actual = JsonOut.render(Scm.spec_fields("j-file", spec))
-	actual == "{\"id\":\"j-file\",\"name\":\"j\",\"setup\":[{\"op\":\"local-storage\",\"line\":1,\"column\":18,\"key\":\"k\",\"text\":\"v\"}],\"environment\":{\"url\":\"/\",\"now_ms\":\"0\",\"seed\":\"0\",\"languages\":[\"en-US\"],\"zone\":{\"name\":\"UTC\",\"from_ms\":\"-9223372036854775808\",\"until_ms\":\"9223372036854775807\",\"offsets\":[{\"from_ms\":\"-9223372036854775808\",\"minutes\":0}]},\"storage\":[[\"k\",\"v\"]],\"storage_available\":true,\"session\":[],\"session_available\":true,\"online\":true,\"visible\":true,\"media\":[]},\"mount_root\":{\"namespace\":\"http://www.w3.org/1999/xhtml\",\"prefix\":\"\",\"local\":\"div\"},\"steps\":[{\"op\":\"expect-checked\",\"line\":1,\"column\":50,\"loc\":{\"kind\":\"role\",\"role\":\"checkbox\",\"name\":\"A\"},\"value\":true}]}"
+	actual == "{\"id\":\"j-file\",\"name\":\"j\",\"setup\":[{\"op\":\"local-storage\",\"line\":1,\"column\":18,\"key\":\"k\",\"text\":\"v\"}],\"environment\":{\"url\":\"/\",\"now_ms\":\"0\",\"seed\":\"0\",\"languages\":[\"en-US\"],\"zone\":{\"name\":\"UTC\",\"from_ms\":\"-9223372036854775808\",\"until_ms\":\"9223372036854775807\",\"offsets\":[{\"from_ms\":\"-9223372036854775808\",\"minutes\":0}]},\"storage\":[[\"k\",\"v\"]],\"storage_available\":true,\"session\":[],\"session_available\":true,\"online\":true,\"visible\":true,\"media\":[],\"primary_modifier\":\"ctrl\"},\"mount_root\":{\"namespace\":\"http://www.w3.org/1999/xhtml\",\"prefix\":\"\",\"local\":\"div\"},\"steps\":[{\"op\":\"expect-checked\",\"line\":1,\"column\":50,\"loc\":{\"kind\":\"role\",\"role\":\"checkbox\",\"name\":\"A\"},\"value\":true}]}"
 }
 
 ## Metric names are checked: an unknown one is a parse error, and a known one
@@ -3630,7 +3657,7 @@ expect {
 		\\${JsonOut.render(Scm.spec_fields("m", spec))}
 	expected =
 		\\x.scm:1:47: unknown metric rows_painted; the metrics are rows_created, rows_removed, rows_reused, rows_updated, rows_moved, create_element, set_text, set_value, set_checked, bind_event, registrations_released, set_metadata, patches_emitted, derived_calls_into_roc, scopes_created, scopes_disposed, dirty_source_roots, each_key_hashes, each_key_compares, effects_issued, effects_delivered, effects_stale, effects_refused, effects_cancelled, effects_reparented, effects_skipped, effects_progress, view_transitions, startup, startup_ack, startup_complete, opportunity_commands, opportunity_requested, opportunity_cancelled, opportunity_delivered, opportunity_stale
-		\\{"id":"m","name":"m","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[]},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"mark-metrics","line":1,"column":18},{"op":"expect-metric-delta","line":1,"column":33,"metric":"set_text","counters":[2,12],"delta":2}]}
+		\\{"id":"m","name":"m","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[],"primary_modifier":"ctrl"},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"mark-metrics","line":1,"column":18},{"op":"expect-metric-delta","line":1,"column":33,"metric":"set_text","counters":[2,12],"delta":2}]}
 	actual == expected
 }
 
@@ -3936,6 +3963,15 @@ expect {
 }
 
 ## Invalid environment setup is rejected by the shared parser.
+## The primary modifier is Control unless a spec names Meta, and only the
+## two spellings are accepted.
+expect {
+	meta = Scm.parse("(test \"cmd\" (setup (primary-modifier meta)) (steps (mark-metrics)))")?
+	ctrl = Scm.parse("(test \"ctrl\" (steps (mark-metrics)))")?
+	bad = ["(primary-modifier cmd)", "(primary-modifier)", "(primary-modifier ctrl meta)", "(primary-modifier \"meta\")"]
+	(meta.environment.primary_modifier, ctrl.environment.primary_modifier, bad.all(|form| Scm.parse("(test \"bad\" (setup ${form}) (steps (mark-metrics)))").is_err())) == (Meta, Ctrl, True)
+}
+
 expect ["(seed -1)", "(seed 340282366920938463463374607431768211456)", "(languages)", "(time-zone \"x\" 2147483648)", "(time-zone \"x\" 0 (1 20) (1 30))", "(initial-time \"2001-02-29T00:00:00Z\")"].all(|form| Scm.parse("(test \"bad\" (setup ${form}) (steps (mark-metrics)))").is_err())
 
 ## Session setup resolves once, permits a full store's existing seed, and

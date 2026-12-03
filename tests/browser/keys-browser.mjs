@@ -39,12 +39,13 @@ try {
     const release = (id) => join([23], u32(id));
     const remove = (id) => join([5], u32(id));
     const focus = (id, mode) => join([18, mode], u32(id));
-    const entry = (key, mods = "----", policy = "p", place = "a") => `${policy}${place}${mods}${utf8.encode(key).length}:${key}`;
-    window.__keyFixture = () => {
+    const entry = (key, mods = "-----", policy = "p", place = "a") => `${policy}${place}${mods}${utf8.encode(key).length}:${key}`;
+    window.__keyFixture = (primary = 1) => {
       const root = document.createElement("div"); document.body.append(root);
       const memory = new WebAssembly.Memory({ initial: 2 }); let length = 0;
       const exports = { memory, cmd_ptr: () => 0, cmd_len: () => length, handles_released: () => 0, metric: () => 0n, work_len: () => 0, fault: () => 0, drop: () => {} };
       const rt = new RocEngineRuntime(exports, root, { manualEffects: true });
+      rt.primaryModifier = primary;
       __bindProtocolFixture(rt);
       rt.controlListeners();
       rt.documentKeyListeners();
@@ -69,18 +70,30 @@ try {
   });
   const matching = await page.evaluate(() => {
     const f = __keyFixture(); const { elem, prop, listen, entry } = f;
-    f.raw(elem(1, 0, "div"), elem(2, 1, "input"), prop(1, 4, entry("k", "C---") + entry("л", "C---")), listen(1, 0));
+    f.raw(elem(1, 0, "div"), elem(2, 1, "input"), prop(1, 4, entry("k", "C----") + entry("л", "C----")), listen(1, 0));
     const exact = f.emit(2, "л", { code: "KeyK", ctrlKey: true });
-    f.raw(prop(1, 4, entry("k", "C---")));
+    f.raw(prop(1, 4, entry("k", "C----")));
     const fallback = f.emit(2, "л", { code: "KeyK", ctrlKey: true });
     const dvorak = f.emit(2, "t", { code: "KeyK", ctrlKey: true });
     const empty = f.emit(2, "", { code: "KeyK", ctrlKey: true });
     const result = { policies: [exact, fallback, dvorak, empty], heard: f.calls.map((call) => call.heardKey) }; f.end(); return result;
   });
   check("exact layout entry precedes physical fallback; Dvorak and empty keys pass", matching, { policies: [true, true, false, false], heard: ["л", "k"] });
+  const primary = await page.evaluate(() => ["Control", "Meta"].map((system, index) => {
+    const f = __keyFixture(index + 1); const { elem, prop, listen, entry } = f;
+    f.raw(elem(1, 0, "div"), elem(2, 1, "input"), prop(1, 4, entry("b", "----P") + entry("b", "---MP", "k")), listen(1, 0));
+    const policies = [f.emit(2, "b", { code: "KeyB", ctrlKey: true }), f.emit(2, "b", { code: "KeyB", metaKey: true }), f.emit(2, "и", { code: "KeyB", metaKey: true }), f.emit(2, "b", { code: "KeyB", ctrlKey: true, metaKey: true })];
+    const result = { system, policies, heard: f.calls.map((call) => [call.heard, call.heardKey]) }; f.end(); return result;
+  }));
+  check("a primary chord is heard only with the instance's modifier and reports the declared chord", primary, [
+    { system: "Control", policies: [true, false, false, false], heard: [[16, "b"], [24, "b"]] },
+    { system: "Meta", policies: [false, true, true, false], heard: [[16, "b"], [16, "b"]] },
+  ]);
+  const unresolved = await page.evaluate(() => { const f = __keyFixture(null); f.raw(f.elem(1, 0, "div")); let refused = false; try { f.raw(f.prop(1, 4, f.entry("b", "----P"))); } catch { refused = true; } f.end(); return refused; });
+  check("a primary chord without the instance's modifier is refused rather than guessed", unresolved, true);
   const places = await page.evaluate(() => {
     const f = __keyFixture(); const { elem, prop, listen, entry } = f;
-    f.raw(elem(1, 0, "div"), elem(2, 1, "input"), prop(1, 4, entry("/", "----", "p", "o") + entry("/", "----", "k")), listen(1, 0));
+    f.raw(elem(1, 0, "div"), elem(2, 1, "input"), prop(1, 4, entry("/", "-----", "p", "o") + entry("/", "-----", "k")), listen(1, 0));
     const inside = f.emit(2, "/"), outside = f.emit(1, "/");
     f.raw(prop(1, 4, "o*"));
     const before = f.calls.length; f.emit(2, "x"); f.emit(1, "x");
@@ -92,7 +105,7 @@ try {
     const excluded = ["button", "submit", "reset", "checkbox", "radio", "file", "hidden", "range", "color", "image"];
     return [...excluded, "text", "search", "number", "date", "unknown"].map(type => {
       const f = __keyFixture();
-      f.raw(f.elem(1, 0, "div"), f.elem(2, 1, "input"), f.prop(1, 4, f.entry("Escape", "----", "p", "o")), f.listen(1, 0));
+      f.raw(f.elem(1, 0, "div"), f.elem(2, 1, "input"), f.prop(1, 4, f.entry("Escape", "-----", "p", "o")), f.listen(1, 0));
       f.rt.statics[2].type = type;
       f.emit(2, "Escape");
       const answer = [type, f.calls.length]; f.end(); return answer;
@@ -102,7 +115,7 @@ try {
     ["button", "submit", "reset", "checkbox", "radio", "file", "hidden", "range", "color", "image"].map(type => [type, 1]).concat(["text", "search", "number", "date", "unknown"].map(type => [type, 0])));
   const modifiers = await page.evaluate(() => {
     const f = __keyFixture(); const { elem, prop, listen, entry } = f;
-    f.raw(elem(1, 0, "div"), prop(1, 4, entry("?") + entry("é") + entry("л") + entry(" ") + entry("a", "--S-")), listen(1, 0));
+    f.raw(elem(1, 0, "div"), prop(1, 4, entry("?") + entry("é") + entry("л") + entry(" ") + entry("a", "--S--")), listen(1, 0));
     const matches = [f.emit(1, "?", { shiftKey: true }), f.emit(1, "é", { shiftKey: true }), f.emit(1, "л", { shiftKey: true }), f.emit(1, " ", { shiftKey: true }), f.emit(1, "A", { shiftKey: true })];
     f.raw(prop(1, 4, "a*"));
     f.emit(1, "Enter", { code: "Enter", ctrlKey: true, altKey: true, shiftKey: true, metaKey: true, repeat: true, isComposing: true });
@@ -120,7 +133,7 @@ try {
   check("composition skips entries; only every hears composing Enter", composition, [[false, false], 1, 32]);
   const routing = await page.evaluate(() => {
     const f = __keyFixture(); const { elem, prop, listen, entry, release, remove } = f;
-    f.raw(elem(1, 0, "div"), elem(2, 1, "input"), elem(3, 0, "div"), elem(4, 0, "div"), prop(1, 4, entry("Escape")), listen(1, 1), prop(2, 4, entry("Enter")), listen(2, 2), prop(3, 4, entry("Escape") + entry("k", "C---")), listen(3, 3, "keydown", 16), prop(4, 4, entry("Escape")), listen(4, 4, "keydown", 16));
+    f.raw(elem(1, 0, "div"), elem(2, 1, "input"), elem(3, 0, "div"), elem(4, 0, "div"), prop(1, 4, entry("Escape")), listen(1, 1), prop(2, 4, entry("Enter")), listen(2, 2), prop(3, 4, entry("Escape") + entry("k", "C----")), listen(3, 3, "keydown", 16), prop(4, 4, entry("Escape")), listen(4, 4, "keydown", 16));
     f.emit(2, "Escape"); f.emit(0, "Escape"); f.emit(0, "k", { ctrlKey: true });
     f.raw(release(4), remove(4)); f.emit(0, "Escape");
     const result = f.calls.map((call) => call.handler); f.end(); return result;
@@ -128,7 +141,7 @@ try {
   check("passover, root/document deduplication, newest document map and RELEASE", routing, [1, 4, 3, 3]);
   const queued = await page.evaluate(() => {
     const f = __keyFixture(); const { elem, prop, listen, entry } = f;
-    f.raw(elem(1, 0, "div"), prop(1, 4, entry("Escape")), prop(1, 5, entry("Enter", "----", "k")), listen(1, 0), listen(1, 1, "keyup"));
+    f.raw(elem(1, 0, "div"), prop(1, 4, entry("Escape")), prop(1, 5, entry("Enter", "-----", "k")), listen(1, 0), listen(1, 1, "keyup"));
     f.rt.busy = true;
     const prevented = f.emit(1, "Escape");
     f.raw(prop(1, 4, entry("Enter")));
@@ -429,18 +442,18 @@ try {
   check("a key or code that is not well-formed is heard by no keymap, every included, and never poisons", utf16, [[0, null], [0, null], [0, null], [0, null], [1, null]]);
   const emptyChord = await page.evaluate(() => {
     const f = __keyFixture();
-    f.raw(f.elem(1, 0, "div"), f.prop(1, 4, "pa----0:"), f.listen(1, 0));
+    f.raw(f.elem(1, 0, "div"), f.prop(1, 4, "pa-----0:"), f.listen(1, 0));
     const empty = f.emit(1, ""), ignored = f.emit(1, "x");
-    f.raw(f.prop(1, 4, "pa----0:a*"));
+    f.raw(f.prop(1, 4, "pa-----0:a*"));
     const every = f.emit(1, "x");
     const result = [empty, ignored, every, f.calls.map((call) => call.heardKey)]; f.end(); return result;
   });
   check("an empty declared chord hears nothing while every still catches valid keys", emptyChord, [false, false, false, ["x"]]);
   const malformed = await page.evaluate(() => {
-    const bad = ["x", "pa----00:", "pa----01:x", "pa----2:x", "paX---1:x", "a*a*", "a*pa----1:x", "pa----1:é"];
+    const bad = ["x", "pa-----00:", "pa-----01:x", "pa-----2:x", "paX----1:x", "pa----X1:x", "pa----1:x", "a*a*", "a*pa-----1:x", "pa-----1:é"];
     return bad.map((map) => { const f = __keyFixture(); f.raw(f.elem(1, 0, "div")); let refused = false; try { f.raw(f.prop(1, 4, map)); } catch { refused = true; } f.end(); return refused; });
   });
-  check("malformed rendered keymaps fail before dispatch", malformed, Array(8).fill(true));
+  check("malformed rendered keymaps fail before dispatch", malformed, Array(10).fill(true));
   console.log(`${failures ? "FAILED" : "PASS"}: keyboard runtime contracts`);
 } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
 if (failures) process.exitCode = 1;

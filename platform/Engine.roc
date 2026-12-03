@@ -1201,7 +1201,10 @@ Engine := [].{
 	## en-US and full-range UTC. The wall time, entropy seed, languages and zone
 	## stay fixed within this returned value; request fresh facts or use a timer
 	## for another clock sample. boot_media reads a declared query or
-	## reports Undeclared.
+	## reports Undeclared. `primary_modifier` is the system's shortcut
+	## modifier, the one `Chord.primary` requires: `Meta` (Command) on macOS
+	## and iOS, `Ctrl` elsewhere and by default. Use it to show a shortcut
+	## hint; the keymap needs no second chord for it.
 	Boot : WebBoot.Boot
 
 	## The user's UTC offsets over an inclusive millisecond span, as boot

@@ -1,7 +1,7 @@
 import { StartupFrame } from "./startup.mjs";
 import { browserHandoffs, handoffLink, readHandoffCatalogue, takeBrowserHandoffs } from "./handoffs.mjs";
 import { FILE_OPEN, FILE_REPLACE, FILE_SAVE_AS, FileService, decodeFileRequest, encodeSnapshots } from "./file-service.mjs";
-import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, checkedSeed, browserSeed, checkedZone, probeTimeZone } from "./environment.mjs";
+import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, checkedPrimaryModifier, browserPrimaryModifier, checkedSeed, browserSeed, checkedZone, probeTimeZone } from "./environment.mjs";
 
 // Browser runtime of the web platform. The engine, which is Roc code
 // (engine/Core.roc, behind the authoring API in platform/Engine.roc),
@@ -185,7 +185,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // text is never interpreted as absence, including empty or false text.
 
 // The wire protocol version this runtime implements (design.md, Appendix B).
-export const PROTOCOL_VERSION = 24;
+export const PROTOCOL_VERSION = 25;
 
 // Each of the ingress queue's two budgets, and its drain budget (see
 // "Ingress" above).
@@ -1206,11 +1206,11 @@ const PROPERTY_APPLIERS = {
   },
   keymap_down: {
     elements: [],
-    apply(el, value) { el.__keymapDown = parseKeymap(value); },
+    apply(el, value, node, runtime) { el.__keymapDown = parseKeymap(value, runtime.primaryModifier); },
   },
   keymap_up: {
     elements: [],
-    apply(el, value) { el.__keymapUp = parseKeymap(value); },
+    apply(el, value, node, runtime) { el.__keymapUp = parseKeymap(value, runtime.primaryModifier); },
   },
   shown: {
     elements: ["dialog"],
@@ -1541,7 +1541,9 @@ class ModalOrder {
 }
 
 // A rendered map is indexed once. Dispatch visits only the matching chord's
-// entries, preserving the first declaration whose place applies.
+// entries, preserving the first declaration whose place applies. A primary
+// chord is indexed under the instance's own modifier, Control (1) or Meta
+// (8), read once at mount; its entry still reports the declared chord.
 function keyModifiers(event) {
   return (event.ctrlKey ? 1 : 0) | (event.altKey ? 2 : 0) | (event.shiftKey ? 4 : 0) | (event.metaKey ? 8 : 0);
 }
@@ -1560,7 +1562,7 @@ function textEntry(target, excluded) {
   return !!target && (target.tagName === "TEXTAREA" || target.tagName === "SELECT" ||
     (target.tagName === "INPUT" && !excluded.includes(target.type)) || target.isContentEditable);
 }
-function parseKeymap(value) {
+function parseKeymap(value, primary) {
   const bytes = utf8enc.encode(value);
   const exact = new Map(), physical = new Map();
   let every = null, at = 0;
@@ -1579,12 +1581,14 @@ function parseKeymap(value) {
     if (policy !== 112 && policy !== 107) throw new Error("invalid keymap policy");
     const place = bytes[at++];
     if (place !== 97 && place !== 111) throw new Error("invalid keymap place");
-    let modifiers = 0;
-    for (let bit = 0; bit < 4; bit += 1) {
+    let declared = 0;
+    for (let bit = 0; bit < 5; bit += 1) {
       const flag = bytes[at++];
-      if (flag === [67, 65, 83, 77][bit]) modifiers |= 1 << bit;
+      if (flag === [67, 65, 83, 77, 80][bit]) declared |= 1 << bit;
       else if (flag !== 45) throw new Error("invalid keymap modifier");
     }
+    if ((declared & 16) && primary !== 1 && primary !== 2) throw new Error("a primary chord needs the instance's primary modifier");
+    const modifiers = (declared & 15) | (declared & 16 ? (primary === 2 ? 8 : 1) : 0);
     const start = at;
     while (bytes[at] >= 48 && bytes[at] <= 57) at += 1;
     if (at === start || bytes[at++] !== 58 || (at - start > 2 && bytes[start] === 48)) throw new Error("invalid keymap key length");
@@ -1592,7 +1596,7 @@ function parseKeymap(value) {
     if (!Number.isSafeInteger(length) || length > bytes.length - at) throw new Error("invalid keymap key length");
     const key = utf8.decode(bytes.subarray(at, at + length));
     at += length;
-    const entry = { key, modifiers, outside: place === 111, prevent: policy === 112 };
+    const entry = { key, modifiers: declared, outside: place === 111, prevent: policy === 112 };
     add(exact, chordIndex(key, modifiers), entry);
     if (asciiAlnum(key)) {
       const code = asciiLetter(key) ? `Key${key.toUpperCase()}` : `Digit${key}`;
@@ -3371,10 +3375,12 @@ export class RocEngineRuntime {
     const environment = options.environment === undefined ? {} : options.environment;
     if (typeof environment !== "object" || environment === null || Array.isArray(environment)) throw new Error("options.environment must be an object of readers");
     for (const key of Object.keys(environment)) {
-      if (!["online", "visible", "matchMedia", "now", "seed", "languages", "timeZone"].includes(key)) throw new Error(`options.environment has an unknown reader "${key}"`);
+      if (!["online", "visible", "matchMedia", "now", "seed", "languages", "timeZone", "primaryModifier"].includes(key)) throw new Error(`options.environment has an unknown reader "${key}"`);
       if (typeof environment[key] !== "function") throw new Error(`options.environment.${key} must be a function`);
     }
     this.environment = environment;
+    // Control (1) or Meta (2), read from the environment once at mount.
+    this.primaryModifier = null;
     // One registration per live observed element and kind. The reverse index
     // releases only an owning node's registrations, including row descendants.
     this.observations = new Map();
@@ -3615,6 +3621,9 @@ export class RocEngineRuntime {
       this.portDecls = new Map(boot.decls.map((d) => [d.name, d]));
       this.workerNames = boot.workerNames;
       checkPortHandlers(boot.decls, this.ports, this.manual);
+      // Fixed for the instance: boot carries it and keymaps resolve their
+      // primary chords with it, so a keymap never changes after mount.
+      this.primaryModifier = checkedPrimaryModifier(this.environment.primaryModifier ? this.environment.primaryModifier() : browserPrimaryModifier(this.win?.navigator));
       const bytes = this.bootBytes();
       this.monitor.runtimeMounted();
       this.guard(() => this.mountInner(bytes));
@@ -3803,7 +3812,7 @@ export class RocEngineRuntime {
         [8, new Uint8Array(16)], [9, concat([u32(1), encStr("en-US")])],
         [10, concat([encStr("UTC"), i64Bytes(minTime), i64Bytes(maxTime), u32(1), i64Bytes(minTime), i32Bytes(0)])],
         [11, concat([new Uint8Array([1]), u32(0)])], [13, mountRoot],
-        [14, this.startupBootBytes()], [15, fileCapabilities],
+        [14, this.startupBootBytes()], [15, fileCapabilities], [18, Uint8Array.of(1)],
       ];
       return concat(sections.map(([tag, body]) => concat([new Uint8Array([tag]), u32(body.length), body])));
     }
@@ -3863,6 +3872,7 @@ export class RocEngineRuntime {
         { tag: 14, write: () => this.startupBootBytes() },
       ] : []),
       { tag: 15, write: () => fileCapabilities },
+      { tag: 18, write: () => Uint8Array.of(this.primaryModifier) },
     ];
     return concat(sections.map(({ tag, write }) => {
       const body = write();

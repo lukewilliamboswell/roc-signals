@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
-import { I64_MIN, I64_MAX, checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, checkedSeed, browserSeed, checkedZone, probeTimeZone } from "../../platform/environment.mjs";
+import { I64_MIN, I64_MAX, checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, checkedPrimaryModifier, browserPrimaryModifier, checkedSeed, browserSeed, checkedZone, probeTimeZone } from "../../platform/environment.mjs";
 const DAY = 86400000n;
 const at = BigInt(Date.parse("2026-11-13T00:40:00Z"));
 const offsetOf = (zone, time) => {
@@ -53,6 +53,17 @@ check("signed time accepts safe numbers and every I64 bigint without rounding", 
   assert.equal(checkedI64(-12, "time"), -12n);
   for (const value of [I64_MIN - 1n, I64_MAX + 1n, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "0", null]) assert.throws(() => checkedI64(value, "time"));
   assert.equal(new DataView(i32Bytes(-2147483648).buffer).getInt32(0, true), -2147483648);
+});
+check("the primary modifier is Meta on Apple's systems and Control elsewhere", () => {
+  for (const platform of ["macOS", "iOS"]) assert.equal(browserPrimaryModifier({ userAgentData: { platform }, platform: "Win32" }), "Meta");
+  for (const platform of ["Windows", "Linux", "Android", "Chrome OS"]) assert.equal(browserPrimaryModifier({ userAgentData: { platform }, platform: "MacIntel" }), "Control");
+  for (const platform of ["MacIntel", "iPhone", "iPad", "iPod touch"]) assert.equal(browserPrimaryModifier({ platform }), "Meta");
+  for (const platform of ["Win32", "Linux x86_64", "", undefined]) assert.equal(browserPrimaryModifier({ platform }), "Control");
+  assert.equal(browserPrimaryModifier({ userAgentData: { platform: "" }, platform: "MacIntel" }), "Meta");
+  assert.equal(browserPrimaryModifier(undefined), "Control");
+  assert.equal(checkedPrimaryModifier("Control"), 1);
+  assert.equal(checkedPrimaryModifier("Meta"), 2);
+  for (const value of ["Ctrl", "meta", "Cmd", 1, null, undefined]) assert.throws(() => checkedPrimaryModifier(value));
 });
 check("language bounds are bytes and count, without invented BCP47 validation", () => {
   assert.deepEqual(checkedLanguages(["", "en-AU", "é".repeat(32)]), ["", "en-AU", "é".repeat(32)]);

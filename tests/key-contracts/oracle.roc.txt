@@ -31,8 +31,8 @@ case = |path| match path {
     "/oracle-namespace" => count_nodes(Dom.apply(Dom.new({}), [0, 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255]))
     "/oracle-content-container" => count_nodes(Dom.apply(Dom.new({}), [0, 8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 1]))
     "/oracle-leading-zero" => {
-        parsed = Dom.parse_keymap("pa----01:a")
-        Engine.text(parsed.exact.len().to_str())
+        parsed = Dom.parse_keymap("pa-----01:a")
+        Engine.text(parsed.ctrl.exact.len().to_str())
     }
     "/oracle-apply-file" => {
         (model, input) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input" })

@@ -350,7 +350,7 @@ SheetApp := [].{
 		|reading, key| {
 			if key.heard == Engine.Chord.plain("Escape") {
 				SheetStore.cancelled(reading.index, reading.keyboard, reading.editing, if (formula) "formula-bar" else "cell-${Cells.ref_of(reading.index)}")
-			} else if Engine.Chord.plain("c").primary().contains(key.heard) {
+			} else if key.heard == Engine.Chord.plain("c").primary() {
 				SheetStore.copy_requested({ anchor: reading.keyboard.anchor, active: reading.index })
 			} else if key.heard == Engine.Chord.plain("Delete") {
 				SheetStore.cleared({ range: { anchor: reading.keyboard.anchor, active: reading.index }, keyboard: reading.keyboard, focus: reading.editing })
@@ -359,8 +359,8 @@ SheetApp := [].{
 			} else {
 				direction = if (key.heard == Engine.Chord.plain("ArrowLeft") or key.heard == Engine.Chord.plain("ArrowLeft").with_shift()) Left
 				else if (key.heard == Engine.Chord.plain("ArrowRight") or key.heard == Engine.Chord.plain("ArrowRight").with_shift()) Right
-				else if (Engine.Chord.plain("ArrowUp").primary().contains(key.heard)) First
-				else if (Engine.Chord.plain("ArrowDown").primary().contains(key.heard)) Last
+				else if (key.heard == Engine.Chord.plain("ArrowUp").primary()) First
+				else if (key.heard == Engine.Chord.plain("ArrowDown").primary()) Last
 				else if (key.heard == Engine.Chord.plain("ArrowUp") or key.heard == Engine.Chord.plain("ArrowUp").with_shift()) Up
 				else Down
 				next = SheetStore.next_cell(reading.index, reading.rows, direction)

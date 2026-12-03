@@ -10,8 +10,20 @@ Editor : { text : Str, commands : Engine.Outbox(List(Command)) }
 initial : Editor
 initial = { text: "Original", commands: Engine.outbox({}) }
 
-main = Engine.program(
-	|| Engine.state(
+# region hint
+## The shortcut as the user's system spells it: Command on a Mac, Control
+## elsewhere, the modifier `Chord.primary` requires there.
+hint : Engine.Boot -> Str
+hint = |boot| match boot.primary_modifier {
+	Meta => "Press ⌘K to reach the tab loop."
+	Ctrl => "Press Ctrl+K to reach the tab loop."
+}
+
+# endregion hint
+
+main = Engine.program_boot(
+	{},
+	|boot| Engine.state(
 		initial,
 		|editor| {
 			posted = |state, command| { ..state, commands: state.commands.post([command]) }
@@ -20,12 +32,13 @@ main = Engine.program(
 				[
 					# region shortcuts
 					Engine.on_document_key(
-						{ keymap: Engine.const(Engine.Keymap.prevent(Engine.Chord.plain("k").primary())) },
+						{ keymap: Engine.const(Engine.Keymap.prevent([Engine.Chord.plain("k").primary()])) },
 						editor.update(|state| posted(state, Focus("first"))),
 					),
 					# endregion shortcuts
 				],
 				[
+					Html.p(hint(boot), "shortcut-hint"),
 					Engine.on_post(
 						editor.signal().map(|state| state.commands),
 						|commands| commands.map(
@@ -90,6 +103,9 @@ main = Engine.program(
 		},
 	),
 )
+
+expect hint({ primary_modifier: Meta }) == "Press ⌘K to reach the tab loop."
+expect hint({}) == "Press Ctrl+K to reach the tab loop."
 
 ## Check that the default first page mounts while this app compiles.
 mounted : U64

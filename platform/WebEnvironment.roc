@@ -141,7 +141,7 @@ expect {
 	props : WebBoot.ProgramProps
 	props = { media: ["(color)"], storage_keys: ["theme"], session_keys: ["draft"] }
 	facts : WebBoot.Boot
-	facts = { url: "/route?query#fragment", now_ms: -7, seed: 41, media: [("(color)", True)], storage: [("theme", "dark")], session: [("draft", "x")], save_in_place: True }
+	facts = { url: "/route?query#fragment", now_ms: -7, seed: 41, media: [("(color)", True)], storage: [("theme", "dark")], session: [("draft", "x")], save_in_place: True, primary_modifier: Meta }
 	prefix = WebEnvironment.snapshot_declarations(props)
 	bytes = WebBoot.write_environment(facts, 8388608)
 	{

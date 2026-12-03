@@ -1623,6 +1623,7 @@ const SETUP = {
   seed: () => {},
   languages: () => {},
   "time-zone": () => {},
+  "primary-modifier": () => {},
   file: (out, s) => {
     if (out.files.has(s.name)) throw new Error(`file ${JSON.stringify(s.name)} is declared twice`);
     out.files.set(s.name, { type: s.type, text: s.text, count: s.count, writable: s.writable });
@@ -1698,6 +1699,13 @@ const ENVIRONMENT_SECTIONS = {
     };
   },
   languages: () => { window.__mountOptions.environment.languages = () => window.__env.languages; },
+  "primary-modifier": () => {
+    window.__mountOptions.environment.primaryModifier = () => {
+      const modifier = { ctrl: "Control", meta: "Meta" }[window.__env.primary_modifier];
+      if (modifier === undefined) throw new Error(`the parser supplied an unknown primary modifier ${JSON.stringify(window.__env.primary_modifier)}`);
+      return modifier;
+    };
+  },
   "time-zone": () => {
     window.__mountOptions.environment.timeZone = () => {
       const zone = window.__env.zone;

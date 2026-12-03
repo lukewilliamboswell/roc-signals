@@ -818,9 +818,12 @@ SpecRunner := [].{
 	environment_with_file_limit : Scm.Environment, U64 -> List(U8)
 	environment_with_file_limit = |env, maximum| SpecRunner.encode_environment_prefix(env).concat(SpecRunner.file_capabilities(env, maximum))
 
-	## Append the file capability section in the Web decoder's framing.
+	## Append the file capability section and the primary modifier after
+	## it, boot's last two sections, in the Web decoder's framing.
 	file_capabilities : Scm.Environment, U64 -> List(U8)
-	file_capabilities = |env, maximum| SpecRunner.put_section([], { tag: FileCapabilities.section, body: FileCapabilities.encode({ save_in_place: env.save_in_place, max_save_bytes: maximum }) })
+	file_capabilities = |env, maximum|
+		SpecRunner.put_section([], { tag: FileCapabilities.section, body: FileCapabilities.encode({ save_in_place: env.save_in_place, max_save_bytes: maximum }) })
+			.concat(SpecRunner.put_section([], { tag: 18, body: [if (env.primary_modifier == Meta) 2 else 1] }))
 
 	## Encode the sections both a mount and an environment answer carry.
 	encode_environment_prefix : Scm.Environment -> List(U8)
@@ -1466,7 +1469,7 @@ SpecRunner := [].{
 				MaxPasteBytes(max_paste) => {
 					$settings = { ..$settings, max_paste }
 				}
-				MountRoot(_) | SessionStorage(_) | SessionStorageUnavailable | InitialLocation(_) | LocalStorage(_) | InitialOnline(_) | InitialVisibility(_) | InitialMedia(_) | InitialTime(_) | Seed(_) | Languages(_) | TimeZone(_) | LocalStorageUnavailable => {}
+				MountRoot(_) | SessionStorage(_) | SessionStorageUnavailable | InitialLocation(_) | LocalStorage(_) | InitialOnline(_) | InitialVisibility(_) | InitialMedia(_) | InitialTime(_) | Seed(_) | Languages(_) | TimeZone(_) | PrimaryModifier(_) | LocalStorageUnavailable => {}
 			}
 		}
 		queries = SpecRunner.decode_declarations((program.keys)()).media
@@ -4035,10 +4038,10 @@ SpecRunner := [].{
 	key_phase = |program, s, event, key| {
 		i = if (s.focused == 0) s.dom.root else s.focused - 1
 		input = { key: key.key, code: key.code, ctrl: key.ctrl, alt: key.alt, shift: key.shift, meta: key.meta, composing: Bool.False }
-		matched = Dom.key_target(s.dom, i, event, input) ?? return (s, Bool.False)
+		matched = Dom.key_target(s.dom, i, event, input, s.browser.env.primary_modifier) ?? return (s, Bool.False)
 		flags = (if (key.ctrl) 1.U8 else 0).bitwise_or(if (key.alt) 2 else 0).bitwise_or(if (key.shift) 4 else 0).bitwise_or(if (key.meta) 8 else 0)
 		heard = matched.heard
-		hflags = (if (heard.ctrl) 1.U8 else 0).bitwise_or(if (heard.alt) 2 else 0).bitwise_or(if (heard.shift) 4 else 0).bitwise_or(if (heard.meta) 8 else 0)
+		hflags = (if (heard.ctrl) 1.U8 else 0).bitwise_or(if (heard.alt) 2 else 0).bitwise_or(if (heard.shift) 4 else 0).bitwise_or(if (heard.meta) 8 else 0).bitwise_or(if (heard.primary) 16 else 0)
 		payload = SpecRunner.put_str(SpecRunner.put_str([flags], key.key), key.code).append(hflags)
 		(SpecRunner.send(program, s, matched.target.node, matched.target.handler, SpecRunner.put_str(payload, heard.key)), matched.prevent)
 	}
@@ -7123,7 +7126,7 @@ SpecRunner := [].{
 
 ## Wire encoding: strings are length-prefixed, integers little-endian, and
 ## each boot section is tagged and length-bounded in ascending order.
-expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0, 15, 5, 0, 0, 0, 0, 0, 0, 128, 0]
+expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0, 15, 5, 0, 0, 0, 0, 0, 0, 128, 0, 18, 1, 0, 0, 0, 1]
 
 ## An HTTP result carries status, headers and the body as the rest.
 expect SpecRunner.encode_http(422, [{ name: "a", value: "b" }], "x") == [1, 0xA6, 0x01, 1, 0, 0, 0, 1, 0, 0, 0, 'a', 1, 0, 0, 0, 'b', 'x']

@@ -621,7 +621,11 @@ BigInt. `seed()` returns sixteen little-endian bytes as `Uint8Array(16)`, defaul
 `crypto.getRandomValues`; absence or failure refuses mount. `languages()`
 defaults to the browser's first sixteen language strings that fit 64 UTF-8
 bytes each, or `["en-US"]` when none remain. `timeZone(days)` returns the zone
-table; timestamp fields accept safe integers or I64 BigInts. Injected readers
+table; timestamp fields accept safe integers or I64 BigInts.
+`primaryModifier()` answers `"Control"` or `"Meta"`, the modifier an app's
+`Chord.primary` chords hear; it defaults to Meta on macOS and iOS
+(`navigator.userAgentData.platform`, else `navigator.platform`) and Control
+elsewhere, and is read once at mount. Injected readers
 must already meet the bounds. An unavailable or overlong default browser
 zone name becomes `""`, while malformed reader data refuses mount. A failing
 `now()` after boot is an `executor` fault, never a fabricated timestamp.

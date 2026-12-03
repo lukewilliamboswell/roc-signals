@@ -2229,11 +2229,13 @@ Core := [].{
 
 	## A key with exact modifiers. Compare a payload's heard chord with the
 	## declared chord rather than repeating the browser's matching rules.
-	Chord :: { key : Str, ctrl : Bool, alt : Bool, shift : Bool, meta : Bool }.{
+	## `primary` stands for the system's shortcut modifier, which the instance
+	## learns once at mount: Meta (Command) on macOS and iOS, Control elsewhere.
+	Chord :: { key : Str, ctrl : Bool, alt : Bool, shift : Bool, meta : Bool, primary : Bool }.{
 
 		## A key without held modifiers.
 		plain : Str -> Chord
-		plain = |key| { key, ctrl: False, alt: False, shift: False, meta: False }
+		plain = |key| { key, ctrl: False, alt: False, shift: False, meta: False, primary: False }
 
 		## Require Shift with this chord.
 		with_shift : Chord -> Chord
@@ -2251,12 +2253,19 @@ Core := [].{
 		with_meta : Chord -> Chord
 		with_meta = |chord| { ..chord, meta: True }
 
-		## The Control and Meta alternatives for a platform primary shortcut.
-		primary : Chord -> List(Chord)
-		primary = |chord| [chord.with_ctrl(), chord.with_meta()]
+		## Require the system's shortcut modifier with this chord: Meta
+		## (Command) where the instance runs on macOS or iOS, Control
+		## elsewhere, and never the other one, so Cmd+B on a Mac leaves the
+		## text field's Ctrl+B to the user. The system is fixed for the
+		## instance, so a keymap of primary chords never changes after mount;
+		## `Boot.primary_modifier` names it for shortcut hints.
+		primary : Chord -> Chord
+		primary = |chord| { ..chord, primary: True }
 
 		## Compare the logical or physical key and every modifier exactly. A
-		## primary shortcut therefore has distinct Control and Meta chords.
+		## primary chord is its own chord: it is not equal to the Control or
+		## Meta chord it is heard as, so compare a heard chord with the chord
+		## the keymap declared.
 		is_eq : _
 	}
 
@@ -2788,7 +2797,7 @@ Core := [].{
 	## host exports it, and the runtime refuses an instance whose version it does
 	## not implement.
 	protocol_version : U32
-	protocol_version = 24
+	protocol_version = 25
 
 	## What the host drives: the protocol version, the declaration sections (read
 	## before mount), mount once with the boot bytes, then one turn per
@@ -3519,8 +3528,8 @@ encode_keymap : Core.Keymap -> Str
 encode_keymap = |{ entries, every }| {
 	pieces = entries.map(
 		|{ chord, prevent, outside }| {
-			{ key, ctrl, alt, shift, meta } = chord
-			"${if (prevent) "p" else "k"}${if (outside) "o" else "a"}${if (ctrl) "C" else "-"}${if (alt) "A" else "-"}${if (shift) "S" else "-"}${if (meta) "M" else "-"}${key.count_utf8_bytes().to_str()}:${key}"
+			{ key, ctrl, alt, shift, meta, primary } = chord
+			"${if (prevent) "p" else "k"}${if (outside) "o" else "a"}${if (ctrl) "C" else "-"}${if (alt) "A" else "-"}${if (shift) "S" else "-"}${if (meta) "M" else "-"}${if (primary) "P" else "-"}${key.count_utf8_bytes().to_str()}:${key}"
 		},
 	)
 	"${Str.join_with(pieces, "")}${
@@ -3553,14 +3562,14 @@ read_key = |bytes| {
 	}
 	(code, after) = boot_str(bytes, next) ? |_| InvalidKey
 	heard = bytes.get(after) ? |_| InvalidKey
-	if heard.bitwise_and(240) != 0 {
+	if heard.bitwise_and(224) != 0 {
 		return Err(InvalidKey)
 	}
 	(heard_key, end) = boot_str(bytes, after + 1) ? |_| InvalidKey
 	if heard_key.is_empty() or end != bytes.len() {
 		return Err(InvalidKey)
 	}
-	Ok({ key, code, ctrl: flags.bitwise_and(1) != 0, alt: flags.bitwise_and(2) != 0, shift: flags.bitwise_and(4) != 0, meta: flags.bitwise_and(8) != 0, repeat: flags.bitwise_and(16) != 0, composing: flags.bitwise_and(32) != 0, heard: Core.Chord.{ key: heard_key, ctrl: heard.bitwise_and(1) != 0, alt: heard.bitwise_and(2) != 0, shift: heard.bitwise_and(4) != 0, meta: heard.bitwise_and(8) != 0 } })
+	Ok({ key, code, ctrl: flags.bitwise_and(1) != 0, alt: flags.bitwise_and(2) != 0, shift: flags.bitwise_and(4) != 0, meta: flags.bitwise_and(8) != 0, repeat: flags.bitwise_and(16) != 0, composing: flags.bitwise_and(32) != 0, heard: Core.Chord.{ key: heard_key, ctrl: heard.bitwise_and(1) != 0, alt: heard.bitwise_and(2) != 0, shift: heard.bitwise_and(4) != 0, meta: heard.bitwise_and(8) != 0, primary: heard.bitwise_and(16) != 0 } })
 }
 
 ## Validate a bounded pointer record before a handler observes any field.
@@ -10143,8 +10152,12 @@ expect {
 expect {
 	ctrl_k = Core.Chord.plain("k").with_ctrl()
 	map = Core.Keymap.prevent([ctrl_k]).outside_text().concat(Core.Keymap.keep([ctrl_k])).concat(Core.Keymap.every.outside_text()).concat(Core.Keymap.every)
-	encode_keymap(map) == "poC---1:kkaC---1:ka*"
+	encode_keymap(map) == "poC----1:kkaC----1:ka*"
 }
+
+## A primary chord keeps its own wire flag, after the four explicit
+## modifiers, for the runtime to resolve against the instance's system.
+expect encode_keymap(Core.Keymap.keep([Core.Chord.plain("b").primary(), Core.Chord.plain("b").with_shift().primary()])) == "ka----P1:bka--S-P1:b"
 
 ## Key decoding preserves browser facts and the declared chord independently.
 expect {
@@ -10153,16 +10166,25 @@ expect {
 	(key.key, key.code, key.ctrl, key.repeat, key.composing, key.heard == Core.Chord.plain("k").with_ctrl()) == ("л", "KeyK", True, True, True, True)
 }
 
+## A key heard through a primary chord decodes as that declared chord, not
+## as the Control or Meta chord the system resolved it to.
+expect {
+	payload = put_str(put_str(put_str([8], "b"), "KeyB").append(16), "b")
+	key = read_key(payload)?
+	(key.meta, key.heard == Core.Chord.plain("b").primary(), key.heard == Core.Chord.plain("b").with_meta()) == (True, True, False)
+}
+
 ## Unknown flags, empty browser keys, truncation and trailing bytes are refused.
 expect {
 	valid = put_str(put_str(put_str([0], "Escape"), "Escape").append(0), "Escape")
 	bad_flags = valid.set(0, 64)?
+	bad_heard = put_str(put_str(put_str([0], "Escape"), "Escape").append(32), "Escape")
 	empty = put_str(put_str(put_str([0], ""), "Escape").append(0), "Escape")
-	[read_key(bad_flags).is_err(), read_key(empty).is_err(), read_key(valid.drop_last(1)).is_err(), read_key(valid.append(0)).is_err()] == [True, True, True, True]
+	[read_key(bad_flags).is_err(), read_key(bad_heard).is_err(), read_key(empty).is_err(), read_key(valid.drop_last(1)).is_err(), read_key(valid.append(0)).is_err()] == [True, True, True, True, True]
 }
 
 ## An empty declared chord is valid data that no browser key can produce.
-expect encode_keymap(Core.Keymap.prevent([Core.Chord.plain("")]).concat(Core.Keymap.every)) == "pa----0:a*"
+expect encode_keymap(Core.Keymap.prevent([Core.Chord.plain("")]).concat(Core.Keymap.every)) == "pa-----0:a*"
 
 ## A heard chord cannot be empty: neither a declared empty entry nor every
 ## can have matched it to a valid browser key.

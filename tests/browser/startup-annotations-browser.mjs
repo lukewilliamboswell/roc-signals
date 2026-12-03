@@ -194,7 +194,7 @@ try {
       ...coldGet, 29];
     const f = fixture(), memory = new WebAssembly.Memory({ initial: 4 }); let length = 0; const calls = [], effects = [];
     const write = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; };
-    const host = { memory, protocol_version: () => 24, dbg_len: () => 0, dbg_ptr: () => 0,
+    const host = { memory, protocol_version: () => 25, dbg_len: () => 0, dbg_ptr: () => 0,
       boot_keys() { write(declarations); }, cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 200000,
       init() { calls.push('init'); write(batch); return 0; },
       handles_begin() {},
@@ -341,7 +341,7 @@ try {
     const instantiate = WebAssembly.instantiate;
     try { WebAssembly.instantiate = async () => ({ exports: freshHost }); await failedRuntime.recover(); }
     finally { WebAssembly.instantiate = instantiate; }
-    check('explicit recovery creates a fresh frame at the same catalogue entry', !failedRuntime.poisoned && failedRuntime.startupEntry === 2 && failedRuntime.lookup(1) !== broken.p && JSON.stringify(recoveredBoot.slice(-21, -10)) === JSON.stringify([14, 6, 0, 0, 0, 1, 0, 2, 0, 0, 0]));
+    check('explicit recovery creates a fresh frame at the same catalogue entry', !failedRuntime.poisoned && failedRuntime.startupEntry === 2 && failedRuntime.lookup(1) !== broken.p && JSON.stringify(recoveredBoot.slice(-27, -16)) === JSON.stringify([14, 6, 0, 0, 0, 1, 0, 2, 0, 0, 0]));
     check('recovery restores its fault gate before cold focus effects', !broken.root.hasAttribute('inert') && document.activeElement === failedRuntime.lookup(1));
     failedRuntime.unmount(); broken.root.remove();
     const rowRoot = document.createElement('div'); rowRoot.setAttribute('data-roc-frame', '1:2:build');

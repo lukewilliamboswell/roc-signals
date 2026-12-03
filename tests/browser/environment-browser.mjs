@@ -52,9 +52,9 @@ try {
     }
     let reads=0,daysSeen;
     const owned=new Uint8Array(Array.from({length:16},(_,i)=>i));
-    const f=capture({now:()=>{reads++;return min;},seed:()=>owned,languages:()=>["", "é".repeat(32)],timeZone:days=>{daysSeen=days;return {name:"x",from_ms:1n,until_ms:1n,offsets:[{from_ms:1n,minutes:-2147483648}]};}});
+    const f=capture({now:()=>{reads++;return min;},seed:()=>owned,languages:()=>["", "é".repeat(32)],timeZone:days=>{daysSeen=days;return {name:"x",from_ms:1n,until_ms:1n,offsets:[{from_ms:1n,minutes:-2147483648}]};},primaryModifier:()=>"Meta"});
     const parts=sections(f.boot);
-    check("boot sections are ordered and carry exact signed I64 and owned seed bytes", [...parts.keys()].join()==="1,2,3,4,6,7,8,9,10,11,13,14,15" && parts.get(14).length===1 && parts.get(14)[0]===0 && new DataView(parts.get(7).buffer).getBigInt64(0,true)===min && parts.get(8).every((b,i)=>b===i) && reads===1 && daysSeen===366);
+    check("boot sections are ordered and carry exact signed I64 and owned seed bytes", [...parts.keys()].join()==="1,2,3,4,6,7,8,9,10,11,13,14,15,18" && parts.get(18).join()==="2" && parts.get(14).length===1 && parts.get(14)[0]===0 && new DataView(parts.get(7).buffer).getBigInt64(0,true)===min && parts.get(8).every((b,i)=>b===i) && reads===1 && daysSeen===366);
     check("injected point zone need not contain mount time", !f.runtime.poisoned && parts.get(10).length===37);
     f.close();
     let defaultReads=0;
@@ -64,7 +64,7 @@ try {
     defaultZone.close();
     let invalidDays=false;try{capture({},false,7306);}catch(e){invalidDays=e.message.includes("section 10");}
     check("an invalid declared zone span is refused before mount",invalidDays);
-    const invalids=[{now:()=>Number.MAX_SAFE_INTEGER+1},{now:()=>1.1},{now:()=>max+1n},{now:()=>"0"},{seed:()=>new Uint8Array(15)},{seed:()=>[]},{languages:()=>[]},{languages:()=>Array(17).fill("en")},{languages:()=>["é".repeat(33)]},{timeZone:()=>({...zone,name:"x".repeat(65)})},{timeZone:()=>({...zone,offsets:[]})},{timeZone:()=>({...zone,offsets:[{from_ms:0n,minutes:0}]})},{timeZone:()=>({...zone,until_ms:min-1n})}];
+    const invalids=[{now:()=>Number.MAX_SAFE_INTEGER+1},{now:()=>1.1},{now:()=>max+1n},{now:()=>"0"},{seed:()=>new Uint8Array(15)},{seed:()=>[]},{languages:()=>[]},{languages:()=>Array(17).fill("en")},{languages:()=>["é".repeat(33)]},{timeZone:()=>({...zone,name:"x".repeat(65)})},{timeZone:()=>({...zone,offsets:[]})},{timeZone:()=>({...zone,offsets:[{from_ms:0n,minutes:0}]})},{timeZone:()=>({...zone,until_ms:min-1n})},{primaryModifier:()=>"Cmd"},{primaryModifier:()=>"meta"},{primaryModifier:()=>2}];
     check("bad injected facts refuse before init",invalids.every(env=>{try{const f=capture(env);f.close();return false;}catch{return true;}}));
     const noEntropy=Object.getOwnPropertyDescriptor(globalThis,"crypto");
     try { Object.defineProperty(globalThis,"crypto",{value:undefined,configurable:true}); let refused=false; try {capture({seed:undefined});}catch(e){refused=e.message.includes("entropy");} check("absent cryptographic entropy refuses mount",refused); }
@@ -96,7 +96,7 @@ try {
     const baseFixture=capture(); const base=sections(baseFixture.boot); baseFixture.close();
     const boot=changes=>join([...base].map(([tag,body])=>section(tag,changes.get(tag)??body)));
     const stage=(x,bytes)=>{const ptr=x.payload_reserve(bytes.length);new Uint8Array(x.memory.buffer,ptr,bytes.length).set(bytes);};
-    const bad=[ [7,new Uint8Array(7)], [7,new Uint8Array(9)], [8,new Uint8Array(15)], [8,new Uint8Array(17)], [9,u32(0)], [9,join([u32(17),...Array(17).fill(str("en"))])], [9,join([u32(1),str("x".repeat(65))])], [9,join([u32(1),u32(1),new Uint8Array([255])])], [10,join([str("UTC"),i64(1n),i64(0n),u32(1),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(1),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(2),i64(0n),u32(0),i64(0n),u32(1)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(2),i64(0n),u32(0),i64(2n),u32(1)])], [10,join([str("x".repeat(65)),i64(0n),i64(1n),u32(1),i64(0n),u32(0)])] ];
+    const bad=[ [7,new Uint8Array(7)], [7,new Uint8Array(9)], [8,new Uint8Array(15)], [8,new Uint8Array(17)], [9,u32(0)], [9,join([u32(17),...Array(17).fill(str("en"))])], [9,join([u32(1),str("x".repeat(65))])], [9,join([u32(1),u32(1),new Uint8Array([255])])], [10,join([str("UTC"),i64(1n),i64(0n),u32(1),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(1),i64(1n),u32(0)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(2),i64(0n),u32(0),i64(0n),u32(1)])], [10,join([str("UTC"),i64(0n),i64(1n),u32(2),i64(0n),u32(0),i64(2n),u32(1)])], [10,join([str("x".repeat(65)),i64(0n),i64(1n),u32(1),i64(0n),u32(0)])], [18,new Uint8Array([0])], [18,new Uint8Array([3])], [18,new Uint8Array([2,0])], [18,new Uint8Array()] ];
     for(const [tag,body] of bad){const x=await fresh();x.boot_keys();stage(x,boot(new Map([[tag,body]])));let rejected=false;try{x.init();}catch{const msg=new TextDecoder().decode(new Uint8Array(x.memory.buffer,x.err_ptr(),x.err_len()));rejected=x.fault()===1&&msg.includes(`section ${tag}`);}check(`real boot decoder rejects malformed section ${tag} (${body.length} bytes)`,rejected);}
     for (const payload of [new Uint8Array(), new Uint8Array(1), new Uint8Array(9), i64(min), i64(max)]) {
       const x = await fresh();

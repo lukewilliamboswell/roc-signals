@@ -209,6 +209,7 @@ deployment limit.
 | `(seed N)` | U128 seed; document k from 0 uses N + k |
 | `(languages "TAG" ...)` | One to sixteen language strings, at most 64 UTF-8 bytes each |
 | `(time-zone "NAME" MINUTES (FROM_MS MINUTES) ...)` | Initial I32 offset and ascending changes at I64 integer milliseconds, true for all I64 time; at most 128 offsets, name at most 64 UTF-8 bytes |
+| `(primary-modifier meta)` | The system's shortcut modifier, `ctrl` (the default) or `meta`: which of Control and Meta the app's `Chord.primary` chords hear, and `boot.primary_modifier`. Use `meta` to test the app as a Mac user meets it |
 | `(local-storage "key" "value")` | Seed local storage before mount |
 | `(local-storage-unavailable)` | Every local-storage access throws, as with site data disabled. Seeding storage in the same setup is a spec error |
 | `(session-storage "key" "value")` | Seed session storage before mount |
@@ -545,7 +546,9 @@ checks physical evidence for both phases.
 `press` uses exact `Control`, `Alt`, `Shift` and `Meta` prefixes. Its one
 US-key table is declared in `Scm.roc` and emitted for the browser runner:
 printable ASCII, Enter, Escape, Tab, Space, Backspace, Delete, arrows,
-Home, End, PageUp, PageDown and F1–F12. There is no `ControlOrMeta`.
+Home, End, PageUp, PageDown and F1–F12. There is no `ControlOrMeta`: press
+the exact keys, and set `(primary-modifier meta)` in a spec's setup to model
+a system whose primary chords hear Meta rather than Control.
 Write `Shift+?` and `Shift+A`; omitting required Shift is a parse error,
 as is `Shift+a` (use `Shift+A`). A named key may also carry Shift.
 

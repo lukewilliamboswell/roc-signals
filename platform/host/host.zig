@@ -340,7 +340,7 @@ export fn boot_keys() callconv(.c) void {
 }
 
 /// Mount the app with the staged boot bytes: the boot sections (tags 1–4,
-/// 6–11 and 13 of design.md's Boot table, in ascending order) that
+/// 6–11, 13–15 and 18 of design.md's Boot table, in ascending order) that
 /// JavaScript staged with `payload_reserve`, or empty when nothing was
 /// staged. The staged payload moves into `roc_engine_init`, which decodes and
 /// checks the sections (a malformed one is a `contract` crash); the host then
