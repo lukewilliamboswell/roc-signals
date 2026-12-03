@@ -854,7 +854,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `wire-encode-scaling`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -871,10 +871,12 @@ the engine-driving targets and are the slowest to build.
 than once. Its members are allocation-scaling gates: mounting n and 4n rows
 in a table view, an `each` and plain children (through a program's mount
 and through `Core.mount`, the test harnesses' path), a turn that redraws or
-removes rows of a table view of n and 4n rows, and folding n and 4n keyed
-writes over an `Engine.Table`, each must request less than six times the
+removes rows of a table view of n and 4n rows, folding n and 4n keyed
+writes over an `Engine.Table`, and the spec runner's own work over n and
+4n parts (`oracle-scaling`: applying a first render's commands to the
+`Dom.roc` oracle and parsing a `.scm` spec), each must request less than six times the
 bytes at 4n, release everything it allocated, and give the expected
-commands or rows. An ownership loss that makes one of these quadratic has
+commands, rows or output. An ownership loss that makes one of these quadratic has
 shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
 `--opt=size`, `--opt=dev`, `--opt=speed --specialize=no` and
