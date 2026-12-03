@@ -195,7 +195,9 @@ The checkbox delivers a Boolean checked state and reads and writes its own row t
 another row. Removing a row changes the table itself, so the button's
 handler is a decision over the table's cell, given the row's key when it is
 pressed. Each control's accessible name includes the title, which is how
-assistive technology, and the specs, tell the rows apart.
+assistive technology, and the specs, tell the rows apart. The icon button's
+attributes follow its name: its class, and a `title` that shows that name to
+a pointer user.
 
 ## The page
 

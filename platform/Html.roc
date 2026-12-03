@@ -258,10 +258,13 @@ Html := [].{
 	button : Str, List(Attr(ctx)), HandlerOf(ctx, Engine.Click) -> Elem(ctx)
 	button = |label, attrs, h| Engine.element("button", attrs.append(Engine.on_click(h)), [Engine.text(label)])
 
-	## `icon_button(glyph, name, class, handler)`: a button showing `glyph`
-	## whose accessible name follows `name`, for icon-only actions.
-	icon_button : Str, Signal(ctx, Str), Str, HandlerOf(ctx, Engine.Click) -> Elem(ctx)
-	icon_button = |glyph, name, cls, h| Engine.element("button", [Engine.attr_s("aria-label", name), Engine.attr("type", "button"), Engine.class(cls), Engine.on_click(h)], [Engine.text(glyph)])
+	## `icon_button(glyph, name, attrs, handler)`: a button showing `glyph`
+	## whose accessible name follows `name`, for icon-only actions. `attrs`
+	## follow its name and `type="button"`, as `text_input`'s do: give it a
+	## class, a `title` that shows the name to a pointer user, `disabled` or
+	## `aria-pressed` there.
+	icon_button : Str, Signal(ctx, Str), List(Attr(ctx)), HandlerOf(ctx, Engine.Click) -> Elem(ctx)
+	icon_button = |glyph, name, attrs, h| Engine.element("button", [Engine.attr_s("aria-label", name), Engine.attr("type", "button")].concat(attrs).append(Engine.on_click(h)), [Engine.text(glyph)])
 
 	## `text_input(name, type, value, attrs, handler)`: an `input` of the given
 	## `type` whose value follows `value`. `handler` receives the new text on every
