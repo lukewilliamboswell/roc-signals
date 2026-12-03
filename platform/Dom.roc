@@ -2850,19 +2850,47 @@ render_children = |dom, { state, models, container, depth, mode, initial_lf }| {
 	Ok({ ..$state, containers: $state.containers.set(container, { ..previous, children: $children }) ?? crash "Dom.render: container completion" })
 }
 
+## The render state has one holder. The element takes what it needs of the
+## state it was handed apart with `match` and rebuilds the state from its
+## parts before anything else reads it, keeping only scalars: the startup
+## ownership to restore at the end, whether a controlled select's option is
+## eligible, and the startup, mode and scripting props. Reading them from
+## `state` instead made every element copy the state's lists, so rendering n
+## children cost O(n²) (705 MiB requested for 1,000 children). Under
+## `--opt=speed` the element got its state borrowed, the shape
+## roc-lang/roc#13624 records; under `--opt=dev` and Boxy, binding the
+## props record whole kept the state alive while the binding was. The
+## `Diagnostic` and `Picture` sites of the `oracle-scaling` gate hold it in
+## every lowering.
 render_element : Dom.Model, { state : RenderState, model : U64, node : Dom.DNode, depth : U64 } -> Try({ state : RenderState, ordinal : U64 }, Dom.RenderError)
 render_element = |dom, { state, model, node, depth }| {
 	if Dom.is_opaque(node) {
 		return Err(InvalidModel({ model, rule: "unsafe HTML is opaque; a prerendered picture cannot contain Html.unsafe_html, even with empty contents" }))
 	}
-	checked = if (state.props.startup == Annotated) startup_gate(state, { model, node })? else state
-	props = checked.props
-	deferred_selected = node.namespace == Dom.html_namespace and node.tag == "option" and match state.selection {
-		Uncontrolled => False
-		Controlled(selection) => selection.eligible
+	# TODO(roc-lang/roc#13624, and the not yet filed "bound record field
+	# keeps its parent alive" row of design.md's compiler limitations): read
+	# `state` directly, and keep `props` whole, once the pinned compiler keeps
+	# a parameter owned across a field read and a bound field holding a `Str`
+	# no longer keeps its record alive.
+	(entered, { entry_owned, eligible, annotated, picture, scripting }) = match state {
+		{ tokens, minimum_bytes, physical, containers, logical, text_runs, scaffolds, seen, selection, startup_owned, startup_gates, props } => {
+			facts = {
+				entry_owned: startup_owned,
+				eligible: match selection {
+					Uncontrolled => False
+					Controlled(value) => value.eligible
+				},
+				annotated: props.startup == Annotated,
+				picture: props.mode == Picture,
+				scripting: props.scripting,
+			}
+			({ tokens, minimum_bytes, physical, containers, logical, text_runs, scaffolds, seen, selection, startup_owned, startup_gates, props }, facts)
+		}
 	}
+	checked = if (annotated) startup_gate(entered, { model, node })? else entered
+	deferred_selected = node.namespace == Dom.html_namespace and node.tag == "option" and eligible
 	name = render_name(node)
-	behavior = render_behavior(name, props.scripting)
+	behavior = render_behavior(name, scripting)
 	var $reserved = render_reserve(checked, 2 + Dom.written_name(name).count_utf8_bytes() + if (behavior.is_void) 0 else 3 + Dom.written_name(name).count_utf8_bytes())?
 	for (key, value) in node.attrs {
 		if !(deferred_selected and key.namespace.is_empty() and key.local == "selected") {
@@ -2926,7 +2954,7 @@ render_element = |dom, { state, model, node, depth }| {
 	match $content {
 		NoContent => {}
 		Content(container) => {
-			if props.mode == Picture and !node.kids.is_empty() {
+			if picture and !node.kids.is_empty() {
 				return Err(InvalidModel({ model, rule: "ordinary children of an HTML template cannot be serialized into its content" }))
 			}
 			$state = render_children(dom, { state: $state, models: $content_models, container, depth: depth + 1, mode: Data, initial_lf: False })?
@@ -2969,7 +2997,7 @@ render_element = |dom, { state, model, node, depth }| {
 	if !behavior.is_void {
 		$state = { ..$state, tokens: $state.tokens.append(Close(ordinal)) }
 	}
-	Ok({ state: { ..$state, startup_owned: state.startup_owned }, ordinal })
+	Ok({ state: { ..$state, startup_owned: entry_owned }, ordinal })
 }
 
 render_scaffold : RenderState, Dom.Scaffold -> Try(RenderState, Dom.RenderError)

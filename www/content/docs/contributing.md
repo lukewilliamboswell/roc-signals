@@ -870,7 +870,8 @@ and through `Core.mount`, the test harnesses' path), a turn that redraws or
 removes rows of a table view of n and 4n rows, folding n and 4n keyed
 writes over an `Engine.Table`, and the spec runner's own work over n and
 4n parts (`oracle-scaling`: applying a first render's commands to the
-`Dom.roc` oracle and parsing a `.scm` spec), each must request less than six times the
+`Dom.roc` oracle, rendering the model they build as a diagnostic and as a
+parsed-back picture, and parsing a `.scm` spec), each must request less than six times the
 bytes at 4n, release everything it allocated, and give the expected
 commands, rows or output. An ownership loss that makes one of these quadratic has
 shown under Boxy (`--specialize=no`) and not in a specialized build, so
