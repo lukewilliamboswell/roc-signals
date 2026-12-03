@@ -6801,8 +6801,6 @@ SpecRunner := [].{
 	}
 
 	## A spec's id: its file name without the directory or `.scm`.
-	## TODO https://github.com/roc-lang/roc/issues/13221: split_on().last()
-	## corrupts long interior strings in x64mac dev; split_last preserves them.
 	id_of : Str -> Str
 	id_of = |path| {
 		base = match path.split_last("/") {

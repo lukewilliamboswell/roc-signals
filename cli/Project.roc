@@ -23,8 +23,6 @@ Project :: [].{
 
 	role : Str -> Role
 	role = |path| {
-		# TODO https://github.com/roc-lang/roc/issues/13221: a long interior
-		# component can lose its leading dot when extracted from split_on.
 		if path.starts_with(".") or path.contains("/.") {
 			Ignored
 		} else if path.starts_with("dist/") {

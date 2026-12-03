@@ -5,7 +5,6 @@ import cli.Path
 import cli.Stdout
 import Bundle
 import CompilerProfile
-import Text
 
 ## Running the Roc compiler on the app: every build the tool makes goes
 ## through here, so each one names the same entry point, reports failures the
@@ -29,8 +28,6 @@ Compiler :: [].{
 	## The version word of `roc version`'s output.
 	version_of : Str -> Str
 	version_of = |text| {
-		# TODO https://github.com/roc-lang/roc/issues/13221: extracting a
-		# split_on element corrupts interior text in x64mac dev builds.
 		trimmed = text.trim()
 		match trimmed.split_last(" ") {
 			Ok({ after, .. }) => after
@@ -119,8 +116,6 @@ Compiler :: [].{
 	## before the extension, so a Windows program keeps its `.exe`.
 	side_of : Str -> Str
 	side_of = |output| {
-		# TODO https://github.com/roc-lang/roc/issues/13221: preserve path
-		# components without extracting interior strings from split_on's list.
 		{ prefix, name } = match output.split_last("/") {
 			Ok({ before, after }) => { prefix: "${before}/", name: after }
 			Err(_) => { prefix: "", name: output }
@@ -166,9 +161,7 @@ Compiler :: [].{
 	platform_of : Str -> Try(Str, [NoPlatform])
 	platform_of = |source|
 		match source.split_on("platform \"") {
-			# TODO https://github.com/roc-lang/roc/issues/13221: a sliced long
-			# release URL otherwise includes the closing quote on x64mac dev.
-			[_, rest, ..] => Text.split(rest, '"').first().map_err(|_| NoPlatform)
+			[_, rest, ..] => rest.split_on("\"").first().map_err(|_| NoPlatform)
 			_ => Err(NoPlatform)
 		}
 }

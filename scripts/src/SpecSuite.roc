@@ -367,8 +367,6 @@ SpecSuite := [].{
 	## A spec's id, as every runner reports it: its file name without the
 	## directory or `.scm` (`SpecRunner.id_of`).
 	id_of : Str -> Str
-	# TODO(https://github.com/roc-lang/roc/issues/13221): restore split_on
-	# once the compiler preserves interior filename slices on x64 dev builds.
 	id_of = |path| {
 		base = match path.split_last("/") {
 			Ok(parts) => parts.after
