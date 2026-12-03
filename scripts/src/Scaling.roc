@@ -62,6 +62,13 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
+			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "dev", "speed-specialize-no"],
+			subjects: ["cell-flat", "state", "list-cell", "depth", "width", "fan-out", "decision"].map(|case| "cell-turn-scaling ${case}").concat(["state", "list-cell", "width"].map(|case| "cell-turn ${case}")),
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, the hole and child lists of each block on its path and a cell's written list under Boxy; fixed after 0.1.0",
+		},
+		{
+			compiler: "0.1.0",
 			suites: [Scaling.suite],
 			lowerings: ["speed"],
 			subjects: keyed_turn(["remove"]),

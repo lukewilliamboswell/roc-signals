@@ -71,6 +71,7 @@ Targets := [].{
 		{ name: "keyed-turn-scaling", main: "fuzz/keyed-turn-scaling/main.roc", property: "fuzz/keyed-turn-scaling/FuzzKeyedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "ordered-write-scaling", main: "fuzz/ordered-write-scaling/main.roc", property: "fuzz/ordered-write-scaling/FuzzOrderedWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "ordered-turn-scaling", main: "fuzz/ordered-turn-scaling/main.roc", property: "fuzz/ordered-turn-scaling/FuzzOrderedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "cell-turn-scaling", main: "fuzz/cell-turn-scaling/main.roc", property: "fuzz/cell-turn-scaling/FuzzCellTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-core", main: "fuzz/fx-core/main.roc", property: "fuzz/fx-core/FuzzFxCoreProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },

@@ -851,7 +851,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `wire-encode-scaling`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `cell-turn-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -874,10 +874,15 @@ writes over an `Engine.Table`, and the spec runner's own work over n and
 `Dom.roc` oracle, rendering the model they build as a diagnostic and as a
 parsed-back picture, and parsing a `.scm` spec), each must request less than six times the
 bytes at 4n, release everything it allocated, and give the expected
-commands, rows or output; and one keyed write of a table drawn through a
+commands, rows or output; one keyed write of a table drawn through a
 table view (`keyed-turn-scaling`), which must request at most a fixed few
-more bytes at 4n, retain no more, and emit the same commands. The last is
-the property half of a scaling gate whose `bench` workloads run only
+more bytes at 4n, retain no more, and emit the same commands; and the
+turns of `cell-turn-scaling`: a store cell's or a local state's write
+beside unrelated sites, routing down a deep path or past wide siblings,
+a written layer with many child sites, a decision of many writes, and
+two writes of one event met by one reader, each of which must also
+evaluate exactly its readers at both sizes. The last two are
+the property halves of scaling gates whose `bench` workloads run only
 locally ([Scaling gates](#scaling-gates)). An ownership loss that makes one of these quadratic has
 shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
@@ -1202,7 +1207,11 @@ To add a workload:
    `EngineTurn.sizes` that calls `EngineTurn.gate!` with the byte rule the
    design budgets (`Flat(64)` for work independent of the size,
    `Below(5)` for linear work) and `Same` commands where the turn draws
-   the same change at every size.
+   the same change at every size. Where the budget counts the readers a
+   turn evaluates, hold the count too (`EngineTurn.evaluated`, the
+   engine's evaluation counter at n and 4n): it sees a reader evaluated
+   twice, or an unrelated one evaluated at all, that neither bytes nor
+   instructions show.
 3. Add `EngineTurn.workload({ name, cases: EngineTurn.sizes, setup, max_growth })`
    to the module's `workloads`, with the budget's class as `max_growth`.
    A budget that passes over a table's chunk ids (O(chunk + T/chunk),
