@@ -873,7 +873,8 @@ writes over an `Engine.Table`, and the spec runner's own work over n and
 4n parts (`oracle-scaling`: applying a first render's commands to the
 `Dom.roc` oracle, rendering the model they build as a diagnostic and as a
 parsed-back picture, and parsing a `.scm` spec), each must request less than six times the
-bytes at 4n, release everything it allocated, and give the expected
+bytes at 4n (five for the oracle's work, which grows no hash table by
+steps), release everything it allocated, and give the expected
 commands, rows or output; one keyed write of a table drawn through a
 table view (`keyed-turn-scaling`), which must request at most a fixed few
 more bytes at 4n, retain no more, and emit the same commands; and the

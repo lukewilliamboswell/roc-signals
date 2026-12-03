@@ -9,7 +9,7 @@ import pf.Scm
 ## commands of n children to the `Dom.roc` oracle, rendering the model they
 ## build as a diagnostic and as a picture checked by parsing it back (the
 ## prerendered first page), and parsing a `.scm` spec of n steps. Each is
-## measured at n and at 4n. The 4n case must request less than six times
+## measured at n and at 4n. The 4n case must request less than five times
 ## the bytes of the n case (a quadratic one requests about sixteen times),
 ## keep nothing it allocates, and give an output that grows by the same
 ## amount for every part: every child applies to and renders as the same
@@ -79,7 +79,7 @@ measured! = |{ work, count }, label| {
 
 ## The ratio the 4n case's requested bytes must stay below.
 bound : U64
-bound = 6
+bound = 5
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
@@ -100,7 +100,7 @@ works = [Apply, Diagnostic, Picture, Parse]
 
 fuzz_target = Fuzz.target_with!({
 	name: "oracle-scaling",
-	examples: works.map(|work| [1.U64, 250, 1000].map(|count| Fuzz.example({ name: "${Str.inspect(work)}-${count.to_str()}", revision: "1", make: || { work, count } }))).join(),
+	examples: works.map(|work| [50.U64, 250, 1000].map(|count| Fuzz.example({ name: "${Str.inspect(work)}-${count.to_str()}", revision: "1", make: || { work, count } }))).join(),
 	generator: {
 		work: Fuzz.map(
 			Fuzz.u8,

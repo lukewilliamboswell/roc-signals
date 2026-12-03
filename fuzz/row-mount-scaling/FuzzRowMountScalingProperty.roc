@@ -185,7 +185,13 @@ measured! = |input, label| if input.site == RewriteTurn or input.site == RemoveT
 	{ len, stats }
 }
 
-## The ratio the 4n case's requested bytes must stay below.
+## The ratio the 4n case's requested bytes must stay below. Not five: a
+## hash table that grows by steps (the table's rows, an `each`'s key
+## index) puts linear work anywhere from four to eight times the bytes
+## at 4n, as n and 4n fall between its steps, and specialized builds
+## request 5.0 to 5.3 times for `insert`, `put` and `apply` into an
+## empty table and an `each` of 100 rows. A copy of everything on
+## every write requests about sixteen.
 bound : U64
 bound = 6
 
@@ -219,7 +225,7 @@ sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreCh
 
 fuzz_target = Fuzz.target_with!({
 	name: "row-mount-scaling",
-	examples: sites.map(|site| [1.U64, 500, 2000].map(|count| Fuzz.example({ name: "${Str.inspect(site)}-${count.to_str()}", revision: "1", make: || { site, count } }))).join(),
+	examples: sites.map(|site| [100.U64, 500, 2000].map(|count| Fuzz.example({ name: "${Str.inspect(site)}-${count.to_str()}", revision: "1", make: || { site, count } }))).join(),
 	generator: {
 		site: Fuzz.map(
 			Fuzz.u8,
