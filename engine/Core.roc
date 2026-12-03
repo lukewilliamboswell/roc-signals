@@ -4713,9 +4713,17 @@ mount_handler = |block, ev, handler, id, path, tx| {
 	(add_handler(block, bind_block_echo(handler, block.holes)), set_route(tx1, id, path, h))
 }
 
+## Append a static node to the block. The block is taken apart with `match`
+## rather than in the parameter pattern: with the pattern, `--opt=speed`
+## builds of some programs (nightly-2026-11-27-f79ae91,
+## nightly-2026-11-30-67e986d) kept the block borrowed, so every element or
+## text mounted into one block copied its node list and a block of n static
+## children cost O(n²) to mount. Which programs it hit moved with unrelated
+## changes to the turn record; the shape is the one roc-lang/roc#13624
+## records across modules. The `row-mount-scaling` gate holds it.
 add_node : Block(ctx), U32, Bool -> Block(ctx)
-add_node = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, id, top| {
-	{ holes, handlers, children, child_reads, child_top, nodes: nodes.append(id), tops: if (top) tops.append(id) else tops, reads }
+add_node = |block, id, top| match block {
+	{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } => { holes, handlers, children, child_reads, child_top, nodes: nodes.append(id), tops: if (top) tops.append(id) else tops, reads }
 }
 
 add_hole : Block(ctx), Hole(ctx) -> Block(ctx)
