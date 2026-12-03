@@ -7436,6 +7436,14 @@ view_apply = |cfg, cols, slots, env, shown, changes, tx| {
 	}
 }
 
+## Whether a change of the rows drawn places a row (it entered, left or
+## moved), so the site's order of rows is set again from the window.
+is_placement : [Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)] -> Bool
+is_placement = |change| match change {
+	Changed(_) => False
+	_ => True
+}
+
 ## One evaluation for a query or a window a pass read, none for one it
 ## did not.
 view_read : Bool -> U64
@@ -7536,7 +7544,12 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						drawn = (parts.draw)(v1, table, { query: if (q2 == q) Same else New(q2), window: w2, wrote })
 						(drawn.view, drawn.changes, count_evals(t1, drawn.placed))
 					}
-					(c4, s4, t4) = view_apply(cfg, c1, slots, mk, (parts.shown)(v2), changes, t2)
+					# The rows drawn after, in order, are needed only to order
+					# the rows when one entered, left or moved. A pass that only
+					# marks rows (a keyed selection, a write of drawn rows that
+					# stay put) costs those rows, not a list of the window.
+					shown = if (changes.any(is_placement)) (parts.shown)(v2) else []
+					(c4, s4, t4) = view_apply(cfg, c1, slots, mk, shown, changes, t2)
 					# A counted view's parent learns the rows its query keeps when
 					# their number changed, after the rows drawn.
 					t4c = if ((parts.kept)(v2) == kept) t4 else view_count(shows, cfg.parent, (parts.kept)(v2), t4)
