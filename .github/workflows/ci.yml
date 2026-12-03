@@ -49,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cache-roc-packages
-      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c35f27fd97d9c15b1139aa811a6ed8823e20f648
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@2b0ffc9c556f465759ca81055bb819c7e15624eb
       - run: blueprint run cache-roc-packages
         shell: bash .github/retry-roc-downloads.sh {0}
 
@@ -84,7 +84,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cache-roc-packages
-      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c35f27fd97d9c15b1139aa811a6ed8823e20f648
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@2b0ffc9c556f465759ca81055bb819c7e15624eb
         with:
           cache: 'true'
           cache-workload: engine
@@ -146,7 +146,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cache-roc-packages
-      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c35f27fd97d9c15b1139aa811a6ed8823e20f648
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@2b0ffc9c556f465759ca81055bb819c7e15624eb
         with:
           cache: 'true'
           cache-workload: engine
@@ -199,7 +199,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cache-roc-packages
-      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c35f27fd97d9c15b1139aa811a6ed8823e20f648
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@2b0ffc9c556f465759ca81055bb819c7e15624eb
         with:
           cache: 'true'
           cache-workload: engine
@@ -246,7 +246,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c35f27fd97d9c15b1139aa811a6ed8823e20f648
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@2b0ffc9c556f465759ca81055bb819c7e15624eb
         with:
           cache: 'true'
           cache-workload: engine
@@ -386,7 +386,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cache-roc-packages
-      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@c35f27fd97d9c15b1139aa811a6ed8823e20f648
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@2b0ffc9c556f465759ca81055bb819c7e15624eb
         with:
           cache: 'true'
           cache-workload: site
