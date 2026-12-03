@@ -3290,15 +3290,19 @@ render_parsed_name = |name| {
 	{ namespace, prefix, local: name.local }
 }
 
+## The bound is read before the loop: reading it from `projection` inside the
+## loop would keep the projection handed in alive, and the first append of
+## every element's children would copy its lists.
 render_project_children : Markup.Tree, { projection : ParseProjection, roots : List(U64), container : U64 } -> Try(ParseProjection, Dom.RenderError)
 render_project_children = |tree, { projection, roots, container }| {
+	maximum = projection.maximum
 	var $projection = projection
 	var $children = []
 	for index in roots {
 		node = tree.nodes.get(index) ?? crash "Dom.render: parser child position"
 		ordinal = $projection.physical.len()
-		if ordinal >= projection.maximum {
-			return Err(RenderLimit({ resource: Nodes, maximum: projection.maximum }))
+		if ordinal >= maximum {
+			return Err(RenderLimit({ resource: Nodes, maximum }))
 		}
 		match node.kind {
 			Text(text) => {
@@ -3311,15 +3315,15 @@ render_project_children = |tree, { projection, roots, container }| {
 				expanded = render_parsed_name(name)
 				attributes = node.attributes.map(|attribute| (render_parsed_name(attribute.name), attribute.value))
 				children = $projection.containers.len()
-				if children >= projection.maximum {
-					return Err(RenderLimit({ resource: Nodes, maximum: projection.maximum }))
+				if children >= maximum {
+					return Err(RenderLimit({ resource: Nodes, maximum }))
 				}
 				$projection = { ..$projection, containers: $projection.containers.append({ owner: Element(ordinal), role: Children, children: [] }) }
 				var $content = NoContent
 				if expanded.namespace == Dom.html_namespace and expanded.local == "template" {
 					content = $projection.containers.len()
-					if content >= projection.maximum {
-						return Err(RenderLimit({ resource: Nodes, maximum: projection.maximum }))
+					if content >= maximum {
+						return Err(RenderLimit({ resource: Nodes, maximum }))
 					}
 					$projection = { ..$projection, containers: $projection.containers.append({ owner: Element(ordinal), role: Content, children: [] }) }
 					$content = Content(content)
