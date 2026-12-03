@@ -235,6 +235,7 @@ number.
 |---|---|
 | `(click LOC)` | A real mouse click: `pointermove`, `mousemove`, `pointerdown`, `mousedown`, focus moves to the nearest focusable element (or away), `pointerup`, `mouseup`, `click`, then the default action unless the click handler prevented it — a checkbox toggles and a radio checks (each with `input` and `change`), a submit button submits its form if the form's controls are valid, a link navigates. A prevented `pointerdown` suppresses `mousedown`, `mouseup` and the focus change; `click` still fires. A disabled control gets no click |
 | `(real-click LOC)` | The same click, but a disabled control fails the step |
+| `(context-menu LOC)` | One `contextmenu` event at the element, as a right-click or the menu key raises it, and nothing else: no pointer, mouse or focus events, and never the browser's own menu, whatever the handler's `prevent` policy. A disabled control fails the step. For the press around it, see [Pointer gestures](#pointer-gestures) |
 | `(fill LOC "text")` | Playwright's `fill`: focus an enabled text input or textarea and deliver the whole value as one `input` event. The control must be a textarea or an `<input>` of type `text`, `password`, `email`, `search`, `tel`, `url` or `number`, and not disabled (by itself or by a field set). A value the control cannot hold fails the step in both runners: anything but a floating-point number or `""` in an `<input type=number>`, any text in a read-only control, text longer than `maxlength`, a line break in a single-line control, CR in a textarea, white space around an email address (or around one of a `multiple` control's addresses) |
 | `(change LOC "value")` | Set the value and fire `change`; on a radio or checkbox the value must equal the control's `value`, and it becomes checked. A value the control's value setter would rewrite fails the step: a line break in a text, search, tel or password control, a line break or surrounding white space in an email or URL control, a malformed number, date, month or time, a color other than lowercase `#rrggbb`, CR in a textarea, and any value but `""` in a file input. Natively, so does a range value that is not a canonical integer within the control's integer `min` and `max` on its integer `step`, and any week or local date and time value, whose rewriting is not modelled |
 | `(select-option LOC "value")` | Choose an option of a `<select>`, firing `input` and `change`; the option must exist |
@@ -287,10 +288,18 @@ cannot model. Contract tests cover dispatch of those events, and a hover
 handler's pure logic can be tested as a function. The move events in the
 click sequence above are delivered in both runners.
 
-`contextmenu`, `gotpointercapture` and `lostpointercapture` are also outside
-the spec grammar. Context-menu timing differs by operating system; capture
-lifecycle callbacks are outside the four pointer events modeled below.
-The browser replay filters them, while production dispatch and its
+A secondary press raises no `contextmenu`: the browser sends it at the press
+on macOS and Linux and at the release on Windows, so no one place in a
+gesture means the same on every system. The browser replay stops that
+event, and `context-menu` delivers it where the spec puts it, alone or
+between a `pointer-down LOC :button secondary` and its `pointer-up`. An
+app that opens its own menu from a `contextmenu` handler, which usually
+prevents the browser's, is tested by those three steps and then an
+assertion that its menu is drawn.
+
+`gotpointercapture` and `lostpointercapture` are outside the spec grammar:
+capture lifecycle callbacks are outside the four pointer events modeled
+below. The browser replay filters them, while production dispatch and its
 contract tests retain them.
 
 ### Pointer gestures

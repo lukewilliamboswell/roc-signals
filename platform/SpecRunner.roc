@@ -3342,6 +3342,13 @@ SpecRunner := [].{
 				Err(_) => False
 			}
 		}
+		ContextMenu(loc) => match SpecRunner.find(s.dom, loc) {
+			Err(_) => False
+			Ok(node) => match Dom.target(s.dom, node, "contextmenu", True) {
+				Ok(target) => target.kind == 1
+				Err(_) => False
+			}
+		}
 		PointerDown(_) | PointerUp(_) | PointerCancel(_) => Bool.True
 		PointerMove(place) => !SpecRunner.paced_move(s, place)
 		EmitPort({ port, .. }) => !s.browser.latest_ports.contains(port)
@@ -3353,7 +3360,7 @@ SpecRunner := [].{
 	one_ready : Program(state), S(state), Scm.Op -> Try(S(state), Str)
 	one_ready = |program, s, op| {
 		match op {
-			Click(loc) | RealClick(loc) | Fill(loc, _) | Focus(loc) | Blur(loc) | Check(loc) | Uncheck(loc) | SelectOption(loc, _) | Change(loc, _) | Submit(loc) | ChooseFiles(loc, _) | DropFiles(loc, _) | PasteFiles(loc, _) | PasteText(loc, _) => {
+			Click(loc) | RealClick(loc) | ContextMenu(loc) | Fill(loc, _) | Focus(loc) | Blur(loc) | Check(loc) | Uncheck(loc) | SelectOption(loc, _) | Change(loc, _) | Submit(loc) | ChooseFiles(loc, _) | DropFiles(loc, _) | PasteFiles(loc, _) | PasteText(loc, _) => {
 				i = SpecRunner.need(s.dom, loc)?
 				if Dom.find(s.dom, i, Dom.is_opaque).is_ok() {
 					return Err("unsupported interaction: unsafe HTML descendants are opaque to specs")
@@ -3494,6 +3501,14 @@ SpecRunner := [].{
 			RealClick(loc) => {
 				i = SpecRunner.need(dom, loc)?
 				if (SpecRunner.actually_disabled(dom, i)) Err("${Scm.show_loc(loc)} is disabled") else SpecRunner.mouse_click(program, s, i)
+			}
+			ContextMenu(loc) => {
+				# One bubbling `contextmenu` with the text kind's empty payload,
+				# as replay dispatches it: no press, focus change or menu,
+				# whatever the handler's policy. A disabled control's mouse
+				# events differ between Chrome versions, so it is refused.
+				i = SpecRunner.need(dom, loc)?
+				if (SpecRunner.actually_disabled(dom, i)) Err("${Scm.show_loc(loc)} is disabled, so context-menu cannot reach it") else Ok(SpecRunner.fire_if(program, s, i, "contextmenu", ""))
 			}
 			Fill(loc, v) => SpecRunner.fill(program, s, loc, v)
 			ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) => SpecRunner.give_files(program, s, op, SpecRunner.plain_handles(s, SpecRunner.file_count(dom, op) ?? 0))

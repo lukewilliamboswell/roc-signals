@@ -713,6 +713,10 @@ Scm := [].{
 		PointerMove(PointerPlace),
 		PointerUp(PointerPlace),
 		PointerCancel(U32),
+
+		## One `contextmenu` event at the element, with no pointer, mouse or
+		## focus events and no browser menu.
+		ContextMenu(Loc),
 		Press(KeyPress),
 		Dismiss,
 		ExpectElement({ target : Loc, namespace : Str, name : Str }),
@@ -987,6 +991,7 @@ Scm := [].{
 		PointerMove({ target, .. }) => { shows: [Locator(target)], needs: [] }
 		PointerUp({ target, .. }) => { shows: [Locator(target)], needs: [] }
 		PointerCancel(_) => { shows: [], needs: [] }
+		ContextMenu(loc) => { shows: [Locator(loc)], needs: [] }
 		Press({ target, .. }) => match target {
 			At(loc) => { shows: [Locator(loc)], needs: [] }
 			Focused => { shows: [], needs: [] }
@@ -2140,6 +2145,7 @@ Scm := [].{
 		{ name: "pointer-move", parse: |form, args| Scm.pointer_place({ form, args, mode: Place }).map_ok(|p| PointerMove({ target: p.target, at: p.at, id: p.id })) },
 		{ name: "pointer-up", parse: |form, args| Scm.pointer_place({ form, args, mode: Place }).map_ok(|p| PointerUp({ target: p.target, at: p.at, id: p.id })) },
 		{ name: "pointer-cancel", parse: |form, args| Scm.pointer_cancel({ form, args }) },
+		{ name: "context-menu", parse: |form, args| Ok(ContextMenu(Scm.loc1(form, args)?)) },
 		{ name: "hold-reports", parse: |form, args| Scm.arity(form, args, 0).map_ok(|_| HoldReports) },
 		{ name: "release-reports", parse: |form, args| Scm.arity(form, args, 0).map_ok(|_| ReleaseReports) },
 		{ name: "expect-reports-replaced", parse: |form, args| Ok(ExpectReportsReplaced(Scm.unsigned(Scm.arg(Scm.arity(form, args, 1)?, 0), "the replacement count")?)) },
@@ -2732,6 +2738,7 @@ Scm := [].{
 		{ op: "pointer-move", grant: Never },
 		{ op: "pointer-up", grant: PointerRelease },
 		{ op: "pointer-cancel", grant: Never },
+		{ op: "context-menu", grant: Never },
 		{ op: "hold-reports", grant: Never },
 		{ op: "release-reports", grant: Never },
 		{ op: "expect-reports-replaced", grant: Never },
@@ -2841,6 +2848,7 @@ Scm := [].{
 			PointerMove(_) => "pointer-move"
 			PointerUp(_) => "pointer-up"
 			PointerCancel(_) => "pointer-cancel"
+			ContextMenu(_) => "context-menu"
 			Press(_) => "press"
 			Dismiss => "dismiss"
 			ExpectElement(_) => "expect-element"
@@ -3161,6 +3169,7 @@ Scm := [].{
 			])
 			PointerMove(p) | PointerUp(p) => Scm.pointer_place_json(p)
 			PointerCancel(id) => [JsonOut.field("id", Nat(id.to_u64()))]
+			ContextMenu(l) => [loc(l)]
 			Press(p) => [JsonOut.field("key", Scm.key_json(p.key))].concat(
 				match p.target {
 					Focused => []
@@ -3968,6 +3977,19 @@ expect {
 	}
 }
 
+## A request's body is compared as text and its headers as the app's whole
+## ordered list, emitted for replay exactly as written.
+expect {
+	spec = Scm.parse("(test \"posted\" (steps (expect-request 1 :body \"{\\\"a\\\":1}\" :headers ((\"content-type\" \"application/json\") (\"x-a\" \"\")))))")?
+	JsonOut.render(Scm.step_json(spec.steps.get(0)?)) == "{\"op\":\"expect-request\",\"line\":1,\"column\":23,\"n\":1,\"body\":\"{\\\"a\\\":1}\",\"headers\":[[\"content-type\",\"application/json\"],[\"x-a\",\"\"]]}"
+}
+
+## A context menu names exactly one element.
+expect {
+	ok = Scm.parse("(test \"menu\" (steps (context-menu (test-id \"row\"))))").map_ok(|spec| spec.steps.map(|step| step.op)) == Ok([ContextMenu(TestId("row"))])
+	ok and ["(context-menu)", "(context-menu (test-id \"a\") (test-id \"b\"))", "(context-menu (test-id \"a\") :button secondary)"].all(|form| Scm.parse("(test \"bad\" (steps ${form}))").is_err())
+}
+
 ## Network assertions reject unknown, duplicate and unsupported policies at the parser boundary.
 expect {
 	forms = ["(expect-request)", "(expect-request 0)", "(expect-request 1 :cache only-if-cached)", "(expect-request 1 :mode \"cors\")", "(expect-request 1 :url \"/a\" :url \"/b\")", "(expect-request 1 :credentials omit)", "(expect-request 1 :body 7)", "(expect-request 1 :body \"a\" :body \"b\")", "(expect-request 1 :headers (\"content-type\" \"text/plain\"))", "(expect-request 1 :headers ((\"\" \"v\")))", "(expect-request 1 :headers ((\"a\" \"b\")) :headers ())", "(progress-effect 1 sent 2 unknown)", "(progress-effect 1 receiving 18446744073709551616 unknown)", "(expect-port-subscription-arg \"feed\" 0 \"{}\")"]
@@ -4049,6 +4071,7 @@ expect {
 		"(pointer-down (test-id \"row-7\"))",
 		"(pointer-move (test-id \"row-7\"))",
 		"(pointer-up (test-id \"row-7\"))",
+		"(context-menu (test-id \"row-7\"))",
 		"(press (test-id \"row-7\") \"Escape\")",
 		"(scroll (test-id \"row-7\") 0 0)",
 		"(report-size (test-id \"row-7\") 1 1)",

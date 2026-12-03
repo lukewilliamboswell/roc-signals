@@ -928,6 +928,21 @@ async function leavePage(page, step, state) {
 }
 
 const STEPS = {
+  // One contextmenu at the element and nothing else, as the native runner
+  // delivers it: a dispatched event, which opens no browser menu whatever
+  // the app's policy, never the system-timed one a right button raises.
+  "context-menu": async (page, step) => {
+    await reachable(page, step.loc);
+    const disabled = await onEl(page, step.loc, (element) => {
+      if (element.matches(":disabled")) return true;
+      const event = new PointerEvent("contextmenu", { bubbles: true, cancelable: true, composed: true, button: 2, pointerType: "mouse", pointerId: 1, isPrimary: true });
+      window.__specContextMenu = event;
+      try { element.dispatchEvent(event); } finally { window.__specContextMenu = null; }
+      return false;
+    });
+    if (disabled) throw new Error(`${showLoc(step.loc)} is disabled, so context-menu cannot reach it`);
+    return settle(page);
+  },
   "paste-text": async (page, step) => {
     await reachable(page, step.loc);
     await onEl(page, step.loc, (element, text) => {
@@ -1738,8 +1753,13 @@ async function installEnvironment(page, state, seed = false) {
 // mutations after the callback that inserted it).
 function install(attrOfSource) {
   if (window !== window.top) return;
-  // Its OS-dependent timing is outside the portable grammar, as hover is.
-  window.addEventListener("contextmenu", (event) => { event.preventDefault(); event.stopImmediatePropagation(); }, true);
+  // A right button's own contextmenu comes at press or release depending on
+  // the system, so the physical one never reaches the page. The
+  // `context-menu` step's one event, marked in `__specContextMenu`, passes.
+  window.addEventListener("contextmenu", (event) => {
+    if (event === window.__specContextMenu) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+  }, true);
   for (const type of ["gotpointercapture", "lostpointercapture"]) window.addEventListener(type, (event) => event.stopImmediatePropagation(), true);
   // Hover depends on layout, outside the native oracle. Exclude it from
   // every replay, including boundary events Chrome raises after a DOM change.

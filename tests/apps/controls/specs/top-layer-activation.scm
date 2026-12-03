@@ -192,6 +192,14 @@
     (paste-text (label "Prevented paste") "pasted")
     (dismiss)
     (expect-shown (label "Prevented") hidden)
+    ; context-menu: does not grant it
+    (navigate "/?round=28#top-layer")
+    (click (role button :name "Open prevented"))
+    (dismiss)
+    (expect-shown (label "Prevented") modal)
+    (context-menu (label "Prevented paste"))
+    (dismiss)
+    (expect-shown (label "Prevented") hidden)
     ; choose-files: does not grant it
     (navigate "/?round=22#top-layer")
     (click (role button :name "Open prevented"))

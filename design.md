@@ -3720,7 +3720,7 @@ of steps written against the rendered UI:
 - **Locators** — `role` (implicit or explicit role plus accessible name),
   `label` (`aria-label`), `text` (the element holding a text node),
   `test-id` (`data-testid`).
-- **Actions** — click and real-click, fill, change, select an option, check
+- **Actions** — click and real-click, a context menu, fill, change, select an option, check
   and uncheck, submit, focus and blur, navigation and history back/forward,
   and giving the app setup files: `choose-files` in a file input,
   `drop-files` and `paste-files` on an element. A setup file, `(file NAME
@@ -4163,14 +4163,20 @@ after layout shifts needs layout the oracle lacks, and Chrome can raise
 these events without a step. Contract tests cover their dispatch, and an
 author can test a hover handler as a pure function.
 
-`contextmenu` is also excluded from both runners. Chromium sends it on
-press on Mac/Linux and release on Windows, so one portable native meaning
-cannot reproduce it. Replay stops it at the window and prevents its
-default menu. Production runtime dispatch remains available and is
-covered by its contract tests. This is an explicit limit of pointer
-steps; secondary pointer payloads and auxclick remain in the grammar.
-The platform-dependent placement follows
+A pointer step never raises `contextmenu`. Chromium sends it on press on
+Mac/Linux and release on Windows, so no place in a gesture has one portable
+meaning; the placement follows
 [Chromium's mouse-up implementation](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc).
+Replay stops the browser's own at the window and prevents its default menu.
+The event is instead its own step, `(context-menu LOC)`: one bubbling
+`contextmenu` at the element, carrying the text kind's empty payload, with
+no pointer, mouse or focus event and never a browser menu, whatever the
+handler's policy. Replay dispatches it; the native runner delivers it to the
+nearest handler as any bubbling event. A spec that wants the press writes
+it around the step, so the order is the spec's on every system. A disabled
+control fails the step in both runners, since which mouse events reach one
+is not stable across Chrome versions. It grants no activation, as a
+dispatched event does not.
 
 `gotpointercapture` and `lostpointercapture` are likewise outside the
 spec grammar: its capture model drives the four pointer events above and

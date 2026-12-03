@@ -240,6 +240,8 @@ HandlersApp := [].{
 			"handlers",
 			[
 				HandlersApp.presses({}),
+				HandlersApp.menus({}),
+				HandlersApp.composer({}),
 				HandlersApp.keyboard({}),
 				HandlersApp.keyboard_document(boot.url),
 				Engine.state("none", HandlersApp.owner),
@@ -298,6 +300,47 @@ HandlersApp := [].{
 				],
 			)
 		},
+	)
+
+	## A context menu reaches the element's own `contextmenu` handler and no
+	## press or focus handler. The prevented one is how an app opens its own
+	## menu in place of the browser's.
+	menus : {} -> Elem(ctx)
+	menus = |_props| Engine.state(
+		"",
+		|events| {
+			logged = |label| events.update(|log| "${log}${label};")
+			heard = ["pointerdown", "mousedown", "focus", "pointerup", "mouseup", "auxclick", "click"].map(|event| Engine.on(event, logged(event.text())))
+			Html.div(
+				"",
+				[
+					Engine.element("button", heard.concat([Html.aria_label("Menu target"), Engine.on("contextmenu", logged("contextmenu"))]), [Engine.text("Menu target")]),
+					Engine.element("p", [Html.aria_label("Own menu target"), Engine.on_with("contextmenu", { prevent: Bool.True }, logged("own-menu"))], [Engine.text("Own menu target")]),
+					Engine.element("button", [Html.aria_label("Disabled menu target"), Engine.attr("disabled", ""), Engine.on("contextmenu", logged("disabled"))], [Engine.text("Disabled menu target")]),
+					Html.p_s(events.signal(), [Engine.test_id("menu-events")]),
+				],
+			)
+		},
+	)
+
+	## A composer that sends on Ctrl+Enter: plain Enter is the textarea's
+	## own line break, and sends nothing.
+	composer : {} -> Elem(ctx)
+	composer = |_props| Engine.state(
+		{ draft: "", sent: "" },
+		|state| Html.div(
+			"",
+			[
+				Html.textarea(
+					Engine.const("Composer"),
+					state.signal().map(|s| s.draft),
+					[Engine.attr("maxlength", "12"), Engine.on_key({ keymap: Engine.const(Engine.Keymap.prevent([Engine.Chord.plain("Enter").with_ctrl()])) }, state.update(|s| { ..s, sent: "${s.sent}[${s.draft}]" }))],
+					state.set_value(|s, draft| { ..s, draft }),
+				),
+				Engine.element("textarea", [Html.aria_label("Read-only composer"), Engine.attr("readonly", "")], []),
+				Html.p_s(state.signal().map(|s| s.sent), [Engine.test_id("composer-sent")]),
+			],
+		),
 	)
 
 	## Both runners deliver the same click sequence, including pointer moves.
