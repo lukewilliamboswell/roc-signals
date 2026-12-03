@@ -73,7 +73,7 @@ These are fetched by the compiler when the fuzz targets or the scripts under
 `scripts/` are built, and are not part of the platform bundle, the examples
 archive or the site:
 
-- [roc-star 0.9.0-rc1](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.9.0-rc1),
+- [roc-star 0.9.0](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.9.0),
   the platform of every fuzz target. Copyright (c) 2023 Brendan Hansknecht,
   Copyright (c) 2026 Luke Boswell; MIT License.
 - [basic-cli 0.28.1](https://github.com/roc-lang/basic-cli/releases/tag/0.28.1),

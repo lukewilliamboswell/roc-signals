@@ -85,7 +85,7 @@ function checkTrace(trace, observations) {
 function nativeHost() {
   if (process.platform === "darwin" && process.arch === "arm64") return "arm64mac";
   if (process.platform === "linux" && process.arch === "x64") return "x64musl";
-  throw new Error("roc-star 0.9.0-rc1 has no native platform for this host");
+  throw new Error("roc-star 0.9.0 has no native platform for this host");
 }
 
 // Covered and plain profiles use exactly this validator. Expected names and

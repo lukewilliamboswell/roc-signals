@@ -738,7 +738,7 @@ that answers them.
 ## Fuzzing
 
 Every fuzz property has an ordinary [roc-star](https://github.com/lukewilliamboswell/roc-star)
-app using the published 0.9.0-rc1 platform (`star`). Its implementation and saved
+app using the published 0.9.0 platform (`star`). Its implementation and saved
 inputs live beside the modules it tests. There are two kinds.
 
 The platform's own targets import `engine/main-fuzz.roc` as `engine` and
@@ -956,7 +956,7 @@ look unchanged: every run builds every target it runs afresh.
 
 ### The plain and the instrumented builds
 
-The maintained targets pin roc-star 0.9.0-rc1. Its `Fuzz` module declares
+The maintained targets pin roc-star 0.9.0. Its `Fuzz` module declares
 properties and fixed examples, and its `Star` module combines targets into
 suites and measures allocation. Saved inputs and reports from new runs use
 `.roc-star/` when no path is supplied.
