@@ -1,6 +1,6 @@
 /-
-A transliteration of `platform/TableCore.roc` (355 lines) and of the table
-cell's generated modifier in `platform/Core.roc:427-439`.
+A transliteration of `engine/TableCore.roc` (355 lines at `23f47cb8`) and of the table
+cell's generated modifier in `engine/Core.roc` (lines 427-439 at `23f47cb8`).
 
 Abstractions (everything else is line for line):
 * `Dict(k, v)` rows  -> an association list kept sorted by key, so that two

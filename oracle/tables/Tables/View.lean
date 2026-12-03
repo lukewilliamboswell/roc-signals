@@ -1,9 +1,9 @@
 /-
-A transliteration of `platform/View.roc` (445 lines) and of the table view
-site's `Changed` in `platform/Core.roc:7915-7962`.
+A transliteration of `engine/View.roc` (445 lines at `23f47cb8`) and of the table view
+site's `Changed` in `engine/Core.roc` (lines 7915-7962 at `23f47cb8`).
 
 Abstractions:
-* `Seq` (`platform/Seq.roc`): the chunked sequence is a flat sorted list.
+* `Seq` (`engine/Seq.roc`): the chunked sequence is a flat sorted list.
   `insert`, `remove` and `slice` keep their contract (lower bound, crash on a
   tie, crash on a missing entry); chunk splitting and merging is not modelled.
 * a query is a number; `plan` turns it into `keep`, `sort`, `compare`.

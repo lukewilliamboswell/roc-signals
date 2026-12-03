@@ -49,10 +49,14 @@ known-bad algorithm, which must be caught; and the proof link.
 
 ## `tables`: a table's changes and its views
 
-`Tables.Table` and `Tables.View` transliterate `platform/TableCore.roc`,
-the table cell's generated modifier in `platform/Core.roc`, `platform/View.roc`
+`Tables.Table` and `Tables.View` transliterate `engine/TableCore.roc`,
+the table cell's generated modifier in `engine/Core.roc`, `engine/View.roc`
 and the table view site's `Changed`, line for line, with the Roc line ranges
-cited. They follow the code as it is, defects included. `Tables.Spec` states
+cited. The ranges are those of the files at commit `23f47cb8`, when they
+were under `platform/`. The code has been refactored since, so follow a
+citation by the function it names; the vectors' replay through the real
+code is what holds the two together. They follow the code as it
+is, defects included. `Tables.Spec` states
 what the record and a view mean; `Tables.Proof` proves that the operations,
 the turn boundary and `kept` keep the record describing the turn's start,
 given that a table carrying the cell's identity and start, still in its
