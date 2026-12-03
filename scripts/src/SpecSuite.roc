@@ -751,18 +751,10 @@ expect {
 	] == ["specialized", "specialized", "boxy", "boxy"]
 }
 
-## The allocation guard uses the effective artifact once: a520 has only
-## size coverage, while a future compiler retries separate dev and size.
+## With no development-Wasm substitution for the compiler, the allocation
+## guard measures a development and a shipping build, under the app's name.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-11-18-a520eed", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
-	actual = {
-		affected: SpecSuite.allocation_builds(o, "fixture"),
-		future: SpecSuite.allocation_builds({ ..o, nightly: "nightly-2026-11-19-future" }, "fixture"),
-		label: SpecSuite.browser_label(o, "fixture"),
-	}
-	actual == {
-		affected: [{ opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
-		future: [{ opt: "dev", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
-		label: "fixture (size Wasm; development profile skipped)",
-	}
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-next", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	SpecSuite.allocation_builds(o, "fixture") == [{ opt: "dev", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }]
+		and SpecSuite.browser_label(o, "fixture") == "fixture"
 }

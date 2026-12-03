@@ -105,11 +105,8 @@ Slow := [].{
 
 	## The optimisation a walk runner is built at: `speed`, unless the
 	## compiler is an exact `native-walk` row of `cli/compiler-profiles.tsv`.
-	## TODO compiler: nightlies 2026-11-18 and 2026-11-19 never finish a walk
-	## runner's `--opt=speed` build, and 0.1.0_RC1 does, so nothing is filed;
-	## remove those rows once the pinned compiler is past them (design.md,
-	## compiler limitations). The tooling target keeps the row off every
-	## ordinary native build of the same compiler.
+	## The tooling target keeps such a row off every ordinary native build of
+	## the same compiler.
 	walk_opt : SpecSuite.Options -> Str
 	walk_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-walk", requested: "speed" })
 

@@ -925,14 +925,11 @@ Reports keep compiler and replay batch durations separately. Do not compare
 those batch durations as individual member timings.
 
 The requested native fuzz profile is `--opt=speed`, with `--fuzz` added for
-instrumented builds. On `nightly-2026-11-18-a520eed` and
-`nightly-2026-11-19-54c51c9`, the shared compiler-profile policy selects
-`--opt=size` for native fuzzing to avoid
-[roc-lang/roc#13197](https://github.com/roc-lang/roc/issues/13197). It prints the
+instrumented builds. A `native-fuzz` row of `cli/compiler-profiles.tsv` can
+select another optimizer for one exact compiler: the build prints the
 unavailable and actual profiles, retains every member and replay, and records
 the actual compiler flags, optimizer and profile in the evidence. Other
-compiler versions retry speed. Remove these compatibility rows once the
-upstream compiler defect is fixed.
+compiler versions retry speed. No compiler needs such a row today.
 
 ### No target is left out silently
 
@@ -1142,36 +1139,38 @@ nightly automatically retries the original work. Remove the branch once the
 upstream fix is available; do not extend a skip to an unverified compiler
 version.
 
-On `nightly-2026-11-18-a520eed` and `nightly-2026-11-19-54c51c9`,
-development Wasm retains native-runner imports and cannot start a worker
-([roc-lang/roc#13195](https://github.com/roc-lang/roc/issues/13195)).
 The complete compatibility match is `cli/compiler-profiles.tsv`: the CLI,
-Roc builders and direct Node CI driver read that same table. They print
-`SKIP` for the unavailable development profile and build with `--opt=size`
-instead. Every story and contract still runs; summaries identify size Wasm,
-and allocation guards use size's expectations. A shared shipping artifact is
-built and measured once, never counted as development coverage. Other
-compiler versions retry development builds automatically. For a manual raw
-build on this nightly, use `roc build --target=wasm32 --opt=size main.roc`;
-`signals.roc serve` selects it automatically. Native builds are unaffected.
-The shipping optimizer makes development rebuilds slower on this nightly.
+Roc builders and direct Node CI driver read that same table. Each row names
+one exact compiler (`roc version`), what it changes and the upstream issue.
+A `wasm32` row substitutes an optimizer for development Wasm: builders
+print `SKIP` for the unavailable profile, every story and contract still
+runs, summaries identify the substituted Wasm and allocation guards use its
+expectations. An `app-build` row adds a flag to every app build and test,
+and an `app-lowering` or `wasm-dev-lowering` row adds one to an app's
+builds, or only to its development Wasm. A row stays only while a compiler
+the repository builds with, the scripts' pinned `roc-stable` or CI's latest
+nightly, is affected; retire it with its compiler.
 
-On `nightly-2026-11-27-f79ae91` and `nightly-2026-11-30-67e986d`, the
-cached compiler path can crash on app builds and tests, even with a fresh
-cache ([roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572)).
+On `nightly-2026-11-30-67e986d`, the cached compiler path can crash on app
+builds and tests, even with a fresh cache
+([roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572)).
 The app builders, app expectations and `signals.roc` use `--no-cache`
-for these nightlies, selected by the `app-build` row in
-`cli/compiler-profiles.tsv`. Raw commands on this nightly may also need
-`--no-cache`. The same optimization modes and behavior checks still run.
+on it, selected by the `app-build` row. Raw commands on this nightly may
+also need `--no-cache`. The same optimization modes and behavior checks
+still run.
 
 On that nightly, Boxy development Wasm can exhaust V8's native call stack
-while encoding recursive worker values. The repository builds the `workers`
-and `deep-payload` fixtures with `--specialize=yes` for development Wasm.
-Their native and shipping builds keep the usual flags. [Roc’s V8 Boxy stack report](https://github.com/roc-lang/roc/issues/12778)
+while encoding recursive worker values (in Chrome on macOS; Linux CI's
+Chrome passes). The repository builds the `workers` and `deep-payload`
+fixtures with `--specialize=yes` for development Wasm through
+`wasm-dev-lowering` rows; their native and shipping builds keep the usual
+flags. [Roc’s V8 Boxy stack report](https://github.com/roc-lang/roc/issues/12778)
 
-CSV Converter can also crash during Boxy lowering on this nightly. Its
-repository builds select `--specialize=yes` and run the same native and
-browser specs. [Roc’s Boxy lowering report](https://github.com/roc-lang/roc/issues/13619)
+On that nightly, Boxy also crashes lowering Log Explorer and the
+`description-preparation` and `write-scaling` fixtures
+([roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619)). Their
+repository builds select `--specialize=yes` through `app-lowering` rows and
+run the same native and browser specs.
 
 A spec a compiler defect keeps from passing is skipped the same way, and
 only through `scripts/src/CompilerSkips.roc`: each entry names the app, the

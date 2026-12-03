@@ -168,13 +168,11 @@ try {
     assert.equal(JSON.parse(fs.readFileSync(path.join(test.directory, "validation.json"))).passed, expected === 0);
     assert.ok(fs.readFileSync(path.join(test.reportDir, "report.json")).equals(before)); checks++;
   }
-  // Compatibility selects a compiler profile, never fewer replay cases.
-  // The exact affected compiler may use size; a future compiler must retry
-  // speed, and the recorded optimizer must match the real command.
+  // Compatibility selects a compiler profile, never fewer replay cases: a
+  // compiler with no native-fuzz row in cli/compiler-profiles.tsv must build
+  // at speed, so a size build recorded for it fails.
   for (const [compilerVersion, optimizer, expected] of [
-    ["nightly-2026-11-18-a520eed", "size", 0],
-    ["nightly-2026-11-19-future", "size", 1],
-    ["nightly-2026-11-18-a520eed", "speed", 1],
+    ["nightly-next", "size", 1],
   ]) {
     const test = fixture({ profile: "fixed-examples-plain-size" });
     const result = cli(test, { compilerVersion, optimizer });

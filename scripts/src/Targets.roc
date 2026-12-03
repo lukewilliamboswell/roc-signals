@@ -133,9 +133,9 @@ Targets := [].{
 	package_of : Fuzz -> Str
 	package_of = |member| "${Str.join_with(member.main.split_on("/").drop_last(1), "/")}/fuzz-package.roc"
 
-	## Exact compiler compatibility is shared with the CLI and Node drivers.
-	## TODO https://github.com/roc-lang/roc/issues/13197: remove the native-fuzz
-	## row once the affected compiler's speed specialisation is fixed.
+	## Exact compiler compatibility is shared with the CLI and Node drivers:
+	## a `native-fuzz` row of `cli/compiler-profiles.tsv` names a compiler
+	## whose speed build of a fuzz target cannot be used.
 	fuzz_opt : SpecSuite.Options -> Str
 	fuzz_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-fuzz", requested: "speed" })
 
