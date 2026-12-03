@@ -1121,11 +1121,14 @@ growth or scaling.
 warm-up, it compares the bytes requested by a keyed write of a table, a write
 of one element of a list in a store cell and of one in local state, and a
 small write, at two sizes. Allocation count alone misses a growing copy made
-by one allocation. Each build asserts the writes that are in place in it and
-prints each that still copies beside its compiler issue: in a shipping build
-the table's rows (roc-lang/roc#12957), and in both a local state's value
-(roc-lang/roc#13012). When a fix lands, move the write into the build's
-asserted list in the script. The guard checks teardown too.
+by one allocation. The script is told each build's lowering, `specialized`
+when the compiler profile builds the fixture with `--specialize=yes` and
+`boxy` otherwise (`SpecSuite.lowering_of`), because the cost follows it: a
+specialized build makes all four writes in place and asserts them, while
+Boxy (on Roc 0.1.0) copies the table's rows, the store cell's list and the
+local state's list, and asserts only the small write, printing the three
+copies beside their defect. When a fix lands, move the write into the
+lowering's asserted list in the script. The guard checks teardown too.
 
 ## Compilers
 

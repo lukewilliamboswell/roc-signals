@@ -258,19 +258,21 @@ SpecSuite := [].{
 			{ opt: "size", wasm: SpecSuite.size_wasm_of(o, name) },
 		].fold([], |kept, build| if (kept.contains(build)) kept else kept.append(build))
 
+	## The lowering a Wasm build of `main` at `opt` gets, as the allocation
+	## guard names it: `specialized` when the compiler profile asks for
+	## `--specialize=yes` there, otherwise `boxy`, which the development and
+	## size optimizers use by default.
+	lowering_of : Options, Str, Str -> Str
+	lowering_of = |o, main, opt|
+		if (CompilerProfile.app_lowering(o.nightly, main, { target: "wasm32", opt }).contains("--specialize=yes")) "specialized" else "boxy"
+
 	## A build of an app's `main.roc` for `target` at optimisation level `opt`.
 	build_job : Options, Str, Str, Str, Str -> Proc.Job
 	build_job = |o, opt, main, target, output| {
 		profile = { compiler: o.nightly, target, requested: opt }
 		actual = CompilerProfile.effective(profile)
-		# ff5e544's Boxy lowering copies cells and keyed rows in this fixture.
-		# The shared profile table covers f79ae91's lowering crashes.
 		build_args = ["build", "--opt=${actual}", "--target=${target}", main, "--output=${output}"]
-		lowering = if o.nightly == "nightly-2026-11-24-ff5e544" and target == "wasm32" and main == "tests/apps/write-scaling/main.roc" {
-			["--specialize=yes"]
-		} else {
-			CompilerProfile.app_lowering(o.nightly, main, { target, opt: actual })
-		}
+		lowering = CompilerProfile.app_lowering(o.nightly, main, { target, opt: actual })
 		{ program: o.compiler, args: build_args.concat(lowering).concat(CompilerProfile.build_cache(o.nightly).flags), cwd: o.root }
 	}
 
@@ -734,6 +736,20 @@ expect SpecSuite.listing_problems({ examples: ["a"], tests: ["c"], found: [{ dir
 
 ## A selection of no spec is a problem; any spec at all is not.
 expect SpecSuite.selection_problems("nothing*", 0).len() == 1 and SpecSuite.selection_problems("*", 1) == []
+
+## The allocation guard names the lowering the profile table gives the
+## write-scaling fixture: specialized where a compiler crashes lowering it
+## with Boxy, Boxy on any other compiler.
+expect {
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-11-30-67e986d", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	main = "tests/apps/write-scaling/main.roc"
+	[
+		SpecSuite.lowering_of(o, main, "dev"),
+		SpecSuite.lowering_of(o, main, "size"),
+		SpecSuite.lowering_of(o, "tests/apps/table/main.roc", "dev"),
+		SpecSuite.lowering_of({ ..o, nightly: "0.1.0" }, main, "dev"),
+	] == ["specialized", "specialized", "boxy", "boxy"]
+}
 
 ## The allocation guard uses the effective artifact once: a520 has only
 ## size coverage, while a future compiler retries separate dev and size.

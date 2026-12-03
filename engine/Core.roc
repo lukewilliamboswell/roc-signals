@@ -5046,11 +5046,9 @@ state_out = |out| match out {
 ## until its readers are refreshed, in the same turn: by the pass of the
 ## outer write, if that pass reaches the site, and otherwise by the
 ## `Settle` walk that follows it.
-## TODO https://github.com/roc-lang/roc/issues/13012: boxed site captures
-## remain borrowed; local state can copy even in development builds.
-## TODO https://github.com/roc-lang/roc/issues/13012: through the host's box
-## the same copy happens in optimized builds too; no local workaround found.
-## Driven directly, without a box, an optimized write is in place (`drain`).
+## TODO compiler: through the host's box, a Boxy build copies a large local
+## state on each write; a specialized build writes it in place (design.md,
+## compiler limitations: the Boxy sparse-write row, not yet filed upstream).
 state_inst : s, Block(In(ctx, s)), U64, [Settled, Waiting] -> Inst(ctx)
 state_inst = |s0, block0, depth0, waits0| {
 	held = { s: s0, block: block0, depth: depth0, waits: waits0 }
@@ -5416,9 +5414,10 @@ block_inst = |block0| {
 ## The instance moves the store into each call's Root context and takes it back
 ## from Pending. The Changed pass rearms only written tables after refreshing
 ## readers; their last writing turn's record remains until the next write.
-## TODO https://github.com/roc-lang/roc/issues/12957: a write of a store cell
-## is in place in every build (with `drain` and `AppBody`), but an optimized
-## build still copies a table's rows on each keyed write of it.
+## TODO compiler: through the host's box, a Boxy build copies a large store
+## cell or a table's rows on each sparse write of it; a specialized build
+## writes them in place (design.md, compiler limitations: the Boxy
+## sparse-write row, not yet filed upstream).
 store_inst : Tables(st), Sig.Wrote, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
 store_inst = |tables0, wrote0, block0, ingress0| {
 	held = { tables: tables0, wrote: wrote0, block: block0, ingress: ingress0 }

@@ -535,12 +535,14 @@ Targets := [].{
 		# Both builds come from the caller's batch (`CheckPlan.needs`): the
 		# development build the app's specs use, and its shipping build.
 		dev = SpecSuite.wasm_of(o, "write-scaling")
-		# A substituted size artifact must satisfy size's allocation contract,
-		# never development's stronger keyed-write expectation (#12957).
+		# Each artifact is measured once, against the guarantees of the
+		# lowering it was built with: Boxy copies three kinds of write that a
+		# specialized build makes in place.
 		for build in SpecSuite.allocation_builds(o, "write-scaling") {
-			code = Proc.status!({ program: o.node, args: ["tests/runtime/write-scaling.mjs", build.wasm, build.opt], cwd: o.root })?
+			lowering = SpecSuite.lowering_of(o, "tests/apps/write-scaling/main.roc", build.opt)
+			code = Proc.status!({ program: o.node, args: ["tests/runtime/write-scaling.mjs", build.wasm, build.opt, lowering], cwd: o.root })?
 			if code != 0 {
-				$failures = $failures.append("write-scaling.mjs ${build.opt} failed (exit ${code.to_str()})")
+				$failures = $failures.append("write-scaling.mjs ${build.opt} ${lowering} failed (exit ${code.to_str()})")
 			}
 		}
 		facts = Proc.status!({ program: o.node, args: ["tests/runtime/protocol-production.mjs", dev], cwd: o.root })?

@@ -62,7 +62,7 @@ table_view_program = |table, hole| Engine.program_store(
 ## n rows, or a table of the odd rows of 2n, so that n rows leave the view.
 ## The removal is a whole table, not n keyed removes: under `--opt=speed`
 ## n keyed removes through a decision's write copy the rows each time
-## (roc-lang/roc#12957, recorded in design.md), which is not what this
+## (the shape of roc-lang/roc#12957), which is not what this
 ## gate holds to.
 turn_program = |n, remove| Engine.program_store(
 	{},

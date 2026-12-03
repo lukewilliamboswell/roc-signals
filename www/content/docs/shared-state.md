@@ -107,12 +107,11 @@ A `set` of a value built from a reading of the same cell is allowed, but for
 a large value it copies: the reading is still held while the new value is
 built. Use `update` for anything large.
 
-A large or often-edited value (a long list, a document being edited)
-belongs in a store cell rather than in local state, even when only one
-piece of the view reads it. An `update` of a list in a cell is in place in
-every build, while a local state's value is copied on every write, because
-the site's closure holds it
-([roc-lang/roc#13012](https://github.com/roc-lang/roc/issues/13012)).
+An `update` of a large or often-edited value (a long list, a document
+being edited), in a cell or in local state, is in place in a build with
+`--specialize=yes`. Roc 0.1.0's default lowering of development and
+`--opt=size` builds, Boxy, copies the value on every write in both; that is
+a compiler defect, not yet filed upstream.
 
 `state.update(f)` is a handler, while `cell.update(f)` is a write. A decision
 or `Engine.does([..])` turns a list of cell writes into a handler. Both apply

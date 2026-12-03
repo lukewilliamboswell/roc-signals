@@ -787,18 +787,21 @@ The law above is what the engine asks of the compiler, and the compilers the
 platform is built with fall short of it (see
 [Compiler Limitations](../design.md#compiler-limitations)). Through the host's box:
 
-- a write of one element of a list in a store cell, and a small write beside
-  it, are in place in development and shipping (`--opt=size`) builds;
-- a keyed write of a table is in place in a development build, and a
-  shipping build copies the table's rows on each one (roc-lang/roc#12957);
-- a write of a local state's value copies it in both, because a boxed site
-  closure captures it (roc-lang/roc#13012); a table view's ordered keys are
-  captured the same way, which the guard does not measure.
+- with `--specialize=yes`, a keyed write of a table, a write of one element
+  of a list in a store cell, a write of one in a local state and a small
+  write beside them are all in place, in development and shipping
+  (`--opt=size`) builds;
+- with Boxy, which lowers those builds by default, the small write is in
+  place and the other three copy the value written on each write; on Roc
+  0.1.0 that is not yet filed upstream, and the nightlies since 2026-11-27
+  cannot lower the fixture with Boxy at all (roc-lang/roc#13619). A table
+  view's ordered keys are captured by a boxed site closure as a local
+  state is, which the guard does not measure.
 
 The allocation guard (`tests/runtime/write-scaling.mjs`, development and
-shipping builds of one fixture) asserts the writes that are in place and
-prints, beside its issue, each that is not, so a regression fails and a fix
-shows.
+shipping builds of one fixture, each named with its lowering) asserts the
+writes that are in place in that lowering and prints each that is not,
+beside its defect, so a regression fails and a fix shows.
 
 The same law constrains apps. These patterns copy silently on every update:
 

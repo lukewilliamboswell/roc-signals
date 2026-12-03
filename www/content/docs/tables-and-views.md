@@ -442,16 +442,14 @@ Two compiler defects touch tables today, each with its upstream issue:
   is, not a `while` loop over a `var` that holds the table: the loop copies
   the table on every pass in an optimised build
   ([roc-lang/roc#12971](https://github.com/roc-lang/roc/issues/12971)).
-- A shipping build copies a table's rows on every keyed write
-  ([roc-lang/roc#12957](https://github.com/roc-lang/roc/issues/12957));
-  a development build writes them in place. A write of one element of a
-  list in a store cell is in place in both, while a local state's value is
-  copied on every write in every build
-  ([roc-lang/roc#13012](https://github.com/roc-lang/roc/issues/13012)).
-  Until that is fixed, keep a large or often-edited value, such as a long
-  list or a document, in a store cell rather than in local state.
-  An allocation guard (`tests/runtime/write-scaling.mjs`) runs on a
+- How a write of a large value costs depends on how the compiler lowers
+  the app. Roc 0.1.0 lowers development and `--opt=size` builds with Boxy
+  by default, and there a keyed write copies the table's rows, a write of
+  one element of a list in a store cell copies the list, and a write of a
+  local state's value copies it. A build with `--specialize=yes` makes all
+  three in place. The copies are a compiler defect, not yet filed upstream.
+  An allocation guard (`tests/runtime/write-scaling.mjs`) measures a
   development and a `--opt=size` build: it fails if a write that is in
-  place starts to copy, and prints each that copies, so the fix shows when
-  it lands. The platform is designed for the fix, and nothing in an app
-  changes when it lands.
+  place in its lowering starts to copy, and prints each that copies, so the
+  fix shows when it lands. The platform is designed for the fix, and
+  nothing in an app changes when it lands.

@@ -338,16 +338,16 @@ Release := [].{
 		\\${Release.store_ownership}
 
 	## What the platform cannot yet promise about in-place writes, under every
-	## compiler a release can be built with: the compiler limitations that
-	## `design.md` lists for roc-lang/roc#12957 and #13012. It is in every
-	## release's notes while those limitations are, and is removed, with its
-	## `expect`, in the commit that removes their rows from `design.md`.
+	## compiler a release can be built with: the Boxy sparse-write limitation
+	## that `design.md` lists among its compiler limitations. It is in every
+	## release's notes while that limitation is, and is removed, with its
+	## `expect`, in the commit that removes its row from `design.md`.
 	store_ownership : Str
 	store_ownership =
 		\\
 		\\## Store ownership
 		\\
-		\\The instance holds its store as plain data beside its sites and moves it through each turn. A check compares the bytes a sparse write requests at two sizes, in a development and a shipping (`--opt=size`) build: a write of one element of a list in a store cell, and a small write, are in place in both. In a shipping build a keyed write of a table still copies the table's rows ([roc-lang/roc#12957](https://github.com/roc-lang/roc/issues/12957)), and in both builds a write of a local state's value copies it, because a site's boxed closure captures it ([roc-lang/roc#13012](https://github.com/roc-lang/roc/issues/13012)). These are compiler limitations, not different reactive semantics.
+		\\The instance holds its store as plain data beside its sites and moves it through each turn. A check compares the bytes a sparse write requests at two sizes, in a development and a shipping (`--opt=size`) build. Built with `--specialize=yes`, a keyed write of a table, a write of one element of a list in a store cell or in a local state, and a small write are all in place. Built with Boxy, which Roc 0.1.0 uses for development and `--opt=size` builds by default, only the small write is in place: the other three copy the value they write. This is a compiler limitation, not yet filed upstream, and not different reactive semantics.
 }
 
 ## Examples name the released bundle instead of the working tree.
@@ -362,11 +362,11 @@ expect Release.released_main("app [main] { pf: platform \"https://y\" }", "u") =
 ## Recorded output is escaped as JSON.
 expect Release.json_str("a\"b\nc") == "\"a\\\"b\\nc\""
 
-## Every release's notes disclose the open store-ownership limitations,
+## Every release's notes disclose the open store-ownership limitation,
 ## whatever compiler built it; this goes with `Release.store_ownership`.
 expect {
 	text = Release.notes("1.0.0", "https://x/1.0.0/h.tar.zst", { compiler: "roc nightly-x", tooling: "roc nightly-y" })
-	text.contains("\n## Store ownership\n") and text.contains("roc-lang/roc#12957") and text.contains("roc-lang/roc#13012")
+	text.contains("\n## Store ownership\n") and text.contains("Built with Boxy")
 }
 
 ## The notes tell a spec's author each evidence rule that now refuses a
