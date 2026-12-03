@@ -5067,7 +5067,7 @@ state_out = |out| match out {
 ## `Settle` walk that follows it.
 ## TODO compiler: through the host's box, a Boxy build copies a large local
 ## state on each write; a specialized build writes it in place (design.md,
-## compiler limitations: the Boxy sparse-write row, not yet filed upstream).
+## compiler limitations: the Boxy sparse-write row, Roc 0.1.0 only).
 state_inst : s, Block(In(ctx, s)), U64, [Settled, Waiting] -> Inst(ctx)
 state_inst = |s0, block0, depth0, waits0| {
 	held = { s: s0, block: block0, depth: depth0, waits: waits0 }
@@ -5436,7 +5436,7 @@ block_inst = |block0| {
 ## TODO compiler: through the host's box, a Boxy build copies a large store
 ## cell or a table's rows on each sparse write of it; a specialized build
 ## writes them in place (design.md, compiler limitations: the Boxy
-## sparse-write row, not yet filed upstream).
+## sparse-write row, Roc 0.1.0 only).
 store_inst : Tables(st), Sig.Wrote, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
 store_inst = |tables0, wrote0, block0, ingress0| {
 	held = { tables: tables0, wrote: wrote0, block: block0, ingress: ingress0 }

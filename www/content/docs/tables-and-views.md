@@ -447,7 +447,7 @@ Two compiler defects touch tables today, each with its upstream issue:
   by default, and there a keyed write copies the table's rows, a write of
   one element of a list in a store cell copies the list, and a write of a
   local state's value copies it. A build with `--specialize=yes` makes all
-  three in place. The copies are a compiler defect, not yet filed upstream.
+  three in place. The copies are a defect of Roc 0.1.0 that later nightlies fix.
   An allocation guard (`tests/runtime/write-scaling.mjs`) measures a
   development and a `--opt=size` build: it fails if a write that is in
   place in its lowering starts to copy, and prints each that copies, so the

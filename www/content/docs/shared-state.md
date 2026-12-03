@@ -111,7 +111,7 @@ An `update` of a large or often-edited value (a long list, a document
 being edited), in a cell or in local state, is in place in a build with
 `--specialize=yes`. Roc 0.1.0's default lowering of development and
 `--opt=size` builds, Boxy, copies the value on every write in both; that is
-a compiler defect, not yet filed upstream.
+a defect of Roc 0.1.0 that later nightlies fix.
 
 `state.update(f)` is a handler, while `cell.update(f)` is a write. A decision
 or `Engine.does([..])` turns a list of cell writes into a handler. Both apply

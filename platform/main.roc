@@ -111,7 +111,7 @@ Step : { cmds : List(U8), state : Handle, work : List(U8) }
 ## functions: https://github.com/roc-lang/roc/issues/12953.
 ## The store stays outside that closure, so no site captures it. Under Boxy a
 ## sparse write of a large store cell, table or local state still copies it
-## (design.md, compiler limitations: the Boxy sparse-write row, not yet filed).
+## (design.md, compiler limitations: the Boxy sparse-write row: Roc 0.1.0 only).
 Handle : Box({ store : Store, sites : Box(Iter(EngineHost.Sites(Store))) })
 
 ## The handle over the state the host keeps until its next call.

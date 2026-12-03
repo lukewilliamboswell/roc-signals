@@ -2867,8 +2867,8 @@ render_element = |dom, { state, model, node, depth }| {
 	if Dom.is_opaque(node) {
 		return Err(InvalidModel({ model, rule: "unsafe HTML is opaque; a prerendered picture cannot contain Html.unsafe_html, even with empty contents" }))
 	}
-	# TODO(roc-lang/roc#13624, and the not yet filed "bound record field
-	# keeps its parent alive" row of design.md's compiler limitations): read
+	# TODO(roc-lang/roc#13624, and roc-lang/roc#13674, a bound record field
+	# keeps its parent alive): read
 	# `state` directly, and keep `props` whole, once the pinned compiler keeps
 	# a parameter owned across a field read and a bound field holding a `Str`
 	# no longer keeps its record alive.
