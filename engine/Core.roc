@@ -1921,7 +1921,7 @@ Core := [].{
 
 	## For test platforms and harnesses: the ids of the requests in flight, in issue order.
 	fx_live : App(st) -> List(U32)
-	fx_live = |App.(AppBody.({ tx, .. }))| tx.fx.life.live.map(|l| l.id)
+	fx_live = |App.(AppBody.({ tx, .. }))| FxCore.live_ids(tx.fx.life)
 
 	## The measured mount element, retained separately from platform bytes.
 	## Namespace enum aliases retain framing here but resolve by URI identity.
@@ -2762,7 +2762,7 @@ Core := [].{
 		start = { ..tx, cmds: [], probe: Recording([Ids({ next: tx.next, free: tx.free })]) }
 		(_, _, after) = call(root, Root.{ store }, Describe, start)
 		match after.probe {
-			Recording(facts) => facts.append(Queued({ follow_ups: tx.fx.life.queue.entries.keep_if(|entry| tx.fx.life.queue.waiting.contains(entry.id)).map(|entry| entry.id), live: tx.fx.life.live.map(|entry| entry.id) }))
+			Recording(facts) => facts.append(Queued({ follow_ups: tx.fx.life.queue.entries.keep_if(|entry| tx.fx.life.queue.waiting.contains(entry.id)).map(|entry| entry.id), live: FxCore.live_ids(tx.fx.life) }))
 			Quiet => []
 		}
 	}
@@ -9463,7 +9463,7 @@ settle_note = |a, b| {
 		("refused", a.life.counts.refused, b.life.counts.refused),
 		("stale", a.life.counts.stale, b.life.counts.stale),
 		("cancelled", a.life.counts.cancelled, b.life.counts.cancelled),
-		("in flight", a.life.live.len(), b.life.live.len()),
+		("in flight", FxCore.live_count(a.life), FxCore.live_count(b.life)),
 		("queued follow-ups", a.life.queue.waiting.len(), b.life.queue.waiting.len()),
 		("end-of-turn focus requests and platform checks", a.focus.len(), b.focus.len() - drifts.len()),
 	]

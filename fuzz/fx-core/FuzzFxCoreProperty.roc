@@ -115,13 +115,13 @@ check = |s, what| {
 	{ life, m } = s
 	check_counts(s, what)
 	for k in m.known.values() {
-		in_table = life.live.any(|l| l.id == k.id)
+		in_table = FxCore.in_flight(life, k.id)
 		in_queue = life.queue.waiting.contains(k.id)
 		if in_table != (k.fate == Live) or in_queue != (k.fate == Waiting) or (in_table and in_queue) {
 			fail("${what}: id ${k.id.to_str()} has fate ${Str.inspect(k.fate)} but is in flight ${Str.inspect(in_table)}, waiting ${Str.inspect(in_queue)}")
 		}
 		if in_table {
-			path = life.live.find_first(|l| l.id == k.id).map_ok(|l| l.path) ?? []
+			path = life.live.get(k.id).map_ok(|l| l.path) ?? []
 			if path != [k.holder] {
 				fail("${what}: id ${k.id.to_str()} routes to ${Str.inspect(path)}, its request holds ${k.holder.to_str()}")
 			}
@@ -138,11 +138,11 @@ check_counts = |{ life, m }, what| {
 	if life.live.len() > m.max {
 		fail("${what}: ${life.live.len().to_str()} in flight past the cap ${m.max.to_str()}")
 	}
-	if life.live.map(|l| l.id) != m.live {
-		fail("${what}: in flight ${Str.inspect(life.live.map(|l| l.id))}, model ${Str.inspect(m.live)}")
+	if FxCore.live_ids(life) != m.live {
+		fail("${what}: in flight ${Str.inspect(FxCore.live_ids(life))}, model ${Str.inspect(m.live)}")
 	}
 	var $held = Dict.empty()
-	for entry in life.live {
+	for entry in life.live.values() {
 		known = m.known.get(entry.id) ?? fail("live request is absent from model")
 		if entry.exclusive != known.exclusive or (entry.exclusive != 0 and $held.contains(entry.exclusive)) {
 			fail("${what}: live id ${entry.id.to_str()} has incorrect exclusive key ${entry.exclusive.to_str()}")

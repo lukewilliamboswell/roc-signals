@@ -1385,7 +1385,8 @@ keys a turn wrote in a table.
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |
-| Effect result lookup | O(in-flight), bounded by the cap | unbounded tables |
+| Admit, deliver, cancel or refuse one request; a stale result | An expected O(1) lookup in the in-flight table, keyed by request id; an exclusive key's check passes over the table, bounded by the cap | a pass over the in-flight table per request; unbounded tables |
+| Dispose a scope that owns requests | O(requests it owns) to cancel or reparent them | O(owned × in-flight) |
 | Mount, rename, dispose or resolve a reference | One map lookup per affected name; duplicate checks visit only names touched by the turn | scanning all references |
 
 `each` is honest about its cost: comparing a new list value with the site's
