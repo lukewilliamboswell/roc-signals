@@ -1168,7 +1168,8 @@ fixtures with `--specialize=yes` for development Wasm through
 flags. [Roc’s V8 Boxy stack report](https://github.com/roc-lang/roc/issues/12778)
 
 On that nightly, Boxy also crashes lowering Log Explorer and the
-`description-preparation` and `write-scaling` fixtures
+`description-preparation` and `write-scaling` fixtures, and intermittently
+CSV Converter's development builds
 ([roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619)). Their
 repository builds select `--specialize=yes` through `app-lowering` rows and
 run the same native and browser specs.
