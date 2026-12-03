@@ -1175,6 +1175,12 @@ CSV Converter's development builds
 repository builds select `--specialize=yes` through `app-lowering` rows and
 run the same native and browser specs.
 
+On Roc 0.1.0, a Boxy development Wasm build keeps the platform's spec runner
+entry, which the Wasm host never calls, and with it imports of the native
+runner's `roc_test_*` functions, which a worker instance refuses, so every
+job is lost. The `wasm32` row for 0.1.0 builds development Wasm with
+`--opt=size` instead; see design.md's compiler limitations.
+
 A spec a compiler defect keeps from passing is skipped the same way, and
 only through `scripts/src/CompilerSkips.roc`: each entry names the app, the
 spec, the runner and build it skips in (Chrome on the development Wasm build
