@@ -6209,7 +6209,7 @@ The service envelope carries progress frequency, with zero or at least 16 ms.
 
 | Kind | Payload | Request |
 |---|---|---|
-| 1 | HTTP with `body:str` | HTTP text response |
+| 1 | HTTP with `body:str`; a nonempty body on a `GET` or `HEAD` (any ASCII case) is a contract fault | HTTP text response |
 | 2 | `key:str` | Local storage read |
 | 3 | `ms:u32` | Timer, 0 to 2,147,483,647 ms |
 | 4 | `ms:u32` | Interval subscription, 1 to 2,147,483,647 ms |

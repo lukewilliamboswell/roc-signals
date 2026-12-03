@@ -15,9 +15,15 @@ WebEffects := [].{
 	## Configure a text HTTP request. Method literals are checked and timeouts are per request.
 	HttpProps := { url : Str, method : Web.Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "", timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
 
-	## Send an HTTP request. The app classifies every returned status.
+	## Send an HTTP request. The app classifies every returned status. A
+	## `GET` or `HEAD` request carries no body: one given a nonempty `body`
+	## is a contract error, never sent without it.
 	http : HttpProps -> Engine.Ask(WebServiceWire.Response, WebServiceWire.HttpFailure)
 	http = |HttpProps.({ method, url, headers, body, timeout, cache, credentials })| {
+		match body_problem(method.text(), body) {
+			Ok({}) => {}
+			Err(BodyWithoutRoom(problem)) => crash "contract: ${problem}"
+		}
 		head = WebServiceWire.request_head({ method: method.text(), url, headers })
 		payload = WebServiceWire.request_policy(WebServiceWire.put_str(head, body), { timeout, cache, credentials })
 		ask(1, payload, { disposal: Keep, delivery: OneShotWithProgress }, WebServiceWire.http_answer)
@@ -87,6 +93,32 @@ ask = |kind, payload, { disposal, delivery }, read| EngineHost.service_ask(
 	},
 	read,
 )
+
+## The rule `http` keeps: Fetch refuses a body on `GET` and `HEAD` in any
+## ASCII case, and the platform refuses the request that asks for one
+## rather than send it without the body (AGENTS.md: no repair).
+body_problem : Str, Str -> Try({}, [BodyWithoutRoom(Str)])
+body_problem = |method, body| {
+	upper = Str.from_utf8(method.to_utf8().map(|letter| if (letter >= 'a' and letter <= 'z') letter - 32 else letter)) ?? method
+	if !body.is_empty() and ["GET", "HEAD"].contains(upper) {
+		Err(BodyWithoutRoom("an HTTP ${upper} request carries no body, but Engine.http was given one of ${body.count_utf8_bytes().to_str()} bytes; send it with POST, PUT or another method, or leave `body` empty"))
+	} else {
+		Ok({})
+	}
+}
+
+## A body is refused on GET and HEAD in any case, and allowed on every
+## other method; an empty body is no body.
+expect {
+	[
+		body_problem("GET", "x").is_err(),
+		body_problem("get", "x").is_err(),
+		body_problem("HeAd", "x").is_err(),
+		body_problem("GET", "") == Ok({}),
+		body_problem("POST", "x") == Ok({}),
+		body_problem("propfind", "x") == Ok({}),
+	] == [True, True, True, True, True, True]
+}
 
 text_command : U16, Str -> Engine.Command
 text_command = |kind, value| EngineHost.service_command({ kind, payload: WebServiceWire.put_str([], value), handles: [] })

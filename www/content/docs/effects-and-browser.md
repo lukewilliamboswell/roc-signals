@@ -219,7 +219,9 @@ Build a request with `Engine.http({ url })`. Its `HttpProps` default to
 `cache: Default` and `credentials: SameOrigin`. `timeout: Ms(ms)` is capped
 at ten minutes. A finite timeout must be at least one millisecond: `Ms(0)`
 is a contract error when `Engine.http` constructs the ask; use `Unlimited`
-for no timeout. Cache modes are `Default`, `NoStore`, `Reload`, `NoCache`
+for no timeout. A `GET` or `HEAD` request carries no body, so one given a
+nonempty `body` is a contract error there too: the browser would send it
+without the body. Send a body with `POST`, `PUT` or another method. Cache modes are `Default`, `NoStore`, `Reload`, `NoCache`
 and `ForceCache`, passed directly to the browser's fetch policy. A polled
 status endpoint can use `NoStore`; `NoCache` permits a stored response after
 revalidation. `Include` credentials permit cross-origin cookies subject to

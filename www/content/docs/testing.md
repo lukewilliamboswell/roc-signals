@@ -658,7 +658,8 @@ names a period no interval can have, or one that would wrap onto another.
 `:body` compares text, because an HTTP request's body is always text: bytes
 are sent as a file, in an upload. The step fails, rather than compare a body
 nothing sends, on an upload (check its file and range with `expect-upload`),
-on a fetch, and on a `GET` or `HEAD`, whose body the browser never sends.
+on a fetch, and on a `GET` or `HEAD`, which carries none (`Engine.http`
+refuses one given a body).
 Write JSON exactly as the app encodes it, with its quotes escaped, as in
 `:body "{\"user\":{\"email\":\"kim@conduit.test\"}}"`. A header list is
 compared as the app wrote it, before the browser folds names to lower case,

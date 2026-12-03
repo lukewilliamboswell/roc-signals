@@ -1548,6 +1548,7 @@ function keyModifiers(event) {
   return (event.ctrlKey ? 1 : 0) | (event.altKey ? 2 : 0) | (event.shiftKey ? 4 : 0) | (event.metaKey ? 8 : 0);
 }
 function asciiLetter(key) { return /^[A-Za-z]$/.test(key); }
+function asciiUpper(text) { return text.replace(/[a-z]/g, letter => letter.toUpperCase()); }
 function asciiAlnum(key) { return /^[A-Za-z0-9]$/.test(key); }
 // The browser supplies Unicode categories; the native oracle independently
 // uses roc-lang/unicode. The all-scalar browser contract checks their agreement.
@@ -4916,6 +4917,8 @@ export class RocEngineRuntime {
       for (let index = 0; index < count; index += 1) headers.push([text(), text()]);
       const file = kind === 12 ? ref() : {};
       const body = kind === 1 ? text() : "";
+      // GET and HEAD carry no body: one is a protocol fault, never dropped.
+      if (body !== "" && ["GET", "HEAD"].includes(asciiUpper(method))) throw new ContractFault(`contract: an HTTP ${asciiUpper(method)} request carries a body`);
       const timeout = word(), cacheByte = byte(), credentialsByte = byte();
       const cache = this.protocol.HTTP_CACHE[cacheByte], credentials = this.protocol.HTTP_CREDENTIALS[credentialsByte];
       if (!cache || !credentials || (kind === 12 && cacheByte !== 1)) throw new ContractFault("contract: invalid HTTP cache or credentials");
@@ -6429,7 +6432,7 @@ export class RocEngineRuntime {
     }
     const init = { method: fx.method, headers: fx.headers, signal: ctl.signal, cache: fx.cache, credentials: fx.credentials };
     if (fx.op === "upload") init.body = fx.blob;
-    else if (fx.method !== "GET" && fx.method !== "HEAD" && fx.body !== "") init.body = fx.body;
+    else if (fx.body !== "") init.body = fx.body;
     const send = this.fetch ?? globalThis.fetch;
     new Promise(resolve => resolve(send(fx.url, init))).then(async response => {
       if (this.live.get(fx.id) !== entry || entry.terminal) return;

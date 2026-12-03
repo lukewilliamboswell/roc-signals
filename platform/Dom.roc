@@ -1229,6 +1229,12 @@ Dom := [].{
 				Dom.service_end(payload, after_body + 6)
 				timeout = Dom.u32(payload, after_body)
 				options = Dom.http_options(payload, after_body + 4, progress_ms, kind == 12)
+				# Fetch refuses a body on GET and HEAD, and the platform never
+				# sends one without it, so a request asking for both breaks the
+				# protocol (design.md, Appendix B, kind 1).
+				if kind == 1 and !body.is_empty() and ["GET", "HEAD"].contains(Dom.ascii_upper(method)) {
+					crash "contract: an HTTP ${Dom.ascii_upper(method)} request carries a body"
+				}
 				match kind {
 					1 => Http(id, method, url, $headers, body, timeout, options)
 					12 => Upload(id, method, url, $headers, file, timeout, options)
@@ -1422,6 +1428,11 @@ Dom := [].{
 		[token] if token.shr_wrap(16).to_u8_wrap() == 1 => { token, start: Dom.u64(payload, at), len: Dom.u64(payload, at + 8) }
 		_ => crash "contract: a file service needs exactly one Blob handle"
 	}
+
+	## A method's spelling with ASCII letters upper-cased, as Fetch compares
+	## it; other bytes are unchanged.
+	ascii_upper : Str -> Str
+	ascii_upper = |text| Str.from_utf8(text.to_utf8().map(|letter| if (letter >= 'a' and letter <= 'z') letter - 32 else letter)) ?? text
 
 	## Check that a decoded service operand consumed its entire framed payload.
 	service_end : List(U8), U64 -> {}

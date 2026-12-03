@@ -3911,9 +3911,8 @@ SpecRunner := [].{
 	## The text an HTTP request sends as its body, which `expect-request :body`
 	## compares. Only a text HTTP request carries one: an upload's body is a
 	## range of a file (`expect-upload` checks it), a fetch sends none, and
-	## the runtime sends no body with a GET or HEAD whatever text the app
-	## gave, so the step fails on each rather than compare text no request
-	## sends. `replay.mjs` refuses the same requests with the same messages.
+	## a GET or HEAD carries none (`Engine.http` refuses one given a body),
+	## so the step fails on each rather than compare text no request sends. `replay.mjs` refuses the same requests with the same messages.
 	sent_body : { n : U64, method : Str, kind : PendingKind, body : Str } -> Try(Str, Str)
 	sent_body = |{ n, method, kind, body }| match kind {
 		HttpRequest if method == "GET" or method == "HEAD" => Err("request ${n.to_str()} is a ${method}, which sends no body")
