@@ -1,4 +1,4 @@
-import pf.Core
+import engine.Core
 
 ## The rules the structure target checks on the engine's probe
 ## (`Core.probe_tree`, `Core.probe_take`): on what each site holds after a
