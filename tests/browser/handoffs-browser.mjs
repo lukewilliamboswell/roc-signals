@@ -51,6 +51,15 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const manifestId = new URL(manifest.id ?? manifest.start_url, origin).href;
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "roc-signals-handoff-file-"));
 const file = path.join(scratch, "notes.example");
+// Installing and launching the app integrates it with the desktop: on Linux
+// Chrome writes a .desktop entry, icons and MIME types through xdg-utils
+// under XDG_DATA_HOME and XDG_CONFIG_HOME. Give it a private, complete pair
+// of directories in the scratch folder, so the test never writes into the
+// user's own home and xdg-utils never fails on a directory a fresh machine
+// lacks (a CI runner has no ~/.local/share/icons/hicolor).
+const desktop = { XDG_DATA_HOME: path.join(scratch, "data"), XDG_CONFIG_HOME: path.join(scratch, "config") };
+for (const dir of ["icons/hicolor", "applications", "mime/packages"]) fs.mkdirSync(path.join(desktop.XDG_DATA_HOME, dir), { recursive: true });
+fs.mkdirSync(desktop.XDG_CONFIG_HOME, { recursive: true });
 let browser;
 let installed = false;
 let chromeLog = "";
@@ -58,7 +67,7 @@ try {
   fs.writeFileSync(file, "Example document");
   // Chrome's own log is the only account of why an app launch did not
   // produce a page; keep its tail to print when the test fails.
-  browser = await launch({ executablePath: options.chrome, pipe: true, args: ["--enable-logging=stderr"] });
+  browser = await launch({ executablePath: options.chrome, pipe: true, args: ["--enable-logging=stderr"], env: desktop });
   browser.child.stderr.on("data", data => {
     chromeLog = (chromeLog + data).slice(-65536);
   });
@@ -121,7 +130,33 @@ try {
   console.log("ok   Chrome installed the generated manifest and delivered file and link handoffs without replay");
 } catch (error) {
   const targets = await browser?.send("Target.getTargets").then(({ targetInfos }) => targetInfos.map(({ type, url }) => `${type} ${url}`), () => []);
-  console.error(`Chrome's targets when the test failed:\n${(targets ?? []).join("\n")}\nThe tail of Chrome's log:\n${chromeLog}`);
+  // Chrome's web-app internals page keeps each recent web-app command with
+  // its debug value: a launch's records say why it produced no page.
+  const internals = await (async () => {
+    // The default context's profile, which holds the installed app.
+    const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
+    const page = await browser.attachPage(targetId);
+    await page.goto("chrome://web-app-internals");
+    const json = () => document.querySelector("web-app-internals-app")?.shadowRoot?.querySelector("#json")?.textContent ?? "";
+    await page.waitForFunction(`(${json})().includes("Command")`, { timeout: 5000 }).catch(() => {});
+    const text = await page.evaluate(json);
+    const commands = [];
+    const visit = value => {
+      if (Array.isArray(value)) value.forEach(visit);
+      else if (value && typeof value === "object") {
+        if (Array.isArray(value.command_log)) commands.push(...value.command_log);
+        else Object.values(value).forEach(visit);
+      }
+    };
+    try {
+      visit(JSON.parse(text));
+    } catch (_) {
+      return text.slice(-16384);
+    }
+    const relevant = commands.filter(command => /Launch|Install|Synchroniz/.test(command?.["!metadata"]?.["!name"] ?? ""));
+    return JSON.stringify(relevant, null, 1).slice(0, 32768);
+  })().catch(error => `unavailable: ${error.message}`);
+  console.error(`Chrome's targets when the test failed:\n${(targets ?? []).join("\n")}\nThe tail of Chrome's log:\n${chromeLog}\nChrome's web-app commands (launches, installs, OS integration):\n${internals}`);
   throw error;
 } finally {
   try {
