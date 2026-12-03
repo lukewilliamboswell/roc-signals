@@ -1168,7 +1168,10 @@ a time, with the `roc` on PATH (put a nightly first on PATH to measure
 it), checks every property's fixed examples, and runs each workload with
 `bench --fail-on=max-growth,super-linear`. It also holds each workload's
 requested bytes to its `max_growth`, which `bench` reports but does not
-enforce. It ends with a table of every workload's growth for a pull
+enforce. A turn's instructions drift by a few percent with the allocator's
+heap, from run to run and case to case, so a workload that fails is
+measured once more and fails the task only if it fails again: a
+regression repeats. It ends with a table of every workload's growth for a pull
 request; `bench`'s reports, with the functions that grow and the sites
 that copy, stay under `.build/scaling/<lowering>/bench/`. `--smoke` runs
 the properties only, `--lowering size` one lowering, and naming gates
