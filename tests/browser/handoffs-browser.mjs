@@ -53,9 +53,15 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "roc-signals-handoff-file-
 const file = path.join(scratch, "notes.example");
 let browser;
 let installed = false;
+let chromeLog = "";
 try {
   fs.writeFileSync(file, "Example document");
-  browser = await launch({ executablePath: options.chrome, pipe: true });
+  // Chrome's own log is the only account of why an app launch did not
+  // produce a page; keep its tail to print when the test fails.
+  browser = await launch({ executablePath: options.chrome, pipe: true, args: ["--enable-logging=stderr"] });
+  browser.child.stderr.on("data", data => {
+    chromeLog = (chromeLog + data).slice(-65536);
+  });
   const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
   const installPage = await browser.attachPage(targetId);
   await installPage.goto(manifestId);
@@ -113,6 +119,10 @@ try {
   await expectText(page, "launch-count", "0");
   assert.equal(await page.evaluate(() => location.pathname + location.search + location.hash), "/open/?theme=dark#anchor");
   console.log("ok   Chrome installed the generated manifest and delivered file and link handoffs without replay");
+} catch (error) {
+  const targets = await browser?.send("Target.getTargets").then(({ targetInfos }) => targetInfos.map(({ type, url }) => `${type} ${url}`), () => []);
+  console.error(`Chrome's targets when the test failed:\n${(targets ?? []).join("\n")}\nThe tail of Chrome's log:\n${chromeLog}`);
+  throw error;
 } finally {
   try {
     if (installed) await browser.send("PWA.uninstall", { manifestId });
