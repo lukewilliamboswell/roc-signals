@@ -61,10 +61,10 @@ table_view_program = |table, hole| Engine.program_store(
 
 ## A table view and a button whose click is the measured turn: a rewrite of
 ## n rows, or a table of the odd rows of 2n, so that n rows leave the view.
-## The removal is a whole table, not n keyed removes: under `--opt=speed`
-## n keyed removes through a decision's write copy the rows each time
-## (the shape of roc-lang/roc#12957), which is not what this
-## gate holds to.
+## The removal is a whole table, not n keyed removes: n keyed removes
+## through a decision's write have copied the rows each time (the shape of
+## roc-lang/roc#13624, which `TableCore.keyed_write` works around), and the
+## table-write scaling gate, not this one, holds keyed writes.
 turn_program = |n, remove| Engine.program_store(
 	{},
 	|| store.with_initial(cells.items, rows(if (remove) 2 * n else n)),
