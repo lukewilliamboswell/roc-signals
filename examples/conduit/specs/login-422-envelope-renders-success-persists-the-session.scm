@@ -8,6 +8,8 @@
     (fill (label "Password") "wrong")
     (click (role button :name "Sign in"))
     (expect-pending-effects 1)
+    ; The form posts exactly what the reader typed, as JSON.
+    (expect-request 1 :method "POST" :url "/api/users/login" :headers (("content-type" "application/json")) :body "{\"user\":{\"email\":\"kim@conduit.test\",\"password\":\"wrong\"}}")
     (stub-http "login response" :url "/api/users/login" :status 422 :body "{\"errors\":{\"email or password\":[\"is invalid\"]}}")
     (run-effect 1)
     (expect-visible (text "email or password is invalid"))

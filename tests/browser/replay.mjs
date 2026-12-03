@@ -1239,15 +1239,27 @@ const STEPS = {
     if (r.files) await syncSpecFiles(page, state);
     return settle(page);
   },
+  // The request as the runtime holds it to send. `:body` is refused where
+  // no text is sent (`SpecRunner.sent_body`): an upload, a fetch, and a GET
+  // or HEAD, whose text the runtime does not send.
   "expect-request": async (page, s) => {
     const got = await page.evaluate(n => {
       const req = window.__rt.pendingEffects()[n - 1];
       if (!req) return { error: `no current pending request ${n}` };
       if (!["http", "upload", "fetch"].includes(req.op)) return { error: `pending request ${n} is not HTTP` };
-      return { method: req.method, url: req.url, cache: req.cache, credentials: req.credentials };
+      return { op: req.op, method: req.method, url: req.url, cache: req.cache, credentials: req.credentials, headers: req.headers, body: req.body };
     }, s.n);
     if (got.error) throw new Error(got.error);
-    for (const key of ["method", "url", "cache", "credentials"]) if (s[key] !== undefined && s[key] !== got[key]) throw new Error(`request ${s.n} ${key} is ${JSON.stringify(got[key])}, expected ${JSON.stringify(s[key])}`);
+    if (s.body !== undefined) {
+      if (got.op === "upload") throw new Error(`request ${s.n} is an upload, whose body is a file; check it with expect-upload`);
+      if (got.op === "fetch") throw new Error(`request ${s.n} is a fetch, which sends no body`);
+      if (got.method === "GET" || got.method === "HEAD") throw new Error(`request ${s.n} is a ${got.method}, which sends no body`);
+    }
+    for (const key of ["method", "url", "cache", "credentials", "body"]) if (s[key] !== undefined && s[key] !== got[key]) throw new Error(`request ${s.n} ${key}: expected ${JSON.stringify(s[key])}, got ${JSON.stringify(got[key])}`);
+    if (s.headers !== undefined && JSON.stringify(s.headers) !== JSON.stringify(got.headers)) {
+      const show = (headers) => `(${headers.map(([name, value]) => `(${JSON.stringify(name)} ${JSON.stringify(value)})`).join(" ")})`;
+      throw new Error(`request ${s.n} headers: expected ${show(s.headers)}, got ${show(got.headers)}`);
+    }
   },
   "progress-effect": async (page, s) => {
     const ok = await page.evaluate((n, direction, done, total) => {

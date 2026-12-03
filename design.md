@@ -3756,8 +3756,13 @@ of steps written against the rendered UI:
   request or upload with the staged answer, fire a timer, run a worker job,
   or perform an operation on a file, in issue order), `expect-upload N FILE
   START LEN` (the N-th is a pending upload of that range of a setup file),
-  `expect-request N` checks selected method, URL, cache and credentials of
-  the N-th currently pending effect, in issue order; `progress-effect N`
+  `expect-request N` checks selected method, URL, cache, credentials, the
+  whole ordered header list as the app gave it, and the body text as sent,
+  of the N-th currently pending effect, in issue order. A body is text
+  because an HTTP request's always is; `:body` fails on an upload (its body
+  is a file range, which `expect-upload` checks), a fetch, and a `GET` or
+  `HEAD`, which the runtime sends without one, rather than compare text no
+  request sends; `progress-effect N`
   reports exact U64 sending or receiving counts for a current pending
   transfer that requested progress, without retiring it. These two steps
   number the current pending list, including timers, calls and jobs;

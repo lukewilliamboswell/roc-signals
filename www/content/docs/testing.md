@@ -614,7 +614,7 @@ location Chrome reports instead.
 | `(stub-http-reject "label" :kind network :detail "offline")` | Stage a failure: `network` with the browser's message, or `timeout` with an empty `:detail` |
 | `(run-effect N)` | Answer the N-th HTTP request, upload, fetch, timer, worker job, cryptographic operation or operation on a file the current document issued (1-based, in issue order; port calls share the numbering but are answered with `answer-port` (see [Ports](#ports)); subscriptions, commands and storage reads not counted). It must still be pending. A timer fires; a worker job runs its task (in Chrome in a real worker, natively in a child process that serves the job's effects from the setup files, the step waiting for its result: a task that crashes loses its job with the crash's fault class, and one that has not finished after 30 s fails the step); an HTTP request or an upload takes the staged answer, and an HTTP response's `:url` must equal the request's; a page read, a digest or a file URL is performed on the setup file (see [Files](#files)); cryptography performs real PBKDF2, AES-GCM or SHA-2, with the same deterministic test entropy in both runners |
 | `(run-opportunity)` | Deliver exactly one currently armed placeholder opportunity through the ordinary turn. Fails when none is armed; grants no user activation. Earlier held reports drain first; the hold itself remains in force |
-| `(expect-request N :method "GET" :url "/api/status" :cache no-store :credentials include)` | Assert selected fields of currently pending HTTP, upload or fetch occurrence N; every keyword is optional. Cache values are `default`, `no-store`, `reload`, `no-cache`, `force-cache`; credentials are `same-origin`, `include` |
+| `(expect-request N :method "GET" :url "/api/status" :cache no-store :credentials include)` | Assert selected fields of currently pending HTTP, upload or fetch occurrence N; every keyword is optional. Cache values are `default`, `no-store`, `reload`, `no-cache`, `force-cache`; credentials are `same-origin`, `include`. `:headers (("name" "value") …)` is the request's whole header list exactly as the app gave it, in order and spelling, and `:body "text"` its body exactly as sent (see below) |
 | `(progress-effect N sending 1024 4096)` | Report progress for pending occurrence N without answering it; direction is `sending` or `receiving`, counts are exact U64, and the total may be `unknown`. Fails when N did not ask for progress; honours `hold-reports` |
 | `(expect-pending-effects N)` | Exactly N HTTP requests, uploads, fetches, timers, worker jobs, operations on files, cryptographic operations and port calls are waiting to be answered |
 | `(expect-pending-work "task" N)` | Exactly N worker jobs of the task of that name are waiting |
@@ -631,6 +631,15 @@ An interval step's `MS` is a period an interval can have: 1 to 2147483647,
 the longest a browser timer holds, past which the engine refuses an
 interval. The parser refuses any other at its position, so a step never
 names a period no interval can have, or one that would wrap onto another.
+
+`:body` compares text, because an HTTP request's body is always text: bytes
+are sent as a file, in an upload. The step fails, rather than compare a body
+nothing sends, on an upload (check its file and range with `expect-upload`),
+on a fetch, and on a `GET` or `HEAD`, whose body the browser never sends.
+Write JSON exactly as the app encodes it, with its quotes escaped, as in
+`:body "{\"user\":{\"email\":\"kim@conduit.test\"}}"`. A header list is
+compared as the app wrote it, before the browser folds names to lower case,
+so `("Content-Type" …)` does not match `("content-type" …)`.
 
 `expect-request` and `progress-effect` number the **current pending list**,
 in issue order, including timers, calls and jobs. Completed and cancelled

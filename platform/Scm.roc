@@ -752,7 +752,7 @@ Scm := [].{
 		StubHttp({ label : Str, stub : Stub }),
 		RunEffect(U64),
 		RunOpportunity,
-		ExpectRequest({ n : U64, checks : List({ key : Str, value : Str }) }),
+		ExpectRequest({ n : U64, checks : List({ key : Str, value : Str }), headers : [Unchecked, Exactly(List(Header))] }),
 		ProgressEffect({ n : U64, direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }),
 		ExpectPortSubscriptionArg({ port : Str, n : U64, json : Str }),
 		ExpectPendingEffects(U64),
@@ -1894,7 +1894,10 @@ Scm := [].{
 		}
 	}
 
-	## Parse only the request fields an assertion states, rejecting unknown policies.
+	## Parse only the request fields an assertion states, rejecting unknown
+	## policies. `:body` is text, as an HTTP request's body always is, and
+	## `:headers` is the whole ordered list the app gave, in `stub-http`'s
+	## form, so neither runner canonicalizes either before comparing.
 	request_assertion : Sx, List(Sx) -> Try(Op, Problem)
 	request_assertion = |form, args| {
 		if args.is_empty() {
@@ -1905,10 +1908,14 @@ Scm := [].{
 			return Err(Scm.bad(form, "the pending occurrence is one-based"))
 		}
 		fields = Scm.keywords(form, args.drop_first(1))?
+		headers = match fields.find_first(|f| f.key == ":headers") {
+			Ok(f) => Exactly(Scm.header_list(f.value)?)
+			Err(_) => Unchecked
+		}
 		var $checks = []
-		for field in fields {
+		for field in fields.drop_if(|f| f.key == ":headers") {
 			value = match field.key {
-				":method" | ":url" => Scm.string(field.value, field.key)?
+				":method" | ":url" | ":body" => Scm.string(field.value, field.key)?
 				":cache" => {
 					policy = Scm.symbol(field.value, "a cache policy")?
 					if !["default", "no-store", "reload", "no-cache", "force-cache"].contains(policy) {
@@ -1923,11 +1930,11 @@ Scm := [].{
 					}
 					policy
 				}
-				_ => return Err(Scm.bad(form, "expect-request accepts :method, :url, :cache and :credentials"))
+				_ => return Err(Scm.bad(form, "expect-request accepts :method, :url, :cache, :credentials, :headers and :body"))
 			}
 			$checks = $checks.append({ key: field.key.drop_prefix(":"), value })
 		}
-		Ok(ExpectRequest({ n, checks: $checks }))
+		Ok(ExpectRequest({ n, checks: $checks, headers }))
 	}
 
 	## `:key value` pairs, each key at most once.
@@ -3209,7 +3216,13 @@ Scm := [].{
 			ExpectUpdates(l, n) => [loc(l), JsonOut.field("count", Nat(n))]
 			StubHttp(fixture) => Scm.stub_fields(fixture)
 			RunEffect(n) => [JsonOut.field("count", Nat(n))]
-			ExpectRequest({ n, checks }) => [JsonOut.field("n", Nat(n))].concat(checks.map(|field| JsonOut.field(field.key, Text(field.value))))
+			ExpectRequest({ n, checks, headers }) => {
+				stated = match headers {
+					Unchecked => []
+					Exactly(list) => [JsonOut.field("headers", Array(list.map(|h| Array([Text(h.name), Text(h.value)]))))]
+				}
+				[JsonOut.field("n", Nat(n))].concat(checks.map(|field| JsonOut.field(field.key, Text(field.value)))).concat(stated)
+			}
 			ProgressEffect({ n, direction, done, total }) => [
 				JsonOut.field("n", Nat(n)),
 				JsonOut.field("direction", Text(if (direction == Sending) "sending" else "receiving")),
@@ -3957,7 +3970,7 @@ expect {
 
 ## Network assertions reject unknown, duplicate and unsupported policies at the parser boundary.
 expect {
-	forms = ["(expect-request)", "(expect-request 0)", "(expect-request 1 :cache only-if-cached)", "(expect-request 1 :mode \"cors\")", "(expect-request 1 :url \"/a\" :url \"/b\")", "(expect-request 1 :credentials omit)", "(progress-effect 1 sent 2 unknown)", "(progress-effect 1 receiving 18446744073709551616 unknown)", "(expect-port-subscription-arg \"feed\" 0 \"{}\")"]
+	forms = ["(expect-request)", "(expect-request 0)", "(expect-request 1 :cache only-if-cached)", "(expect-request 1 :mode \"cors\")", "(expect-request 1 :url \"/a\" :url \"/b\")", "(expect-request 1 :credentials omit)", "(expect-request 1 :body 7)", "(expect-request 1 :body \"a\" :body \"b\")", "(expect-request 1 :headers (\"content-type\" \"text/plain\"))", "(expect-request 1 :headers ((\"\" \"v\")))", "(expect-request 1 :headers ((\"a\" \"b\")) :headers ())", "(progress-effect 1 sent 2 unknown)", "(progress-effect 1 receiving 18446744073709551616 unknown)", "(expect-port-subscription-arg \"feed\" 0 \"{}\")"]
 	forms.all(|form| Scm.parse("(test \"invalid\" (steps ${form}))").is_err())
 }
 

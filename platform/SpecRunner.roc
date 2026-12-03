@@ -248,7 +248,7 @@ SpecRunner := [].{
 
 		## Policy metadata for pending network requests only; removed by final
 		## delivery or cancel, so the engine’s in-flight cap bounds this map.
-		network : Dict(U32, { method : Str, options : Dom.HttpOptions }),
+		network : Dict(U32, { method : Str, headers : List((Str, Str)), options : Dom.HttpOptions }),
 
 		## One source index and epoch over the same ingress queue as focus
 		## callbacks. Slots are absolute while a drain removes its prefix.
@@ -1182,7 +1182,7 @@ SpecRunner := [].{
 				}
 				ServiceCommand(unknown) => { ..b, deferred_error: "no native executor for Web service command ${unknown.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
-				Http(id, method, url, _, body, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
+				Http(id, method, url, headers, body, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
 				SessionGet(id, key) => { ..b, gets: b.gets.append(Read({ id, key, session: True })) }
 				StorageSub(id, key) => { ..b, subs: b.subs.append({ id, sub: StorageSub(key) }), report_sources: b.report_sources.insert(id, {}) }
@@ -1242,7 +1242,7 @@ SpecRunner := [].{
 				Title(t) => { ..b, title: t, title_writes: b.title_writes + 1 }
 				Ref(_) | Shown(_) => b
 				FileRead(id, mode, file, max_bytes) => { ..b, pending: b.pending.append({ id, url: "read", body: "", kind: ReadRequest({ mode, file, max_bytes }) }), issued: b.issued.append(id) }
-				Upload(id, method, url, _, file, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
+				Upload(id, method, url, headers, file, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
 				Crypto(id, request) => {
 					# Reserve when this FX performs, before later commands or turns can
 					# cancel its predecessors. Capture may wait for a native boundary;
@@ -1267,7 +1267,7 @@ SpecRunner := [].{
 				PortUnsent(_) => b
 				PortCall(id, port, msg, timeout_ms) => { ..b, pending: b.pending.append({ id, url: "port", body: "", kind: PortRequest({ port, json: msg.json, timeout_ms }) }), issued: b.issued.append(id) }
 				PortListen(id, port, msg) => { ..b, subs: b.subs.append({ id, sub: PortSub(port, msg.json) }), report_sources: if (b.latest_ports.contains(port)) b.report_sources.insert(id, {}) else b.report_sources }
-				Fetch(id, method, url, _, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: FetchRequest }), issued: b.issued.append(id) }
+				Fetch(id, method, url, headers, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: FetchRequest }), issued: b.issued.append(id) }
 				# The runtime resolves a save's file when it applies the batch,
 				# while a handle the batch released still names its file.
 				Save(file, name) => { ..b, saves: b.saves.append({ name, bytes: SpecRunner.file_bytes(b, file) }) }
@@ -3622,7 +3622,7 @@ SpecRunner := [].{
 			ExpectNoLocalStorage(key) => check(!b.env.storage.any(|(name, _)| name == key), "local storage ${key} is present")
 			ExpectPendingEffects(n) => check(b.pending.len() == n, "expected ${n.to_str()} pending effects, got ${b.pending.len().to_str()}")
 			RunEffect(n) => SpecRunner.run_effect(program, s, n)
-			ExpectRequest({ n, checks }) => {
+			ExpectRequest({ n, checks, headers }) => {
 				if n == 0 {
 					return Err("pending request index is one-based")
 				}
@@ -3634,13 +3634,20 @@ SpecRunner := [].{
 						"url" => request.url
 						"cache" => network.options.cache
 						"credentials" => network.options.credentials
+						"body" => SpecRunner.sent_body({ n, method: network.method, kind: request.kind, body: request.body })?
 						_ => crash "SpecRunner: parser supplied unknown request field"
 					}
 					if actual != field.value {
 						return Err("request ${n.to_str()} ${field.key}: expected ${JsonOut.quote(field.value)}, got ${JsonOut.quote(actual)}")
 					}
 				}
-				Ok(s)
+				match headers {
+					Unchecked => Ok(s)
+					Exactly(want) => {
+						wanted = want.map(|h| (h.name, h.value))
+						check(network.headers == wanted, "request ${n.to_str()} headers: expected ${SpecRunner.show_headers(wanted)}, got ${SpecRunner.show_headers(network.headers)}")
+					}
+				}
 			}
 			ProgressEffect({ n, direction, done, total }) => {
 				if n == 0 {
@@ -3879,6 +3886,25 @@ SpecRunner := [].{
 			ExpectDownloads(n) => check(b.saves.len() == n, "the app saved ${b.saves.len().to_str()} files, expected ${n.to_str()}")
 		}
 	}
+
+	## The text an HTTP request sends as its body, which `expect-request :body`
+	## compares. Only a text HTTP request carries one: an upload's body is a
+	## range of a file (`expect-upload` checks it), a fetch sends none, and
+	## the runtime sends no body with a GET or HEAD whatever text the app
+	## gave, so the step fails on each rather than compare text no request
+	## sends. `replay.mjs` refuses the same requests with the same messages.
+	sent_body : { n : U64, method : Str, kind : PendingKind, body : Str } -> Try(Str, Str)
+	sent_body = |{ n, method, kind, body }| match kind {
+		HttpRequest if method == "GET" or method == "HEAD" => Err("request ${n.to_str()} is a ${method}, which sends no body")
+		HttpRequest => Ok(body)
+		UploadRequest(_) => Err("request ${n.to_str()} is an upload, whose body is a file; check it with expect-upload")
+		FetchRequest => Err("request ${n.to_str()} is a fetch, which sends no body")
+		_ => Err("pending request ${n.to_str()} is not HTTP, upload or fetch")
+	}
+
+	## Headers as a spec writes them, for a failure message.
+	show_headers : List((Str, Str)) -> Str
+	show_headers = |headers| "(${Str.join_with(headers.map(|(name, value)| "(${JsonOut.quote(name)} ${JsonOut.quote(value)})"), " ")})"
 
 	## The pending port call that is the N-th effect occurrence.
 	pending_port_call : S(state), U64 -> Try({ id : U32, port : Str, json : Str, timeout_ms : U32 }, Str)
@@ -9080,3 +9106,15 @@ expect {
 ## Filename IDs preserve long and Unicode components, with identical suffix
 ## rules for basenames, directory paths, empty components and repeated suffixes.
 expect ["counter.scm", "specs/round-trip-search-on-the-timeline.scm", "rép/λ-long-identifier-with-unicode.scm", "a/", "a/.scm", "a/x.scm.scm", "a/no-suffix"].map(SpecRunner.id_of) == ["counter", "round-trip-search-on-the-timeline", "λ-long-identifier-with-unicode", "", "", "x.scm", "no-suffix"]
+
+## A body is compared only where a request sends text: never for a GET or
+## HEAD, an upload's file or a fetch.
+expect {
+	body = |method, kind| SpecRunner.sent_body({ n: 1, method, kind, body: "{}" })
+	body("POST", HttpRequest) == Ok("{}")
+		and body("DELETE", HttpRequest) == Ok("{}")
+		and body("GET", HttpRequest) == Err("request 1 is a GET, which sends no body")
+		and body("HEAD", HttpRequest) == Err("request 1 is a HEAD, which sends no body")
+		and body("POST", UploadRequest({ token: 1, start: 0, len: 2 })) == Err("request 1 is an upload, whose body is a file; check it with expect-upload")
+		and body("GET", FetchRequest) == Err("request 1 is a fetch, which sends no body")
+}
