@@ -3,7 +3,7 @@ import star.Star
 import engine.Core
 import engine.TableCore exposing [Table]
 import engine.View
-import ChangeVectors
+import star.Model
 
 ## A table's changes, held to a model of what they must say: bytes decode
 ## into a session of pure turns (`Store.after`) over one store of two table
@@ -40,6 +40,15 @@ import ChangeVectors
 ##   `View.follow`, holds the ordered keys of a view built from scratch: a
 ##   count can never make a changed table look unchanged.
 ## The session frees everything it allocated.
+##
+## Under `roc test` the same turns run as a `Model.Machine` over a small
+## world (`small_machine`): every session of three turns drawn from a menu
+## of keyed writes, undos, whole rewrites, copies and new tables, branching
+## from either of two kept values, keeps every rule. Each defect the table's
+## design rules out (a change keeping the latest row rather than the first,
+## changes not cleared when a writing turn begins, `kept` judging a table by
+## its identity, its start or both without its phase) breaks a rule there
+## within two turns.
 
 # ------------------------------------------------------------------ steps
 
@@ -287,14 +296,14 @@ model_op = |t, op, undo_last| {
 }
 
 ## One model value: both cells.
-Model : { rows : Held, spare : Held }
+Expected : { rows : Held, spare : Held }
 
-model_start : Model
+model_start : Expected
 model_start = { rows: { rows: first_rows, last: Keyed(first_rows, []) }, spare: { rows: first_spare, last: Keyed(first_spare, []) } }
 
 ## The model after one turn from `base`, with `kept` the model values the
 ## turn's copies read from.
-model_turn : Model, List(Model), List(Write) -> Model
+model_turn : Expected, List(Expected), List(Write) -> Expected
 model_turn = |base, kept, writes| {
 	pick = |i| kept.get(i % kept.len()) ?? crash "table-changes: no kept value"
 	start = |held| { rows: held.rows, began: held.rows, whole: Bool.False, written: [] }
@@ -441,7 +450,7 @@ check_follow = |name, before, after| {
 }
 
 ## Every rule, for both cells of the value a turn left.
-check_turn : Table(U64, U64), Table(U64, U64), Table(U64, U64), Table(U64, U64), Model -> Try({}, Str)
+check_turn : Table(U64, U64), Table(U64, U64), Table(U64, U64), Table(U64, U64), Expected -> Try({}, Str)
 check_turn = |rows_before, spare_before, rows, spare, model| {
 	check_cell("rows", rows, model.rows)?
 	check_cell("spare", spare, model.spare)?
@@ -451,54 +460,140 @@ check_turn = |rows_before, spare_before, rows, spare, model| {
 
 # ------------------------------------------------------------- the session
 
+## One turn of a session from the values it keeps: the values after it, or
+## the first rule the turn broke.
+advance : List({ value : _, model : Expected }), Step -> Try(List({ value : _, model : Expected }), Str)
+advance = |kept, step| {
+	at = step.base % kept.len()
+	base = kept.get(at) ?? crash "table-changes: no base"
+	pick = |i| kept.get(i % kept.len()) ?? crash "table-changes: no kept value"
+	undo_last = inverse_or_none(base.value.read(cells.rows))
+	undo_spare = inverse_or_none(base.value.read(cells.spare))
+	writes = step.writes.map(
+		|write| match write {
+			Rows(source, ops) => {
+				from = match source {
+					Arg => Err(Arg)
+					Copy(i) => Ok(pick(i).value.read(cells.rows))
+					Other(i) => Ok(pick(i).value.read(cells.spare))
+					Fresh(seed) => Ok(start_table(fresh_rows(seed)))
+				}
+				cells.rows.update(
+					|table| {
+						began = match from {
+							Ok(other) => other
+							Err(Arg) => table
+						}
+						ops.fold(began, |t, op| run_op(t, op, undo_last))
+					},
+				)
+			}
+			Spare(ops) => cells.spare.update(|table| ops.fold(table, |t, op| run_op(t, op, undo_spare)))
+		},
+	)
+	value = base.value.after(writes)
+	model = model_turn(base.model, kept.map(|k| k.model), step.writes)
+	check_turn(base.value.read(cells.rows), base.value.read(cells.spare), value.read(cells.rows), value.read(cells.spare), model)?
+	Ok(
+		if step.push and kept.len() < held_limit {
+			kept.append({ value, model })
+		} else {
+			kept.set(at, { value, model }) ?? crash "table-changes: no base"
+		},
+	)
+}
+
+## A session starts from the store and the model's start.
+first_kept = [{ value: store, model: model_start }]
+
 ## Run one session; the first broken rule crashes with the step it broke at.
 run : List(Step) -> {}
 run = |steps| {
-	var $kept = [{ value: store, model: model_start }]
+	var $kept = first_kept
 	var $n = 0
 	for step in steps {
-		at = step.base % $kept.len()
-		base = $kept.get(at) ?? crash "table-changes: no base"
-		pick = |i| $kept.get(i % $kept.len()) ?? crash "table-changes: no kept value"
-		undo_last = inverse_or_none(base.value.read(cells.rows))
-		undo_spare = inverse_or_none(base.value.read(cells.spare))
-		writes = step.writes.map(
-			|write| match write {
-				Rows(source, ops) => {
-					from = match source {
-						Arg => Err(Arg)
-						Copy(i) => Ok(pick(i).value.read(cells.rows))
-						Other(i) => Ok(pick(i).value.read(cells.spare))
-						Fresh(seed) => Ok(start_table(fresh_rows(seed)))
-					}
-					cells.rows.update(
-						|table| {
-							began = match from {
-								Ok(other) => other
-								Err(Arg) => table
-							}
-							ops.fold(began, |t, op| run_op(t, op, undo_last))
-						},
-					)
-				}
-				Spare(ops) => cells.spare.update(|table| ops.fold(table, |t, op| run_op(t, op, undo_spare)))
-			},
-		)
-		value = base.value.after(writes)
-		model = model_turn(base.model, $kept.map(|k| k.model), step.writes)
-		match check_turn(base.value.read(cells.rows), base.value.read(cells.spare), value.read(cells.rows), value.read(cells.spare), model) {
-			Ok(_) => {}
+		match advance($kept, step) {
+			Ok(next) => {
+				$kept = next
+			}
 			Err(problem) => crash "table-changes: at step ${$n.to_str()} (${Str.inspect(step)}): ${problem}"
 		}
-		$kept =
-			if step.push and $kept.len() < held_limit {
-				$kept.append({ value, model })
-			} else {
-				$kept.set(at, { value, model }) ?? crash "table-changes: no base"
-			}
 		$n = $n + 1
 	}
 	{}
+}
+
+# ------------------------------------------------------- the small world
+
+## What a search remembers a session by: everything a later turn and the
+## rules can read of each kept value (each cell's rows, changes, count,
+## start and phase) beside the model's. The tables themselves have no hash.
+observed : { kept : List({ value : _, model : Expected }), broken : Try({}, Str) } -> Str
+observed = |session| {
+	cell = |table| (rows_of(table), changes_text(table), TableCore.version(table), TableCore.changes_start(table), TableCore.is_ready(table))
+	Str.inspect((session.broken, session.kept.map(|k| (k.model, cell(k.value.read(cells.rows)), cell(k.value.read(cells.spare))))))
+}
+
+changes_text : Table(U64, U64) -> Str
+changes_text = |table| match table.changes() {
+	Rewritten => "rewritten"
+	Keyed(record) => Str.inspect(record.fold([], |acc, key, before| acc.append((key, before))).sort_with(|(a, _), (b, _)| if (a < b) Before else if (a > b) After else Same))
+}
+
+## The small world's writes: each keyed operation on the table handed to
+## the modifier, an undo of the turn so far and of the last writing turn,
+## `update_all`, a write of nothing, a copy of either cell's table from a
+## kept value, a new table, and a write of the other cell.
+small_writes : List(List(Write))
+small_writes = [
+	[Rows(Arg, [Insert(2, 0)])],
+	[Rows(Arg, [Put(0, 2)])],
+	[Rows(Arg, [Replace(1, 3)])],
+	[Rows(Arg, [Update(0)])],
+	[Rows(Arg, [Remove(1)])],
+	[Rows(Arg, [All])],
+	[Rows(Arg, [UndoLast])],
+	[Rows(Arg, [])],
+	[Rows(Arg, [Put(0, 3)]), Rows(Arg, [Remove(0), Undo])],
+	[Rows(Copy(0), [])],
+	[Rows(Copy(1), [Put(0, 1)])],
+	[Rows(Other(0), [])],
+	[Rows(Fresh(3), [])],
+	[Spare([Put(1, 2)])],
+]
+
+## A session as a machine: the values kept, and the first rule a turn
+## broke, if one did. At most two values are kept, so a turn can branch
+## from either.
+small_machine : Model.Machine(_, Step)
+small_machine = {
+	init: { kept: first_kept, broken: Ok({}) },
+	enabled: |session| {
+		bases = if (session.kept.len() > 1) [0, 1] else [0]
+		bases.join_map(|base| small_writes.join_map(|writes| [{ base, writes, push: Bool.False }].concat(if (session.kept.len() < 2) [{ base, writes, push: Bool.True }] else [])))
+	},
+	step: |session, step| match session.broken {
+		Err(_) => session
+		Ok(_) => match advance(session.kept, step) {
+			Ok(kept) => { kept, broken: Ok({}) }
+			Err(problem) => { ..session, broken: Err(problem) }
+		}
+	},
+	rules: [
+		Model.always("every turn leaves each cell's changes describing its turn", |session| session.broken.is_ok()),
+		Model.sometimes("a cell is rewritten whole", |session| session.kept.any(|k| k.model.rows.last == Whole)),
+		Model.sometimes("two histories are kept", |session| session.kept.len() == 2),
+		Model.sometimes("a turn writes one key twice", |session| session.kept.any(|k| k.model.rows.rows != first_rows and k.model.rows.last == Keyed(first_rows, [0]))),
+	],
+}
+
+## Every session of three turns of the small world keeps every rule.
+expect {
+	report = Model.explore(small_machine, { depth: 3, key: observed, verify: EveryStep })
+	match report.verdict {
+		Holds(_) => Bool.True
+		_ => crash Model.explain(report)
+	}
 }
 
 # ---------------------------------------------------------------- examples
@@ -602,172 +697,16 @@ series = |count| {
 	{}
 }
 
-# ------------------------------------------------------------- the vectors
-
-## A vector's operation as the session's.
-op_from : ChangeVectors.Op -> Op
-op_from = |op| match op {
-	Insert(k, r) => Insert(k, r)
-	Put(k, r) => Put(k, r)
-	Replace(k, r) => Replace(k, r)
-	Update(k) => Update(k)
-	Remove(k) => Remove(k)
-	All => All
-	Undo => Undo
-}
-
-## A vector's record with its keys in order, as the model and a `Dict` give
-## them in no particular order.
-record_text : ChangeVectors.Record -> Str
-record_text = |record| match record {
-	Rewritten => "rewritten"
-	Keyed(entries) => Str.inspect(entries.sort_with(|a, b| if (a.key < b.key) Before else if (a.key > b.key) After else Same))
-}
-
-## A cell whose last writing turn began with `rows` and wrote nothing.
-held_of : List((U64, U64)) -> Held
-held_of = |rows| { rows, last: Keyed(rows, []) }
-
-## The model through a vector's turns, against the outcome each states.
-## A kept copy is a model value whose `spare` is its `rows`, so `Other(i)`
-## reads the copy; a new table is a kept value of its rows that no turn
-## has written, so `Copy(i)` of it is what `Fresh` is for the session.
-vector_model : ChangeVectors.Vector -> Try({}, Str)
-vector_model = |vector| {
-	var $model = { rows: held_of(vector.start), spare: held_of(first_spare) }
-	var $saved = []
-	var $n = 0.U64
-	for turn in vector.turns {
-		$n = $n + 1
-		(writes, kept) = turn.modifiers.fold(
-			([], $saved),
-			|(ws, ks), modifier| match modifier {
-				On(ops) => (ws.append(Rows(Arg, ops.map(op_from))), ks)
-				Saved(i, ops) => (ws.append(Rows(Copy(i), ops.map(op_from))), ks)
-				Other(i) => (ws.append(Rows(Other(i), [])), ks)
-				Fresh(rows) => {
-					fresh = held_of(rows.sort_with(by_key))
-					(ws.append(Rows(Copy(ks.len()), [])), ks.append({ rows: fresh, spare: fresh }))
-				}
-			},
-		)
-		model = model_turn($model, kept, writes)
-		record = match model.rows.last {
-			Whole => Rewritten
-			Keyed(began, written) =>
-				Keyed(
-					written.map(
-						|key| match rget(began, key) {
-							Ok(row) => { key, before: Was(row) }
-							Err(Missing) => { key, before: Absent }
-						},
-					),
-				)
-		}
-		want = turn.outcome
-		if model.rows.rows != want.rows or record_text(record) != record_text(want.record) {
-			return Err("vector ${vector.seed.to_str()}, turn ${$n.to_str()}: the model holds ${Str.inspect(model.rows.rows)} and says ${record_text(record)}; the vector states ${Str.inspect(want.rows)} and ${record_text(want.record)}")
-		}
-		$saved = if (turn.keep) $saved.append({ rows: model.rows, spare: model.rows }) else $saved
-		$model = model
-	}
-	Ok({})
-}
-
-## The identity a kept copy is handed under for `Other`: no cell's.
-other_id : U64
-other_id = 1000000
-
-## The code through a vector's turns, as `Store.after` makes them with the
-## cell's generated modifier, against the outcome each states, write
-## counts included.
-vector_code : ChangeVectors.Vector -> Try({}, Str)
-vector_code = |vector| {
-	var $value = Core.store_of({}, { rows: Core.table(start_table(vector.start)), spare: Core.table(start_table(first_spare)) }.Core.Cells)
-	held = $value.cells()
-	var $saved = []
-	var $n = 0.U64
-	for turn in vector.turns {
-		$n = $n + 1
-		saved = $saved
-		copy = |i| saved.get(i) ?? crash "table-changes: vector ${vector.seed.to_str()} names copy ${i.to_str()}, which was not kept"
-		run_ops = |table, ops| ops.fold(table, |t, op| run_op(t, op_from(op), []))
-		writes = turn.modifiers.map(
-			|modifier| held.rows.update(
-				|table| match modifier {
-					On(ops) => run_ops(table, ops)
-					Saved(i, ops) => run_ops(copy(i), ops)
-					Other(i) => TableCore.with_id(copy(i), other_id)
-					Fresh(rows) => start_table(rows)
-				},
-			),
-		)
-		$value = $value.after(writes)
-		table = $value.read(held.rows)
-		got = {
-			rows: rows_of(table),
-			record: match table.changes() {
-				Rewritten => Rewritten
-				Keyed(entries) => Keyed(entries.fold([], |acc, key, before| acc.append({ key, before })))
-			},
-			version: TableCore.version(table),
-			start: TableCore.changes_start(table),
-		}
-		want = turn.outcome
-		if got.rows != want.rows or record_text(got.record) != record_text(want.record) or got.version != want.version or got.start != want.start {
-			return Err("vector ${vector.seed.to_str()}, turn ${$n.to_str()}: the table holds ${Str.inspect(got.rows)}, says ${record_text(got.record)}, counts ${got.version.to_str()} from ${got.start.to_str()}; the vector states ${Str.inspect(want.rows)}, ${record_text(want.record)}, ${want.version.to_str()} from ${want.start.to_str()}")
-		}
-		$saved = if (turn.keep) $saved.append(table) else $saved
-	}
-	Ok({})
-}
-
-## Crash naming every vector a replay does not hold to.
-vectors_hold : (ChangeVectors.Vector -> Try({}, Str)), Str -> Bool
-vectors_hold = |replay, what| {
-	wrong = ChangeVectors.vectors.keep_oks(
-		|vector| match replay(vector) {
-			Ok(_) => Err(Held)
-			Err(problem) => Ok(problem)
-		},
-	)
-	if !wrong.is_empty() {
-		crash "fuzz/table-changes/ChangeVectors.roc, by the ${what}:\n${Str.join_with(wrong, "\n")}"
-	}
-	!ChangeVectors.vectors.is_empty()
-}
-
-## The model leaves the outcome every vector's turns state.
-expect vectors_hold(vector_model, "model")
-
-## `TableCore` and the generated modifier leave the outcome every vector's
-## turns state.
-expect vectors_hold(vector_code, "code")
-
 ## `events` are a session's bytes. Mode 0 runs the session, as every
 ## generated input does; mode 1 with no events runs a seeded series of
-## sessions instead; mode 2 with one event replays the vector that byte
-## names through the code. Any other input, whatever its mode byte, runs
-## the session, so exploration never repeats one fixed series.
+## sessions instead. Any other input, whatever its mode byte, runs the
+## session, so exploration never repeats one fixed series.
 Input : { mode : U8, events : List(U8) }
 
 test! : Input => Fuzz.Outcome
 test! = |{ mode, events }| {
 	if mode == 1 and events.is_empty() {
 		Star.expect_no_leaks!(|| series(200))
-	} else if mode == 2 and events.len() == 1 {
-		Star.expect_no_leaks!(
-			|| {
-				# A declared example names its vector by index; an explored input
-				# may name any number, counted round the list.
-				at = (events.first() ?? 0).to_u64() % ChangeVectors.vectors.len()
-				vector = ChangeVectors.vectors.get(at) ?? crash "table-changes: there are no vectors"
-				match vector_code(vector) {
-					Ok(_) => {}
-					Err(problem) => crash "table-changes: ${problem}"
-				}
-			},
-		)
 	} else {
 		Star.expect_no_leaks!(|| run(steps_of(events)))
 	}
@@ -779,10 +718,10 @@ ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { mode: 0, event
 
 fuzz_target = Fuzz.target_with!({
 	name: "table-changes",
-	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })).concat(ChangeVectors.vectors.map_with_index(|vector, at| Fuzz.example({ name: "vector-${vector.seed.to_str()}", revision: "1", make: || { mode: 2, events: [at.to_u8_wrap()] } }))),
+	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })),
 	generator: { mode: Fuzz.constant(0), events: Fuzz.list(Fuzz.u8, 400) }.Fuzz,
 	test!,
-	show: |{ mode, events }| if (mode == 1) "a seeded series" else if (mode == 2) "vector ${Str.inspect(events)}" else Str.inspect(steps_of(events)),
+	show: |{ mode, events }| if (mode == 1) "a seeded series" else Str.inspect(steps_of(events)),
 })
 
 ## The same property, model and saved inputs used by the standalone app and suite.
