@@ -4,7 +4,7 @@ app [main!] {
 	engine: "../engine/main-fuzz.roc",
 	parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/6.0.0-rc.5/822J9njyNR1vgyX1KG4ck496dBx3AnLfvn2zHXn15Ksw.tar.zst",
 	pf: "../platform/main-fuzz.roc",
-	roc: "nightly-2026-11-27-f79ae91",
+	roc: "0.1.0",
 }
 
 import cli.Path

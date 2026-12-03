@@ -9,9 +9,9 @@
 #     blueprint update                     # refresh Blueprint.lock
 #
 # Every pinned tool is a fetched release, so no environment starts Nix. Two
-# Roc compilers have two jobs (roc-automation's model): `roc-stable`, pinned
-# below, runs the scripts; `roc`, the latest Roc nightly, checks, builds and
-# tests the platform, the examples and the tests. `roc` is never pinned: CI
+# Roc compilers have two jobs (roc-automation's model): `roc-stable`, the
+# numbered Roc release pinned below, runs the scripts; `roc`, the latest Roc
+# nightly, checks, builds and tests the platform, the examples and the tests. `roc` is never pinned: CI
 # installs it with roc-lang/setup-roc, and a contributor installs the current
 # nightly as `roc`, so the environments expect it on PATH.
 app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0-rc.1/FwWWY6PczB7QsUoWKgaLTuBGGajLjfA4MhaLD36sJxrN.tar.zst" }
@@ -32,12 +32,10 @@ playwright_program = Fetch("playwright-core", |_| Archive("https://registry.npmj
 # The roc-automation documentation renderer, which generates the API docs.
 roc_docs_program = Fetch("roc-docs", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.10.0/roc-docs-{system}"))
 
-# The scripts' tooling compiler (`roc-stable`): every script's `roc` header
-# field names this release, and `check` fails until they match. Nothing else
-# is pinned to it. roc-overlay packages each nightly as
-# `nix#rocpkgs.<tag>`; it is fetched directly here so no environment starts
-# Nix.
-roc_stable_program = Fetch("roc-stable", Recipes.roc_nightly("nightly-2026-11-27-f79ae91"))
+# The scripts' tooling compiler (`roc-stable`), the numbered Roc release
+# `roc_stable` below downloads: every script's `roc` header field names this
+# release, and `check` fails until they match. Nothing else is pinned to it.
+roc_stable_program = Fetch("roc-stable", roc_stable)
 
 # RocPackages includes transitive bundles. The Blueprint configuration's own
 # dependencies are resolved before any environment and share the same cache.
@@ -115,6 +113,19 @@ config = [
 	# Serve dist/ at 127.0.0.1:8000/roc-signals/, or `-- DIR` at the root (`--port N`).
 	Task("serve", [Use("engine"), Run(["node", "www/serve.mjs", "--"])]),
 ]
+
+# Roc 0.1.0 from roc-lang/roc's releases. The archive is kept whole: on macOS
+# `roc` links with the `darwin` directory beside it.
+roc_stable : System -> Config.Download
+roc_stable = |system| {
+	base = "https://github.com/roc-lang/roc/releases/download/0.1.0"
+	match system {
+		"x86_64-linux" => Archive("${base}/roc-linux_x86_64-0.1.0.tar.gz", TarGz, "roc-linux_x86_64-0.1.0/roc")
+		"aarch64-linux" => Archive("${base}/roc-linux_arm64-0.1.0.tar.gz", TarGz, "roc-linux_arm64-0.1.0/roc")
+		"aarch64-darwin" => Archive("${base}/roc-macos_apple_silicon-0.1.0.tar.gz", TarGz, "roc-macos_apple_silicon-0.1.0/roc")
+		_ => Unavailable
+	}
+}
 
 zig : System -> Config.Download
 zig = |system| {

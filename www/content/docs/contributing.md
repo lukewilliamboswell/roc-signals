@@ -18,7 +18,7 @@ Guide](https://gist.github.com/lukewilliamboswell/241a4e8adb7c89c7e0e02f1d303a8f
 
 [Blueprint](https://github.com/lukewilliamboswell/roc-blueprint) provides
 every tool but the package compiler. `Blueprint.roc` declares the scripts'
-Roc nightly (`roc-stable`), Zig, Node, Zola, Tailwind and roc-docs, and the
+Roc release (`roc-stable`), Zig, Node, Zola, Tailwind and roc-docs, and the
 tasks below; `Blueprint.lock` records the SHA-256 of every download. Install
 the `blueprint` release that `Blueprint.roc` names (no Nix is needed) and the
 current Roc nightly as `roc` (see [Compilers](#compilers)). `blueprint shell`
@@ -215,7 +215,7 @@ stop the later stages; every problem is printed as a `FAIL` line at the end,
 and a stage that cannot run at all aborts the task after printing the
 problems found before it.
 
-1. Every script names the `roc-stable` nightly that `Blueprint.roc` pins,
+1. Every script names the `roc-stable` release that `Blueprint.roc` pins,
    except `scripts/unicode_symbols.roc`, which `roc` builds and which names
    no compiler, and no other Roc file names a compiler; no two source paths differ only
    in letter case, which a checkout on macOS or Windows would merge; and
@@ -1126,12 +1126,12 @@ remove a skip, delete its entry once a nightly fixes the defect, with the
 note in `design.md`'s compiler limitations; a nightly not listed already
 runs the spec.
 
-The tooling compiler is `nightly-2026-11-27-f79ae91`. The scripts that read
-Roc source or markup import roc-parser, so `roc-stable` moves only to a
-nightly the pinned parser release checks on; toolchains before
-`nightly-2026-11-13-03dce41` cannot resolve the parser's nominal type
-aliases. The scripts and the `signals.roc` tool use basic-cli 0.28.1, which
-checks without warnings on the tooling compiler. `Blueprint.lock` records the
+The tooling compiler is Roc 0.1.0, the first numbered Roc release, from
+[roc-lang/roc's releases](https://github.com/roc-lang/roc/releases/tag/0.1.0).
+The scripts that read Roc source or markup import roc-parser, so
+`roc-stable` moves only to a release the pinned parser release checks on.
+The scripts and the `signals.roc` tool use basic-cli 0.28.1, which checks
+without warnings on the tooling compiler. `Blueprint.lock` records the
 published archive digests for each supported system.
 
 The repository follows roc-automation's three-compiler model:
@@ -1139,7 +1139,7 @@ The repository follows roc-automation's three-compiler model:
 | Compiler | Selected by | Used for |
 |---|---|---|
 | Blueprint's own | The `blueprint` release `Blueprint.roc` names | Evaluating `Blueprint.roc` |
-| `roc-stable` | The nightly tag in `Blueprint.roc` | Running and checking the scripts under `scripts/`, except the keyboard oracle's exporter `scripts/unicode_symbols.roc`, which imports the platform and is built by `roc` |
+| `roc-stable` | The Roc release in `Blueprint.roc`'s `roc_stable` recipe | Running and checking the scripts under `scripts/`, except the keyboard oracle's exporter `scripts/unicode_symbols.roc`, which imports the platform and is built by `roc` |
 | `roc`, the latest Roc nightly | Nothing: whatever `roc-lang/nightlies` published last | Checking, building and testing the platform, the examples, the tests and the docs samples |
 
 The platform floats on purpose: the question each pull request answers is
@@ -1150,9 +1150,13 @@ file outside `scripts/` names a compiler, and `check` fails if one does.
 
 To move `roc-stable`, in one pull request:
 
-1. Change the `Recipes.roc_nightly(...)` tag in `Blueprint.roc`.
-2. Change the `roc` field of every script under `scripts/` that has one to the same tag;
-   `check` fails until they match.
+1. Change the release in the `roc_stable` recipe in `Blueprint.roc`: its
+   download URLs, and the top directory of each archive, which the release
+   names. Every URL must name the same release.
+2. Change the `roc` field of every script under `scripts/` that has one to the
+   same release, as `roc version` prints it (`roc: "0.1.0"`); `check` fails
+   until they match, and Roc itself warns when the field and the running
+   compiler differ.
 3. Run `blueprint update` and commit `Blueprint.lock`.
 4. Run `blueprint run check`.
 

@@ -4581,8 +4581,8 @@ Tooling follows the roc-automation model. Only the parts that shape the
 architecture are recorded here:
 
 - **Pinned tooling, floating compiler.** `Blueprint.roc` and its lock pin the
-  scripts' Roc nightly (`roc-stable`), Zig, Node and Chrome. The platform,
-  the examples and the tests are built with `roc`, the latest Roc nightly,
+  scripts' numbered Roc release (`roc-stable`), Zig, Node and Chrome. The
+  platform, the examples and the tests are built with `roc`, the latest Roc nightly,
   which floats except for exact, documented compiler regressions. Each pull
   request runs the checks with the resolved nightly. No platform or example file names a
   compiler or carries an absolute path.
