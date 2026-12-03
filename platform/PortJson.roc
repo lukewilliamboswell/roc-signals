@@ -1,7 +1,6 @@
 import Wire
 import FileInternal
 import PortJsonBody
-import Wire
 
 ## The format of port messages: JSON text for JavaScript the platform did not
 ## write, with bulk bytes carried raw beside it.
