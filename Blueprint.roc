@@ -36,8 +36,8 @@ roc_docs_program = Fetch("roc-docs", Recipes.file("https://github.com/lukewillia
 # The scripts' tooling compiler (`roc-stable`), the numbered Roc release
 # `roc_stable` below downloads: every script's `roc` header field names this
 # release, and `check` fails until they match. The release workflow also
-# checks the release it builds with it (`release-candidate`). Nothing else is
-# pinned to it.
+# checks the release it builds with it (`release-candidate`), and `check`
+# runs the same check on its release dry run. Nothing else is pinned to it.
 roc_stable_program = Fetch("roc-stable", roc_stable)
 
 # RocPackages includes transitive bundles. The Blueprint configuration's own
@@ -67,7 +67,7 @@ config = [
 	# `tar`, which GNU tar cannot read; the pinned recipe is ready
 	# below as `chrome` and replaces this Expect once blueprint unpacks zips on
 	# Linux.
-	Environment("engine", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program]), Expect(["roc", "git", "curl", "tar", "zstd", "sha256sum", "getconf", "google-chrome", "zip"])]),
+	Environment("engine", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program]), Expect(["roc", "git", "curl", "tar", "zstd", "sha256sum", "getconf", "google-chrome", "zip", "unzip"])]),
 	Environment("startup-browsers", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program, playwright_program]), Expect(["roc", "git", "curl", "tar", "zstd", "sha256sum", "getconf"])]),
 	# Building the documentation site, its API docs and its live examples.
 	Environment("site", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, zola_program, roc_docs_program, node_program, Fetch("tailwindcss", tailwind)]), Expect(["roc", "sha256sum", "google-chrome"])]),
@@ -79,7 +79,8 @@ config = [
 	# The per-pull-request gate: formatting, roc test, every fuzz target's
 	# fixed examples, the docs samples, every app's specs natively and in
 	# Chrome, the broken-spec self-check, the runtime contract tests, the jfb
-	# check and the release dry run. CI runs it as parallel legs of
+	# check, and the release dry run with its check by `roc-stable`
+	# (`release-candidate`'s check, on the dry run's assets). CI runs it as parallel legs of
 	# `check -- --without-fuzz --without-sizes --part K/N` beside
 	# `fuzz-smoke -- --shard K/N` and the `site` task, which reports the sizes;
 	# `startup-browsers` is an opt-in local check of browser-engine boundaries.

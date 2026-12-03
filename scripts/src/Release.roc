@@ -167,6 +167,19 @@ Release := [].{
 	## The examples' browser builds must already exist (`SpecSuite.build!`),
 	## so the caller prepares the platform inputs before building them.
 	## Returns problems found while testing the assets.
+	## Check the assets `build!` wrote into `out` with `roc-stable`, the
+	## numbered Roc release, as the release workflow's `stable` job checks a
+	## release before it is published (`tests/release/candidate.mjs`): every
+	## archived example checked, built and mounted, and the engine package
+	## contract, against the candidate bundles served from loopback. Run on
+	## `check`'s dry run, it shows a change that breaks the numbered release
+	## while the nightly still builds it, in the pull request that makes it.
+	candidate! : SpecSuite.Options, Str => Try(List(Str), _)
+	candidate! = |o, out| {
+		code = Proc.status!({ program: o.node, args: ["tests/release/candidate.mjs", o.tooling, out], cwd: o.root })?
+		Ok(if (code == 0) [] else ["the release dry run fails with ${o.tooling} (tests/release/candidate.mjs exited with ${code.to_str()})"])
+	}
+
 	build! : SpecSuite.Options, Str, Str => Try(List(Str), _)
 	build! = |o, version, out| {
 		SpecSuite.fresh_dir!(out)?

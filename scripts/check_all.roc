@@ -243,6 +243,7 @@ main! = |raw_args| {
 	$run = stage!(plan, $run, "example journeys in Chrome", || Targets.example_journeys!(o))?
 	$run = stage!(plan, $run, "js-framework-benchmark", || Targets.jfb!(o, Checked))?
 	$run = stage!(plan, $run, "release dry run", || Release.build!(o, "0.0.1-dryrun", "${o.build_dir}/release"))?
+	$run = stage!(plan, $run, "release candidate", || Release.candidate!(o, "${o.build_dir}/release"))?
 	$run = stage!(plan, $run, "signals.roc", || ToolCheck.run!(o))?
 
 	problems = $run.problems.concat(CheckPlan.called_problems(CheckPlan.stages, $run.called))

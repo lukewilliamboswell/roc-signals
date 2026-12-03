@@ -314,7 +314,14 @@ problems found before it.
     `worker.mjs`, the `signals.roc` tool's package and app, the examples
     archive with every app mounted by its check helper, and the release
     notes.
-21. The tool, end to end (`scripts/src/ToolCheck.roc`): the dry run's
+21. The release dry run with `roc-stable` alone, exactly as the release
+    workflow checks a release before publishing it
+    (`tests/release/candidate.mjs`, below): every app of its examples
+    archive checked, built and mounted against its bundles served from
+    loopback, and the engine package contract, so a change the numbered Roc
+    release cannot build fails its pull request rather than a release.
+    It needs `unzip`.
+22. The tool, end to end (`scripts/src/ToolCheck.roc`): the dry run's
     `signals.roc` run from empty directories as an author runs it, on the
     counter and on the Worker Lab, as six independent scenarios run in
     parallel, each a process of `scripts/tool_check.roc` (built once; run
@@ -355,8 +362,8 @@ nothing, fails. Before its first stage that needs builds, a run makes, in
 one bounded batch, the native runners and browser builds of its apps and
 of what its stages need, with the `--opt=size` builds a stage checks
 (write-scaling's allocation guard, and the module a compiler-keyed skip
-runs specs on), so a slow shipping build runs beside the others; the tool's check runs in the release dry run's
-part, from its copy. `CheckPlan.builds_made` lists every build a run
+runs specs on), so a slow shipping build runs beside the others; its check with `roc-stable` and the
+tool's check run in the release dry run's part, from its copy. `CheckPlan.builds_made` lists every build a run
 makes as its root, target and opt with the stages that use it (the
 `signals.roc` tool's own builds of its apps excepted: compiling them is
 what it checks). `check -- --plan` prints, for each part, its stages, its
@@ -1332,7 +1339,8 @@ checks, builds and mounts every app of the examples archive exactly as its
 served from loopback in place of their release URLs, and runs the engine
 package contract on them. The draft is created only when both jobs pass, so
 a release works with the nightly that built it and with the latest numbered
-Roc release that `roc-stable` names. Run the same task on a local
+Roc release that `roc-stable` names. `check` runs the same check on its
+release dry run, so a pull request meets it first. Run the task on a local
 `blueprint run release` output to check it before dispatching.
 
 For a version `X.Y.Z` the task also runs the API comparison with
