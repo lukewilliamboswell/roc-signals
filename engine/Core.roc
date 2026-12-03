@@ -1240,7 +1240,6 @@ Core := [].{
 				},
 				kept: |view| view.len(),
 				window_of: |view| view.window_of(),
-				held: |view, _| { keys: view.keys(), version: view.version() },
 				shown: |view| view.shown_keys(),
 				drift: |view, held, q, window| {
 					fresh = View.build(held, { query: plan(q), window, limit: view_chunk, site: "" })
@@ -1341,7 +1340,6 @@ Core := [].{
 				),
 			kept: |view| view.len(),
 			window_of: |view| view.window_of(),
-			held: |view, rows| { keys: view.keys(rows), version: view.version() },
 			shown: |view| view.shown_keys(),
 			drift: |view, held, q, shown_window| view.drift(held, filter(q), shown_window),
 		},
@@ -2703,10 +2701,8 @@ Core := [].{
 	## a pass may give it (`reads`, the row's own bit included) and the reads
 	## its nested sites are tested against (`kids`), and `Close` ends a
 	## child or a row. `Owns` and `Adopted` are the request ids a site owns
-	## and the orphans it adopted; `ViewHeld` is a table view's ordered keys,
-	## its window and the table version it is up to date with. `Ids` (first)
-	## is the node id allocator, and `Queued` (last) the follow-ups waiting
-	## and the requests in flight.
+	## and the orphans it adopted. `Ids` (first) is the node id allocator,
+	## and `Queued` (last) the follow-ups waiting and the requests in flight.
 	##
 	## Event facts ([Core.probe_start]) are noted while turns run, in the
 	## order the engine made them: `TurnBegan` (a turn: an event, a result,
@@ -2735,7 +2731,6 @@ Core := [].{
 		Close,
 		Owns(List(U32)),
 		Adopted(List(U32)),
-		ViewHeld({ keys : List(Str), start : U64, count : U64, version : U64 }),
 		Ids({ next : U32, free : List(U32) }),
 		Queued({ follow_ups : List(U32), live : List(U32) }),
 		TurnBegan,
@@ -3726,10 +3721,13 @@ Tx : {
 ## Every kind of site a page mounts answers the probe's question as itself:
 ## a page with one of each is described with each kind, so a new kind cannot
 ## be mounted without a description. (`Plain`, a block site of its own, is
-## not mounted by any element today.)
+## not mounted by any element today.) Both kinds of view are `View` sites,
+## and each describes its drawn rows.
 expect {
-	store = Core.store_of({}, Core.table(Table.from_list([{ key: 1.U64, row: "a" }])?).map(|c| { todos: c }))
+	start = OrderedTable.from_list([{ key: 2.U64, row: "b" }, { key: 3, row: "c" }])?
+	store = Core.store_of({}, { todos: Core.table(Table.from_list([{ key: 1.U64, row: "a" }])?), steps: Core.ordered_table_of(start, |t| t, |t| t) }.Cells)
 	todos = store.cells().todos
+	steps = store.cells().steps
 	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k, compare: |a, b| if (a < b) Before else if (a > b) After else Same }
 	view = Core.element(
 		"main",
@@ -3758,15 +3756,25 @@ expect {
 				),
 			),
 			Core.table_view(todos, { query: Core.const({}), plan, window: Core.const({ start: 0, count: 10 }) }, |_, _| Core.element("p", [], [])),
+			Core.ordered_view(steps, { window: Core.const({ start: 0, count: 10 }) }, |_, _| Core.element("p", [], [])),
 		],
 	)
-	kinds = Core.probe_tree(Core.mount_store(32, store.initial(), view)).keep_oks(
+	facts = Core.probe_tree(Core.mount_store(32, store.initial(), view))
+	kinds = facts.keep_oks(
 		|fact| match fact {
 			AtSite({ kind, .. }) => Ok(kind)
 			_ => Err(Other)
 		},
 	)
+	rows = facts.keep_oks(
+		|fact| match fact {
+			RowAt({ key, .. }) => Ok(key)
+			_ => Err(Other)
+		},
+	)
 	[Root, State, Derive, Resource, When, Switch, Remount, Placeholder, Each, View, Effect, Latest, Cleanup, Guard].all(|kind| kinds.contains(kind))
+		and kinds.keep_if(|kind| kind == View).len() == 2
+		and rows == ["a", "1", "2", "3"]
 }
 
 ## A harness's probe ([Core.probe_start]): `Quiet` in every instance a host
@@ -7189,21 +7197,8 @@ ViewParts(ctx, q, k, v, tb, vw) : {
 	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
 	kept : (vw -> U64),
 	window_of : (vw -> Core.Window),
-
-	## For the probe's `ViewHeld` only: the view's ordered keys, given its
-	## table, and the table version it is up to date with.
-	held : (vw, tb -> { keys : List(k), version : U64 }),
 	shown : (vw -> List(k)),
 	drift : (vw, tb, q, Core.Window -> Str),
-}
-
-## A view site's `ViewHeld` fact, for the probe's `Describe`.
-view_held : Shows(ctx, q, k, v, tb, vw), vw, ctx -> Core.Fact
-	where [k.is_eq : k, k -> Bool]
-view_held = |shows, view, env| {
-	{ keys, version } = (shows.parts.held)(view, (shows.get)(env))
-	window = (shows.parts.window_of)(view)
-	ViewHeld({ keys: keys.map(|key| Str.inspect(key)), start: window.start, count: window.count, version })
 }
 
 ## Fixed per view site: the table's getter and the parts of its kind.
@@ -7578,7 +7573,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: eff_mask(shows.parts.query).bitwise_or(eff_mask(shows.parts.window)), cap: 0 })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted))), view_held(shows, view, env))))
+				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: eff_mask(shows.parts.query).bitwise_or(eff_mask(shows.parts.window)), cap: 0 })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
 				Dispose(remove) => {
 					(c1, t1) = if (remove or cfg.dynamic) clear_rows(cfg, cols, mk, remove, tx) else (cols, free_rows(cols, tx))
 					(_, orph) = take_dropped_view(c1, cfg.depth, |e, key| (shows.parts.contains)((shows.get)(e), key))

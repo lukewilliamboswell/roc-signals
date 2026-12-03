@@ -4458,10 +4458,12 @@ platforms and harnesses only; nothing an app can name reaches it.
   reads its parent tests a pass against; each drawn row with the marks a
   pass may give it and the reads its nested sites are tested against; the
   node ids every site and row holds, the request ids each effect site owns
-  and the orphans each site adopted; each table view's ordered keys, window
-  and version; and the node id allocator, the follow-ups waiting and the
-  requests in flight. Like the settle check, it asks a copy of the tree
-  that is then dropped (`Describe`).
+  and the orphans each site adopted; and the node id allocator, the
+  follow-ups waiting and the requests in flight. A table view's keys,
+  window and version are not facts: the settle check already compares its
+  drawn rows with its window and its view with one built from scratch.
+  Like the settle check, it asks a copy of the tree that is then dropped
+  (`Describe`).
 - `Core.probe_start` and `Core.probe_take` record what turns do: the start
   of each turn; the pass that settles it, from the root for cells or from
   the site of its outermost written layer (or of an asynchronous layer an
