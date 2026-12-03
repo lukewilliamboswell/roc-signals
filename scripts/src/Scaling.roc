@@ -1,0 +1,294 @@
+## The engine scaling gates' lowerings and known compiler defects, and how a
+## gate's run is judged against them.
+##
+## A gate is a roc-star property (its fixed examples hold a turn's
+## allocator traffic at n and 4n) or a `bench` workload (a sweep of sizes
+## whose retired instructions are fitted against its declared
+## `max_growth`). Each must pass in every lowering an app may ship, so each
+## is built in all of `lowerings`. Where a compiler the repository builds
+## with copies what a gate writes, the gate cannot pass in that build, and
+## the copy is a compiler defect, not the engine's: `known_defects` names it
+## for exactly that compiler and those lowerings, the run prints an `XFAIL`
+## line naming the defect, and the run fails when the defect no longer
+## shows (`XPASS`), so its entry is removed with the fix. Nothing else is
+## excused: a failure of another rule, of another subject, or in another
+## build fails the run. A defect is listed in design.md's compiler
+## limitations before it is listed here.
+Scaling := [].{
+
+	## How one build is lowered: its label, as `Targets.lowered_suites`
+	## names it, and the flags that select it.
+	Lowering : { label : Str, flags : List(Str) }
+
+	## Every lowering an app may ship, the shipping build first.
+	lowerings : List(Lowering)
+	lowerings = [
+		{ label: "size", flags: ["--opt=size"] },
+		{ label: "dev", flags: ["--opt=dev"] },
+		{ label: "speed-specialize-no", flags: ["--opt=speed", "--specialize=no"] },
+		{ label: "speed", flags: ["--opt=speed", "--specialize=yes"] },
+	]
+
+	## The suite the `scaling` task builds: the gates' properties and their
+	## workloads.
+	suite : Str
+	suite = "fuzz/suites/EngineBench.roc"
+
+	## A compiler defect that makes the named subjects copy what they write
+	## in some builds. `compiler` is the exact `roc version` label;
+	## `suites` the suite apps whose builds show it (a copy that follows
+	## whole-program ownership can show in one suite and not in another
+	## built from the same source);
+	## `subjects` are workloads by name and property examples by the prefix
+	## of their failure message (`<member> <case>`); `defect` names the
+	## design.md row and its upstream issue.
+	Known : { compiler : Str, suites : List(Str), lowerings : List(Str), subjects : List(Str), defect : Str }
+
+	known_defects : List(Known)
+	known_defects = [
+		{
+			compiler: "0.1.0",
+			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "dev", "speed-specialize-no"],
+			subjects: keyed_turn(["put", "update", "remove", "insert-at-end", "update-outside-window"]),
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0)\": a keyed write of a table copies its rows under Boxy (not yet filed upstream)",
+		},
+		{
+			compiler: "0.1.0",
+			suites: [Scaling.suite],
+			lowerings: ["speed"],
+			subjects: keyed_turn(["remove"]),
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13087: a table's keyed removal (TableCore.drop_key) copies the rows in an engine turn",
+		},
+		{
+			compiler: "nightly-2026-11-30-67e986d",
+			suites: [Scaling.suite],
+			lowerings: ["speed"],
+			subjects: keyed_turn(["remove"]),
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13087: a table's keyed removal (TableCore.drop_key) copies the rows in an engine turn",
+		},
+	]
+
+	## The known defects of `subject` in one build.
+	expected : List(Known), { compiler : Str, suite : Str, lowering : Str, subject : Str } -> List(Known)
+	expected = |defects, { compiler, suite: entry, lowering, subject }| defects.keep_if(|k| k.compiler == compiler and k.suites.contains(entry) and k.lowerings.contains(lowering) and k.subjects.contains(subject))
+
+	## The known defects of a property member's examples in one build: those
+	## whose subjects start with the member's name.
+	expected_for_member : List(Known), { compiler : Str, suite : Str, lowering : Str, member : Str } -> List({ subject : Str, defect : Str })
+	expected_for_member = |defects, { compiler, suite: entry, lowering, member }|
+		defects
+			.keep_if(|k| k.compiler == compiler and k.suites.contains(entry) and k.lowerings.contains(lowering))
+			.map(|k| k.subjects.keep_if(|s| s.starts_with("${member} ")).map(|subject| { subject, defect: k.defect }))
+			.join()
+
+	## What a run of a gate came to: `notes` are the `XFAIL` lines to print,
+	## `problems` fail the run.
+	Verdict : { notes : List(Str), problems : List(Str) }
+
+	## Judge a property's fixed-example check. `log` is its report's
+	## `run.log` (one `[roc crashed] <subject>: <rule>: ...` line per failed
+	## example) and `report` its `report.json`. A crash of a known subject by
+	## an allocation rule (`retained`, `bytes grew`) is expected; any other
+	## crash, a failed example that did not crash, or a known subject that
+	## no longer fails is a problem.
+	judge_check : { member : Str, build : Str, code : I32, log : Str, report : Str, known : List({ subject : Str, defect : Str }) } -> Verdict
+	judge_check = |{ member, build, code, log, report, known }| {
+		crashes = log.split_on("\n").keep_if(|line| line.starts_with("[roc crashed] ")).map(|line| line.drop_prefix("[roc crashed] "))
+		failed = report.split_on("\"outcome\":\"failed\"").len() - 1
+		excused = |line| known.any(|k| line.starts_with("${k.subject}: retained") or line.starts_with("${k.subject}: bytes grew"))
+		unexpected = crashes.drop_if(excused).map(|line| "${member} (${build}): ${line}")
+		gone = known.drop_if(|k| crashes.any(|line| line.starts_with("${k.subject}: "))).map(|k| "XPASS ${k.subject} (${build}) no longer shows its known defect; remove its entry from Scaling.known_defects and design.md: ${k.defect}")
+		silent = if code != 0 and failed > crashes.len() {
+			["${member} (${build}): ${(failed - crashes.len()).to_str()} examples failed without a crash; see its report"]
+		} else if code != 0 and crashes.is_empty() {
+			["${member} (${build}): check exited ${code.to_str()} with no failed example; see its report"]
+		} else {
+			[]
+		}
+		notes = crashes.keep_if(excused).map(|line| "XFAIL ${line} (${build}): known defect: ${defect_of(known, line)}")
+		{ notes, problems: unexpected.concat(gone).concat(silent) }
+	}
+
+	## Judge one `bench` workload's run (`bench WORKLOAD --fail-on=max-growth,super-linear`)
+	## from its exit status and its report text. The instructions' ceiling
+	## is the workload's `max_growth`, judged by `bench`; requested bytes,
+	## which `bench` reports but does not hold to it, must grow no faster
+	## than the same ceiling, since a copy shows in bytes long before
+	## `memcpy` shows in instructions. A known defect must show in the
+	## bytes and excuses the instructions' ceiling; a failed case is never
+	## excused.
+	judge_bench : { workload : Str, build : Str, code : I32, output : Str, known : List(Known) } -> Verdict
+	judge_bench = |{ workload, build, code, output, known }| {
+		block = Scaling.block_of(output, workload)
+		copying = Scaling.bytes_over(block)
+		failed_case = block.contains("FAILED")
+		label = "${workload} (${build})"
+		if failed_case {
+			return { notes: [], problems: ["${label}: a case failed; see its report"] }
+		}
+		match known.first() {
+			Ok(k) =>
+				if copying {
+					{ notes: ["XFAIL ${label}: requested bytes ${Scaling.growth_line(block, "requested bytes")}; known defect: ${k.defect}"], problems: [] }
+				} else {
+					{ notes: [], problems: ["XPASS ${label} no longer shows its known defect in requested bytes; remove its entry from Scaling.known_defects and design.md: ${k.defect}"] }
+				}
+			Err(_) => {
+				instructions = if (code != 0) ["${label}: bench exited ${code.to_str()}: instructions ${Scaling.growth_line(block, "instructions")}; ${Scaling.verdict_line(block)}"] else []
+				bytes = if (copying) ["${label}: requested bytes ${Scaling.growth_line(block, "requested bytes")}, over ${Scaling.ceiling_name(block)}"] else []
+				{ notes: [], problems: instructions.concat(bytes) }
+			}
+		}
+	}
+
+	## The lines of `bench`'s report for one workload: from its header line
+	## to the next workload's header or the end of the report.
+	block_of : Str, Str -> Str
+	block_of = |output, workload| {
+		lines = output.split_on("\n")
+		header = |line| line.starts_with("${workload}  (")
+		after = lines.drop_first(lines.find_first_index(header) ?? lines.len())
+		rest = after.drop_first(1)
+		end = rest.find_first_index(|line| line.contains("  (workload, ") or line.contains("  (scenario")) ?? rest.len()
+		Str.join_with(after.take_first(1).concat(rest.take_first(end)), "\n")
+	}
+
+	## The growth `bench` fitted for one metric (`instructions`,
+	## `requested bytes`), or `not reported`.
+	growth_line : Str, Str -> Str
+	growth_line = |block, metric|
+		match block.split_on("\n").find_first(|line| line.trim().starts_with("${metric} ")) {
+			Ok(line) => line.trim().drop_prefix(metric).trim()
+			Err(_) => "not reported"
+		}
+
+	## `bench`'s verdict on the workload's `max_growth`.
+	verdict_line : Str -> Str
+	verdict_line = |block| block.split_on("\n").find_first(|line| line.trim().starts_with("max_growth ")).map_ok(Str.trim) ?? "no max_growth verdict"
+
+	## The workload's declared ceiling, as `bench` prints it.
+	ceiling_name : Str -> Str
+	ceiling_name = |block| match verdict_line(block).drop_prefix("max_growth ").split_on(":").first() {
+		Ok(name) => name
+		Err(_) => "Unlimited"
+	}
+
+	## Whether requested bytes grow faster than the declared ceiling beyond
+	## doubt: `bench`'s class for them, or the lower end of its range, is
+	## above it. A step or an irregular cost is not judged.
+	bytes_over : Str -> Bool
+	bytes_over = |block| match (class_rank(growth_line(block, "requested bytes")), ceiling_rank(ceiling_name(block))) {
+		(Ok(rank), Ok(ceiling)) => rank > ceiling
+		_ => False
+	}
+
+	## A table of every workload's growth, one row per workload and build.
+	table : List({ build : Str, workload : Str, block : Str, verdict : Str }) -> Str
+	table = |rows| {
+		head = "| build | workload | instructions | requested bytes | verdict |\n|---|---|---|---|---|"
+		body = rows.map(|r| "| ${r.build} | ${r.workload} | ${short(growth_line(r.block, "instructions"))} | ${short(growth_line(r.block, "requested bytes"))} | ${r.verdict} |")
+		Str.join_with([head].concat(body), "\n")
+	}
+}
+
+keyed_turn : List(Str) -> List(Str)
+keyed_turn = |ops| ops.map(|op| "keyed-turn-scaling ${op}").concat(ops.map(|op| "keyed-turn ${op}"))
+
+defect_of : List({ subject : Str, defect : Str }), Str -> Str
+defect_of = |known, line| match known.find_first(|k| line.starts_with("${k.subject}: ")) {
+	Ok(k) => k.defect
+	Err(_) => ""
+}
+
+## A growth line's class up to its first `:` or `;`.
+short : Str -> Str
+short = |line| line.split_on(":").first() ?? line
+
+## How fast a growth class grows, as `bench` names it: 0 constant, 1 log n,
+## 2 linear, 3 n log n, 4 quadratic, 5 cubic; `n^k` is placed by its
+## exponent, and `between A and B` by A. A step or an irregular cost has no
+## rank.
+class_rank : Str -> Try(F64, [Unranked])
+class_rank = |line| {
+	class = short(line).trim()
+	if class.starts_with("between ") {
+		class_rank(class.drop_prefix("between ").split_on(" and ").first() ?? "")
+	} else if class.starts_with("n^") {
+		match F64.from_str(class.drop_prefix("n^").split_on(" ").first() ?? "") {
+			Ok(k) if k < 0.05 => Ok(1)
+			Ok(k) if k < 1 => Ok(1 + k)
+			Ok(k) => Ok(2 * k)
+			Err(_) => Err(Unranked)
+		}
+	} else if class.starts_with("constant") {
+		Ok(0)
+	} else if class.starts_with("log n") {
+		Ok(1)
+	} else if class.starts_with("linear") {
+		Ok(2)
+	} else if class.starts_with("n log n") {
+		Ok(3)
+	} else if class.starts_with("quadratic") {
+		Ok(4)
+	} else if class.starts_with("cubic") {
+		Ok(5)
+	} else {
+		Err(Unranked)
+	}
+}
+
+## A declared `max_growth` on the same scale as `class_rank`.
+ceiling_rank : Str -> Try(F64, [Unranked])
+ceiling_rank = |name| match name {
+	"Constant" => Ok(0)
+	"Logarithmic" => Ok(1)
+	"Linear" => Ok(2)
+	"NLogN" => Ok(3)
+	"Quadratic" => Ok(4)
+	"Cubic" => Ok(5)
+	_ => Err(Unranked)
+}
+
+## A copy is over a logarithmic ceiling, a log-sized cost is within it,
+## and a range is placed by its lower end.
+expect class_rank("linear: 16 B per unit of size") == Ok(2)
+expect class_rank("between log n and cubic: 1.2 M fixed") == Ok(1)
+expect class_rank("n^0.23 (sub-linear): 257.2 k growing") == Ok(1.23)
+expect class_rank("a step between n=1000 and n=2000") == Err(Unranked)
+
+expect {
+	block = "keyed-turn put  (workload, 5 cases)\n    instructions     constant\n    requested bytes  linear: 16 B per unit of size\n  max_growth Logarithmic: within"
+	Scaling.bytes_over(block) and Scaling.ceiling_name(block) == "Logarithmic"
+}
+
+## A report's block ends at the next workload.
+expect {
+	output = "a  (workload, 2 cases)\n    instructions     linear\nb  (workload, 2 cases)\n    instructions     constant\n"
+	Scaling.growth_line(Scaling.block_of(output, "b"), "instructions") == "constant" and Scaling.growth_line(Scaling.block_of(output, "a"), "instructions") == "linear"
+}
+
+## A known subject's allocation failure is expected; another subject's, or
+## another rule's, is a problem; a known subject that passes is an XPASS.
+expect {
+	known = [{ subject: "g remove", defect: "d" }, { subject: "g put", defect: "d" }]
+	log = "[roc crashed] g remove: bytes grew: x\n[roc crashed] g update: commands differ: y\n"
+	report = "{\"outcome\":\"failed\"},{\"outcome\":\"failed\"}"
+	v = Scaling.judge_check({ member: "g", build: "size", code: 1, log, report, known })
+	v.notes.len() == 1 and v.problems == ["g (size): g update: commands differ: y", "XPASS g put (size) no longer shows its known defect; remove its entry from Scaling.known_defects and design.md: d"]
+}
+
+## A failed example that did not crash is never excused.
+expect {
+	known = [{ subject: "g remove", defect: "d" }]
+	v = Scaling.judge_check({ member: "g", build: "size", code: 1, log: "[roc crashed] g remove: retained 9\n", report: "\"outcome\":\"failed\" \"outcome\":\"failed\"", known })
+	v.problems == ["g (size): 1 examples failed without a crash; see its report"]
+}
+
+## A known workload passes only while its bytes still show the copy.
+expect {
+	k = { compiler: "c", suites: ["s"], lowerings: ["size"], subjects: ["w"], defect: "d" }
+	copying = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  linear: 16 B\n  max_growth Logarithmic: within"
+	flat = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  constant\n  max_growth Logarithmic: within"
+	Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, known: [k] }).problems.is_empty() and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: flat, known: [k] }).problems.len() == 1 and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, known: [] }).problems.len() == 1
+}

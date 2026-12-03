@@ -5,6 +5,7 @@
 #     blueprint run site                   # build the site into dist/
 #     blueprint run serve                  # serve dist/ on localhost
 #     blueprint run fuzz -- --time 600     # a fuzz campaign, never run in CI
+#     blueprint run scaling                # the engine's scaling gates, never run in CI
 #     blueprint tasks                      # list every task
 #     blueprint update                     # refresh Blueprint.lock
 #
@@ -108,6 +109,9 @@ config = [
 	# or the named ones, or `-- --shard K/N` of them as CI runs them.
 	Task("fuzz-smoke", [Use("engine"), Run(["scripts/fuzz_smoke.roc", "--"])]),
 	Task("sizes", [Use("engine"), Run(["scripts/check_sizes.roc", "--"])]),
+	# The engine's scaling gates in every lowering, local only:
+	# `blueprint run scaling -- [--smoke] [--lowering size] [GATE...]`.
+	Task("scaling", [Use("engine"), Run(["scripts/scaling.roc", "--"])]),
 	# A fuzz campaign, local only: `blueprint run fuzz -- --time 600 [TARGET...]`.
 	Task("fuzz", [Use("engine"), Run(["scripts/fuzz.roc", "--"])]),
 	# The release assets: `blueprint run release -- --version 0.3.0`.
