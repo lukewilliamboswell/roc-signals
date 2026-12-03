@@ -60,8 +60,8 @@ Counts := [].{
 		}
 	}
 
-	## The kernel's count of the same turn (see `Count`): what the structure
-	## vectors' `evaluations` column records.
+	## The kernel's count of the same turn (see `Count`): what the reference
+	## traces of `Vectors` record.
 	kernel_evaluations : List(Reference.Node), Reference.Held, Reference.Held, List(Str) -> U64
 	kernel_evaluations = |tree, before, after, writes| root(tree, { before, after, writes, count: Kernel }, Bool.False).evals
 
@@ -101,8 +101,8 @@ Scope : { vals : List(Val), wrs : List(Str) }
 World : { before : Reference.Held, after : Reference.Held, writes : List(Str), count : Count }
 
 ## Whose count of reads: the engine's (work counter 21), or the kernel's
-## (`oracle/turns`' `Turns.Expect`, the `evaluations` column of the
-## structure vectors), which leaves out `Guard`, `Control` and `Watch`,
+## (`fuzz/turns`' `Work`, the evaluations of the reference traces in
+## `Vectors`), which leaves out `Guard`, `Control` and `Watch`,
 ## counts a `Pair`'s text and its watch as one joined reader, and does not
 ## model the document shortcuts.
 Count : [Engine, Kernel]
@@ -368,11 +368,11 @@ expect {
 ## condition and the root's text are read.
 expect Counts.turn([When(One(0), [Show(0)], [])], [], [("", 1)], [""]) == { evals: 3, created: 2, disposed: 2, layers: [1] }
 
-## Every vector Lean wrote agrees with the kernel's count, step by step.
+## Every reference trace agrees with the kernel's count, step by step.
 expect Vectors.good.keep_if(|trace| Counts.replay(trace) != Agrees).map(|trace| trace.name) == []
 
 ## Every known-bad trace that only a count rejects is rejected by the
-## kernel's count at the step Lean rejects it, and agrees before it.
+## kernel's count at the step the kernel rejects it, and agrees before it.
 expect {
 	count_only = Vectors.bad.keep_oks(
 		|trace| match trace.label {

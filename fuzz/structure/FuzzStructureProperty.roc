@@ -92,9 +92,9 @@ import Vectors
 ##   removal, or a reader that settled on one new value beside one old one
 ##   shows up as a different text. The series' shape shares are held to
 ##   minimums (`valued_tally`);
-## - in mode 6 the program and clicks of one vector Lean wrote
-##   (`Vectors`) run as a valued session, so the engine meets every tree the
-##   value model is held to;
+## - in mode 6 the tree and clicks of one entry of `trees.txt` run as a
+##   valued session, so the engine meets every tree the value model is
+##   held to against the turn kernel (`Vectors`);
 ## - the session frees everything it allocated.
 
 Node : Reference.Node
@@ -1103,7 +1103,7 @@ run_input = |{ mode, tree, events }| {
 		# may name any number, so it replays the vector its first byte names,
 		# counted round the file.
 		at = (tree.first() ?? 0).to_u64() % Vectors.good.len()
-		vector = Vectors.good.get(at) ?? crash "structure: the vector file is empty"
+		vector = Vectors.good.get(at) ?? crash "structure: trees.txt holds no tree"
 		_tally = run_valued(vector.tree, Vectors.clicks(vector))
 		{}
 	} else if mode == 3 {
@@ -1186,7 +1186,7 @@ fixed_cases = [
 	ex("valued-halving-derive", 4, [1, 65, 0, 2, 0, 128, 2, 0], [0, 0, 0, 0, 0, 0, 0, 0]),
 	ex("valued-switch-of-inner-derive", 4, [1, 5, 0, 1, 15, 1, 2, 14, 0, 2, 1, 5, 0, 0, 1, 5, 0, 0, 1, 5, 0, 0, 12, 0, 1], [0, 2, 0, 2, 0, 3, 0, 2, 0, 3]),
 ].concat(
-	# Mode 6: the programs and clicks of `vectors.trace`, through the engine.
+	# Mode 6: the trees and clicks of `trees.txt`, through the engine.
 	Vectors.good.map_with_index(|vector, at| ex("vector-${vector.name}", 6, [at.to_u8_wrap()], [])),
 )
 

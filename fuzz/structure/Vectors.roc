@@ -1,18 +1,42 @@
-import "vectors.trace" as good_source : Str
-import "vectors-bad.trace" as bad_source : Str
+import "trees.txt" as trees_source : Str
+import turns.Incremental
 import Reference
+import Translation
 
-## The structure vectors `oracle/turns` writes (`blueprint run oracle`),
-## parsed, and replayed against the value model alone. `oracle/README.md`
-## states the grammar. Lean decides what a turn means; these vectors are how
-## the Roc value model (`Reference`) is held to it, and the target runs the
-## same programs through the engine (`FuzzStructureProperty`, mode 6).
+## The structure target's trees (`trees.txt`) and the traces the turn
+## kernel writes for them (`Translation`): the reference traces, the page
+## and the evaluations due after every click, and the known-bad traces,
+## what each known-bad algorithm of `Incremental` shows on the same clicks,
+## with the first observation at which the kernel rejects it. The value
+## model (`Reference`) is held to them here and the count model in
+## `Counts`; the target runs the same trees and clicks through the engine
+## (`FuzzStructureProperty`, mode 6).
 ##
 ## The comparison is the value model's: the page's texts in document order,
-## button labels included, and the number of buttons. A vector's evaluation
-## counts are parsed and kept, and the count model compares them
-## (`Counts.replay`, the kernel's count): a known-bad trace that only a count
-## rejects is accepted by the page, and is listed as such (`seen_by`).
+## button labels included, and the number of buttons. A trace's evaluation
+## counts are the count model's to compare (`Counts.replay`, the kernel's
+## count): a known-bad trace that only a count rejects is accepted by the
+## page, and is listed as such (`seen_by`).
+##
+## `trees.txt` holds one entry per tree, a line starting with `#` is a
+## comment, and tokens are separated by spaces:
+##
+## ```
+## tree <name>
+## prog <node> ...
+## clicks <k> ...
+## ```
+##
+## `prog` is the tree as a list of `Reference.Node` values in its own tag
+## names: `(Show i)`, `(Guard i)`, `(Control i)`, `(Bump i)`, `(Bump2 i j)`,
+## `(Pair i j)`, `(Watch k i)`, `(When sel (yes...) (no...))`,
+## `(Switch sel (a...) (b...) (c...))`, `(Layer kind i (body...))` and
+## `(Each sel (body...))`, where a selector `sel` is `(One i)` or
+## `(Two i j)`. `clicks` are the choices of a session, each the index of a
+## live button in document order, counting from 0. The trees are the
+## target's valued byte examples decoded, hand-written trees for shapes
+## those do not hold, seeded trees, and a tree on which the known-bad
+## algorithm `NoWalk`, which the others do not expose, is rejected.
 Vectors := [].{
 
 	## How a known-bad trace is rejected: by the page, by the evaluation count,
@@ -34,13 +58,34 @@ Vectors := [].{
 	## step at which the page differs or the click names no button.
 	Verdict : [Accepted, Rejected({ observation : [Page, Button], step : U64 })]
 
-	## The traces of `fuzz/structure/vectors.trace`.
+	## The reference trace of every tree.
 	good : List(Trace)
-	good = parse(good_source)
+	good = trees.map(
+		|t| {
+			seen = Translation.reference(t.tree, t.clicks)
+			{ name: t.name, label: Reference, tree: t.tree, page: seen.page, steps: seen.steps.map(|step| { button: step.button, page: step.page, evaluations: Counted(step.evaluations) }) }
+		},
+	)
 
-	## The traces of `fuzz/structure/vectors-bad.trace`.
+	## What each known-bad algorithm shows on the trees' clicks, where the
+	## kernel rejects it: at most three traces per algorithm, from the first
+	## trees that expose it.
 	bad : List(Trace)
-	bad = parse(bad_source)
+	bad = Incremental.bugs.join_map(
+		|bug| {
+			rejected = trees.keep_oks(
+				|t| {
+					seen = Translation.observed(bug, t.tree, t.clicks)
+					match Translation.rejection(t.tree, seen) {
+						Ok({ observation, step }) =>
+							Ok({ name: t.name, label: KnownBad({ algorithm: Incremental.bug_name(bug), observation, step }), tree: t.tree, page: seen.page, steps: seen.steps.map(|s| { button: s.button, page: s.page, evaluations: Counted(s.evaluations) }) })
+						Err(Accepted) => Err(Accepted)
+					}
+				},
+			)
+			rejected.take_first(3)
+		},
+	)
 
 	## Replay a trace against the value model alone, with no engine.
 	replay : Trace -> Verdict
@@ -68,7 +113,7 @@ Vectors := [].{
 	clicks : Trace -> List(U8)
 	clicks = |trace| trace.steps.fold([], |out, step| out.append(0).append(step.button.to_u8_wrap()))
 
-	## The known-bad algorithms of `vectors-bad.trace`, each with the
+	## The known-bad algorithms of `bad`, each with the
 	## observations the value model rejects its traces by: `[Count]` when the
 	## page agrees on every one of them, so only a count model sees it.
 	seen_by : List(Trace) -> List({ algorithm : Str, observations : List(Observation) })
@@ -108,77 +153,44 @@ is_button = |text| !text.is_empty() and text.to_utf8().all(|byte| byte == '+')
 
 # ------------------------------------------------------------------ parsing
 
-## The traces of a vector file. A line that does not fit the grammar
-## crashes naming it: a vector the replay cannot read is never skipped.
-parse : Str -> List(Trace)
-parse = |source| {
-	empty = { name: "", label: Reference, tree: [], page: [], steps: [] }
+## A tree and the click choices its session makes.
+Tree : { name : Str, tree : List(Reference.Node), clicks : List(U64) }
+
+## The trees of `trees.txt`. A line that does not fit the grammar crashes
+## naming it: a tree the replay cannot read is never skipped.
+trees : List(Tree)
+trees = {
+	empty = { name: "", tree: [], clicks: [] }
 	var $out = []
-	var $trace = empty
+	var $entry = empty
 	var $line_number = 0.U64
-	for line in source.split_on("\n") {
+	for line in trees_source.split_on("\n") {
 		$line_number = $line_number + 1
-		at = "Vectors: line ${$line_number.to_str()}"
+		at = "trees.txt: line ${$line_number.to_str()}"
 		words = line.split_on(" ").keep_if(|word| !word.is_empty())
 		match words {
 			[] => {}
 			[first, ..] if first.starts_with("#") => {}
-			["trace", .. as rest] => {
-				$trace = { ..empty, name: Str.join_with(rest, " ") }
-			}
-			["variant", algorithm, observation, step] => {
-				label = KnownBad({ algorithm, observation: observation_of(observation, at), step: number(step, at) })
-				$trace = { ..$trace, label }
+			["tree", .. as rest] => {
+				$entry = { ..empty, name: Str.join_with(rest, " ") }
 			}
 			["prog", .. as rest] => {
-				$trace = { ..$trace, tree: tree_of(Str.join_with(rest, " "), at) }
+				$entry = { ..$entry, tree: tree_of(Str.join_with(rest, " "), at) }
 			}
-			["page", .. as rest] => {
-				$trace = { ..$trace, page: rest.map(text_of) }
+			["clicks", .. as rest] => {
+				$out = $out.append({ ..$entry, clicks: rest.map(|word| number(word, at)) })
+				$entry = empty
 			}
-			["step", ..] => {
-				$trace = { ..$trace, steps: $trace.steps.append(step_of(line, at)) }
-			}
-			["end"] => {
-				$out = $out.append($trace)
-				$trace = empty
-			}
-			_ => crash "${at} is not a vector line: ${line}"
+			_ => crash "${at} is not a tree line: ${line}"
 		}
 	}
 	$out
-}
-
-observation_of : Str, Str -> Observation
-observation_of = |word, at| match word {
-	"page" => Page
-	"count" => Count
-	"button" => Button
-	_ => crash "${at}: ${word} is not an observation"
 }
 
 number : Str, Str -> U64
 number = |word, at| match U64.from_str(word) {
 	Ok(value) => value
 	Err(_) => crash "${at}: ${word} is not a number"
-}
-
-## A leaf as the page shows it: a `Pair`'s `x~d~y` is the text
-## `pair x~d~y`; every other leaf is its own text.
-text_of : Str -> Str
-text_of = |leaf| if (leaf.contains("~")) "pair ${leaf}" else leaf
-
-## `step <k> | <leaf> ... | <n>`, with `-` for no count recorded.
-step_of : Str, Str -> Step
-step_of = |line, at| match line.drop_prefix("step").split_on("|") {
-	[button, page, count] => {
-		evaluations = match count.trim() {
-			"-" => Uncounted
-			counted => Counted(number(counted, at))
-		}
-		{ button: number(button.trim(), at), page: page.split_on(" ").keep_if(|word| !word.is_empty()).map(text_of), evaluations }
-	}
-	_ => crash "${at}: a step has three parts: ${line}"
 }
 
 ## A tree in the Roc tag names, as `prog` writes it.
@@ -359,13 +371,15 @@ held_to = |traces, file| {
 	!traces.is_empty()
 }
 
-## The value model draws every page of every reference vector: the Roc
-## reference agrees with Lean on the trees the generator builds.
-expect held_to(Vectors.good, "fuzz/structure/vectors.trace")
+## The value model draws every page the kernel draws for every tree: the
+## structure target's reference agrees with the turn kernel on the trees
+## the generator builds.
+expect held_to(Vectors.good, "the reference traces")
 
 ## The value model rejects every known-bad trace by the page at the step
-## Lean names, and accepts by the page every trace only a count rejects.
-expect held_to(Vectors.bad, "fuzz/structure/vectors-bad.trace")
+## the kernel names, and accepts by the page every trace only a count
+## rejects.
+expect held_to(Vectors.bad, "the known-bad traces")
 
 ## Which known-bad algorithm the value model sees, and by what. Those seen
 ## only by `Count` need the count model (`Counts.replay`); the page
@@ -375,18 +389,18 @@ expect held_to(Vectors.bad, "fuzz/structure/vectors-bad.trace")
 expect {
 	actual = Str.join_with(Vectors.seen_by(Vectors.bad).map(|entry| "${entry.algorithm}: ${Str.inspect(entry.observations)}"), "\n")
 	expected =
-		\\twoPassInner: [Count, Page]
-		\\twoPassOuter: [Count]
-		\\noJoinKeep: [Count]
-		\\noJoinClear: [Page]
-		\\perWrite: [Page]
-		\\rowReset: [Page]
-		\\rowResurrect: [Page]
-		\\noWalk: [Page]
-		\\underSig: [Count, Page]
-		\\pruneWakes: [Count]
+		\\two-pass-inner: [Count, Page]
+		\\two-pass-outer: [Count]
+		\\no-join-keep: [Count]
+		\\no-join-clear: [Page]
+		\\per-write: [Page]
+		\\row-reset: [Page]
+		\\row-resurrect: [Page]
+		\\no-walk: [Page]
+		\\under-sig: [Count, Page]
+		\\prune-wakes: [Count]
 	if actual != expected {
-		crash "vectors-bad.trace: the value model sees the known-bad algorithms as\n${actual}"
+		crash "the known-bad traces: the value model sees the known-bad algorithms as\n${actual}"
 	}
 	True
 }
