@@ -29,6 +29,7 @@ Targets := [].{
 		{ name: "service-wire", main: "fuzz/service-wire/main.roc", property: "fuzz/service-wire/FuzzServiceWireProperty.roc", suite: "fuzz/service-wire/main.roc" },
 		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "turns", main: "fuzz/turns/main.roc", property: "fuzz/turns/FuzzTurnsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "markup", main: "fuzz/markup/main.roc", property: "fuzz/markup/FuzzMarkupProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
