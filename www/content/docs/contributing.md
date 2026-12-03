@@ -845,7 +845,7 @@ standalone builds use their own app as the suite root.
 |---|---|
 | `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
-| `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
+| `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `wire-encode-scaling`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
 | `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
@@ -872,6 +872,14 @@ shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `--opt=size`, `--opt=dev`, `--opt=speed --specialize=no` and
 `--opt=speed --specialize=yes`, and replays each selected member's fixed
 examples on every one of those builds, beside its own profile's replay.
+
+`wire-encode-scaling` is the same kind of gate for worker payloads: it
+encodes and decodes n and 8n items of each container shape through
+`WireCodec` and holds the 8n one below 24 times the bytes of the n one. It
+sits in `fuzz/suites/FuzzCodecs.roc` and is replayed in that suite's
+specialized profile only, because under Boxy every derived encode of
+refcounted items copies its output (design.md's compiler limitations); it
+moves into `FuzzScaling` once the compiler is fixed.
 
 The driver builds each selected suite once, verifies its complete
 `--list-targets` inventory, then selects each member with `--target=NAME`.
