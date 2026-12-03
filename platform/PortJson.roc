@@ -120,7 +120,7 @@ PortJson := [].{
 		## The caller's type, named so its derived codec can be asked for.
 		Shape : a
 		encode_shape = Shape.encoder_for(Format.Default)
-		match encode_shape(value, Out.(PortJsonBody.Out.{ text: [], blobs: [], files: [], depth: 0, over: False })) {
+		match encode_shape(value, { text: [], blobs: [], files: [], depth: 0, over: False }) {
 			Ok(Out.(out)) if out.over => Err(TooDeep)
 			Ok(Out.(out)) => Ok({ json: Str.from_utf8(out.text) ?? crash "internal: PortJson wrote text that is not UTF-8", blobs: out.blobs, files: out.files })
 		}
@@ -159,11 +159,11 @@ PortJson := [].{
 	## The encoder's output, opaque so an application's handwritten encoder
 	## can only pass it on through the format's hooks: it cannot write text
 	## the hooks did not, or reset the nesting count that makes `encode`
-	## refuse a value nested past `max_depth`. It wraps a transparent body
-	## from the unexposed `PortJsonBody`, as `WireCodec.Enc` wraps one,
-	## because an opaque record holding a file loses its unique hold on its
-	## lists (https://github.com/roc-lang/roc/issues/13081).
-	Out :: PortJsonBody.Out
+	## refuse a value nested past `max_depth`. It holds the JSON text so far,
+	## the blobs and files it has written, how many containers enclose what
+	## it writes next, and whether a container was met at the nesting bound,
+	## which makes the encode a refusal.
+	Out :: { text : List(U8), blobs : List(List(U8)), files : List(FileInternal.File), depth : U64, over : Bool }
 
 	## A cursor passed between a message type's parsing hooks. A handwritten
 	## parser passes on the next cursor returned by its format's hooks; it
@@ -537,13 +537,13 @@ PortJson := [].{
 			}
 			Out.(outer) = out
 			within = outer.depth + 1
-			start = Entries.(PortJsonBody.Entries.{ items: List.with_capacity(count), blobs: outer.blobs, files: outer.files, over: outer.over })
+			start = { items: List.with_capacity(count), blobs: outer.blobs, files: outer.files, over: outer.over }
 			Entries.(collected) = write_entries(
 				start,
 				|Entries.(current), write_key, write_value| {
-					Out.(key) = write_key(Out.(PortJsonBody.Out.{ text: [], blobs: current.blobs, files: current.files, depth: within, over: current.over }))?
-					Out.(value) = write_value(Out.(PortJsonBody.Out.{ text: [], blobs: key.blobs, files: key.files, depth: within, over: key.over }))?
-					Ok(Entries.(PortJsonBody.Entries.{ items: current.items.append((key.text, value.text)), blobs: value.blobs, files: value.files, over: value.over }))
+					Out.(key) = write_key({ text: [], blobs: current.blobs, files: current.files, depth: within, over: current.over })?
+					Out.(value) = write_value({ text: [], blobs: key.blobs, files: key.files, depth: within, over: key.over })?
+					Ok({ items: current.items.append((key.text, value.text)), blobs: value.blobs, files: value.files, over: value.over })
 				},
 			)?
 			var $text = outer.text.append(open_curly)
@@ -553,7 +553,7 @@ PortJson := [].{
 				}
 				$text = $text.concat(key).append(colon).concat(value)
 			}
-			Ok(Out.(PortJsonBody.Out.{ text: $text.append(close_curly), blobs: collected.blobs, files: collected.files, depth: outer.depth, over: collected.over }))
+			Ok({ text: $text.append(close_curly), blobs: collected.blobs, files: collected.files, depth: outer.depth, over: collected.over })
 		}
 
 		## Open a dictionary's object.
@@ -742,7 +742,7 @@ PortJson := [].{
 		encode_bytes = |_, bytes, Out.(out)| {
 			index = out.blobs.len()
 			text = out.text.concat(Str.to_utf8("{\"$bytes\":${index.to_str()}}"))
-			Ok(Out.(PortJsonBody.Out.{ text, blobs: out.blobs.append(bytes), files: out.files, depth: out.depth, over: out.over }))
+			Ok({ text, blobs: out.blobs.append(bytes), files: out.files, depth: out.depth, over: out.over })
 		}
 
 		## `Wire.Bytes`: the blob a marker names, shared, not copied.
@@ -770,7 +770,7 @@ PortJson := [].{
 			file = FileInternal.attachment_file(attachment)
 			index = out.files.len()
 			text = out.text.concat(Str.to_utf8("{\"$file\":${index.to_str()}}"))
-			Ok(Out.(PortJsonBody.Out.{ text, blobs: out.blobs, files: out.files.append(file), depth: out.depth, over: out.over }))
+			Ok({ text, blobs: out.blobs, files: out.files.append(file), depth: out.depth, over: out.over })
 		}
 
 		## A file: the one a marker names.
@@ -797,7 +797,7 @@ PortJson := [].{
 	## A dictionary being encoded, opaque as `Out` is and for the same
 	## reasons: an application's encoder passes it on through the format's
 	## hooks and cannot build one.
-	Entries :: PortJsonBody.Entries
+	Entries :: { items : List((List(U8), List(U8))), blobs : List(List(U8)), files : List(FileInternal.File), over : Bool }
 }
 
 ## The private reader metadata, never an application-facing codec type.
@@ -1317,21 +1317,21 @@ skip_value = |state| {
 
 ## Apply `f` to the encoder's text.
 write : PortJson.Out, (List(U8) -> List(U8)) -> PortJson.Out
-write = |PortJson.Out.(out), f| PortJson.Out.(PortJsonBody.Out.{ text: f(out.text), blobs: out.blobs, files: out.files, depth: out.depth, over: out.over })
+write = |PortJson.Out.(out), f| { text: f(out.text), blobs: out.blobs, files: out.files, depth: out.depth, over: out.over }
 
 ## The encoder inside one more container.
 inside : PortJson.Out -> PortJson.Out
-inside = |PortJson.Out.(out)| PortJson.Out.(PortJsonBody.Out.{ text: out.text, blobs: out.blobs, files: out.files, depth: out.depth + 1, over: out.over })
+inside = |PortJson.Out.(out)| { text: out.text, blobs: out.blobs, files: out.files, depth: out.depth + 1, over: out.over }
 
 ## The encoder back at the depth `depth` of the container it closes.
 outside : PortJson.Out, U64 -> PortJson.Out
-outside = |PortJson.Out.(out), depth| PortJson.Out.(PortJsonBody.Out.{ text: out.text, blobs: out.blobs, files: out.files, depth, over: out.over })
+outside = |PortJson.Out.(out), depth| { text: out.text, blobs: out.blobs, files: out.files, depth, over: out.over }
 
 ## A container met at the nesting bound: a `null` stands where it would
 ## be, its contents are not visited, so encoding cannot run out of stack,
 ## and the encode is marked to be refused, so the text is never sent.
 too_deep : PortJson.Out -> PortJson.Out
-too_deep = |PortJson.Out.(out)| PortJson.Out.(PortJsonBody.Out.{ text: out.text.concat(Str.to_utf8("null")), blobs: out.blobs, files: out.files, depth: out.depth, over: True })
+too_deep = |PortJson.Out.(out)| { text: out.text.concat(Str.to_utf8("null")), blobs: out.blobs, files: out.files, depth: out.depth, over: True }
 
 ## A comma, unless the container was just opened with `open`.
 separate : PortJson.Out, U8 -> PortJson.Out

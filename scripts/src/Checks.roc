@@ -120,7 +120,6 @@ Checks := [].{
 			{ name: "wire-custom-codec", expectation: Compiles },
 			{ name: "port-opaque-out", expectation: Rejected(["an instance of PortJson.Out"]) },
 			{ name: "port-opaque-state", expectation: Rejected(["an instance of PortJson.State"]) },
-			{ name: "port-opaque-body", expectation: Rejected(["The package import `pf.PortJsonBody` does not name a public module", "an instance of PortJson.Out"]) },
 			{ name: "port-custom-codec", expectation: Compiles },
 			{ name: "wire-record-key", expectation: Rejected(["which does not have a method named encode_key_start", "which does not have a method named parse_key_start"]) },
 			{ name: "wire-nominal-key", expectation: Rejected(["which does not have a method named encode_key_start", "which does not have a method named parse_key_start"]) },
