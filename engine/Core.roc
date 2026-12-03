@@ -7173,6 +7173,7 @@ ViewParts(ctx, q, k, v, tb, vw) : {
 	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
 	kept : (vw -> U64),
 	window_of : (vw -> Core.Window),
+
 	## For the probe's `ViewHeld` only: the view's ordered keys, given its
 	## table, and the table version it is up to date with.
 	held : (vw, tb -> { keys : List(k), version : U64 }),
