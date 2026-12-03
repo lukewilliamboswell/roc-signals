@@ -222,8 +222,13 @@ SpecSuite := [].{
 
 	## The browser build of an app or test app (built by `build!`).
 	wasm_of : Options, Str -> Str
-	wasm_of = |o, name|
-		if SpecSuite.web_opt(o, "dev") == "size" {
+	wasm_of = |o, name| SpecSuite.wasm_at(o, name, SpecSuite.web_opt(o, "dev"))
+
+	## The browser build of `name` when its development build compiles at
+	## `dev_opt`: a development build substituted by `size` is the size build.
+	wasm_at : Options, Str, Str -> Str
+	wasm_at = |o, name, dev_opt|
+		if dev_opt == "size" {
 			SpecSuite.size_wasm_of(o, name)
 		} else {
 			"${o.build_dir}/wasm/${name}/app.wasm"
@@ -252,9 +257,14 @@ SpecSuite := [].{
 	## Distinct artifacts and their actual allocation contracts. A substituted
 	## size build is measured once, with size's guarantees rather than dev's.
 	allocation_builds : Options, Str -> List({ opt : Str, wasm : Str })
-	allocation_builds = |o, name|
+	allocation_builds = |o, name| SpecSuite.allocation_builds_at(o, name, SpecSuite.web_opt(o, "dev"))
+
+	## `allocation_builds` when the development build compiles at `dev_opt`
+	## (`web_opt(o, "dev")`, which the compiler profile decides).
+	allocation_builds_at : Options, Str, Str -> List({ opt : Str, wasm : Str })
+	allocation_builds_at = |o, name, dev_opt|
 		[
-			{ opt: SpecSuite.web_opt(o, "dev"), wasm: SpecSuite.wasm_of(o, name) },
+			{ opt: dev_opt, wasm: SpecSuite.wasm_at(o, name, dev_opt) },
 			{ opt: "size", wasm: SpecSuite.size_wasm_of(o, name) },
 		].fold([], |kept, build| if (kept.contains(build)) kept else kept.append(build))
 
@@ -755,4 +765,20 @@ expect {
 	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-next", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
 	SpecSuite.allocation_builds(o, "fixture") == [{ opt: "dev", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }]
 		and SpecSuite.browser_label(o, "fixture") == "fixture"
+}
+
+## A compiler whose profile substitutes `size` for development Wasm (a
+## `wasm32` `dev` row, as in CompilerProfile's fixture table) has one
+## artifact, measured once with size's guarantees; any other development
+## mode is a build of its own.
+expect {
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-old", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	[
+		SpecSuite.allocation_builds_at(o, "fixture", "size"),
+		SpecSuite.allocation_builds_at(o, "fixture", "speed"),
+	]
+		== [
+			[{ opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
+			[{ opt: "speed", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
+		]
 }
