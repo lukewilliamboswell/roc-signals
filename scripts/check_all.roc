@@ -452,7 +452,7 @@ script_pins! = || {
 stable_release : Str -> Try(Str, Str)
 stable_release = |blueprint| {
 	prefix = "https://github.com/roc-lang/roc/releases/download/"
-	releases = blueprint.split_on(prefix).drop_first(1).map(|rest| rest.split_on("/").first() ?? "")
+	releases = blueprint.split_on(prefix).drop_first(1).map(|rest| (rest.split_on("\"").first() ?? "").split_on("/").first() ?? "")
 	match releases {
 		[] => Err("Blueprint.roc downloads no roc-stable release from ${prefix}")
 		[release, ..] if release != "" and releases.all(|other| other == release) => Ok(release)
@@ -464,7 +464,10 @@ stable_release = |blueprint| {
 expect {
 	base = "https://github.com/roc-lang/roc/releases/download"
 	one = "\"${base}/0.1.0/roc-linux_x86_64-0.1.0.tar.gz\"\n\"${base}/0.1.0/roc-linux_arm64-0.1.0.tar.gz\""
-	stable_release(one) == Ok("0.1.0") and stable_release("${one}\n\"${base}/0.2.0/roc.tar.gz\"").is_err() and stable_release("Recipes.roc_nightly(\"nightly-1\")").is_err()
+	# Blueprint.roc's own shape: the release ends one quoted URL, and later URLs name it through an interpolation.
+	interpolated = Str.concat("$", "{base}")
+	recipe = "base = \"${base}/0.1.0\"\nmatch system {\n\t\"x86_64-linux\" => Archive(\"${interpolated}/roc.tar.gz\", TarGz, \"roc/roc\")\n}"
+	stable_release(one) == Ok("0.1.0") and stable_release(recipe) == Ok("0.1.0") and stable_release("${one}\n\"${base}/0.2.0/roc.tar.gz\"").is_err() and stable_release("Recipes.roc_nightly(\"nightly-1\")").is_err()
 }
 
 ## The scripts `roc-stable` runs pin its release. The root `roc` builds
