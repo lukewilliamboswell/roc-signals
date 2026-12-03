@@ -65,7 +65,10 @@ import SpecFiles
 ##   element losing focus and `focus` to the one gaining it, when handlers
 ##   listen.
 ## - `fill` is Playwright's: it types into an enabled text input or textarea
-##   that can hold the value, as one `input` event.
+##   that can hold the value, as one `input` event. Plain Enter in a textarea
+##   adds a line feed at the end of its value the same way.
+## - `context-menu` delivers one `contextmenu` and nothing else: no press,
+##   no focus change and never the browser's menu.
 ## - Work assertions (design.md, "Work assertions") read the engine's work
 ##   counters (`Scm.metric_names`); at every one the runner also checks that
 ##   the engine's per-opcode counters agree with the commands the oracle
@@ -3999,9 +4002,31 @@ SpecRunner := [].{
 		if v == "" and Dom.live_value(Dom.node(s1.dom, i), "value") == "" {
 			return Ok(s1)
 		}
+		Ok(SpecRunner.type_value(program, s1, i, v))
+	}
+
+	## The focused control `i` now holds `v`, typed by the user: one `input`
+	## event carries it, and `change` follows when focus leaves.
+	type_value : Program(state), S(state), U64, Str -> S(state)
+	type_value = |program, s, i, v| {
 		# An input that echoes the held value makes it moot.
-		s2 = if (s1.deferred == Held(v)) { ..s1, deferred: NoValue } else s1
-		Ok(SpecRunner.fire_if(program, SpecRunner.set_attr(s2, i, "value", v), i, "input", v))
+		s1 = if (s.deferred == Held(v)) { ..s, deferred: NoValue } else s
+		SpecRunner.fire_if(program, SpecRunner.set_attr(s1, i, "value", v), i, "input", v)
+	}
+
+	## Plain Enter's default in a focused textarea: a line feed at the end of
+	## its value, where the step puts the caret (replay places it there in
+	## Chrome before the key goes down), as one `input`. A textarea that could
+	## not take it is refused as `fill` refuses it, and so is a keydown turn
+	## that moved focus away, since the browser would edit the new focus.
+	enter_line : Program(state), S(state), U64 -> Try(S(state), Str)
+	enter_line = |program, s, i| {
+		if !SpecRunner.attached(s.dom, i) or s.focused != i + 1 {
+			return Err("press Enter: its keydown moved focus away from the textarea, so where its line break goes is not modelled")
+		}
+		v = "${SpecRunner.value_of(s.dom, i)}\n"
+		SpecRunner.fill_refusal(Dom.node(s.dom, i), v) ? |why| "press Enter in a textarea that ${why}"
+		Ok(SpecRunner.type_value(program, s, i, v))
 	}
 
 	## Deliver one keyboard phase with the entry selected by the rendered map.
@@ -4156,7 +4181,10 @@ SpecRunner := [].{
 			}
 			else if key.key == "Enter" {
 				n = Dom.node($s.dom, down_index)
-				if SpecRunner.link_href(n).is_ok() or (!key.ctrl and !key.meta and (Dom.html_tag(n, "button") or (Dom.html_tag(n, "input") and ["button", "submit", "reset"].contains(Dom.input_type(n))))) {
+				if Dom.html_tag(n, "textarea") and !key.ctrl and !key.alt and !key.shift and !key.meta {
+					$s = SpecRunner.enter_line(program, $s, down_index)?
+				}
+				else if SpecRunner.link_href(n).is_ok() or (!key.ctrl and !key.meta and (Dom.html_tag(n, "button") or (Dom.html_tag(n, "input") and ["button", "submit", "reset"].contains(Dom.input_type(n))))) {
 					$s = SpecRunner.key_activate(program, $s, down_index, key)?
 				}
 				else if Dom.html_tag(n, "input") and !key.ctrl and !key.meta and ["file", "color"].contains(Dom.input_type(n)) {

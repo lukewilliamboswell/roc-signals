@@ -4211,10 +4211,22 @@ function keys and caret-only movement have no modelled change.
 Modified Enter on a link has platform-dependent navigation, download or
 new-context defaults. Both runners refuse it unless the app prevented the
 default, for any Ctrl, Alt, Shift or Meta modifier. Plain Enter remains
-supported. The model does not type text or edit a caret. Both runners
+supported. The model does not type text or keep a caret, with one
+exception that needs neither: plain Enter in a textarea, unprevented, is its
+line break. The step first puts the caret at the end of the value (replay
+moves it there, as a user would with Ctrl+End, wherever a click left it),
+so the value gains `"\n"` at the end with one `input`, as `fill` delivers
+it, and `change` on blur as for any typed text. A read-only textarea, a
+line the `maxlength` cannot hold and a keydown turn that moves focus away
+fail the step, as `fill` refuses, instead of guessing what the browser does
+with them; Chrome checks the value it actually took. Modelling the line is
+chosen over an opt-in such as `:allow-default`, which would let the browser
+act where the oracle cannot follow, so a later `expect-value` would mean
+something in Chrome only. Both runners
 refuse an unprevented default they cannot model: printable keys or Space without
 Ctrl/Meta, Backspace/Delete and Ctrl/Meta+A/C/V/X/Y/Z in text entry; Enter
-in textarea or contenteditable; arrows, Home, End and PageUp/PageDown in
+with any modifier in a textarea, whose effect varies by system; Enter in
+contenteditable; arrows, Home, End and PageUp/PageDown in
 selects, radios and number, range, date, time, month, week or datetime-local
 inputs. These key/control rules and their input-type selectors are data in
 `Scm.roc`, emitted once for Chrome rather than restated there. A prevented

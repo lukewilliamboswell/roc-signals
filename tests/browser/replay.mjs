@@ -777,6 +777,11 @@ async function observeKeyInput(page, state) {
         if (key.startsWith("modified:")) return (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) && event.key === key.slice(9);
         return event.key === key;
       }));
+      // Plain Enter in a textarea is modelled (`SpecRunner.enter_line`):
+      // keep the control and its value before any handler, to check the
+      // browser's default against the model once the key is down.
+      const plainEnter = event.key === "Enter" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
+      if (event.type === "keydown" && html("textarea") && plainEnter) window.__specLine = { target, value: target.value, readOnly: target.readOnly, maxLength: target.maxLength };
       pending = { event, refused };
     };
     for (const type of ["keydown", "keyup"]) window.addEventListener(type, capture, true);
@@ -796,6 +801,24 @@ async function flushKeyInput(page) {
   await page.evaluate(() => window.__flushKeyInput?.()).catch((error) => {
     if (!/Execution context was destroyed|Cannot find context/.test(error.message)) throw error;
   });
+}
+
+// Plain Enter in a textarea, unprevented: the caret the step put at the end
+// of the value must have taken one line feed there, refused as `fill` refuses
+// a value the control cannot hold (`SpecRunner.enter_line`, same messages).
+async function checkLine(page) {
+  const problem = await page.evaluate(() => {
+    const line = window.__specLine;
+    delete window.__specLine;
+    if (!line) return null;
+    const want = `${line.value}\n`;
+    if (!line.target.isConnected || document.activeElement !== line.target) return "press Enter: its keydown moved focus away from the textarea, so where its line break goes is not modelled";
+    if (line.readOnly) return "press Enter in a textarea that is read-only";
+    if (line.maxLength >= 0 && want.length > line.maxLength) return `press Enter in a textarea that cannot hold ${JSON.stringify(want)}: it is longer than its maxlength ${line.maxLength}`;
+    if (line.target.value !== want) return `press Enter left the textarea holding ${JSON.stringify(line.target.value)}, not ${JSON.stringify(want)}`;
+    return null;
+  });
+  if (problem) throw new Error(problem);
 }
 
 // Keep the actual KeyboardEvent until dispatch has returned. A passive CDP
@@ -821,6 +844,13 @@ async function press(page, step, state) {
   }
   page.keyFacts = [];
   page.keyFactsError = null;
+  // The step puts a textarea's caret at the end of its value, where plain
+  // Enter's line feed goes in both runners; the native model has no caret.
+  if (step.key.key === "Enter") await page.evaluate(() => {
+    delete window.__specLine;
+    const e = document.activeElement;
+    if (e?.namespaceURI === "http://www.w3.org/1999/xhtml" && e.localName === "textarea" && (e.selectionStart !== e.value.length || e.selectionEnd !== e.value.length)) e.setSelectionRange(e.value.length, e.value.length);
+  });
   await observeKeyInput(page, state);
   let pressed = false, released = false;
   try {
@@ -833,6 +863,7 @@ async function press(page, step, state) {
       const down = page.keyFacts.find((fact) => fact.type === "keydown");
       if (!down) throw new Error("press is missing physical keydown evidence");
       if (down.refused && !down.prevented) throw new Error("press has an unmodelled browser default; use fill for text input or prevent it with a keymap");
+      if (!down.prevented) await checkLine(page);
     });
     // Navigation caused by down has the ordinary bounded fresh-mount wait.
     // Only then release the physical key, with capture installed in that

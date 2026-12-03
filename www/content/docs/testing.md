@@ -567,10 +567,21 @@ varies by platform. A keymap that prevents it permits the step. Plain Enter
 on a link remains supported, and this driver restriction does not limit
 production keyboard handling.
 
-Use `fill` for text entry. A press refuses an unprevented default the native
+Plain Enter in a textarea is its line break: the step puts the caret at the
+end of the value, wherever an earlier click left it, and unless a keymap
+prevents the key the textarea's value gains `"\n"` at the end, delivered as
+one `input` event, as `fill` would deliver it. A read-only textarea, one
+whose `maxlength` the line would pass, and a keydown handler that moves
+focus away all fail the step in both runners. So a composer that sends on
+Ctrl+Enter is tested by pressing plain Enter, checking the value with
+`expect-value` and that nothing was sent, then pressing `Control+Enter`.
+The step never inserts anywhere else, because the native model has no
+caret.
+
+Use `fill` for other text entry. A press refuses an unprevented default the native
 model cannot reproduce: printable keys and Space without Ctrl/Meta,
-Backspace/Delete and Ctrl/Meta+A/C/V/X/Y/Z in text entry, Enter in textarea
-or contenteditable, and arrows/Home/End/PageUp/PageDown in selects, radios
+Backspace/Delete and Ctrl/Meta+A/C/V/X/Y/Z in text entry, Enter with any
+modifier in a textarea, Enter in contenteditable, and arrows/Home/End/PageUp/PageDown in selects, radios
 and number, range, date, time, month, week or datetime-local inputs. The
 refusal rules and their input-type selectors are emitted from `Scm.roc`;
 Chrome checks the actual event's `defaultPrevented`. A keymap that prevents

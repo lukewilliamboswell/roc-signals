@@ -232,7 +232,7 @@ Scm := [].{
 	unmodelled_key_defaults : List({ control : Str, keys : List(Str) })
 	unmodelled_key_defaults = [
 		{ control: "text", keys: ["printable", "Backspace", "Delete", "primary:A", "primary:C", "primary:V", "primary:X", "primary:Y", "primary:Z"] },
-		{ control: "textarea", keys: ["Enter"] },
+		{ control: "textarea", keys: ["modified:Enter"] },
 		{ control: "link", keys: ["modified:Enter"] },
 		{ control: "editable", keys: ["Enter"] },
 		{ control: "choice", keys: ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"] },
