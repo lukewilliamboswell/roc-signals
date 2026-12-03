@@ -62,6 +62,19 @@ for (const dir of ["icons/hicolor", "applications", "mime/packages"]) fs.mkdirSy
 fs.mkdirSync(desktop.XDG_CONFIG_HOME, { recursive: true });
 let browser;
 let installed = false;
+// Target.closeTarget answers once Chrome has begun closing the page, not once
+// its tab is gone. A launch the app's launch_handler (focus-existing) sends to
+// an existing client can pick that closing tab, which is then destroyed under
+// it: Chrome answers "Failed to launch" with no page. Wait until the page has
+// left Chrome's targets before the next launch.
+async function close(page) {
+  await page.closeTarget();
+  const deadline = Date.now() + 10000;
+  while ((await browser.send("Target.getTargets")).targetInfos.some(({ targetId }) => targetId === page.targetId)) {
+    assert.ok(Date.now() < deadline, `the page ${page.targetId} was still open 10 s after Target.closeTarget`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
 let chromeLog = "";
 try {
   fs.writeFileSync(file, "Example document");
@@ -97,7 +110,7 @@ try {
     action: origin + fileAction,
     accepts: [{ mediaType: "application/example", fileExtensions: [".example"] }],
   }]);
-  await installPage.closeTarget();
+  await close(installPage);
 
   const expectText = (page, id, value) => page.waitForFunction((target, text) =>
     document.querySelector(`[data-testid="${target}"]`)?.textContent === text, { timeout: 10000 }, id, value);
@@ -112,7 +125,7 @@ try {
   await opened.send("Page.reload");
   await expectText(opened, "status", "No launch");
   await expectText(opened, "launch-count", "0");
-  await opened.closeTarget();
+  await close(opened);
 
   // CDP launches the installed app at the URL produced from Chrome's parsed
   // protocol handler. The real page decodes it and strips just its launch data.
