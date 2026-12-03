@@ -257,9 +257,8 @@ test! = |input| {
 	match rich.value {
 		Ok(value) => match WireCodec.try_encode(value) {
 			Ok(payload) => {
-				# TODO(https://github.com/roc-lang/roc/issues/13217): remove this
-				# workaround note once the compiler fix is available. Raw checks the
-				# same strict whole item without constructing an unused Value tree.
+				# Raw checks the strict whole item without building a Value tree
+				# the check would not use.
 				well_formed : Try(Cbor.Raw, _)
 				well_formed = Cbor.Raw.from_bytes(payload)
 				if well_formed.is_err() {
