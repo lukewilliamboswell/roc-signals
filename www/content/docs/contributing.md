@@ -43,10 +43,9 @@ recipe ready.
 | `engine/` | The pure Roc engine package (`main.roc`), its authoring types and its host interface (`EngineHost.roc`). The engine implements scheduling (`Core.roc`, `Sig.roc`), reconciliation (`Reconcile.roc`), requests (`FxCore.roc`) and tables and their views (`TableCore.roc`, `View.roc`, `Seq.roc`). Its internal test root is `main-fuzz.roc`. |
 | `platform/` | The Web platform wraps the engine's authoring API and adds the HTML and SVG vocabularies, hosted worker effects, the Wasm host and JavaScript runtime, and the native spec runner. Its internal `main-fuzz.roc` also exposes the Web oracle and spec parser for properties that exercise them. |
 | `tests/` | Native lifetime contracts, browser contract tests and the apps they drive (`tests/apps/`, for example `store` for cells read and written at depth, `writes` for decisions, resets and `also`, `table` for a table and its table views, `selection` for keyed selections read by the rows of a table view and an `each`, `ordered` for an ordered table drawn through a filtered, counted ordered view, `remount` for `remount_on`, `files` for file handles, `file-effects` for operations on files, `ports` for ports, `worker-typed` for the task API, `deep-payload` for the payload's nesting bound, `prepared` for preparations, `tasks` for jobs that read and build files, `outbox` for posting requests and `gather` for one question split over several jobs, with the platform's fuzz targets of the effect channel and the controls beside their test apps as `fuzz-<subject>.roc`), the Chrome spec replay, and the release check helper |
-| `fuzz/` | The platform's fuzz targets of the shared support (the spec, wire and port formats, generated site trees, and tables with their views) and of the engine's pure cores (read signatures and write sets, a table's changes, a view kept from them, the request lifecycle and the reconciliation plan) |
+| `fuzz/` | The platform's fuzz targets of the shared support (the spec, wire and port formats, generated site trees, and tables with their views), of the engine's pure cores (read signatures and write sets, a table's changes, a view kept from them, the request lifecycle and the reconciliation plan), and the turn kernel that says what a turn means (`fuzz/turns`, below, [The reference models](#the-reference-models)) |
 | `examples/` | The example apps, each with its specs, any fuzz targets of its own pure logic (`fuzz-<subject>.roc`), and any JavaScript of its own beside it (the port handlers of the Reading List, the Status Page and the Million-Row Explorer, `ports.mjs`; the simulated service of Conduit, Field Notes and the Status Page, `backend.mjs`; the Log Explorer's `log-timings` element, `timings.mjs`, the Status Page's `latency-feed-monitor`, `feed-monitor.mjs`, and the Million-Row Explorer's `query-meter`, `meter.mjs`); `examples/shared/` holds the JavaScript several examples load (the `plume-chart` and `worker-pool-panel` elements) |
 | `cli/` | The source of `signals.roc`, the tool app authors run to create, serve, build and test an app (below) |
-| `oracle/` | The reference models in Lean 4 (`turns`, what a turn means; `tables`, a table's changes and its views) and the programs that write the fuzz targets' vector files (below, [The reference models](#the-reference-models)) |
 | `benchmarks/` | The js-framework-benchmark adapter |
 | `scripts/` | Roc scripts behind the tasks; shared modules in `scripts/src/` |
 | `www/` | This website; `www/samples/` holds every code sample the docs show, each a file `check` compiles and, for a sample app, tests |
@@ -141,7 +140,6 @@ These are the development environment's Blueprint tasks, not an app's
 | `blueprint run fuzz-smoke -- [TARGET...]` | Every registered fuzz target's fixed examples on plain optimized native builds, or the named targets; `-- --shard K/N` runs shard K of N, as CI does; never explores |
 | `blueprint run sizes -- [--runtime-only]` | Check shipped JavaScript Brotli sizes (gzip is reported); without the flag, also build and report each example's shipping module and development-only scripts |
 | `blueprint run fuzz -- [--time S] [TARGET...]` | A fuzz campaign (600 s of exploration per target by default), local only: CI never runs one |
-| `blueprint run oracle` | Local only, never in CI: build the Lean reference models under `oracle/`, run their fixed checks and require every vector file they write to equal the checked-in one. Needs `lake` on `PATH` ([The reference models](#the-reference-models)) |
 | `blueprint run api` | Build and audit the API reference alone, including methods inherited through public aliases, without rebuilding the site examples |
 | `blueprint run site -- [--base-url URL] [--tool-url URL]` | Build the website, the API docs and the example apps into `dist/`; check sample highlighting, copying, themes and contrast in Chrome |
 | `blueprint run serve -- [DIR] [--port N]` | Serve `dist/` at `127.0.0.1:8000/roc-signals/`, its published path, or `DIR` at the root |
@@ -788,7 +786,9 @@ sets against exact sets, at indices past 64), `fuzz/table-changes`
 drawn rows, against a filter, a sort and a slice of a plain list),
 `fuzz/fx-core` (`FxCore`'s request lifecycle against a model with an
 explicit depth for every follow-up) and `fuzz/reconcile` (`Reconcile.plan`
-applied to lists of up to thousands of keys), and `fuzz/table-write-matrix`
+applied to lists of up to thousands of keys), `fuzz/turns` (the turn
+kernel's incremental algorithm against its reference, with no engine at
+all), and `fuzz/table-write-matrix`
 (every single-key keyed write of `TableCore.Table` and `Engine.Table`, from
 every state one key can be in, against a pure reference),
 `fuzz/ordered-place-matrix` (every single write of an ordered table of up to
@@ -799,15 +799,11 @@ structural invariants). `fuzz/ordered-view` drives the engine: an ordered
 table drawn by `ordered_view_counted`, `ordered_view` and
 `ordered_view_where`, checked against the `Dom.roc` oracle, the settle check
 and the exact rows created, removed and moved. `fuzz/structure` also
-replays the vector files the Lean reference models write.
-`fuzz/table-changes` and `fuzz/view-follow` also replay fixed histories
-whose every turn states its outcome, kept as Roc values beside each
-target (`ChangeVectors.roc`, `FollowVectors.roc`), whose lists the Lean
-reference models write ([The reference models](#the-reference-models)):
-`roc test` on the target's root replays them against its model and the
-real code and fails naming the history and the turn at which they
-disagree, and the target's fixed examples replay them through the real
-code, so `fuzz-smoke` does too.
+holds its models and the engine to the traces the turn kernel writes
+([The reference models](#the-reference-models)). `fuzz/table-changes` and
+`fuzz/view-follow` also run their turns as a `Model.Machine` under
+`roc test` and visit every session of a few turns of a small world,
+failing with the shortest trace that breaks a rule.
 
 `fuzz/startup-placeholders` checks readiness and scoped replacement against a
 separate list-based FIFO/lifetime model. Its histories include cold-frame
@@ -1036,43 +1032,38 @@ layout and browser navigation.
 
 ## The reference models
 
-`oracle/` holds the reference semantics in Lean 4: `oracle/turns` says
-what a turn means (the page, the local state that survives, how one
-event's writes compose, which readers a turn must evaluate), and
-`oracle/tables` transliterates a table's changes and its views and checks
-them exhaustively over small scopes. They write the vector files that
-`fuzz/structure`, `fuzz/table-changes` and `fuzz/view-follow` replay, so
-the Roc reference inside each target is held to the Lean one.
-`oracle/README.md` lists the modules, what each is trusted for, and the
-grammar of every vector file.
+`fuzz/turns` holds the reference semantics of a turn in Roc: a kernel of
+programs as data (`Kernel`), the page from scratch and a turn as "apply
+the event's writes, then render again" (`Meaning`), a second
+specification of the work a turn may do (`Work`), the incremental
+algorithm of `design.md` with one known-bad variant per gap a turn can
+open (`Incremental`), the rules that hold an algorithm to both
+specifications (`Rules`) and the kernel's program generator (`Programs`).
+It imports nothing of the engine or the platform. Its `roc test` searches
+every click sequence of its hand-written programs and of the first
+programs of a tiny generated world, and requires `Model.check_mutants` to
+kill every known-bad variant; its fixed examples and campaigns decode
+programs from bytes.
 
-`fuzz/structure` imports its vector files as text (`Vectors.roc`). The
-table targets' vectors are Roc values: `oracle/tables` writes the
-`vectors` list at the end of `ChangeVectors.roc` and `FollowVectors.roc`,
-and keeps the types and comments above it as they are. `roc test` on the target's
-root replays every vector against the target's Roc reference alone and
-fails naming the vector and the step at which it disagrees; the structure
-target also requires its value model to reject every known-bad trace in
-`vectors-bad.trace` as the trace's label says. The target's fixed examples
-run the same vectors through the real code, so `fuzz-smoke` holds the
-engine, `TableCore` and `View` to them too.
+`fuzz/structure` translates each tree of `trees.txt` into a kernel program
+(`Translation.roc`), and `Vectors.roc` has the kernel write a trace of it
+when the target is tested: the page after each click, the evaluations the
+turn must make, and the traces each known-bad variant gets wrong. `roc
+test` holds the target's value model and count model to them, failing
+naming the trace and the step; every known-bad trace must be rejected at
+the step the kernel rejects it. The target's fixed examples run the same
+trees through the engine. To cover a new shape, add a tree and its clicks
+to `trees.txt`.
 
-Install [elan](https://github.com/leanprover/elan), which installs `lake`
-in `~/.elan/bin` and reads the Lean release from `oracle/lean-toolchain`;
-the projects need nothing else and nothing from the network. With that
-directory on `PATH` (`PATH=$HOME/.elan/bin:$PATH`),
-`blueprint run oracle` builds both, runs their gates and fails if a vector
-file it writes differs from the checked-in one. CI does not install Lean,
-so run it yourself whenever a change touches `oracle/` or a vector file.
+A table's changes and its table views are checked by `fuzz/table-changes`
+and `fuzz/view-follow`, each against a model of its own and over every
+session of a small world under `roc test`.
 
 A change to what a turn, a table or a table view means lands in one pull
-request, in this order: `design.md`; the Lean model; the Roc reference in
-the fuzz target; the vector files, written by the models (copy them from
-`.build/oracle/` after a run). A vector file, or a vector list, is never
-edited by hand. When
-the engine and a Lean model disagree, the model decides unless `design.md`
-says otherwise; a disagreement between the model and `design.md` is a
-design change.
+request, in this order: `design.md`; the reference in `fuzz/turns` or the
+table target's model; then the engine. When the engine and a reference
+disagree, the reference decides unless `design.md` says otherwise; a
+disagreement between a reference and `design.md` is a design change.
 
 ## Performance
 

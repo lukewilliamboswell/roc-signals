@@ -4413,36 +4413,44 @@ type, which no propagation check can.
 ### The reference semantics
 
 What a turn means is stated twice: in prose here, and as an executable
-reference in Lean 4 under `oracle/`. `oracle/turns` holds a kernel of
-programs as data, the reference (the page from scratch, and a turn as
-"apply the event's writes, then render again": a local state lives exactly
-while its identity is live, and one event's writes compose in order) and,
-separately, a second specification of the work a turn may do (which
-readers it must evaluate, what each must see, which texts it sets and
-which scopes it creates). `oracle/tables` transliterates a table's changes
-and its views and states what the record and a view mean beside them. Each
-module says what it is trusted for; the incremental algorithms there,
-including the known-bad ones, are what is checked, never a reference.
+reference in Roc, the turn kernel under `fuzz/turns`. It holds programs as
+data, the reference (the page from scratch, and a turn as "apply the
+event's writes, then render again": a local state lives exactly while its
+identity is live, and one event's writes compose in order) and, separately,
+a second specification of the work a turn may do (which readers it must
+evaluate, what each must see, which texts it sets and which scopes it
+creates). Beside them is the incremental algorithm this document describes,
+with one known-bad variant for each ordering and identity gap a turn can
+open; the algorithms are what is checked, never a reference. The kernel
+imports nothing of the engine or the platform, so it shares no code with
+what it checks.
 
-The reference is the statement of a turn's meaning that the engine and the
-Roc references inside the fuzz targets are held to. It shares no code with
-them: they meet only through checked-in vector files the Lean side writes
-(`fuzz/structure/vectors.trace` and its known-bad companion
-`vectors-bad.trace`, whose grammar is in `oracle/README.md`, and the
-cover sets of `fuzz/table-changes` and `fuzz/view-follow`, the `vectors`
-lists of `ChangeVectors.roc` and `FollowVectors.roc`, written as Roc
-values). Each of those
-targets replays its vectors twice: its top-level `expect`s against its Roc
-reference alone, and its fixed examples through the real code (the engine,
-or `TableCore` and `View`), so every replay holds both to Lean. Every
-known-bad structure trace must be rejected at the step Lean rejects it: by
-the value model, or, for a trace whose page is right and whose work is not,
-by the count model. When the engine, a Roc reference and Lean disagree,
-Lean decides, unless this document says otherwise; a disagreement between
-Lean and this document is a design change, made here first and then in
-Lean, the Roc reference and the vectors, in one change. Lean runs on a
-contributor's machine (`blueprint run oracle`), not in CI; the vectors it
-wrote are what CI replays.
+The `turns` target is a `Model.Machine` that mounts a program and clicks
+its buttons; after every step the algorithm must keep every rule against
+the reference and the second specification. Its top-level `expect`s search
+every click sequence of hand-written programs and of the first programs of
+a tiny generated world, at an exact and an aliasing signature abstraction,
+and kill every known-bad variant as a mutant of the machine; under a
+fuzzer, programs decode from bytes by the kernel's generator.
+
+The engine and the value and count models inside the `structure` target
+are held to the same kernel. Its `Translation` makes a kernel program of a
+generated tree, and the trees of `fuzz/structure/trees.txt` become traces
+the kernel writes when the target is tested: the page after each click with
+the evaluations the turn must make, and for each known-bad variant the
+traces it gets wrong. The target's `expect`s hold its value model and count
+model to those traces, every known-bad trace rejected at the step the
+kernel rejects it (by the value model, or, for a trace whose page is right
+and whose work is not, by the count model), and its fixed examples run the
+same trees through the engine. A table's changes and its table views have
+no separate reference: `fuzz/table-changes` and `fuzz/view-follow` each
+hold `TableCore`, the generated modifier and `View` to a model of their
+own, and search every session of a small world under `roc test` beside
+their fuzzed sessions. When the engine and a reference disagree, the
+reference decides, unless this document says otherwise; a disagreement
+between a reference and this document is a design change, made here first
+and then in the reference, in one change. Every check runs in CI with the
+fuzz targets' `expect`s and fixed examples.
 
 ### The probe
 
@@ -4551,9 +4559,9 @@ know nothing of the platform.
   shares of its clicks, set at about half the shares at which the series
   finds an event's writes settled by two passes and a kept row's state
   reset, so a generator change that stops reaching these shapes fails
-  rather than passes vacuously. One mode runs the programs and clicks of
-  the structure vectors through the engine, so the engine meets every tree
-  the value model is held to.
+  rather than passes vacuously. One mode runs the trees and clicks of
+  `trees.txt`, whose traces the turn kernel writes, through the engine, so
+  the engine meets every tree the value model is held to.
 
   In the valued modes every click is also held to a **count and shape
   model** (`fuzz/structure/Counts.roc`, which imports nothing of the
@@ -4567,7 +4575,7 @@ know nothing of the platform.
   and a `derive` that recomputes an equal value carries nothing below it.
   The same model counted the kernel's way (which leaves out guards, form
   controls and watches, and counts a `Pair`'s text and watch as one reader)
-  must give every step's count in the structure vectors. A write that gives
+  must give every step's count in the kernel's traces. A write that gives
   a state the value it had is checked on its own: its turn emits no
   command, and `dirty_source_roots` and its reader's evaluation still count
   it.
@@ -4639,13 +4647,15 @@ know nothing of the platform.
     those the window gained and lost, the moves are the rows off one
     longest run that kept its order, and absorbing places at most two rows
     for each written key.
-  - Both table targets also replay fixed histories whose every turn
-    states its outcome, Roc values beside the target that `oracle/tables`
-    writes (`ChangeVectors.roc`, `FollowVectors.roc`): a top-level `expect`
-    holds the target's model to them, and its fixed examples hold the real code
-    (`TableCore`, the generated modifier and `View`, and a table view
-    site's change of its drawn rows) to them, so `fuzz-smoke` replays them
-    too.
+  - Both table targets also run their turns as a `Model.Machine` under
+    `roc test` and visit every session of a few turns of a small world:
+    keyed writes, undos, whole rewrites, copies from another history or
+    another cell, new tables, query and window changes and a turn a site
+    sits out. Each defect a table's design rules out (a change keeping the
+    latest row, changes not cleared when a writing turn begins, `kept`
+    judging a table without its phase, a `follow` that never says a change
+    reached the window, a site that draws twice) breaks a rule within two
+    turns there.
   - `fuzz/fx-core` holds `FxCore`'s request lifecycle to a model that
     numbers ids itself and tags each follow-up with its chain depth, from
     an adversarial host: the cap and refusal exactly at it, each id's fate,
@@ -4767,11 +4777,12 @@ Each check above is bounded by what it is about, and these bounds are
 part of the arrangement, not gaps a passing run closes:
 
 - The reference is about the programs its kernel can express, and the
-  structure vectors about the trees the Roc generator can build. The
+  structure traces about the trees of `trees.txt`, which the Roc
+  generator can build. The
   generator's typed levels reach scopes four deep below the root's, with
   one layer inside a row and no scope inside a row of a row; a property
   that needs a deeper shape, a timer, a job or an effect is not covered by
-  the reference or the vectors. Depth beyond the generator's levels is
+  the reference or the traces. Depth beyond the generator's levels is
   tested only on the pure cores, which take indices and lengths no app
   reaches.
 - The value model compares texts in document order and the number of
@@ -4782,11 +4793,10 @@ part of the arrangement, not gaps a passing run closes:
   only for generated programs, whose reads the count model knows. In an
   app, the settle check sees a missing read only once a walk changes what
   was missed.
-- `Seq`'s chunks are checked by `fuzz/view-follow` against a plain list,
-  not modelled in Lean.
-- The proofs in `oracle/` cover a table's changes and the static fragment
-  of propagation, and each is about its model, not about the engine; the
-  vectors are what tie a model to the code.
+- `Seq`'s chunks are checked by `fuzz/view-follow` against a plain list.
+- Every reference is checked over bounded worlds and fuzzed inputs; none
+  is proved for every program or every history. The small-world searches
+  are exhaustive only up to their depth and their menus of steps.
 - The settle check sees propagation only, and the value model what a
   generated handler wrote; neither sees a wrong reducer or decision, which
   agrees with itself. That is what [Decisions as
