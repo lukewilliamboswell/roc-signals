@@ -869,7 +869,8 @@ the engine-driving targets and are the slowest to build.
 
 `fuzz/suites/FuzzScaling.roc` is a root of its own because it is built more
 than once. Its members are allocation-scaling gates: mounting n and 4n rows
-in a table view, an `each` and plain children, a turn that redraws or
+in a table view, an `each` and plain children (through a program's mount
+and through `Core.mount`, the test harnesses' path), a turn that redraws or
 removes rows of a table view of n and 4n rows, and folding n and 4n keyed
 writes over an `Engine.Table`, each must request less than six times the
 bytes at 4n, release everything it allocated, and give the expected

@@ -10,7 +10,8 @@ import pf.Dom
 ## rows is measured for each kind of site: a table view whose row template
 ## has a text hole, one whose template is static, an `each` with a key hole,
 ## and, as controls, n static children and n static children with a handler
-## each. Two turns are measured on a table view of n and 4n rows mounted
+## each, and n static children mounted through `Core.mount`, the path the
+## test harnesses take. Two turns are measured on a table view of n and 4n rows mounted
 ## beforehand: one that rewrites every row (`update_all`), so every drawn
 ## row is marked and settled, and one that leaves every other row of 2n. The 4n
 ## case must request less than six times the bytes of the n case (a
@@ -22,7 +23,7 @@ import pf.Dom
 ## The repository builds this target in the development, shipping and
 ## both speed lowerings (`Targets.lowered_suites`), since a lost hold on a
 ## column or the route list has shown in some of them only.
-Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
+Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
 
 Input : { site : Site, count : U64 }
 
@@ -145,6 +146,16 @@ children_program = |n, handler| Engine.program(
 	),
 )
 
+## n static children mounted by `Core.mount`, which reaches `mount_elem`
+## from another caller than a program's mount: a block borrowed on this
+## path once made the harnesses' mount of n children quadratic while a
+## program's stayed linear.
+core_children_len : U64 -> U64
+core_children_len = |n| {
+	(_, cmds) = Core.take_cmds(Core.mount(Core.element("ul", [], (0.U64).until(n).fold(List.with_capacity(n), |acc, _| acc.append(Core.element("li", [], [Core.text("x")]))))), [])
+	cmds.len()
+}
+
 ## The length of the first render's commands. Everything else the mount
 ## built is dropped before it returns.
 mount_len : Input -> U64
@@ -154,6 +165,7 @@ mount_len = |{ site, count }| match site {
 	Each => init_len(each_program(count))
 	Children => init_len(children_program(count, False))
 	HandlerChildren => init_len(children_program(count, True))
+	CoreChildren => core_children_len(count)
 	RewriteTurn | RemoveTurn => crash "row-mount-scaling: a turn is measured by measured_turn!"
 }
 
@@ -203,7 +215,7 @@ test! = |input| {
 }
 
 sites : List(Site)
-sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
+sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
 
 fuzz_target = Fuzz.target_with!({
 	name: "row-mount-scaling",
@@ -211,13 +223,14 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		site: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 7 {
+			|byte| match byte % 8 {
 				0 => TableViewHole
 				1 => TableViewStatic
 				2 => Each
 				3 => Children
 				4 => HandlerChildren
-				5 => RewriteTurn
+				5 => CoreChildren
+				6 => RewriteTurn
 				_ => RemoveTurn
 			},
 		),

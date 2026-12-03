@@ -4582,8 +4582,19 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 	}
 }
 
+## Mount one authored node into the block. The block is taken apart with
+## `match` and put back together before anything else reads it: without
+## that, `--opt=speed` builds of some programs (nightly-2026-11-30-67e986d,
+## Roc 0.1.0) handed `mount_elem` its block borrowed, so every static
+## node it added copied the block's node list, and an element of n static
+## children cost O(n²) to mount. It is the shape roc-lang/roc#13624 records
+## across modules, and `add_node` works around it the same way. The
+## `CoreChildren` site of the `row-mount-scaling` gate holds it.
 mount_elem : Block(ctx), ctx, Elem(ctx), Elem(ctx), U64, List(U32), U32, U32, Bool, Bool, Scope, Tx -> (Block(ctx), Tx)
-mount_elem = |block, env, root_elem, elem, depth, path, parent, before, top, sole, scope, tx| {
+mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sole, scope, tx| {
+	block = match taken {
+		{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } => { holes, handlers, children, child_reads, child_top, nodes, tops, reads }
+	}
 	at = if (top) before else 0
 	match elem {
 		Element(authored, attrs, kids) => mount_element(block, env, root_elem, elem, authored, attrs, kids, depth, path, parent, at, top, scope, tx)
