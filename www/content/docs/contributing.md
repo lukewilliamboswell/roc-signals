@@ -1182,11 +1182,9 @@ line per skipped spec, in `check` and `blueprint run spec` alike, counts it
 as skipped (never passed) in the app's summary, and fails when an entry
 names a spec the app does not have. A spec skipped on the development build
 also runs in Chrome on an `--opt=size` build of its app, which it must pass.
-Today that is the Files app's two handle-lifetime specs, for
-[roc-lang/roc#13020](https://github.com/roc-lang/roc/issues/13020). To
-remove a skip, delete its entry once a nightly fixes the defect, with the
-note in `design.md`'s compiler limitations; a nightly not listed already
-runs the spec.
+No spec is skipped today. To remove a skip, delete its entry once a
+nightly fixes the defect, with the note in `design.md`'s compiler
+limitations; a nightly not listed already runs the spec.
 
 The tooling compiler is Roc 0.1.0, the first numbered Roc release, from
 [roc-lang/roc's releases](https://github.com/roc-lang/roc/releases/tag/0.1.0).
