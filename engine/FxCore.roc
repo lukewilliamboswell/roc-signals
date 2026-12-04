@@ -128,23 +128,26 @@ FxCore :: [].{
 	## order. Every refusal takes an id and queues its result without a slot.
 	## The site has already checked its policy before calling this function.
 	admit : Life(res), { path : List(U32), sub : Bool, progress : Bool, exclusive : U64, local : [None, Refuse(res)], busy : res, full : res } -> (Admission, Life(res))
-	admit = |{ next: id, inner, live, queue, max, counts }, { path, sub, progress, exclusive, local, busy, full }| {
-		refusal = match local {
-			Refuse(_) => local
-			None => if exclusive != 0 and live.fold(Bool.False, |held, _, entry| held or entry.exclusive == exclusive) {
-				Refuse(busy)
-			} else if live.len() >= max {
-				Refuse(full)
-			} else {
-				None
+	admit = |life, req| match life {
+		{ next: id, inner, live, queue, max, counts } => {
+			{ path, sub, progress, exclusive, local, busy, full } = req
+			refusal = match local {
+				Refuse(_) => local
+				None => if exclusive != 0 and live.fold(Bool.False, |held, _, entry| held or entry.exclusive == exclusive) {
+					Refuse(busy)
+				} else if live.len() >= max {
+					Refuse(full)
+				} else {
+					None
+				}
 			}
-		}
-		match refusal {
-			Refuse(res) => {
-				(refused, rest) = FxCore.refuse({ next: id, inner, live, queue, max, counts }, path, res)
-				(Refused(refused), rest)
+			match refusal {
+				Refuse(res) => {
+					(refused, rest) = FxCore.refuse({ next: id, inner, live, queue, max, counts }, path, res)
+					(Refused(refused), rest)
+				}
+				None => (Admitted(id), { next: id + 1, inner, live: live.insert(id, { id, path, sub, progress, exclusive }), queue, max, counts: { ..counts, issued: counts.issued + 1 } })
 			}
-			None => (Admitted(id), { next: id + 1, inner, live: live.insert(id, { id, path, sub, progress, exclusive }), queue, max, counts: { ..counts, issued: counts.issued + 1 } })
 		}
 	}
 
@@ -181,34 +184,39 @@ FxCore :: [].{
 	## and counts `cancelled`; a follow-up still waiting is dropped and
 	## counts `stale`; an id already answered costs nothing.
 	give_up : Life(res), U32 -> (Gave, Life(res))
-	give_up = |{ next: upcoming, inner, live, queue, max, counts }, id| {
-		if live.contains(id) {
-			(Cancelled, { next: upcoming, inner, live: live.remove(id), queue, max, counts: { ..counts, cancelled: counts.cancelled + 1 } })
-		} else if queue.waiting.contains(id) {
-			{ entries, waiting } = queue
-			(Dropped, { next: upcoming, inner, live, queue: { entries, waiting: waiting.remove(id) }, max, counts: { ..counts, stale: counts.stale + 1 } })
-		} else {
-			(Gone, { next: upcoming, inner, live, queue, max, counts })
-		}
+	give_up = |life, id| match life {
+		{ next: upcoming, inner, live, queue, max, counts } =>
+			if live.contains(id) {
+				(Cancelled, { next: upcoming, inner, live: drop_live(live, id), queue, max, counts: { ..counts, cancelled: counts.cancelled + 1 } })
+			} else if queue.waiting.contains(id) {
+				match queue {
+					{ entries, waiting } => (Dropped, { next: upcoming, inner, live, queue: { entries, waiting: drop_waiting(waiting, id) }, max, counts: { ..counts, stale: counts.stale + 1 } })
+				}
+			} else {
+				(Gone, { next: upcoming, inner, live, queue, max, counts })
+			}
 	}
 
 	## A surviving site at `path` takes over the orphans `ids`: their results
 	## now route to it. Each adoption counts `reparented`, so an orphan whose
 	## adopter is disposed in turn counts again when it is adopted again.
 	adopt : Life(res), List(U32), List(U32) -> Life(res)
-	adopt = |{ next: upcoming, inner, live, queue, max, counts }, path, ids| {
-		if ids.is_empty() {
-			{ next: upcoming, inner, live, queue, max, counts }
-		} else {
-			adopted = ids.fold(
-				live,
-				|table, id| match table.get(id) {
-					Ok(entry) => table.insert(id, { ..entry, path })
-					Err(_) => table
-				},
-			)
-			{ next: upcoming, inner, live: adopted, queue, max, counts: { ..counts, reparented: counts.reparented + ids.len() } }
-		}
+	adopt = |life, path, ids| match life {
+		{ next: upcoming, inner, live, queue, max, counts } =>
+			if ids.is_empty() {
+				{ next: upcoming, inner, live, queue, max, counts }
+			} else {
+				# Loop directly over the dictionary rather than folding through
+				# a closure (roc-lang/roc#13624).
+				var $table = live
+				for id in ids {
+					$table = match $table.get(id) {
+						Ok(entry) => $table.insert(id, { ..entry, path })
+						Err(_) => $table
+					}
+				}
+				{ next: upcoming, inner, live: $table, queue, max, counts: { ..counts, reparented: counts.reparented + ids.len() } }
+			}
 	}
 
 	## A result or a report arrives for `id`. One whose id is not in flight
@@ -217,17 +225,18 @@ FxCore :: [].{
 	## end it; a report never retires it. The site that receives it counts
 	## it delivered (or stale, when it does not hold the id) with [count].
 	arrive : Life(res), U32, Arrival -> (Route, Life(res))
-	arrive = |{ next: upcoming, inner, live, queue, max, counts }, id, arrival| {
-		match live.get(id) {
-			Err(_) => (Stale, { next: upcoming, inner, live, queue, max, counts: { ..counts, stale: counts.stale + 1 } })
-			Ok(entry) => match arrival {
-				Final({ ends }) => {
-					stays = entry.sub and !ends
-					(Deliver({ path: entry.path, live: stays }), { next: upcoming, inner, live: if (stays) live else live.remove(id), queue, max, counts })
+	arrive = |life, id, arrival| match life {
+		{ next: upcoming, inner, live, queue, max, counts } =>
+			match live.get(id) {
+				Err(_) => (Stale, { next: upcoming, inner, live, queue, max, counts: { ..counts, stale: counts.stale + 1 } })
+				Ok(entry) => match arrival {
+					Final({ ends }) => {
+						stays = entry.sub and !ends
+						(Deliver({ path: entry.path, live: stays }), { next: upcoming, inner, live: if (stays) live else drop_live(live, id), queue, max, counts })
+					}
+					Report => (if (entry.progress) Deliver({ path: entry.path, live: True }) else Unasked(entry.path), { next: upcoming, inner, live, queue, max, counts })
 				}
-				Report => (if (entry.progress) Deliver({ path: entry.path, live: True }) else Unasked(entry.path), { next: upcoming, inner, live, queue, max, counts })
 			}
-		}
 	}
 
 	## Count an arrival at a site: delivered to a site that holds its id,
@@ -280,13 +289,23 @@ FxCore :: [].{
 						TooBroad(q.path)
 					} else {
 						d2 = if (d1.depth > 1) { ..d1, deep: d1.deep + 1 } else d1
-						Run({ entry: q, depth: d2.depth }, { next: upcoming, inner, live, queue: { entries: entries.drop_first(1), waiting: waiting.remove(q.id) }, max, counts }, d2)
+						Run({ entry: q, depth: d2.depth }, { next: upcoming, inner, live, queue: { entries: entries.drop_first(1), waiting: drop_waiting(waiting, q.id) }, max, counts }, d2)
 					}
 				}
 			}
 		}
 	}
 }
+
+## Remove an id from the in-flight table via `Dict.update` rather than
+## `Dict.remove`, which copies under Boxy (roc-lang/roc#13087).
+drop_live : Dict(U32, FxCore.Live), U32 -> Dict(U32, FxCore.Live)
+drop_live = |live, id| live.update(id, |_| Err(Missing))
+
+## Remove an id from the waiting follow-up set via `Dict.update`
+## (roc-lang/roc#13087).
+drop_waiting : Dict(U32, {}), U32 -> Dict(U32, {})
+drop_waiting = |waiting, id| waiting.update(id, |_| Err(Missing))
 
 ## The cap decides admission: below it a request takes a slot and its id,
 ## at it the id is taken with no slot and the refusal queued.

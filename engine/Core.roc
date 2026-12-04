@@ -4949,32 +4949,40 @@ fire_kid = |block, env, path, pos, h, payload, tx| {
 ## Dispose a block's children (and its nodes); returns the orphans its
 ## nested sites left, typed by this block's environment.
 dispose_block : Block(ctx), ctx, Bool, Tx -> (List(Orphan(ctx)), Tx)
-dispose_block = |{ holes: _, handlers: _, children, child_reads: _, child_top, nodes, tops, reads: _ }, env, remove, tx| {
-	var $tx = tx
-	var $j = 0.U64
-	var $ks = children
-	var $orph = []
-	while $j < $ks.len() {
-		kid_top = child_top.get($j) ?? False
-		{ list, prev } = $ks.replace($j, noop({})) ?? crash "child"
-		(_, out, t1) = call(prev, env, Dispose(remove and kid_top), $tx)
-		$orph = $orph.concat(orphans_of(out))
-		$ks = list
-		$tx = t1
-		$j = $j + 1
-	}
-	for id in nodes {
-		$tx = release_node($tx, id)
-	}
-	if remove {
-		for id in tops {
-			$tx = emit_op($tx, 5, |c| put_u32(c, id))
+dispose_block = |block, env, remove, tx| match block {
+	{ holes: _, handlers: _, children, child_reads: _, child_top, nodes, tops, reads: _ } => {
+		var $tx = tx
+		var $j = 0.U64
+		var $ks = children
+		var $orph = []
+		while $j < $ks.len() {
+			kid_top = child_top.get($j) ?? False
+			(list, prev) = match $ks.replace($j, noop({})) {
+				Ok(r) => (r.list, r.prev)
+				Err(_) => crash "child"
+			}
+			(_, out, t1) = call(prev, env, Dispose(remove and kid_top), $tx)
+			kid_orphans = orphans_of(out)
+			if !kid_orphans.is_empty() {
+				$orph = $orph.concat(kid_orphans)
+			}
+			$ks = list
+			$tx = t1
+			$j = $j + 1
 		}
+		for id in nodes {
+			$tx = release_node($tx, id)
+		}
+		if remove {
+			for id in tops {
+				$tx = emit_op($tx, 5, |c| put_u32(c, id))
+			}
+		}
+		for id in nodes {
+			$tx = free_id($tx, id)
+		}
+		($orph, $tx)
 	}
-	for id in nodes {
-		$tx = free_id($tx, id)
-	}
-	($orph, $tx)
 }
 
 ## ------------------------------------------------------------------
