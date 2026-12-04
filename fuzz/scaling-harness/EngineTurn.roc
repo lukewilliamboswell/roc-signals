@@ -232,16 +232,21 @@ EngineTurn := [].{
 	## `turns` clicks of the aimed control leave exactly as many live
 	## allocations and live bytes as they found, at n and at 4n: a subtree
 	## mounted and disposed again (a `when` shown and hidden, a row added
-	## and removed), or one remounted, leaks nothing. `setup` must have run
-	## the same cycle once already: the command buffer and the free node
-	## ids keep the capacity a cycle grew them to, which is reuse, not a
-	## leak. A failure crashes with `${name}: leaked`.
+	## and removed), or one remounted, leaks nothing. One warm-up cycle runs
+	## first without `Dom.apply` (whose parsed strings can keep seamless
+	## slices into an earlier command buffer) so the command buffer and free
+	## node ids hold their steady-state capacity before measurement starts.
+	## A failure crashes with `${name}: leaked`.
 	cycle! : { name : Str, n : U64, setup : U64 -> Mounted(st), turns : U64 } => Fuzz.Outcome
 	cycle! = |{ name, n, setup, turns }| {
 		for size in [n, 4 * n] {
-			{ cmds, stats } = cycled!(setup(size), turns)
+			{ mounted, stats } = cycled_stats!(setup, size, turns)
 			if stats.exit_live_allocs != stats.entry_live_allocs or stats.exit_live_bytes != stats.entry_live_bytes {
-				crash "${name}: leaked: ${turns.to_str()} turns at ${size.to_str()} (the last drew ${cmds.len().to_str()} command bytes) left ${stats.exit_live_allocs.to_str()} allocations of ${stats.exit_live_bytes.to_str()} bytes live against ${stats.entry_live_allocs.to_str()} of ${stats.entry_live_bytes.to_str()}"
+				# Consume the whole `mounted` record after `finish!` so scalarized
+				# `--opt=speed` builds keep `page`, `buf` and `wbuf` live across `finish!`.
+				last_bytes = mounted.buf.len()
+				next_bytes = EngineTurn.turn(mounted).buf.len()
+				crash "${name}: leaked: ${turns.to_str()} turns at ${size.to_str()} (the last drew ${last_bytes.to_str()} command bytes, next ${next_bytes.to_str()}) left ${stats.exit_live_allocs.to_str()} allocations of ${stats.exit_live_bytes.to_str()} bytes live against ${stats.entry_live_allocs.to_str()} of ${stats.entry_live_bytes.to_str()}"
 			}
 		}
 		Fuzz.keep
@@ -307,20 +312,27 @@ measured! = |mounted| {
 	{ cmds: after.buf, stats }
 }
 
-## `turns` measured turns of a uniquely held page. As in `measured!`, the
-## last turn's commands are read after the measurement, so the page is
-## live at its end rather than dropped inside it.
-cycled! : EngineTurn.Mounted(st), U64 => { cmds : List(U8), stats : Star.Stats }
-cycled! = |mounted, turns| {
+## Warm up one cycle without `Dom.apply`, then measure one cycle and return the
+## whole mounted value beside its stats so neither Boxy (by borrowing an entry
+## parameter) nor specialized `--opt=speed` (by scalarizing and dropping unused
+## fields before `finish!`) perturbs the live allocation count.
+cycled_stats! : (U64 -> EngineTurn.Mounted(st)), U64, U64 => { mounted : EngineTurn.Mounted(st), stats : Star.Stats }
+cycled_stats! = |setup, size, turns| {
+	var $mounted = setup(size)
+	var $warm = turns
+	while $warm > 0 {
+		$mounted = EngineTurn.turn($mounted)
+		$warm = $warm - 1
+	}
 	measurement = Star.start_measure!("cycle")
-	after = turned(mounted, turns)
+	var $left = turns
+	while $left > 0 {
+		$mounted = EngineTurn.turn($mounted)
+		$left = $left - 1
+	}
 	stats = measurement.finish!()
-	{ cmds: after.buf, stats }
+	{ mounted: $mounted, stats }
 }
-
-## `turns` turns of the aimed control.
-turned : EngineTurn.Mounted(st), U64 -> EngineTurn.Mounted(st)
-turned = |mounted, turns| if (turns == 0) mounted else turned(EngineTurn.turn(mounted), turns - 1)
 
 ## The bytes a measured region left live beyond those it found.
 retained : Star.Stats -> U64
