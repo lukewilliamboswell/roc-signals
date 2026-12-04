@@ -120,20 +120,6 @@ Scaling := [].{
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an `each` or disposal turn copies and retains the cell list, row columns, free-id list or table rows under Boxy; fixed after 0.1.0",
 		},
 		{
-			compiler: "0.1.0",
-			suites: [Scaling.suite],
-			lowerings: ["speed"],
-			subjects: keyed_turn(["remove"]),
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13087: a table's keyed removal (TableCore.drop_key) copies the rows in an engine turn",
-		},
-		{
-			compiler: "nightly-2026-11-30-67e986d",
-			suites: [Scaling.suite],
-			lowerings: ["speed"],
-			subjects: keyed_turn(["remove"]),
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13087: a table's keyed removal (TableCore.drop_key) copies the rows in an engine turn",
-		},
-		{
 			compiler: "nightly-2026-11-30-67e986d",
 			suites: ["fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
