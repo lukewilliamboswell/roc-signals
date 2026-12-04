@@ -4715,7 +4715,10 @@ know nothing of the platform.
   a pass over an order's keys a write, measured in the same build (a
   closure costs many times more under Boxy), and to a requested byte a
   row (`Scaling.per_row_bounds`), which a pass over the rows or a copy of
-  the table exceeds.
+  the table exceeds. A linear budget that forbids a sort (a filtered
+  view's change of query) is held straight: its growth per row over the
+  upper half of the sweep within 5% of the lower half's
+  (`Scaling.straight`), which a sort beside it is not.
   A compiler defect that makes a gate copy in some build is declared for
   that exact compiler and lowering beside its row in the compiler
   limitations below (`Scaling.known_defects`); the gate is then expected

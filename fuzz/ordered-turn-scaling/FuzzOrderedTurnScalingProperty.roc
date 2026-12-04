@@ -54,7 +54,8 @@ import harness.EngineTurn
 ## and one requested byte a row of the table (`Scaling.per_row_bounds`;
 ## see `fuzz/ordered-write-scaling`), which a pass over the rows or a copy
 ## of the table or the order exceeds. The query's turn is linear and must not
-## sort.
+## sort: its growth per row must stay level across the sweep
+## (`Scaling.straight`), where a sort's rises with T.
 Op : [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, MoveOutside, Remove, UpdateDrawn, ReplaceDrawn, WhereInsertFront, WhereMoveFar, Scroll, Mount, Query]
 
 Input : { op : Op, rows : U64 }

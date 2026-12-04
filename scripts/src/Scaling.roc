@@ -147,7 +147,8 @@ Scaling := [].{
 			Err(_) => {
 				instructions = if (code != 0) ["${label}: bench exited ${code.to_str()}: instructions ${Scaling.growth_line(block, "instructions")}; ${Scaling.verdict_line(block)}"] else []
 				bytes = if (Scaling.bytes_over(block)) ["${label}: requested bytes ${Scaling.growth_line(block, "requested bytes")}, over ${Scaling.ceiling_name(block)}"] else []
-				rows = per_row.instructions.concat(per_row.bytes).map(|line| "${label}: ${line}")
+				curve = if (straight.contains(workload)) Scaling.straight_over(block) else []
+				rows = per_row.instructions.concat(per_row.bytes).concat(curve).map(|line| "${label}: ${line}")
 				{ notes: [], problems: instructions.concat(bytes).concat(rows) }
 			}
 		}
@@ -230,6 +231,32 @@ Scaling := [].{
 				Ok({ instructions: (large.instructions - small.instructions) / span, bytes: (large.bytes - small.bytes) / span })
 			}
 			_ => Err(Unreadable)
+		}
+	}
+
+	## Workloads whose budget is linear in T and forbids a sort (a filtered
+	## view's change of query: O(T) with `keep`, in order, no sort). A sort
+	## of the rows adds n log n, which over a sweep of a factor of 64 a
+	## linear fit absorbs, a fixed part beside it hiding the curve; but its
+	## growth per row rises with T, where a linear cost's stays level. So
+	## the growth per row over the upper half of the sweep (by its middle
+	## case) must stay within 5% of the growth over the lower half: a sort
+	## alone raises it by about a third from 1,536-12,288 to 12,288-98,304
+	## rows, and a linear cost leaves it within a percent.
+	straight : List(Str)
+	straight = ["ordered-turn query"]
+
+	## What a workload in `straight` breaks of it, or nothing.
+	straight_over : Str -> List(Str)
+	straight_over = |block| {
+		cases = cases_of(block)
+		match (cases.first(), cases.get(cases.len() // 2), cases.last()) {
+			(Ok(small), Ok(middle), Ok(large)) if small.size < middle.size and middle.size < large.size => {
+				lower = (middle.instructions - small.instructions) / (middle.size - small.size)
+				upper = (large.instructions - middle.instructions) / (large.size - middle.size)
+				if (upper > lower * 1.05) ["instructions grow ${F64.to_str(upper)} a row from ${F64.to_str(middle.size)} rows on against ${F64.to_str(lower)} below it: a cost that curves upward, as a sort does"] else []
+			}
+			_ => ["its cases could not be read for their growth per row"]
 		}
 	}
 
@@ -456,4 +483,12 @@ expect {
 	within = Scaling.per_row_over({ block, bound, reference: pass })
 	over = Scaling.per_row_over({ block: scan, bound, reference: pass })
 	(within == { instructions: [], bytes: [] }, over.instructions.len(), over.bytes.len()) == (Bool.True, 1, 1)
+}
+
+## A linear cost is straight; one with a sort beside it curves upward.
+expect {
+	line = |size, instructions| "  ${size}  50  ${instructions} M ±0.0%  1.00 us ±0.1%  10  1.0 KiB  1.0 KiB"
+	linear = Str.join_with([line("1536", "20.00"), line("12288", "125.39"), line("98304", "972.22")], "\n")
+	sorting = Str.join_with([line("1536", "42.96"), line("12288", "366.39"), line("98304", "3250.0")], "\n")
+	(Scaling.straight_over(linear), Scaling.straight_over(sorting).len()) == ([], 1)
 }

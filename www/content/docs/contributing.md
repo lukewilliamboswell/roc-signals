@@ -1211,7 +1211,9 @@ To add a workload:
    list the workload in `Scaling.per_row_bounds` too, which holds its
    growth per row to a quarter of a pass over an order's keys a write
    (`ordered-write pass`, measured in the same build) and to a requested
-   byte a row. Where
+   byte a row. A linear budget that forbids a sort goes in
+   `Scaling.straight`, which holds its growth per row level across the
+   sweep. Where
    a property counts as well as measures (`EngineTurn.counts!`), a pass
    that evaluates rows fails it even when it allocates nothing.
 4. Run `blueprint run scaling -- GATE` with Roc 0.1.0 and with the latest
