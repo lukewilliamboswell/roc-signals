@@ -849,9 +849,9 @@ standalone builds use their own app as the suite root.
 |---|---|
 | `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
-| `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `wire-encode-scaling`, `result-readers`, `port-json` |
+| `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 

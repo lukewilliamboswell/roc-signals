@@ -2,6 +2,14 @@
 app [target] {
 	p0: "../row-mount-scaling/fuzz-package.roc",
 	p1: "../table-write-scaling/fuzz-package.roc",
+	p10: "../table-reclaim-scaling/fuzz-package.roc",
+	p11: "../effects-scaling/fuzz-package.roc",
+	p12: "../wire-encode-scaling/fuzz-package.roc",
+	p13: "../port-json-scaling/fuzz-package.roc",
+	p14: "../boot-scaling/fuzz-package.roc",
+	p15: "../each-turn-scaling/fuzz-package.roc",
+	p16: "../dispose-scaling/fuzz-package.roc",
+	p17: "../row-width-scaling/fuzz-package.roc",
 	p2: "../oracle-scaling/fuzz-package.roc",
 	p3: "../keyed-turn-scaling/fuzz-package.roc",
 	p4: "../ordered-write-scaling/fuzz-package.roc",
@@ -10,11 +18,6 @@ app [target] {
 	p7: "../view-window-scaling/fuzz-package.roc",
 	p8: "../view-query-scaling/fuzz-package.roc",
 	p9: "../view-selection-scaling/fuzz-package.roc",
-	p10: "../table-reclaim-scaling/fuzz-package.roc",
-	p11: "../effects-scaling/fuzz-package.roc",
-	p12: "../wire-encode-scaling/fuzz-package.roc",
-	p13: "../port-json-scaling/fuzz-package.roc",
-	p14: "../boot-scaling/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
@@ -34,6 +37,9 @@ import p11.FuzzEffectsScalingProperty
 import p12.FuzzWireEncodeScalingProperty
 import p13.FuzzPortJsonScalingProperty
 import p14.FuzzBootScalingProperty
+import p15.FuzzEachTurnScalingProperty
+import p16.FuzzDisposeScalingProperty
+import p17.FuzzRowWidthScalingProperty
 
 target = Star.suite([
 	FuzzRowMountScalingProperty.target,
@@ -51,4 +57,7 @@ target = Star.suite([
 	FuzzWireEncodeScalingProperty.target,
 	FuzzPortJsonScalingProperty.target,
 	FuzzBootScalingProperty.target,
+	FuzzEachTurnScalingProperty.target,
+	FuzzDisposeScalingProperty.target,
+	FuzzRowWidthScalingProperty.target,
 ])
