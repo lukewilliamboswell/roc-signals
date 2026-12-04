@@ -1,0 +1,146 @@
+import star.Fuzz
+import star.Target
+import engine.Engine
+import harness.EngineTurn
+
+## A change of a keyed selection re-evaluates the rows it names, however
+## many rows are drawn. `engine/design.md`'s complexity budget gives "Keyed
+## selection change (`keyed`, `keyed_maybe`)" two rows re-evaluated, found
+## by two lookups in the site's index, never O(L) or O(W) row
+## re-evaluation, and "A turn that writes J keys of a table read by
+## `keyed_table`" J lookups and at most J row evaluations when J is less
+## than the rows drawn.
+##
+## The page is a store holding a table of T rows drawn whole by a table
+## view (`Engine.every_row`, so W = T and a cost in the rows drawn is a cost
+## in T), a selected key, a focused key and a table of picked keys; each
+## drawn row reads all three selections into its attributes. One click is a
+## decision: `keyed` moves the selected key from key 3 to key 7, `keyed-maybe`
+## moves the focus from key 3 to key 7, `keyed-table` picks key 7.
+##
+## The property measures each case at T = n and 4n: exactly 2 evaluations
+## for a selection that moves (the row it leaves and the row it selects)
+## and 1 for a picked key, no row created, moved or removed, the same
+## commands, no more retained and at most a fixed 64 more bytes requested.
+## The workloads fit retired instructions over T from 1,536 to 12,288 rows
+## drawn against `Constant`.
+Op : [Keyed, KeyedMaybe, KeyedTable]
+
+Input : { op : Op, rows : U64 }
+
+ViewSelection := [ViewSelection]
+
+store = Engine.store(
+	ViewSelection.ViewSelection,
+	{
+		items: Engine.table(Engine.Table.empty({})),
+		picked: Engine.table(Engine.Table.empty({})),
+		selected: Engine.cell(3.U64),
+		focus: Engine.cell(Selected(3.U64)),
+	}.Engine.Cells,
+)
+
+cells = store.cells()
+
+rows : U64 -> Engine.Table(U64, U64)
+rows = |n| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, key| acc.append({ key, row: key }))) ?? crash "view-selection-scaling: distinct keys refused"
+
+## The measured turn's writes.
+writes : Op -> List(Engine.Write(_))
+writes = |op| match op {
+	Keyed => [cells.selected.set(7)]
+	KeyedMaybe => [cells.focus.set(Selected(7))]
+	KeyedTable => [cells.picked.update(|table| table.insert(7, {}))]
+}
+
+program : Input -> Engine.Program(_)
+program = |{ op, rows: n }| {
+	selected = Engine.keyed(cells.selected.signal(), "selected", "")
+	focused = Engine.keyed_maybe(cells.focus.signal(), "focused", "")
+	picked = Engine.keyed_table(cells.picked, |held| if (held.is_ok()) "picked" else "")
+	Engine.program_store(
+		{},
+		|| store.with_initial(cells.items, rows(n)),
+		|| Engine.element(
+			"div",
+			[],
+			[
+				Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does(writes(op)))], []),
+				Engine.element(
+					"ul",
+					[],
+					[
+						Engine.table_view(
+							cells.items,
+							{ query: Engine.const({}), plan: |_| Engine.sort_by({ keep: |_, _| Bool.True, sort: |key, _| key }), window: Engine.const(Engine.every_row) },
+							|_key, _row| Engine.element("li", [Engine.class_s(selected.select()), Engine.attr_s("data-focus", focused.select()), Engine.attr_s("data-picked", picked.select())], []),
+						),
+					],
+				),
+			],
+		),
+	)
+}
+
+## A page of `n` rows, aimed at the measured turn.
+mounted : Op -> (U64 -> EngineTurn.Mounted(_))
+mounted = |op| |n| EngineTurn.mount(program({ op, rows: n }), { before: [], aimed: "turn" })
+
+name_of : Op -> Str
+name_of = |op| match op {
+	Keyed => "keyed"
+	KeyedMaybe => "keyed-maybe"
+	KeyedTable => "keyed-table"
+}
+
+## The rows a case's selection names.
+evaluations : Op -> U64
+evaluations = |op| match op {
+	Keyed | KeyedMaybe => 2
+	KeyedTable => 1
+}
+
+test! : Input => Fuzz.Outcome
+test! = |{ op, rows: n }| {
+	name = "view-selection-scaling ${name_of(op)}"
+	for at in [n, 4 * n] {
+		{ evals, rows_created: created, rows_moved: moved, rows_removed: removed, .. } = EngineTurn.work(mounted(op)(at))
+		got = { evals, created, moved, removed }
+		want = { evals: evaluations(op), created: 0, moved: 0, removed: 0 }
+		if got != want {
+			crash "${name}: work: a turn at ${at.to_str()} rows drawn did ${Str.inspect(got)}, but the selection names ${Str.inspect(want)}"
+		}
+	}
+	EngineTurn.gate!({ name, n, setup: mounted(op), bytes: Flat(64), commands: Same })
+}
+
+ops : List(Op)
+ops = [Keyed, KeyedMaybe, KeyedTable]
+
+fuzz_target = Fuzz.target_with!({
+	name: "view-selection-scaling",
+	examples: ops.map(|op| [1536.U64, 3072].map(|n| Fuzz.example({ name: "${name_of(op)}-${n.to_str()}", revision: "1", make: || { op, rows: n } }))).join(),
+	generator: {
+		op: Fuzz.map(Fuzz.u8, |byte| ops.get(byte.to_u64() % ops.len()) ?? Keyed),
+		rows: Fuzz.map(Fuzz.u64_in(1, 4), |k| 768 * k),
+	}.Fuzz,
+	test!,
+	show: Str.inspect,
+})
+
+## The rows drawn a workload sweeps: every row of the table is mounted
+## before each run, so the sweep stops at 12,288.
+drawn_sizes : List(U64)
+drawn_sizes = [1536, 3072, 6144, 12288]
+
+## One `bench` workload per selection: one turn on a page drawing every row
+## of `drawn_sizes`, its instructions constant in them.
+bench_workloads : List(Target)
+bench_workloads = ops.map(|op| EngineTurn.workload({ name: "view-selection ${name_of(op)}", cases: drawn_sizes, setup: mounted(op), max_growth: Constant }))
+
+## The same property, model and saved inputs used by the standalone app and
+## suite, and the workloads `fuzz/suites/EngineBench.roc` runs.
+FuzzViewSelectionScalingProperty := [].{
+	target = fuzz_target
+	workloads = bench_workloads
+}

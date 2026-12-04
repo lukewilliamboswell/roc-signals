@@ -851,7 +851,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `wire-encode-scaling`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `cell-turn-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -1182,6 +1182,19 @@ request; `bench`'s reports, with the functions that grow and the sites
 that copy, stay under `.build/scaling/<lowering>/bench/`. `--smoke` runs
 the properties only, `--lowering size` one lowering, and naming gates
 runs those. A full run takes a few minutes per compiler.
+
+The table view's gates hold the rest of its budget the same way, and
+also hold each turn's work counters to the exact counts the design names
+at both sizes (`EngineTurn.work`: evaluations, rows created, moved and
+removed): `view-window-scaling` (a change of the window, constant in the
+table and linear in the window; a move within it), `view-query-scaling`
+(a change of query rebuilds in `NLogN` of the table with no row of an
+unchanged window evaluated; an equal query or window is pruned; an event
+writing the table, the query and the window together changes the rows
+drawn once), `view-selection-scaling` (a keyed selection over every row
+drawn re-evaluates the two rows it names) and `table-reclaim-scaling`
+(a writing turn reclaims the previous writing turn's changes in their
+size, not the table's).
 
 A compiler defect that makes a gate copy in some builds is declared in
 `Scaling.known_defects`, for an exact compiler (`roc version`), the

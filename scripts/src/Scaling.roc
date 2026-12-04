@@ -69,6 +69,33 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
+			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "dev", "speed-specialize-no"],
+			subjects: [
+				"view-window-scaling move",
+				"view-window-scaling page-down-wide",
+				"view-window-scaling scroll-one-wide",
+				"view-query-scaling hide-drawn",
+				"view-query-scaling hide-undrawn",
+				"view-query-scaling together-kept",
+				"view-query-scaling together-rebuild",
+				"view-selection-scaling keyed",
+				"view-selection-scaling keyed-maybe",
+				"view-selection-scaling keyed-table",
+				"table-reclaim-scaling after-many-t",
+				"table-reclaim-scaling after-one",
+				"view-window move",
+				"view-query together-kept",
+				"view-selection keyed",
+				"view-selection keyed-maybe",
+				"view-selection keyed-table",
+				"table-reclaim after-many-t",
+				"table-reclaim after-one",
+			],
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a table-view turn copies and retains the table rows, drawn columns or ordered keys under Boxy; fixed after 0.1.0",
+		},
+		{
+			compiler: "0.1.0",
 			suites: [Scaling.suite],
 			lowerings: ["speed"],
 			subjects: keyed_turn(["remove"]),
@@ -391,11 +418,15 @@ class_rank = |line| {
 	if class.starts_with("between ") {
 		class_rank(class.drop_prefix("between ").split_on(" and ").first() ?? "")
 	} else if class.starts_with("n^") {
-		match F64.from_str(class.drop_prefix("n^").split_on(" ").first() ?? "") {
-			Ok(k) if k < 0.05 => Ok(1)
-			Ok(k) if k < 1 => Ok(1 + k)
-			Ok(k) => Ok(2 * k)
-			Err(_) => Err(Unranked)
+		if class.contains("(linear)") {
+			Ok(2)
+		} else {
+			match F64.from_str(class.drop_prefix("n^").split_on(" ").first() ?? "") {
+				Ok(k) if k < 0.05 => Ok(1)
+				Ok(k) if k < 1 => Ok(1 + k)
+				Ok(k) => Ok(2 * k)
+				Err(_) => Err(Unranked)
+			}
 		}
 	} else if class.starts_with("constant") {
 		Ok(0)
@@ -431,6 +462,8 @@ ceiling_rank = |name| match name {
 expect class_rank("linear: 16 B per unit of size") == Ok(2)
 expect class_rank("between log n and cubic: 1.2 M fixed") == Ok(1)
 expect class_rank("n^0.23 (sub-linear): 257.2 k growing") == Ok(1.23)
+expect class_rank("n^1.03 (linear): 195.3 KiB growing") == Ok(2)
+expect class_rank("n^1.3 (super-linear): 400.0 KiB growing") == Ok(2.6)
 expect class_rank("a step between n=1000 and n=2000") == Err(Unranked)
 
 expect {
