@@ -3713,7 +3713,7 @@ Tx : {
 	work : Work,
 	paths : List(List(U32)),
 	site_free : List(U32),
-	observations : { echo : Bool, shown : List(ShownChange) },
+	observations : { echo : Bool, shown : List(ShownChange), shown_nodes : Dict(U32, {}) },
 	fx : Fx,
 	probe : Probe,
 }
@@ -4173,8 +4173,19 @@ free_id = |{ cmds, next, free, routes, work, paths, site_free, observations, fx,
 	# Within the routes, `set` cannot fail (see `set_row_route`).
 	routes2 = if (id.to_u64() < routes.len()) routes.set(id.to_u64(), NoRoute) ?? crash "internal: route" else routes
 	fx2 = if ((fx.ref_pos.get(id.to_u64()) ?? []).is_empty()) fx else drop_ref(fx, id)
-	{ cmds, next, free: free.append(id), routes: routes2, work, paths, site_free, observations: { ..observations, shown: observations.shown.append(DropShown(id)) }, fx: fx2, probe }
+	# Only nodes with live shown dialog/popover state need a DropShown entry;
+	# normal disposal otherwise allocates and retains a per-node shown log.
+	observations2 = if observations.shown_nodes.contains(id) {
+		{ echo: observations.echo, shown: observations.shown.append(DropShown(id)), shown_nodes: drop_shown_node(observations.shown_nodes, id) }
+	} else {
+		observations
+	}
+	{ cmds, next, free: free.append(id), routes: routes2, work, paths, site_free, observations: observations2, fx: fx2, probe }
 }
+
+## Drop a node id from `shown_nodes` via `Dict.update` (roc-lang/roc#13087).
+drop_shown_node : Dict(U32, {}), U32 -> Dict(U32, {})
+drop_shown_node = |nodes, id| nodes.update(id, |_| Err(Missing))
 
 ## Register a name with its node and construction site. The end-of-turn
 ## check permits a departing and an entering element to share a name while
@@ -6084,7 +6095,12 @@ shown_fact = |tx, node, hole, property, value| {
 	if property != 6 and property != 7 {
 		return tx
 	}
-	{ ..tx, observations: { ..tx.observations, shown: tx.observations.shown.append(SetShown({ node, hole, property, value })) } }
+	shown_nodes = if value == "hidden" or value == "false" {
+		tx.observations.shown_nodes
+	} else {
+		tx.observations.shown_nodes.insert(node, {})
+	}
+	{ ..tx, observations: { echo: tx.observations.echo, shown: tx.observations.shown.append(SetShown({ node, hole, property, value })), shown_nodes } }
 }
 
 shown_since : ShownMap, U64, Tx -> ShownMap
@@ -9203,7 +9219,7 @@ start_batch = |{ cmds, next, free, routes, work, paths, site_free, observations,
 }
 
 new_tx : List(U8) -> Tx
-new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: work_zero, paths: [[]], site_free: [], observations: { echo: False, shown: [] }, fx: fx_empty, probe: Quiet }
+new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: work_zero, paths: [[]], site_free: [], observations: { echo: False, shown: [], shown_nodes: Dict.empty() }, fx: fx_empty, probe: Quiet }
 
 ## One turn: fire down `path`; then the root's Changed pass for the cells
 ## the event wrote, which the layers it wrote with them join where the
@@ -9265,7 +9281,7 @@ flush_turn = |incoming, programs| {
 	on = guard.live > 0
 	tx = if (on == guard.emitted) incoming else emit_op(with_fx(incoming, |fx| { ..fx, guard: { live: guard.live, emitted: on } }), 25, |bytes| bytes.append(if (on) 1 else 0))
 	if tx.fx.focus.is_empty() {
-		{ ..tx, observations: { echo: False, shown: tx.observations.shown.clear() } }
+		{ ..tx, observations: { echo: False, shown: if (tx.observations.shown.is_empty()) tx.observations.shown else [], shown_nodes: tx.observations.shown_nodes } }
 	} else {
 		reqs = tx.fx.focus
 		for check in reqs {
@@ -9315,7 +9331,7 @@ flush_turn = |incoming, programs| {
 				Drift(_) | CheckRef(_) => {}
 			}
 		}
-		{ ..$tx, observations: { echo: False, shown: $tx.observations.shown.clear() } }
+		{ ..$tx, observations: { echo: False, shown: if ($tx.observations.shown.is_empty()) $tx.observations.shown else [], shown_nodes: $tx.observations.shown_nodes } }
 	}
 }
 

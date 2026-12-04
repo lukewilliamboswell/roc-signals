@@ -330,20 +330,24 @@ window_changes = |old, new, is_changed| {
 		$next = $next + 1
 	}
 	new_at = $new_at
-	old_set = Set.from_list(old)
+	var $old_set = Dict.with_capacity(old.len())
+	for key in old {
+		$old_set = $old_set.insert(key, {})
+	}
+	old_set = $old_set
 	lefts = old.keep_if(|key| !new_at.contains(key)).map(|key| Left(key))
 	retained = old.keep_if(|key| new_at.contains(key))
 	# Each retained row's new position plus one: the run is of nonzero values.
 	marks = Reconcile.longest_run(retained.map(|key| (new_at.get(key) ?? crash "View.window_changes: a retained key has no position") + 1))
-	var $runs = List.with_capacity(retained.len())
+	var $staying = Dict.with_capacity(retained.len())
 	var $r = 0
 	for key in retained {
 		if marks.get($r) ?? Bool.False {
-			$runs = $runs.append(key)
+			$staying = $staying.insert(key, {})
 		}
 		$r = $r + 1
 	}
-	staying = Set.from_list($runs)
+	staying = $staying
 	# The row each position is placed before: the next row after it that
 	# stays put, or the end. Found from the last row to the first, so
 	# `anchors` is in reverse.
@@ -358,7 +362,7 @@ window_changes = |old, new, is_changed| {
 			$anchor = Row(key)
 		}
 	}
-	var $placed = []
+	var $placed = List.with_capacity(if (new.len() > staying.len()) new.len() - staying.len() else 0)
 	var $j = 0
 	while $j < new.len() {
 		key = new.get($j) ?? crash "View.window_changes: index"
