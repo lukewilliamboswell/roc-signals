@@ -140,6 +140,7 @@ These are the development environment's Blueprint tasks, not an app's
 | `blueprint run fuzz-smoke -- [TARGET...]` | Every registered fuzz target's fixed examples on plain optimized native builds, or the named targets; `-- --shard K/N` runs shard K of N, as CI does; never explores |
 | `blueprint run sizes -- [--runtime-only]` | Check shipped JavaScript Brotli sizes (gzip is reported); without the flag, also build and report each example's shipping module and development-only scripts |
 | `blueprint run scaling -- [--smoke] [--lowering LABEL]... [GATE...]` | The engine's scaling gates (`fuzz/suites/EngineBench.roc`), local only: builds the suite in each lowering (`size`, `dev`, `speed-specialize-no`, `speed`) with the `roc` on PATH, checks each gate's fixed examples and runs every `bench` workload against its `max_growth`, then prints a growth table; `--smoke` runs the fixed examples only (see [Scaling gates](#scaling-gates)) |
+| `blueprint run runtime-scaling` | The browser runtime's and the Wasm host's work for a batch, counted at large sizes, and the js-framework-benchmark's per-operation counts on its `--opt=size` build, local only (see [The runtime's scaling guards](#the-runtimes-scaling-guards)) |
 | `blueprint run fuzz -- [--time S] [TARGET...]` | A fuzz campaign (600 s of exploration per target by default), local only: CI never runs one |
 | `blueprint run api` | Build and audit the API reference alone, including methods inherited through public aliases, without rebuilding the site examples |
 | `blueprint run site -- [--base-url URL] [--tool-url URL]` | Build the website, the API docs and the example apps into `dist/`; check sample highlighting, copying, themes and contrast in Chrome |
@@ -290,7 +291,8 @@ problems found before it.
     aggregation and bounds) and `tests/fuzz/check-report-unit.mjs`, and the
     sparse-write allocation check of `tests/apps/write-scaling` on the
     development build its specs use and on a shipping (`--opt=size`)
-    build.
+    build, and the runtime scaling guard of `tests/apps/runtime-scaling`
+    at small sizes (see [The runtime's scaling guards](#the-runtimes-scaling-guards)).
 18. The runtime's contract tests in Chrome (`Targets.browser_contracts!`, one
     script under `tests/browser/` each): the protocol facts, names,
     namespaces and Unicode classes against the native oracle; effects,
@@ -1254,6 +1256,42 @@ To add a workload:
    the rule.
 5. Prove the gate: seed the regression it exists to catch (a pass over the
    table, a copy) and show it fail, then revert.
+
+### The runtime's scaling guards
+
+The browser runtime applies an already-decided command stream, so its work
+for a batch is linear in the batch and never in the page, and so is the
+Wasm host's: it stages one payload and hands the last command buffer back
+to Roc, never a copy of it. Two guards count that work without a clock.
+
+- `tests/runtime/runtime-scaling.mjs` mounts `tests/apps/runtime-scaling`
+  at n, 2n and 4n rows in Node, through `runtime.mjs` onto a counting
+  document (`tests/runtime/counting-dom.mjs`), and takes turns that each
+  change one text or one row of a short table drawn in the same list. It counts every DOM operation the runtime
+  performs, each step of a traversal included, every lookup, write and
+  visit of the runtime's own tables (the node table, the sites' rows,
+  listeners, observations, the ingress queue), the engine's work counters,
+  the batch's bytes and the host allocator's bytes, allocations and
+  reallocations. A turn must count exactly the same at every size; the
+  mount must be exactly linear (what 2n to 4n rows adds is twice what n to
+  2n adds), and its requested bytes below five times from n to 4n. The
+  turns never write the page's own rows: a table view's turn is linear in
+  its window, and under Boxy on Roc 0.1.0 a keyed write copies its table,
+  so such a turn would measure the engine (its own gates do) rather than
+  the runtime and the host.
+- `tests/browser/jfb-check.mjs --counts` counts each js-framework-benchmark
+  operation in Chrome at two table sizes: the mutations a MutationObserver
+  records and the engine's work counters. Select, swap, remove and add
+  1,000 count the same at both sizes, "update every 10th" writes one text
+  in ten rows and "clear" removes every row. The `each` site's key hashes,
+  key comparisons and kept rows, and the requested bytes, are linear in its
+  list by design and are printed.
+
+`check` runs both at small sizes: the first at 100 to 400 rows on the
+development build, the second at about 1,000 and 2,000 rows. `blueprint run
+runtime-scaling`, local only, runs the first at 2,500 to 10,000 rows on
+development and `--opt=size` builds in each lowering, and the second at
+1,000 and 10,000 rows on an `--opt=size` build of the benchmark.
 
 ## Compilers
 

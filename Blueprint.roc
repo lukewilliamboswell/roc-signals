@@ -6,6 +6,7 @@
 #     blueprint run serve                  # serve dist/ on localhost
 #     blueprint run fuzz -- --time 600     # a fuzz campaign, never run in CI
 #     blueprint run scaling                # the engine's scaling gates, never run in CI
+#     blueprint run runtime-scaling        # the runtime's and host's batch work at scale, never run in CI
 #     blueprint tasks                      # list every task
 #     blueprint update                     # refresh Blueprint.lock
 #
@@ -112,6 +113,9 @@ config = [
 	# The engine's scaling gates in every lowering, local only:
 	# `blueprint run scaling -- [--smoke] [--lowering size] [GATE...]`.
 	Task("scaling", [Use("engine"), Run(["scripts/scaling.roc", "--"])]),
+	# The browser runtime's and the Wasm host's work for a batch at large
+	# sizes, and the js-framework-benchmark's per-operation counts, local only.
+	Task("runtime-scaling", [Use("engine"), Run(["scripts/runtime_scaling.roc"])]),
 	# A fuzz campaign, local only: `blueprint run fuzz -- --time 600 [TARGET...]`.
 	Task("fuzz", [Use("engine"), Run(["scripts/fuzz.roc", "--"])]),
 	# The release assets: `blueprint run release -- --version 0.3.0`.

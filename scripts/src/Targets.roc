@@ -553,6 +553,9 @@ Targets := [].{
 	## time-zone probes in UTC and Sydney, the documented port handlers
 	## with bounded queues and browser-resource cleanup, and the ingress
 	## queue's rules over seeded sessions, without a browser.
+	## A second fixture, tests/apps/runtime-scaling, guards the runtime's
+	## and the host's work for a batch at small sizes (the `runtime-scaling`
+	## task runs it at large ones).
 	## A Wasm fixture, tests/apps/write-scaling, also guards sparse-write
 	## allocation scaling on its development build (the one its specs use)
 	## and on a shipping build (`--opt=size`), and its declared protocol
@@ -586,6 +589,13 @@ Targets := [].{
 			if code != 0 {
 				$failures = $failures.append("write-scaling.mjs ${build.opt} ${lowering} failed (exit ${code.to_str()})")
 			}
+		}
+		# The runtime's scaling guard, smoke sizes, on the development build.
+		rs_opt = SpecSuite.web_opt(o, "dev")
+		rs_lowering = SpecSuite.lowering_of(o, "tests/apps/runtime-scaling/main.roc", rs_opt)
+		scaling = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", SpecSuite.wasm_of(o, "runtime-scaling"), rs_opt, "smoke", rs_lowering], cwd: o.root })?
+		if scaling != 0 {
+			$failures = $failures.append("runtime-scaling.mjs smoke ${rs_opt} ${rs_lowering} failed (exit ${scaling.to_str()})")
 		}
 		facts = Proc.status!({ program: o.node, args: ["tests/runtime/protocol-production.mjs", dev], cwd: o.root })?
 		if facts != 0 {
@@ -787,8 +797,58 @@ Targets := [].{
 		Proc.run!(SpecSuite.build_job(o, opt, "${Targets.jfb_dir}/app/main.roc", "wasm32", "${dist}/app.wasm"))?
 		SpecSuite.copy_runtime!(o.root, dist)?
 		Path.copy!(Path.utf8("${o.root}/${Targets.jfb_dir}/src/main.mjs"), Path.utf8("${dist}/main.mjs"))?
-		code = Proc.status!({ program: o.node, args: ["tests/browser/jfb-check.mjs", "--dist", dist, "--chrome", o.chrome], cwd: o.root })?
+		# `check` also counts each keyed operation's work at about 1,000 and
+		# 2,000 rows; the `runtime-scaling` task counts it at 10,000.
+		counts = match build {
+			Measured => []
+			Checked => ["--counts", "smoke"]
+		}
+		code = Proc.status!({ program: o.node, args: ["tests/browser/jfb-check.mjs", "--dist", dist, "--chrome", o.chrome].concat(counts), cwd: o.root })?
 		Ok(if (code == 0) [] else ["jfb-check failed (exit ${code.to_str()})"])
+	}
+
+	## The `runtime-scaling` task, local only: the browser runtime's and the
+	## Wasm host's work for a batch at large sizes. It builds
+	## tests/apps/runtime-scaling in development and `--opt=size` builds,
+	## each with Boxy (the optimizers' default) and with `--specialize=yes`,
+	## and runs `tests/runtime/runtime-scaling.mjs` at 2,500 to 10,000 rows
+	## on each; then it builds the js-framework-benchmark app `--opt=size`
+	## into its own directory and counts each keyed operation's work at
+	## 1,000 and 10,000 rows in Chrome (`jfb-check.mjs --counts full`).
+	runtime_scaling! : SpecSuite.Options => Try(List(Str), _)
+	runtime_scaling! = |o| {
+		var $problems = []
+		main = "tests/apps/runtime-scaling/main.roc"
+		# The development optimizer the compiler profile gives Wasm, which may
+		# be `size` itself, and `size`.
+		opts = [SpecSuite.web_opt(o, "dev"), "size"].fold([], |kept, opt| if (kept.contains(opt)) kept else kept.append(opt))
+		for opt in opts {
+			profile_lowering = SpecSuite.lowering_of(o, main, opt)
+			for lowering in [{ label: "boxy", flags: ["--specialize=no"] }, { label: "specialized", flags: ["--specialize=yes"] }] {
+				if lowering.label == "boxy" and profile_lowering == "specialized" {
+					Proc.note!("SKIP runtime scaling (--opt=${opt}, boxy) on ${o.nightly}: compiler profile requires --specialize=yes for ${main}")
+				} else {
+					dir = "${o.build_dir}/runtime-scaling/${opt}-${lowering.label}"
+					SpecSuite.fresh_dir!(dir)?
+					wasm = "${dir}/app.wasm"
+					job = SpecSuite.build_job(o, opt, main, "wasm32", wasm)
+					Proc.run!({ ..job, args: job.args.drop_if(|arg| arg.starts_with("--specialize=")).concat(lowering.flags) })?
+					Proc.note!("== runtime scaling: --opt=${opt}, ${lowering.label}")
+					code = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", wasm, opt, "full", lowering.label], cwd: o.root })?
+					if code != 0 {
+						$problems = $problems.append("runtime-scaling.mjs ${opt} ${lowering.label} failed (exit ${code.to_str()})")
+					}
+				}
+			}
+		}
+		dist = "${o.build_dir}/runtime-scaling/jfb"
+		SpecSuite.fresh_dir!(dist)?
+		Proc.run!(SpecSuite.build_job(o, "size", "${Targets.jfb_dir}/app/main.roc", "wasm32", "${dist}/app.wasm"))?
+		SpecSuite.copy_runtime!(o.root, dist)?
+		Path.copy!(Path.utf8("${o.root}/${Targets.jfb_dir}/src/main.mjs"), Path.utf8("${dist}/main.mjs"))?
+		Proc.note!("== runtime scaling: js-framework-benchmark, --opt=size")
+		code = Proc.status!({ program: o.node, args: ["tests/browser/jfb-check.mjs", "--dist", dist, "--chrome", o.chrome, "--counts", "full"], cwd: o.root })?
+		Ok(if (code == 0) $problems else $problems.append("jfb-check --counts full failed (exit ${code.to_str()})"))
 	}
 }
 

@@ -103,7 +103,7 @@ CheckPlan := [].{
 			webs: ["unsafe-html", "tests/apps/effects", "controls", "services", "workers", "files", "file-effects", "handoffs", "ports", "markup", "description-preparation", "startup", "startup-corpus", "startup-queue", "placeholder-retention", "construction", "table", "outbox", "dbg", "dbg-job-only", "prepared", "tasks", "deep-payload", "prerender", "crypto"],
 			sized: ["startup-queue", "placeholder-retention"],
 		}
-		"runtime unit tests" => { natives: [], webs: ["write-scaling"], sized: ["write-scaling"] }
+		"runtime unit tests" => { natives: [], webs: ["write-scaling", "runtime-scaling"], sized: ["write-scaling"] }
 		"example journeys in Chrome" => { natives: [], webs: ["worker-lab", "reading-list", "status-page", "log-explorer", "million-row-explorer", "conduit"], sized: [] }
 		"release dry run" => { natives: [], webs: SpecSuite.apps, sized: [] }
 		_ => { natives: [], webs: [], sized: [] }
