@@ -208,6 +208,11 @@ Targets := [].{
 	bench_suites : List(Str)
 	bench_suites = [Scaling.suite]
 
+	## Shared fuzz-only helper packages under `fuzz/` that targets and bench
+	## suites import, which may name `main-fuzz.roc`.
+	fuzz_helpers : List(Str)
+	fuzz_helpers = ["fuzz/scaling-harness/fuzz-package.roc"]
+
 	## The `SKIP` line printed for a target left out.
 	skip_line : Skipped -> Str
 	skip_line = |{ main, reason }| "SKIP fuzz target ${main}: ${reason}"
@@ -260,7 +265,8 @@ Targets := [].{
 	fuzz_expects! : SpecSuite.Options => Try(List(Str), _)
 	fuzz_expects! = |o| {
 		suites = Targets.suite_builds(Targets.fuzz_targets).concat(Targets.bench_suites.map(|main| { name: main.drop_suffix(".roc"), main, property: main, suite: main }))
-		results = Proc.parallel!(suites.map(|suite| { program: o.compiler, args: ["test", suite.main], cwd: o.root }), Proc.compiler_jobs!(FuzzTarget)?)?
+		cache = CompilerProfile.build_cache(o.nightly).flags
+		results = Proc.parallel!(suites.map(|suite| { program: o.compiler, args: ["test"].concat(cache).append(suite.main), cwd: o.root }), Proc.compiler_jobs!(FuzzTarget)?)?
 		Ok(
 			List.map2(
 				suites,

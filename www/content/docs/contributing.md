@@ -1257,7 +1257,7 @@ To add a workload:
 5. Prove the gate: seed the regression it exists to catch (a pass over the
    table, a copy) and show it fail, then revert.
 
-### The runtime's scaling guards
+### The runtime's scaling guards {#the-runtimes-scaling-guards}
 
 The browser runtime applies an already-decided command stream, so its work
 for a batch is linear in the batch and never in the page, and so is the

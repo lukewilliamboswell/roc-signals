@@ -33,6 +33,11 @@ ApiDocs := [].{
 		[] => False
 	}
 
+	## Only the platform's registered fuzz targets (their standalone roots and
+	## package manifests) and shared fuzz helper packages may name `main-fuzz.roc`.
+	allows_internal_root : Str -> Bool
+	allows_internal_root = |file| Targets.fuzz_helpers.contains(file) or Targets.fuzz_targets.any(|target| ApiSurface.is_platform_target(target.main) and (target.main == file or Targets.package_of(target) == file))
+
 	## Audit tracked and nonignored Roc files, including newly added sources.
 	## Generated build trees are outside Git's source list. Only dependencies
 	## in parsed headers count; the platform and tooling own their internal use.
@@ -43,7 +48,7 @@ ApiDocs := [].{
 		var $problems = []
 		for file in files {
 			source = Path.read_utf8!(Path.utf8("${o.root}/${file}"))?
-			if ApiSurface.has_internal_dependency(source)? and !(Targets.fuzz_targets.any(|target| ApiSurface.is_platform_target(target.main) and (target.main == file or Targets.package_of(target) == file))) {
+			if ApiSurface.has_internal_dependency(source)? and !ApiDocs.allows_internal_root(file) {
 				$problems = $problems.append("${file}: main-fuzz.roc is internal; only the platform's fuzz targets may name it")
 			}
 		}
@@ -446,3 +451,6 @@ expect {
 }
 
 expect ["hash.tar.zst", "engine-enginehash.tar.zst", "signals-toolhash.tar.zst", "runtime.mjs"].keep_if(ApiDocs.is_platform_bundle) == ["hash.tar.zst"]
+
+## Shared fuzz helper packages may name `main-fuzz.roc`, while ordinary apps may not.
+expect ApiDocs.allows_internal_root("fuzz/scaling-harness/fuzz-package.roc") and !ApiDocs.allows_internal_root("examples/conduit/main.roc")

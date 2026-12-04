@@ -9,6 +9,7 @@ app [main!] {
 import cli.OsStr
 import cli.Path
 import src/Checks
+import src/CompilerProfile
 import src/CompilerSkips
 import src/CheckPlan
 import src/FuzzPlan
@@ -137,9 +138,10 @@ main! = |raw_args| {
 		$run,
 		"platform expects",
 		|| {
-			shipped = check!({ program: o.compiler, args: ["test", "platform/main.roc"], cwd: "." }, "roc test platform/main.roc")?
-			engine = check!({ program: o.compiler, args: ["test", "engine/main-fuzz.roc"], cwd: "." }, "roc test engine/main-fuzz.roc")?
-			tool = check!({ program: o.compiler, args: ["test", "cli/main.roc"], cwd: "." }, "roc test cli/main.roc")?
+			cache = CompilerProfile.build_cache(o.nightly).flags
+			shipped = check!({ program: o.compiler, args: ["test"].concat(cache).append("platform/main.roc"), cwd: "." }, "roc test platform/main.roc")?
+			engine = check!({ program: o.compiler, args: ["test"].concat(cache).append("engine/main-fuzz.roc"), cwd: "." }, "roc test engine/main-fuzz.roc")?
+			tool = check!({ program: o.compiler, args: ["test"].concat(cache).append("cli/main.roc"), cwd: "." }, "roc test cli/main.roc")?
 			Ok(shipped.concat(engine).concat(tool))
 		},
 	)?

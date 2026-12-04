@@ -122,8 +122,15 @@ Scaling := [].{
 		{
 			compiler: "nightly-2026-11-30-67e986d",
 			suites: ["fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["size", "dev", "speed-specialize-no"],
+			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["Records", "Tuples", "Tags", "Lists", "Dict"].map(|s| "wire-encode-scaling ${s} encode"),
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
+		},
+		{
+			compiler: "nightly-2026-11-30-67e986d",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["dev"],
+			subjects: ["wire-encode-scaling Records encode"],
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
 		},
 		{
