@@ -55,6 +55,13 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
+			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "dev", "speed-specialize-no"],
+			subjects: ordered_turn_examples.map(|op| "ordered-turn-scaling ${op}").concat(ordered_turn_examples.drop_if(|op| op == "move-near" or op == "query").map(|op| "ordered-turn ${op}")),
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of an ordered table in an engine turn copies its rows, a move within a chunk its chunk list, and a change of a filtered view's query retains a copy of the rows, under Boxy; fixed after 0.1.0",
+		},
+		{
+			compiler: "0.1.0",
 			suites: [Scaling.suite],
 			lowerings: ["speed"],
 			subjects: keyed_turn(["remove"]),
@@ -115,13 +122,16 @@ Scaling := [].{
 	## is the workload's `max_growth`, judged by `bench`; requested bytes,
 	## which `bench` reports but does not hold to it, must grow no faster
 	## than the same ceiling, since a copy shows in bytes long before
-	## `memcpy` shows in instructions. A known defect must show in the
-	## bytes and excuses the instructions' ceiling; a failed case is never
-	## excused.
-	judge_bench : { workload : Str, build : Str, code : I32, output : Str, known : List(Known) } -> Verdict
-	judge_bench = |{ workload, build, code, output, known }| {
+	## `memcpy` shows in instructions. A workload in `per_row_bounds` is
+	## also held to its growth per row, against `reference`, the report
+	## text of `per_row_reference` in the same build (see `PerRow`). A
+	## known defect must show in the bytes and excuses the instructions'
+	## ceiling; a failed case is never excused.
+	judge_bench : { workload : Str, build : Str, code : I32, output : Str, reference : Str, known : List(Known) } -> Verdict
+	judge_bench = |{ workload, build, code, output, reference, known }| {
 		block = Scaling.block_of(output, workload)
-		copying = Scaling.bytes_over(block)
+		per_row = Scaling.per_row_over({ block, bound: Scaling.per_row_bound(workload), reference: Scaling.block_of(reference, per_row_reference) })
+		copying = Scaling.bytes_over(block) or !per_row.bytes.is_empty()
 		failed_case = block.contains("FAILED")
 		label = "${workload} (${build})"
 		if failed_case {
@@ -136,9 +146,90 @@ Scaling := [].{
 				}
 			Err(_) => {
 				instructions = if (code != 0) ["${label}: bench exited ${code.to_str()}: instructions ${Scaling.growth_line(block, "instructions")}; ${Scaling.verdict_line(block)}"] else []
-				bytes = if (copying) ["${label}: requested bytes ${Scaling.growth_line(block, "requested bytes")}, over ${Scaling.ceiling_name(block)}"] else []
-				{ notes: [], problems: instructions.concat(bytes) }
+				bytes = if (Scaling.bytes_over(block)) ["${label}: requested bytes ${Scaling.growth_line(block, "requested bytes")}, over ${Scaling.ceiling_name(block)}"] else []
+				rows = per_row.instructions.concat(per_row.bytes).map(|line| "${label}: ${line}")
+				{ notes: [], problems: instructions.concat(bytes).concat(rows) }
 			}
+		}
+	}
+
+	## A workload whose budget grows with the table through passes over
+	## its chunk ids, O(chunk + T/chunk) a write with a fixed chunk: linear
+	## in T, so its `max_growth` is `Linear`, but with a slope no class
+	## states and that a pass over the rows shares the class of. What tells
+	## them apart is the slope: a pass over the chunk ids costs what one id
+	## costs over the 384 rows a chunk holds, and a pass over the rows at
+	## least what a key costs, every row. What a key or an id costs depends
+	## on the lowering (a closure under Boxy costs many times one in a
+	## specialized build), so the slope is held against the slope of
+	## `per_row_reference`, one pass over the keys of an ordered table's
+	## order measured in the same build: a workload of `writes` writes must
+	## grow less than a quarter of that pass a write, which a few passes
+	## over chunk ids a write stay far under and one more pass over the
+	## rows does not. Requested bytes must grow less than one byte a row,
+	## which a copy of the chunk list (24 bytes for 384 rows) stays under
+	## and a copy of the table or the order (8 bytes a row or more) does not.
+	PerRow : { subjects : List(Str), writes : F64 }
+
+	per_row_bounds : List(PerRow)
+	per_row_bounds = [
+		{
+			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "remove"].map(|op| "ordered-write ${op}"),
+			writes: 32,
+		},
+		{
+			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "scroll", "mount"].map(|op| "ordered-turn ${op}"),
+			writes: 1,
+		},
+	]
+
+	## The workload a `PerRow` bound is measured against: one pass over the
+	## keys of an ordered table's order.
+	per_row_reference : Str
+	per_row_reference = "ordered-write pass"
+
+	## The bound per row of a workload, if it has one.
+	per_row_bound : Str -> Try(PerRow, [Unbounded])
+	per_row_bound = |workload| match per_row_bounds.find_first(|b| b.subjects.contains(workload)) {
+		Ok(bound) => Ok(bound)
+		Err(_) => Err(Unbounded)
+	}
+
+	## What a workload's growth per row breaks of its bound: lines for its
+	## instructions and for its requested bytes, each empty when within it
+	## or when it has no bound. The growth is read from the smallest and
+	## largest case of `bench`'s table, the workload's (`block`) and the
+	## reference's (`reference`).
+	per_row_over : { block : Str, bound : Try(PerRow, [Unbounded]), reference : Str } -> { instructions : List(Str), bytes : List(Str) }
+	per_row_over = |{ block, bound, reference }| match bound {
+		Err(Unbounded) => { instructions: [], bytes: [] }
+		Ok({ writes, .. }) =>
+			match (Scaling.case_slopes(block), Scaling.case_slopes(reference)) {
+				(Ok(slopes), Ok(pass)) => {
+					allowed = writes * pass.instructions / 4
+					{
+						instructions: if (slopes.instructions > allowed) ["instructions grow ${F64.to_str(slopes.instructions)} a row of the table, over ${F64.to_str(allowed)}: a quarter of a pass over the keys (${F64.to_str(pass.instructions)} a row) for each of ${F64.to_str(writes)} writes"] else [],
+						bytes: if (slopes.bytes > 1) ["requested bytes grow ${F64.to_str(slopes.bytes)} a row of the table, over 1: a copy"] else [],
+					}
+				}
+				(Err(Unreadable), _) => { instructions: ["its cases could not be read for their growth per row"], bytes: [] }
+				(_, Err(Unreadable)) => { instructions: ["no growth per row of ${per_row_reference} in this build to hold it against"], bytes: [] }
+			}
+	}
+
+	## The growth per unit of size of a workload's instructions and
+	## requested bytes from its smallest to its largest case, read from
+	## the case lines of `bench`'s table (`size runs instructions ±MAD time
+	## ±MAD allocs bytes peak`).
+	case_slopes : Str -> Try({ instructions : F64, bytes : F64 }, [Unreadable])
+	case_slopes = |block| {
+		cases = cases_of(block)
+		match (cases.first(), cases.last()) {
+			(Ok(small), Ok(large)) if large.size > small.size => {
+				span = large.size - small.size
+				Ok({ instructions: (large.instructions - small.instructions) / span, bytes: (large.bytes - small.bytes) / span })
+			}
+			_ => Err(Unreadable)
 		}
 	}
 
@@ -191,6 +282,57 @@ Scaling := [].{
 		Str.join_with([head].concat(body), "\n")
 	}
 }
+
+## The case lines of `bench`'s table, smallest first.
+cases_of : Str -> List({ size : F64, instructions : F64, bytes : F64 })
+cases_of = |block| block.split_on("\n").fold(
+	[],
+	|acc, line| match case_of(line) {
+		Ok(case) => acc.append(case)
+		Err(NotACase) => acc
+	},
+)
+
+## One case line of `bench`'s table: its size, instructions and
+## requested bytes, with their units read.
+case_of : Str -> Try({ size : F64, instructions : F64, bytes : F64 }, [NotACase])
+case_of = |line| {
+	words = line.split_on(" ").drop_if(Str.is_empty)
+	size = F64.from_str(words.first() ?? "") ? |_| NotACase
+	# The instructions are a number, then a unit unless the next word is
+	# their spread (`±`).
+	(instructions, after_instructions) = scaled(words, 2) ? |_| NotACase
+	# Then the spread, the time and its unit, the time's spread and the
+	# allocations; the bytes follow with their unit.
+	(bytes, _) = scaled(words, after_instructions + 5) ? |_| NotACase
+	Ok({ size, instructions, bytes })
+}
+
+## The number at `at` with the unit after it, if any, and the index after
+## them.
+scaled : List(Str), U64 -> Try((F64, U64), [NotANumber])
+scaled = |words, at| {
+	value = F64.from_str(words.get(at) ?? "") ? |_| NotANumber
+	factor = match words.get(at + 1) ?? "" {
+		"k" => Ok(1000.0)
+		"M" => Ok(1000000.0)
+		"G" => Ok(1000000000.0)
+		"B" => Ok(1.0)
+		"KiB" => Ok(1024.0)
+		"MiB" => Ok(1048576.0)
+		"GiB" => Ok(1073741824.0)
+		_ => Err(NoUnit)
+	}
+	match factor {
+		Ok(f) => Ok((value * f, at + 2))
+		Err(NoUnit) => Ok((value, at + 1))
+	}
+}
+
+## The ordered-turn gate's turns whose writes Roc 0.1.0's Boxy copies:
+## every keyed write, and the query's rebuild, whose turn retains the copy.
+ordered_turn_examples : List(Str)
+ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "query"]
 
 keyed_turn : List(Str) -> List(Str)
 keyed_turn = |ops| ops.map(|op| "keyed-turn-scaling ${op}").concat(ops.map(|op| "keyed-turn ${op}"))
@@ -290,5 +432,28 @@ expect {
 	k = { compiler: "c", suites: ["s"], lowerings: ["size"], subjects: ["w"], defect: "d" }
 	copying = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  linear: 16 B\n  max_growth Logarithmic: within"
 	flat = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  constant\n  max_growth Logarithmic: within"
-	Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, known: [k] }).problems.is_empty() and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: flat, known: [k] }).problems.len() == 1 and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, known: [] }).problems.len() == 1
+	Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, reference: "", known: [k] }).problems.is_empty() and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: flat, reference: "", known: [k] }).problems.len() == 1 and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, reference: "", known: [] }).problems.len() == 1
+}
+
+## A case line is read with its units; a bound per row, against a pass
+## over the keys, fails another pass over the rows and passes a pass over
+## chunk ids.
+expect {
+	block =
+		\\w  (workload, 2 cases)
+		\\  case            runs    instructions ±MAD            time ±MAD    allocs       bytes   peak live
+		\\  1536              50         57.0 k ±0.0%        6.00 us ±0.7%        10     7.1 KiB     5.6 KiB
+		\\  98304             50         65.8 k ±0.0%        7.46 us ±1.1%        10     7.1 KiB     5.6 KiB
+	scan =
+		\\w  (workload, 2 cases)
+		\\  1536              50        990 ±0.0%        6.00 us ±0.7%        10     896 B     5.6 KiB
+		\\  98304             50         1.20 M ±0.0%        7.46 us ±1.1%        10     1.5 MiB     5.6 KiB
+	pass =
+		\\ordered-write pass  (workload, 2 cases)
+		\\  1536              50         10.0 k ±0.0%        6.00 us ±0.7%        10     896 B     5.6 KiB
+		\\  98304             50        978.0 k ±0.0%        7.46 us ±1.1%        10     896 B     5.6 KiB
+	bound = Ok({ subjects: ["w"], writes: 1 })
+	within = Scaling.per_row_over({ block, bound, reference: pass })
+	over = Scaling.per_row_over({ block: scan, bound, reference: pass })
+	(within == { instructions: [], bytes: [] }, over.instructions.len(), over.bytes.len()) == (Bool.True, 1, 1)
 }

@@ -113,7 +113,18 @@ lowering! = |o, { label, flags }, { smoke, names }| {
 	}
 	var $rows = []
 	if !smoke {
-		for workload in selected(workloads) {
+		# A workload held to a growth per row is judged against the reference
+		# pass measured in this build, so the reference runs first whenever
+		# one of them is selected (`Scaling.PerRow`).
+		chosen = selected(workloads)
+		bounded = chosen.any(|w| Scaling.per_row_bound(w).is_ok())
+		in_order = if bounded and workloads.contains(Scaling.per_row_reference) {
+			[Scaling.per_row_reference].concat(chosen.drop_if(|w| w == Scaling.per_row_reference))
+		} else {
+			chosen
+		}
+		var $reference = ""
+		for workload in in_order {
 			out = "${dir}/bench/${workload.replace_each(" ", "-")}"
 			known = Scaling.expected(Scaling.known_defects, { compiler: o.nightly, suite: Scaling.suite, lowering: label, subject: workload })
 			first = bench!(o, exe, workload, out)?
@@ -123,15 +134,18 @@ lowering! = |o, { label, flags }, { smoke, names }| {
 			# a step of 2% at the largest size alone fits as linear. A
 			# regression repeats in every run, so an instruction failure is
 			# measured again and holds only if it repeats.
-			first_verdict = Scaling.judge_bench({ workload, build, code: first.code, output: first.output, known })
+			first_verdict = Scaling.judge_bench({ workload, build, code: first.code, output: first.output, reference: $reference, known })
 			(ran, verdict) = if first_verdict.problems.is_empty() {
 				(first, first_verdict)
 			} else {
 				Proc.note!("== scaling ${workload} (${build}): over in one run; measuring again")
 				again = bench!(o, exe, workload, out)?
-				(again, Scaling.judge_bench({ workload, build, code: again.code, output: again.output, known }))
+				(again, Scaling.judge_bench({ workload, build, code: again.code, output: again.output, reference: $reference, known }))
 			}
 			output = ran.output
+			if workload == Scaling.per_row_reference {
+				$reference = output
+			}
 			for note in verdict.notes {
 				Proc.note!(note)
 			}

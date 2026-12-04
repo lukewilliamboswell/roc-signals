@@ -5,14 +5,23 @@
 ## retired instructions are fitted against their declared `max_growth`.
 app [target] {
 	p0: "../keyed-turn-scaling/fuzz-package.roc",
+	p1: "../ordered-write-scaling/fuzz-package.roc",
+	p2: "../ordered-turn-scaling/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
 import star.Star
 import p0.FuzzKeyedTurnScalingProperty
+import p1.FuzzOrderedWriteScalingProperty
+import p2.FuzzOrderedTurnScalingProperty
 
 target = Star.suite(
 	[
 		FuzzKeyedTurnScalingProperty.target,
-	].concat(FuzzKeyedTurnScalingProperty.workloads),
+		FuzzOrderedWriteScalingProperty.target,
+		FuzzOrderedTurnScalingProperty.target,
+	]
+		.concat(FuzzKeyedTurnScalingProperty.workloads)
+		.concat(FuzzOrderedWriteScalingProperty.workloads)
+		.concat(FuzzOrderedTurnScalingProperty.workloads),
 )

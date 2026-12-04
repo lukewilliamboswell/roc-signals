@@ -1205,6 +1205,15 @@ To add a workload:
    the same change at every size.
 3. Add `EngineTurn.workload({ name, cases: EngineTurn.sizes, setup, max_growth })`
    to the module's `workloads`, with the budget's class as `max_growth`.
+   A budget that passes over a table's chunk ids (O(chunk + T/chunk),
+   an ordered table's write) is `Linear` with a slope of a fraction of an
+   instruction a row, which a pass over the rows shares the class of:
+   list the workload in `Scaling.per_row_bounds` too, which holds its
+   growth per row to a quarter of a pass over an order's keys a write
+   (`ordered-write pass`, measured in the same build) and to a requested
+   byte a row. Where
+   a property counts as well as measures (`EngineTurn.counts!`), a pass
+   that evaluates rows fails it even when it allocates nothing.
 4. Run `blueprint run scaling -- GATE` with Roc 0.1.0 and with the latest
    nightly. Where a compiler defect fails it, list the defect in design.md's
    compiler limitations and in `Scaling.known_defects`, never by loosening
