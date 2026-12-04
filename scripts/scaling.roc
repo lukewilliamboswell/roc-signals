@@ -77,7 +77,18 @@ lowering! = |o, { label, flags }, { smoke, names }| {
 	exe = "${dir}/engine-bench"
 	build = "${label}, ${o.nightly}"
 	Proc.note!("== scaling: building ${Scaling.suite} (${build})")
-	built = Proc.merged!({ program: o.compiler, args: ["build"].concat(flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--debug", Scaling.suite, "--output=${exe}"]), cwd: o.root })?
+	# Roc 0.1.0 `--opt=speed --debug` emits DWARF on larger EngineBench builds
+	# that crashes roc-star 0.9.0's `perf.symbols.Builder.finish` (EXC_BAD_ACCESS
+	# at 0x38); `nightly-2026-11-30-67e986d` passes with `--debug`. Omitting
+	# `--debug` on 0.1.0 speed alone keeps the exact instruction, byte and
+	# growth measurements without DWARF line numbers.
+	debug_flags = if o.nightly == "0.1.0" and label == "speed" {
+		Proc.note!("SKIP --debug on 0.1.0 speed: DWARF crashes roc-star perf.symbols.Builder.finish on large speed builds (fixed in nightly-2026-11-30-67e986d)")
+		[]
+	} else {
+		["--debug"]
+	}
+	built = Proc.merged!({ program: o.compiler, args: ["build"].concat(flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(debug_flags).concat([Scaling.suite, "--output=${exe}"]), cwd: o.root })?
 	if built.code != 0 {
 		return Ok({ problems: ["scaling (${build}): build exited ${built.code.to_str()}: ${Str.from_utf8_lossy(built.stdout).trim()}"], rows: [] })
 	}
