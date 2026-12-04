@@ -137,17 +137,34 @@ OrderedTableCore := [].{
 		}
 
 		## Replace a held key's row where it is. A missing key: unchanged.
+		##
+		## The key is tested before the write, as `insert_at` tests it,
+		## although the table's own `replace` keeps a missing key: written
+		## straight through, the write copied the rows under Boxy on
+		## `nightly-2026-11-30-67e986d` (design.md's compiler limitations,
+		## roc-lang/roc#13624's row).
 		replace : OrderedTable(k, v), k, v -> OrderedTable(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		replace = |ordered, key, row| match ordered {
-			{ table, seq, log } => { table: table.replace(key, row), seq, log }
+			{ table, seq, log } =>
+				if seq.contains(key) {
+					{ table: table.replace(key, row), seq, log }
+				} else {
+					{ table, seq, log }
+				}
 		}
 
 		## Change a held key's row where it is. A missing key: unchanged.
+		## The key is tested first for the reason `replace` gives.
 		update : OrderedTable(k, v), k, (v -> v) -> OrderedTable(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		update = |ordered, key, change| match ordered {
-			{ table, seq, log } => { table: table.update(key, change), seq, log }
+			{ table, seq, log } =>
+				if seq.contains(key) {
+					{ table: table.update(key, change), seq, log }
+				} else {
+					{ table, seq, log }
+				}
 		}
 
 		## Move a held key to `place`. A missing key, a missing anchor, the
