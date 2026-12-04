@@ -347,13 +347,19 @@ PortJson := [].{
 
 		## An array, or at the nesting bound a refusal (see `too_deep`).
 		encode_list : Out, U64, (Out, (Out, (Out -> Try(Out, err)) -> Try(Out, err)) -> Try(Out, err)) -> Try(Out, err)
-		encode_list = |out, _, write_items| {
-			if depth_of(out) >= max_depth {
-				return Ok(too_deep(out))
+		encode_list = |out, _, write_items| match out {
+			Out.({ text, blobs, files, depth, over }) => {
+				if depth >= max_depth {
+					return Ok({ text: text.concat(Str.to_utf8("null")), blobs, files, depth, over: True })
+				}
+				opened = { text: text.append(open_square), blobs, files, depth: depth + 1, over }
+				done = write_items(opened, |current, write_value| write_value(separate(current, open_square)))?
+				Ok(
+					match done {
+						Out.({ text: t, blobs: b, files: f, depth: _, over: o }) => { text: t.append(close_square), blobs: b, files: f, depth, over: o }
+					},
+				)
 			}
-			opened = write(inside(out), |t| t.append(open_square))
-			done = write_items(opened, |current, write_value| write_value(separate(current, open_square)))?
-			Ok(write(outside(done, depth_of(out)), |t| t.append(close_square)))
 		}
 
 		## Open an array. JSON arrays carry no count, so items are read one by
@@ -381,16 +387,22 @@ PortJson := [].{
 		## An object of the fields present, in the order derivation visits
 		## them (ascending byte order of their names).
 		encode_record : Out, U64, (Out, (Out, Str, (Out -> Try(Out, err)) -> Try(Out, err)) -> Try(Out, err)) -> Try(Out, err)
-		encode_record = |out, _, write_fields| {
-			if depth_of(out) >= max_depth {
-				return Ok(too_deep(out))
+		encode_record = |out, _, write_fields| match out {
+			Out.({ text, blobs, files, depth, over }) => {
+				if depth >= max_depth {
+					return Ok({ text: text.concat(Str.to_utf8("null")), blobs, files, depth, over: True })
+				}
+				opened = { text: text.append(open_curly), blobs, files, depth: depth + 1, over }
+				done = write_fields(
+					opened,
+					|current, name, write_value| write_value(write(separate(current, open_curly), |t| write_string(t, name).append(colon))),
+				)?
+				Ok(
+					match done {
+						Out.({ text: t, blobs: b, files: f, depth: _, over: o }) => { text: t.append(close_curly), blobs: b, files: f, depth, over: o }
+					},
+				)
 			}
-			opened = write(inside(out), |t| t.append(open_curly))
-			done = write_fields(
-				opened,
-				|current, name, write_value| write_value(write(separate(current, open_curly), |t| write_string(t, name).append(colon))),
-			)?
-			Ok(write(outside(done, depth_of(out)), |t| t.append(close_curly)))
 		}
 
 		## Open an object, or take `null` as an object with no fields.
@@ -470,23 +482,33 @@ PortJson := [].{
 		## A name alone, an object holding the one payload, or an object
 		## holding an array of the payloads.
 		encode_tag : Out, Str, U64, (Out, (Out, (Out -> Try(Out, err)) -> Try(Out, err)) -> Try(Out, err)) -> Try(Out, err)
-		encode_tag = |out, name, count, write_payloads| {
-			if count == 0 {
-				return Ok(write(out, |t| write_string(t, name)))
+		encode_tag = |out, name, count, write_payloads| match out {
+			Out.({ text, blobs, files, depth, over }) => {
+				if count == 0 {
+					return Ok({ text: write_string(text, name), blobs, files, depth, over })
+				}
+				if depth >= max_depth {
+					return Ok({ text: text.concat(Str.to_utf8("null")), blobs, files, depth, over: True })
+				}
+				if count == 1 {
+					opened = { text: write_string(text.append(open_curly), name).append(colon), blobs, files, depth: depth + 1, over }
+					done = write_payloads(opened, |current, write_value| write_value(current))?
+					return Ok(
+						match done {
+							Out.({ text: t, blobs: b, files: f, depth: _, over: o }) => { text: t.append(close_curly), blobs: b, files: f, depth, over: o }
+						},
+					)
+				}
+				# The payloads' array is inside the tag's object and counts no
+				# level of its own, as the decoder counts it.
+				opened = { text: write_string(text.append(open_curly), name).append(colon).append(open_square), blobs, files, depth: depth + 1, over }
+				done = write_payloads(opened, |current, write_value| write_value(separate(current, open_square)))?
+				Ok(
+					match done {
+						Out.({ text: t, blobs: b, files: f, depth: _, over: o }) => { text: t.append(close_square).append(close_curly), blobs: b, files: f, depth, over: o }
+					},
+				)
 			}
-			if depth_of(out) >= max_depth {
-				return Ok(too_deep(out))
-			}
-			if count == 1 {
-				opened = write(inside(out), |t| write_string(t.append(open_curly), name).append(colon))
-				done = write_payloads(opened, |current, write_value| write_value(current))?
-				return Ok(write(outside(done, depth_of(out)), |t| t.append(close_curly)))
-			}
-			# The payloads' array is inside the tag's object and counts no
-			# level of its own, as the decoder counts it.
-			opened = write(inside(out), |t| write_string(t.append(open_curly), name).append(colon).append(open_square))
-			done = write_payloads(opened, |current, write_value| write_value(separate(current, open_square)))?
-			Ok(write(outside(done, depth_of(out)), |t| t.append(close_square).append(close_curly)))
 		}
 
 		## A tag in either form; `UnknownTag` when the type has no such tag.
@@ -530,29 +552,32 @@ PortJson := [].{
 
 		## An object of the entries, sorted by key so equal dictionaries agree.
 		encode_dict : Out, U64, (Entries, (Entries, (Out -> Try(Out, err)), (Out -> Try(Out, err)) -> Try(Entries, err)) -> Try(Entries, err)) -> Try(Out, err)
-		encode_dict = |out, count, write_entries| {
-			if depth_of(out) >= max_depth {
-				return Ok(too_deep(out))
-			}
-			Out.(outer) = out
-			within = outer.depth + 1
-			start = { items: List.with_capacity(count), blobs: outer.blobs, files: outer.files, over: outer.over }
-			Entries.(collected) = write_entries(
-				start,
-				|Entries.(current), write_key, write_value| {
-					Out.(key) = write_key({ text: [], blobs: current.blobs, files: current.files, depth: within, over: current.over })?
-					Out.(value) = write_value({ text: [], blobs: key.blobs, files: key.files, depth: within, over: key.over })?
-					Ok({ items: current.items.append((key.text, value.text)), blobs: value.blobs, files: value.files, over: value.over })
-				},
-			)?
-			var $text = outer.text.append(open_curly)
-			for (key, value) in collected.items.sort_with(|(a, _), (b, _)| compare_bytes(a, b)) {
-				if $text.last() != Ok(open_curly) {
-					$text = $text.append(comma)
+		encode_dict = |out, count, write_entries| match out {
+			Out.({ text: outer_text, blobs: outer_blobs, files: outer_files, depth, over: outer_over }) => {
+				if depth >= max_depth {
+					return Ok({ text: outer_text.concat(Str.to_utf8("null")), blobs: outer_blobs, files: outer_files, depth, over: True })
 				}
-				$text = $text.concat(key).append(colon).concat(value)
+				within = depth + 1
+				start = { items: List.with_capacity(count), blobs: outer_blobs, files: outer_files, over: outer_over }
+				Entries.(collected) = write_entries(
+					start,
+					|current_entry, write_key, write_value| match current_entry {
+						Entries.({ items, blobs, files, over }) => {
+							Out.(key) = write_key({ text: [], blobs, files, depth: within, over })?
+							Out.(value) = write_value({ text: [], blobs: key.blobs, files: key.files, depth: within, over: key.over })?
+							Ok({ items: items.append((key.text, value.text)), blobs: value.blobs, files: value.files, over: value.over })
+						}
+					},
+				)?
+				var $text = outer_text.append(open_curly)
+				for (key, value) in collected.items.sort_with(|(a, _), (b, _)| compare_bytes(a, b)) {
+					if $text.last() != Ok(open_curly) {
+						$text = $text.append(comma)
+					}
+					$text = $text.concat(key).append(colon).concat(value)
+				}
+				Ok({ text: $text.append(close_curly), blobs: collected.blobs, files: collected.files, depth, over: collected.over })
 			}
-			Ok({ text: $text.append(close_curly), blobs: collected.blobs, files: collected.files, depth: outer.depth, over: collected.over })
 		}
 
 		## Open a dictionary's object.
@@ -1316,33 +1341,20 @@ skip_value = |state| {
 
 ## Apply `f` to the encoder's text.
 write : PortJson.Out, (List(U8) -> List(U8)) -> PortJson.Out
-write = |PortJson.Out.(out), f| { text: f(out.text), blobs: out.blobs, files: out.files, depth: out.depth, over: out.over }
-
-## The encoder inside one more container.
-inside : PortJson.Out -> PortJson.Out
-inside = |PortJson.Out.(out)| { text: out.text, blobs: out.blobs, files: out.files, depth: out.depth + 1, over: out.over }
-
-## The encoder back at the depth `depth` of the container it closes.
-outside : PortJson.Out, U64 -> PortJson.Out
-outside = |PortJson.Out.(out), depth| { text: out.text, blobs: out.blobs, files: out.files, depth, over: out.over }
-
-## A container met at the nesting bound: a `null` stands where it would
-## be, its contents are not visited, so encoding cannot run out of stack,
-## and the encode is marked to be refused, so the text is never sent.
-too_deep : PortJson.Out -> PortJson.Out
-too_deep = |PortJson.Out.(out)| { text: out.text.concat(Str.to_utf8("null")), blobs: out.blobs, files: out.files, depth: out.depth, over: True }
+write = |out, f| match out {
+	PortJson.Out.({ text, blobs, files, depth, over }) => { text: f(text), blobs, files, depth, over }
+}
 
 ## A comma, unless the container was just opened with `open`.
 separate : PortJson.Out, U8 -> PortJson.Out
-separate = |out, open| if (last_written(out) == Ok(open)) out else write(out, |t| t.append(comma))
-
-## The last byte the encoder wrote.
-last_written : PortJson.Out -> Try(U8, [ListWasEmpty])
-last_written = |PortJson.Out.(out)| out.text.last()
-
-## How many containers enclose what the encoder writes next.
-depth_of : PortJson.Out -> U64
-depth_of = |PortJson.Out.(out)| out.depth
+separate = |out, open| match out {
+	PortJson.Out.({ text, blobs, files, depth, over }) =>
+		if text.last() == Ok(open) {
+			{ text, blobs, files, depth, over }
+		} else {
+			{ text: text.append(comma), blobs, files, depth, over }
+		}
+}
 
 ## A number's text as it is.
 write_number : PortJson.Out, Str -> PortJson.Out
