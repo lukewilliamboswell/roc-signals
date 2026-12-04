@@ -12,5 +12,6 @@
     (check (label "Done: Buy milk"))
     (expect-text (test-id "remaining") "1 item left")
     (expect-local-storage "todos" "-Water the plants\n+Buy milk")
+    (expect-attr (role button :name "Remove Water the plants") "title" "Remove Water the plants")
     (click (role button :name "Remove Water the plants"))
     (expect-text (test-id "remaining") "0 items left")))

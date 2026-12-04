@@ -8,7 +8,6 @@ import cli.System
 import Bundle
 import Compiler
 import Project
-import Text
 
 ## `test`: build the app's native spec runner and run every spec in
 ## `specs/`. The runner drives the app's real engine without a browser, so
@@ -85,8 +84,6 @@ Specs :: [].{
 
 	## A spec's id as the runner reports it: its file name without the
 	## directory or `.scm`.
-	## TODO https://github.com/roc-lang/roc/issues/13221: split_on().last()
-	## corrupts long interior strings in x64mac dev; split_last preserves them.
 	id_of : Str -> Str
 	id_of = |path| {
 		base = match path.split_last("/") {
@@ -178,7 +175,7 @@ Specs :: [].{
 	## order the specs were given.
 	outcomes : Str -> List(Outcome)
 	outcomes = |report|
-		Text.lines(report)
+		report.split_on("\n")
 			.keep_if(|line| line.starts_with("{"))
 			.map(
 				|line| {

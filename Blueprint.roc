@@ -5,12 +5,15 @@
 #     blueprint run site                   # build the site into dist/
 #     blueprint run serve                  # serve dist/ on localhost
 #     blueprint run fuzz -- --time 600     # a fuzz campaign, never run in CI
+#     blueprint run scaling                # the engine's scaling gates, never run in CI
+#     blueprint run runtime-scaling        # the runtime's and host's batch work at scale, never run in CI
 #     blueprint tasks                      # list every task
 #     blueprint update                     # refresh Blueprint.lock
 #
 # Every pinned tool is a fetched release, so no environment starts Nix. Two
-# Roc compilers have two jobs (roc-automation's model): `roc-stable`, pinned
-# below, runs the scripts; `roc`, the latest Roc nightly, checks, builds and
+# Roc compilers have two jobs (roc-automation's model): `roc-stable`, the
+# numbered Roc release pinned below, runs the scripts and checks each release
+# before it is published; `roc`, the latest Roc nightly, checks, builds and
 # tests the platform, the examples and the tests. `roc` is never pinned: CI
 # installs it with roc-lang/setup-roc, and a contributor installs the current
 # nightly as `roc`, so the environments expect it on PATH.
@@ -32,12 +35,12 @@ playwright_program = Fetch("playwright-core", |_| Archive("https://registry.npmj
 # The roc-automation documentation renderer, which generates the API docs.
 roc_docs_program = Fetch("roc-docs", Recipes.file("https://github.com/lukewilliamboswell/roc-automation/releases/download/tools-0.10.0/roc-docs-{system}"))
 
-# The scripts' tooling compiler (`roc-stable`): every script's `roc` header
-# field names this release, and `check` fails until they match. Nothing else
-# is pinned to it. roc-overlay packages each nightly as
-# `nix#rocpkgs.<tag>`; it is fetched directly here so no environment starts
-# Nix.
-roc_stable_program = Fetch("roc-stable", Recipes.roc_nightly("nightly-2026-11-27-f79ae91"))
+# The scripts' tooling compiler (`roc-stable`), the numbered Roc release
+# `roc_stable` below downloads: every script's `roc` header field names this
+# release, and `check` fails until they match. The release workflow also
+# checks the release it builds with it (`release-candidate`), and `check`
+# runs the same check on its release dry run. Nothing else is pinned to it.
+roc_stable_program = Fetch("roc-stable", roc_stable)
 
 # RocPackages includes transitive bundles. The Blueprint configuration's own
 # dependencies are resolved before any environment and share the same cache.
@@ -47,7 +50,7 @@ roc_packages = [
 	"https://github.com/lukewilliamboswell/roc-parser/releases/download/6.0.0-rc.5/822J9njyNR1vgyX1KG4ck496dBx3AnLfvn2zHXn15Ksw.tar.zst",
 	"https://github.com/roc-lang/unicode/releases/download/4.3.3/AJfFMmhvmbgn7THAF1E1sofC3dZaVWPFmVV7GH8Bc7k7.tar.zst",
 	"https://github.com/lukewilliamboswell/roc-cbor/releases/download/0.6.3/J3xX4n61WoMZKK3tdWTnZBdKaVbi8SvXvmtC5i3qDAER.tar.zst",
-	"https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0-rc1/47WEERg4Tv2vSQ2YZhenqkxy2TEE38sJpfUkX1UgsRR8.tar.zst",
+	"https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 	"https://github.com/lukewilliamboswell/plume/releases/download/0.6.0/CQJyEgus7V9Wsoh8JHi5mbHXubm7woVbqFhCYLrd8sch.tar.zst",
 	"https://github.com/lukewilliamboswell/rocsat/releases/download/0.0.2/3vAUWAXKSUvBxELd63BG4FjmGjgrJoHscu2GVFQTHhu.tar.zst",
 ]
@@ -66,17 +69,20 @@ config = [
 	# `tar`, which GNU tar cannot read; the pinned recipe is ready
 	# below as `chrome` and replaces this Expect once blueprint unpacks zips on
 	# Linux.
-	Environment("engine", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program]), Expect(["roc", "git", "curl", "tar", "zstd", "sha256sum", "getconf", "google-chrome", "zip"])]),
+	Environment("engine", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program]), Expect(["roc", "git", "curl", "tar", "zstd", "sha256sum", "getconf", "google-chrome", "zip", "unzip"])]),
 	Environment("startup-browsers", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program, playwright_program]), Expect(["roc", "git", "curl", "tar", "zstd", "sha256sum", "getconf"])]),
 	# Building the documentation site, its API docs and its live examples.
 	Environment("site", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, zola_program, roc_docs_program, node_program, Fetch("tailwindcss", tailwind)]), Expect(["roc", "sha256sum", "google-chrome"])]),
 	# Building the release assets, API docs included.
 	Environment("release", [Extend("roc-packages"), Programs([roc_stable_program, zig_program, node_program, roc_docs_program]), Expect(["roc", "zip", "curl", "tar", "zstd", "sha256sum"])]),
+	# Checking built release assets with `roc-stable` alone: no `roc` here.
+	Environment("release-candidate", [Programs([roc_stable_program, node_program]), Expect(["unzip", "tar"])]),
 	Shell("default", [Use("engine")]),
 	# The per-pull-request gate: formatting, roc test, every fuzz target's
 	# fixed examples, the docs samples, every app's specs natively and in
 	# Chrome, the broken-spec self-check, the runtime contract tests, the jfb
-	# check and the release dry run. CI runs it as parallel legs of
+	# check, and the release dry run with its check by `roc-stable`
+	# (`release-candidate`'s check, on the dry run's assets). CI runs it as parallel legs of
 	# `check -- --without-fuzz --without-sizes --part K/N` beside
 	# `fuzz-smoke -- --shard K/N` and the `site` task, which reports the sizes;
 	# `startup-browsers` is an opt-in local check of browser-engine boundaries.
@@ -104,10 +110,19 @@ config = [
 	# or the named ones, or `-- --shard K/N` of them as CI runs them.
 	Task("fuzz-smoke", [Use("engine"), Run(["scripts/fuzz_smoke.roc", "--"])]),
 	Task("sizes", [Use("engine"), Run(["scripts/check_sizes.roc", "--"])]),
+	# The engine's scaling gates in every lowering, local only:
+	# `blueprint run scaling -- [--smoke] [--lowering size] [GATE...]`.
+	Task("scaling", [Use("engine"), Run(["scripts/scaling.roc", "--"])]),
+	# The browser runtime's and the Wasm host's work for a batch at large
+	# sizes, and the js-framework-benchmark's per-operation counts, local only.
+	Task("runtime-scaling", [Use("engine"), Run(["scripts/runtime_scaling.roc"])]),
 	# A fuzz campaign, local only: `blueprint run fuzz -- --time 600 [TARGET...]`.
 	Task("fuzz", [Use("engine"), Run(["scripts/fuzz.roc", "--"])]),
 	# The release assets: `blueprint run release -- --version 0.3.0`.
 	Task("release", [Use("release"), Run(["scripts/release.roc", "--"])]),
+	# The built release with `roc-stable`, the numbered Roc release, before it
+	# is published: `blueprint run release-candidate -- dist-release`.
+	Task("release-candidate", [Use("release-candidate"), Run(["node", "tests/release/candidate.mjs", "roc-stable", "--"])]),
 	# Build the site into dist/: `-- --base-url http://127.0.0.1:8000/roc-signals` for serve.
 	Task("site", [Use("site"), Run(["scripts/site.roc", "--"])]),
 	# API documentation and coverage alone, without shipping app builds.
@@ -115,6 +130,19 @@ config = [
 	# Serve dist/ at 127.0.0.1:8000/roc-signals/, or `-- DIR` at the root (`--port N`).
 	Task("serve", [Use("engine"), Run(["node", "www/serve.mjs", "--"])]),
 ]
+
+# Roc 0.1.0 from roc-lang/roc's releases. The archive is kept whole: on macOS
+# `roc` links with the `darwin` directory beside it.
+roc_stable : System -> Config.Download
+roc_stable = |system| {
+	base = "https://github.com/roc-lang/roc/releases/download/0.1.0"
+	match system {
+		"x86_64-linux" => Archive("${base}/roc-linux_x86_64-0.1.0.tar.gz", TarGz, "roc-linux_x86_64-0.1.0/roc")
+		"aarch64-linux" => Archive("${base}/roc-linux_arm64-0.1.0.tar.gz", TarGz, "roc-linux_arm64-0.1.0/roc")
+		"aarch64-darwin" => Archive("${base}/roc-macos_apple_silicon-0.1.0.tar.gz", TarGz, "roc-macos_apple_silicon-0.1.0/roc")
+		_ => Unavailable
+	}
+}
 
 zig : System -> Config.Download
 zig = |system| {

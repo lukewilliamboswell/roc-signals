@@ -266,37 +266,47 @@ absorb = |view, table, record| {
 		_ => False
 	}
 	placed = |key, row| if (keep(key, row)) Placed(sort(key, row)) else Out
-	step = record.fold(
-		{ seq, moved: False, touched: [], placed: 0 },
-		|acc, key, before| {
-			(old, was) = match before {
-				Was(row) => (placed(key, row), 1)
-				Absent => (Out, 0)
-			}
-			(new, is) = match table.get(key) {
-				Ok(row) => (placed(key, row), 1)
-				Err(Missing) => (Out, 0)
-			}
-			count = acc.placed + was + is
-			match (old, new) {
-				(Placed(a), Placed(b)) =>
-					if compare(a, b) == Same {
-						{ seq: acc.seq, moved: acc.moved, touched: if (in_window(b)) acc.touched.append(key) else acc.touched, placed: count }
-					} else {
-						{
-							seq: acc.seq.remove(a, compare).insert({ sort: b, key }, compare, site),
-							moved: acc.moved or reaches_window(a) or reaches_window(b),
-							touched: acc.touched,
-							placed: count,
-						}
+	# A loop over the written keys, not a fold whose state was a record
+	# holding the ordered keys: under Boxy that state reached each step
+	# shared, so every placement copied the chunk it changed and the list
+	# of chunks, a cost in the table's size (roc-lang/roc#13624; the
+	# keyed-turn scaling gate holds it).
+	var $seq = seq
+	var $moved = False
+	var $touched = []
+	var $placed = 0
+	for (key, before) in record.to_list() {
+		(old, was) = match before {
+			Was(row) => (placed(key, row), 1)
+			Absent => (Out, 0)
+		}
+		(new, is) = match table.get(key) {
+			Ok(row) => (placed(key, row), 1)
+			Err(Missing) => (Out, 0)
+		}
+		$placed = $placed + was + is
+		match (old, new) {
+			(Placed(a), Placed(b)) =>
+				if compare(a, b) == Same {
+					if in_window(b) {
+						$touched = $touched.append(key)
 					}
-				(Placed(a), Out) => { seq: acc.seq.remove(a, compare), moved: acc.moved or reaches_window(a), touched: acc.touched, placed: count }
-				(Out, Placed(b)) => { seq: acc.seq.insert({ sort: b, key }, compare, site), moved: acc.moved or reaches_window(b), touched: acc.touched, placed: count }
-				(Out, Out) => { seq: acc.seq, moved: acc.moved, touched: acc.touched, placed: count }
+				} else {
+					$seq = $seq.remove(a, compare).insert({ sort: b, key }, compare, site)
+					$moved = $moved or reaches_window(a) or reaches_window(b)
+				}
+			(Placed(a), Out) => {
+				$seq = $seq.remove(a, compare)
+				$moved = $moved or reaches_window(a)
 			}
-		},
-	)
-	{ view: { site, query, seq: step.seq, window, shown, version: TableCore.version(table) }, reached: step.moved, touched: if (step.moved) [] else step.touched, placed: step.placed }
+			(Out, Placed(b)) => {
+				$seq = $seq.insert({ sort: b, key }, compare, site)
+				$moved = $moved or reaches_window(b)
+			}
+			(Out, Out) => {}
+		}
+	}
+	{ view: { site, query, seq: $seq, window, shown, version: TableCore.version(table) }, reached: $moved, touched: if ($moved) [] else $touched, placed: $placed }
 }
 
 ## The changes that turn the window `old` into `new`: `Left` for rows that
@@ -320,20 +330,24 @@ window_changes = |old, new, is_changed| {
 		$next = $next + 1
 	}
 	new_at = $new_at
-	old_set = Set.from_list(old)
+	var $old_set = Dict.with_capacity(old.len())
+	for key in old {
+		$old_set = $old_set.insert(key, {})
+	}
+	old_set = $old_set
 	lefts = old.keep_if(|key| !new_at.contains(key)).map(|key| Left(key))
 	retained = old.keep_if(|key| new_at.contains(key))
 	# Each retained row's new position plus one: the run is of nonzero values.
 	marks = Reconcile.longest_run(retained.map(|key| (new_at.get(key) ?? crash "View.window_changes: a retained key has no position") + 1))
-	var $runs = List.with_capacity(retained.len())
+	var $staying = Dict.with_capacity(retained.len())
 	var $r = 0
 	for key in retained {
 		if marks.get($r) ?? Bool.False {
-			$runs = $runs.append(key)
+			$staying = $staying.insert(key, {})
 		}
 		$r = $r + 1
 	}
-	staying = Set.from_list($runs)
+	staying = $staying
 	# The row each position is placed before: the next row after it that
 	# stays put, or the end. Found from the last row to the first, so
 	# `anchors` is in reverse.
@@ -348,7 +362,7 @@ window_changes = |old, new, is_changed| {
 			$anchor = Row(key)
 		}
 	}
-	var $placed = []
+	var $placed = List.with_capacity(if (new.len() > staying.len()) new.len() - staying.len() else 0)
 	var $j = 0
 	while $j < new.len() {
 		key = new.get($j) ?? crash "View.window_changes: index"

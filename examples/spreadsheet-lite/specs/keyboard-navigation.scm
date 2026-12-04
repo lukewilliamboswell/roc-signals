@@ -6,7 +6,7 @@
     (expect-focused (label "C3"))
     (press "Control+ArrowUp")
     (expect-focused (label "C1"))
-    (press "Meta+ArrowDown")
+    (press "Control+ArrowDown")
     (expect-focused (label "C12"))
     (click (role button :name "Reverse row order"))
     (press (label "C2") "Control+ArrowDown")

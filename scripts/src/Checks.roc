@@ -120,7 +120,6 @@ Checks := [].{
 			{ name: "wire-custom-codec", expectation: Compiles },
 			{ name: "port-opaque-out", expectation: Rejected(["an instance of PortJson.Out"]) },
 			{ name: "port-opaque-state", expectation: Rejected(["an instance of PortJson.State"]) },
-			{ name: "port-opaque-body", expectation: Rejected(["The type OutBody is not exposed by the module pf.PortJson."]) },
 			{ name: "port-custom-codec", expectation: Compiles },
 			{ name: "wire-record-key", expectation: Rejected(["which does not have a method named encode_key_start", "which does not have a method named parse_key_start"]) },
 			{ name: "wire-nominal-key", expectation: Rejected(["which does not have a method named encode_key_start", "which does not have a method named parse_key_start"]) },
@@ -502,7 +501,11 @@ Checks := [].{
 	## single-line control, white space around an email address, a control
 	## in a disabled field set) and a scripted change its value setter would
 	## rewrite are refused by both. So is a click on an HTML button the
-	## browser does not draw because it sits under an SVG mount root.
+	## browser does not draw because it sits under an SVG mount root. A
+	## request's body or headers other than the app sent fail both, and so
+	## does a body asked of a GET, which sends none. Enter that a read-only
+	## textarea cannot take, or modified Enter no keymap prevents, is refused
+	## in a textarea, as a context menu is on a disabled control.
 	broken_specs : List(Broken)
 	broken_specs = [
 		{ example: "unsafe-html", spec: "tests/apps/unsafe-html/specs/round-trip-html.scm", good: "(expect-attr (test-id \"opaque\") aria-label \"Imported\")", bad: "(expect-text (test-id \"opaque\") \"Imported heading\")", rejection: "opaque" },
@@ -537,7 +540,18 @@ Checks := [].{
 		{ example: "services", spec: "tests/apps/services/specs/reports.scm", good: "(hold-reports)", bad: "(release-reports)", rejection: "reports are not held" },
 		{ example: "services", spec: "tests/apps/services/specs/reports.scm", good: "(expect-reports-replaced 0)", bad: "(hold-reports)", rejection: "spec ended while reports were held" },
 		{ example: "services", spec: "tests/apps/services/specs/reports.scm", good: "(release-reports)", bad: "(navigate \"/leave-held-document\")", rejection: "cross-document navigation" },
+		{ example: "conduit", spec: login_spec, good: "\\\"password\\\":\\\"wrong\\\"", bad: "\\\"password\\\":\\\"secret-kim\\\"", rejection: "request 1 body: expected" },
+		{ example: "conduit", spec: login_spec, good: "((\"content-type\" \"application/json\"))", bad: "((\"Content-Type\" \"application/json\"))", rejection: "request 1 headers: expected ((\\\"Content-Type\\\" \\\"application/json\\\")), got ((\\\"content-type\\\" \\\"application/json\\\"))" },
+		{ example: "conduit", spec: login_spec, good: "(run-effect 3)", bad: "(expect-request 1 :body \"\") (run-effect 3)", rejection: "request 1 is a GET, which sends no body" },
+		{ example: "handlers", spec: "tests/apps/handlers/specs/composer-enter.scm", good: "(press \"Control+Enter\")", bad: "(press \"Shift+Enter\")", rejection: "unmodelled" },
+		{ example: "handlers", spec: "tests/apps/handlers/specs/composer-enter.scm", good: "(press \"Control+Enter\")", bad: "(press (label \"Read-only composer\") \"Enter\")", rejection: "press Enter in a textarea that is read-only" },
+		{ example: "handlers", spec: "tests/apps/handlers/specs/composer-enter.scm", good: "(fill (label \"Composer\") \"one\")", bad: "(fill (label \"Composer\") \"twelve chars\")", rejection: "press Enter in a textarea that cannot hold \\\"twelve chars\\\\n\\\": it is longer than its maxlength 12" },
+		{ example: "handlers", spec: "tests/apps/handlers/specs/context-menu.scm", good: "(context-menu (label \"Own menu target\"))", bad: "(context-menu (label \"Disabled menu target\"))", rejection: "is disabled, so context-menu cannot reach it" },
 	]
+
+	## The conduit spec whose login form's request is checked whole.
+	login_spec : Str
+	login_spec = "examples/conduit/specs/login-422-envelope-renders-success-persists-the-session.scm"
 
 	## The broken specs whose bad step breaks a contract the engine refuses
 	## by poisoning the instance: an outbox posted twice in one turn. In

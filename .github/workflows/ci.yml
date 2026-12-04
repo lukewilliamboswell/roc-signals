@@ -2,7 +2,8 @@ name: CI
 
 # Every Linux job runs a Blueprint task, so CI and contributors run the same
 # commands: `blueprint run check` is the pull-request gate (the release dry
-# run included), run here as Check (`check -- --without-fuzz
+# run included, and its check with `roc-stable` that the release workflow's
+# stable job repeats on a release), run here as Check (`check -- --without-fuzz
 # --without-sizes`, in parts of `check -- --part K/N`), Fuzz smoke (every
 # registered fuzz target's fixed examples, in shards of `fuzz-smoke`) and
 # Site: `blueprint run site` builds the site, its API docs and its live

@@ -219,7 +219,9 @@ Build a request with `Engine.http({ url })`. Its `HttpProps` default to
 `cache: Default` and `credentials: SameOrigin`. `timeout: Ms(ms)` is capped
 at ten minutes. A finite timeout must be at least one millisecond: `Ms(0)`
 is a contract error when `Engine.http` constructs the ask; use `Unlimited`
-for no timeout. Cache modes are `Default`, `NoStore`, `Reload`, `NoCache`
+for no timeout. A `GET` or `HEAD` request carries no body, so one given a
+nonempty `body` is a contract error there too: the browser would send it
+without the body. Send a body with `POST`, `PUT` or another method. Cache modes are `Default`, `NoStore`, `Reload`, `NoCache`
 and `ForceCache`, passed directly to the browser's fetch policy. A polled
 status endpoint can use `NoStore`; `NoCache` permits a stored response after
 revalidation. `Include` credentials permit cross-origin cookies subject to
@@ -621,7 +623,11 @@ BigInt. `seed()` returns sixteen little-endian bytes as `Uint8Array(16)`, defaul
 `crypto.getRandomValues`; absence or failure refuses mount. `languages()`
 defaults to the browser's first sixteen language strings that fit 64 UTF-8
 bytes each, or `["en-US"]` when none remain. `timeZone(days)` returns the zone
-table; timestamp fields accept safe integers or I64 BigInts. Injected readers
+table; timestamp fields accept safe integers or I64 BigInts.
+`primaryModifier()` answers `"Control"` or `"Meta"`, the modifier an app's
+`Chord.primary` chords hear; it defaults to Meta on macOS and iOS
+(`navigator.userAgentData.platform`, else `navigator.platform`) and Control
+elsewhere, and is read once at mount. Injected readers
 must already meet the bounds. An unavailable or overlong default browser
 zone name becomes `""`, while malformed reader data refuses mount. A failing
 `now()` after boot is an `executor` fault, never a fabricated timestamp.

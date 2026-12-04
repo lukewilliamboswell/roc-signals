@@ -3,6 +3,7 @@ import cli.Monotonic
 import Proc
 import SpecSuite
 import CompilerProfile
+import Scaling
 
 ## The roc-star targets, the browser contract tests, the soak runs and the
 ## js-framework-benchmark check.
@@ -28,6 +29,8 @@ Targets := [].{
 		{ name: "service-effects", main: "fuzz/service-effects/main.roc", property: "fuzz/service-effects/FuzzServiceEffectsProperty.roc", suite: "fuzz/service-effects/main.roc" },
 		{ name: "service-wire", main: "fuzz/service-wire/main.roc", property: "fuzz/service-wire/FuzzServiceWireProperty.roc", suite: "fuzz/service-wire/main.roc" },
 		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "turns", main: "fuzz/turns/main.roc", property: "fuzz/turns/FuzzTurnsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "markup", main: "fuzz/markup/main.roc", property: "fuzz/markup/FuzzMarkupProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
@@ -64,6 +67,21 @@ Targets := [].{
 		{ name: "table-write-matrix", main: "fuzz/table-write-matrix/main.roc", property: "fuzz/table-write-matrix/FuzzTableWriteMatrixProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "oracle-scaling", main: "fuzz/oracle-scaling/main.roc", property: "fuzz/oracle-scaling/FuzzOracleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "keyed-turn-scaling", main: "fuzz/keyed-turn-scaling/main.roc", property: "fuzz/keyed-turn-scaling/FuzzKeyedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "ordered-write-scaling", main: "fuzz/ordered-write-scaling/main.roc", property: "fuzz/ordered-write-scaling/FuzzOrderedWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "ordered-turn-scaling", main: "fuzz/ordered-turn-scaling/main.roc", property: "fuzz/ordered-turn-scaling/FuzzOrderedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "cell-turn-scaling", main: "fuzz/cell-turn-scaling/main.roc", property: "fuzz/cell-turn-scaling/FuzzCellTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "view-window-scaling", main: "fuzz/view-window-scaling/main.roc", property: "fuzz/view-window-scaling/FuzzViewWindowScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "view-query-scaling", main: "fuzz/view-query-scaling/main.roc", property: "fuzz/view-query-scaling/FuzzViewQueryScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "view-selection-scaling", main: "fuzz/view-selection-scaling/main.roc", property: "fuzz/view-selection-scaling/FuzzViewSelectionScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "table-reclaim-scaling", main: "fuzz/table-reclaim-scaling/main.roc", property: "fuzz/table-reclaim-scaling/FuzzTableReclaimScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "effects-scaling", main: "fuzz/effects-scaling/main.roc", property: "fuzz/effects-scaling/FuzzEffectsScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "port-json-scaling", main: "fuzz/port-json-scaling/main.roc", property: "fuzz/port-json-scaling/FuzzPortJsonScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "boot-scaling", main: "fuzz/boot-scaling/main.roc", property: "fuzz/boot-scaling/FuzzBootScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "each-turn-scaling", main: "fuzz/each-turn-scaling/main.roc", property: "fuzz/each-turn-scaling/FuzzEachTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-core", main: "fuzz/fx-core/main.roc", property: "fuzz/fx-core/FuzzFxCoreProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
@@ -132,9 +150,9 @@ Targets := [].{
 	package_of : Fuzz -> Str
 	package_of = |member| "${Str.join_with(member.main.split_on("/").drop_last(1), "/")}/fuzz-package.roc"
 
-	## Exact compiler compatibility is shared with the CLI and Node drivers.
-	## TODO https://github.com/roc-lang/roc/issues/13197: remove the native-fuzz
-	## row once the affected compiler's speed specialisation is fixed.
+	## Exact compiler compatibility is shared with the CLI and Node drivers:
+	## a `native-fuzz` row of `cli/compiler-profiles.tsv` names a compiler
+	## whose speed build of a fuzz target cannot be used.
 	fuzz_opt : SpecSuite.Options -> Str
 	fuzz_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-fuzz", requested: "speed" })
 
@@ -184,23 +202,34 @@ Targets := [].{
 	fuzz_skipped : List(Skipped)
 	fuzz_skipped = []
 
+	## Roc-star apps of `bench` workloads, which the local `scaling` task
+	## builds and runs (`Scaling.suite`); no fuzz task builds them, and
+	## `fuzz_expects!` tests them so they keep compiling.
+	bench_suites : List(Str)
+	bench_suites = [Scaling.suite]
+
+	## Shared fuzz-only helper packages under `fuzz/` that targets and bench
+	## suites import, which may name `main-fuzz.roc`.
+	fuzz_helpers : List(Str)
+	fuzz_helpers = ["fuzz/scaling-harness/fuzz-package.roc"]
+
 	## The `SKIP` line printed for a target left out.
 	skip_line : Skipped -> Str
 	skip_line = |{ main, reason }| "SKIP fuzz target ${main}: ${reason}"
 
 	## Every way the registry and the tree disagree: a target file neither
-	## listed nor skipped, a registered app that is not a target in
+	## listed, skipped nor a bench suite, a registered app that is not a target in
 	## the tree, a file both listed and skipped, a skip without a reason, and
 	## any name or file listed twice. Any other task that accounts for fuzz
 	## targets uses this same comparison.
-	registry_problems : List(Fuzz), List(Skipped), List(Str) -> List(Str)
-	registry_problems = |listed, skipped, found| {
+	registry_problems : List(Fuzz), List(Skipped), List(Str), List(Str) -> List(Str)
+	registry_problems = |listed, skipped, benches, found| {
 		mains = listed.map(|t| t.main)
 		names = listed.map(|t| t.name)
 		skips = skipped.map(|t| t.main)
 		known = mains.concat(skips)
 		shared_suites = Targets.suite_builds(listed).map(|suite| suite.main).drop_if(|main| known.contains(main))
-		registered_apps = known.concat(shared_suites)
+		registered_apps = known.concat(shared_suites).concat(benches)
 		unlisted = found.keep_if(|f| !registered_apps.contains(f)).map(|f| "${f} is a fuzz target that neither Targets.fuzz_targets lists nor Targets.fuzz_skipped skips with a reason, so no task builds or replays it")
 		gone = registered_apps.keep_if(|m| !found.contains(m)).map(|m| "the Targets registry names ${m}, which is not a fuzz target in the tree")
 		both = skips.keep_if(|m| mains.contains(m)).map(|m| "${m} is both listed in Targets.fuzz_targets and skipped in Targets.fuzz_skipped")
@@ -224,7 +253,7 @@ Targets := [].{
 		for skip in Targets.fuzz_skipped {
 			Proc.note!(Targets.skip_line(skip))
 		}
-		Ok(Targets.registry_problems(Targets.fuzz_targets, Targets.fuzz_skipped, $found))
+		Ok(Targets.registry_problems(Targets.fuzz_targets, Targets.fuzz_skipped, Targets.bench_suites, $found))
 	}
 
 	## Run the top-level `expect`s of every registered fuzz target with
@@ -235,8 +264,9 @@ Targets := [].{
 	## model and saved-byte tests. Shared imports are tested once per suite.
 	fuzz_expects! : SpecSuite.Options => Try(List(Str), _)
 	fuzz_expects! = |o| {
-		suites = Targets.suite_builds(Targets.fuzz_targets)
-		results = Proc.parallel!(suites.map(|suite| { program: o.compiler, args: ["test", suite.main], cwd: o.root }), Proc.compiler_jobs!(FuzzTarget)?)?
+		suites = Targets.suite_builds(Targets.fuzz_targets).concat(Targets.bench_suites.map(|main| { name: main.drop_suffix(".roc"), main, property: main, suite: main }))
+		cache = CompilerProfile.build_cache(o.nightly).flags
+		results = Proc.parallel!(suites.map(|suite| { program: o.compiler, args: ["test"].concat(cache).append(suite.main), cwd: o.root }), Proc.compiler_jobs!(FuzzTarget)?)?
 		Ok(
 			List.map2(
 				suites,
@@ -326,15 +356,7 @@ Targets := [].{
 	## from covered build_fuzz_all!; it never supplies a campaign.
 	smoke_build_job : SpecSuite.Options, Fuzz -> Proc.Job
 	smoke_build_job = |o, t| {
-		build_args = ["build", "--opt=${Targets.fuzz_opt(o)}", "--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"]
-		# Bound compiler memory and compile time on hosted runners while
-		# keeping the speed optimizer and every replay. Related specialization
-		# costs are tracked in roc-lang/roc#13412 and roc-lang/roc#13413.
-		args = if ["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"].contains(o.nightly) and ["fuzz/suites/FuzzRendering.roc", "fuzz/suites/FuzzLifecycle.roc"].contains(t.suite) {
-			build_args.append("--specialize=no")
-		} else {
-			build_args
-		}
+		args = ["build", "--opt=${Targets.fuzz_opt(o)}", "--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"]
 		{ program: o.compiler, args, cwd: o.root }
 	}
 
@@ -391,48 +413,59 @@ Targets := [].{
 		check_elapsed = check_start.elapsed!()
 		Proc.note!("== fuzz-smoke fixed replay batch: ${check_elapsed.to_str()}")
 		var $judges = []
+		var $known = []
 		for outcome in List.map2($ready, checked, |target, result| { target, code: result.code, output: result.output }) {
 			dir = "${o.build_dir}/fuzz-smoke/${outcome.target.name}"
 			Path.write_utf8!(Path.utf8("${dir}/check.log"), outcome.output)?
 			build = Targets.smoke_build_job(o, outcome.target)
-			$judges = $judges.append({
-				program: o.node,
-				args: [
-					"tests/fuzz/check-report.mjs",
-					"--report-dir",
-					"${dir}/report",
-					"--target",
-					outcome.target.name,
-					"--member-entry",
-					outcome.target.property,
-					"--profile",
-					Targets.fuzz_profile(o),
-					"--binary",
-					Targets.smoke_exe_of(o, outcome.target),
-					"--build-exit",
-					"0",
-					"--check-exit",
-					outcome.code.to_str(),
-					"--build-log",
-					"${dir}/build.log",
-					"--check-log",
-					"${dir}/check.log",
-					"--compiler-version",
-					o.nightly,
-					"--build-cwd",
-					o.root,
-					"--build-batch-ns",
-					build_elapsed.to_nanos().to_str(),
-					"--check-batch-ns",
-					check_elapsed.to_nanos().to_str(),
-					"--build-command",
-					build.program,
-				].concat(build.args),
-				cwd: o.root,
-			})
+			# A scaling gate a known compiler defect fails in this build is
+			# judged against that defect (`Scaling.judge_check`) rather than
+			# held to a clean report.
+			known = Scaling.expected_for_member(Scaling.known_defects, { compiler: o.nightly, suite: outcome.target.suite, lowering: Targets.fuzz_opt(o), member: outcome.target.name })
+			if !known.is_empty() {
+				verdict = Targets.judge_known!(outcome.target.name, "${Targets.fuzz_opt(o)}, ${o.nightly}", outcome.code, "${dir}/report", known)?
+				$known = $known.append({ name: outcome.target.name, problems: verdict })
+			} else {
+				$judges = $judges.append({
+					program: o.node,
+					args: [
+						"tests/fuzz/check-report.mjs",
+						"--report-dir",
+						"${dir}/report",
+						"--target",
+						outcome.target.name,
+						"--member-entry",
+						outcome.target.property,
+						"--profile",
+						Targets.fuzz_profile(o),
+						"--binary",
+						Targets.smoke_exe_of(o, outcome.target),
+						"--build-exit",
+						"0",
+						"--check-exit",
+						outcome.code.to_str(),
+						"--build-log",
+						"${dir}/build.log",
+						"--check-log",
+						"${dir}/check.log",
+						"--compiler-version",
+						o.nightly,
+						"--build-cwd",
+						o.root,
+						"--build-batch-ns",
+						build_elapsed.to_nanos().to_str(),
+						"--check-batch-ns",
+						check_elapsed.to_nanos().to_str(),
+						"--build-command",
+						build.program,
+					].concat(build.args),
+					cwd: o.root,
+				})
+			}
 		}
 		judged = Proc.parallel!($judges, Proc.cpus!())?
-		for outcome in List.map2($ready, judged, |target, result| { target, code: result.code, output: result.output }) {
+		$outcomes = $outcomes.concat($known)
+		for outcome in List.map2($ready.drop_if(|t| $known.any(|k| k.name == t.name)), judged, |target, result| { target, code: result.code, output: result.output }) {
 			$outcomes = $outcomes.append({ name: outcome.target.name, problems: if (outcome.code == 0) [] else ["fuzz smoke ${outcome.target.name}: ${outcome.output.trim()}; see ${o.build_dir}/fuzz-smoke/${outcome.target.name}"] })
 		}
 		lowered = Targets.lowered_replays!(o, fuzzes)?
@@ -450,12 +483,7 @@ Targets := [].{
 	lowered_suites = [
 		{
 			suite: "fuzz/suites/FuzzScaling.roc",
-			builds: [
-				{ label: "size", flags: ["--opt=size"] },
-				{ label: "dev", flags: ["--opt=dev"] },
-				{ label: "speed-specialize-no", flags: ["--opt=speed", "--specialize=no"] },
-				{ label: "speed", flags: ["--opt=speed", "--specialize=yes"] },
-			],
+			builds: Scaling.lowerings,
 		},
 	]
 
@@ -488,16 +516,37 @@ Targets := [].{
 				} else {
 					dir = "${o.build_dir}/fuzz-lowered/${member.name}/${b.label}"
 					SpecSuite.fresh_dir!(dir)?
-					$replays = $replays.append({ name: member.name, label: b.label, job: { program: b.exe, args: ["--target=${member.name}", "check", "--timeout=1800"], cwd: dir } })
+					$replays = $replays.append({ name: member.name, suite: member.suite, label: b.label, report: "${dir}/report", job: { program: b.exe, args: ["--target=${member.name}", "check", "--timeout=1800", "--report-dir=${dir}/report"], cwd: dir } })
 				}
 			}
 		}
 		checked = Proc.parallel!($replays.map(|r| r.job), Proc.cpus!())?
 		for (r, result) in List.map2($replays, checked, |r, result| (r, result)) {
 			Proc.note!("== fuzz-smoke ${r.name} (${r.label}): exit ${result.code.to_str()}")
-			$problems = $problems.append({ name: r.name, problems: Targets.judge("${r.name}", result.code, result.output).map(|p| "${p} (${r.label})") })
+			known = Scaling.expected_for_member(Scaling.known_defects, { compiler: o.nightly, suite: r.suite, lowering: r.label, member: r.name })
+			found = if known.is_empty() {
+				Targets.judge("${r.name}", result.code, result.output).map(|p| "${p} (${r.label})")
+			} else {
+				Targets.judge_known!(r.name, "${r.label}, ${o.nightly}", result.code, r.report, known)?
+			}
+			$problems = $problems.append({ name: r.name, problems: found })
 		}
 		Ok($problems)
+	}
+
+	## Judge a scaling gate's replay against the known compiler defects of
+	## its build, printing an `XFAIL` line for each expected failure; the
+	## problems are the failures no defect explains and the defects that no
+	## longer show.
+	judge_known! : Str, Str, I32, Str, List({ subject : Str, defect : Str }) => Try(List(Str), _)
+	judge_known! = |member, build, code, report, known| {
+		log = Path.read_utf8!(Path.utf8("${report}/run.log")) ?? ""
+		json = Path.read_utf8!(Path.utf8("${report}/report.json")) ?? ""
+		verdict = Scaling.judge_check({ member, build, code, log, report: json, known })
+		for note in verdict.notes {
+			Proc.note!(note)
+		}
+		Ok(verdict.problems)
 	}
 
 	browser! : SpecSuite.Options, Str, List(Str) => Try(List(Str), _)
@@ -510,6 +559,9 @@ Targets := [].{
 	## time-zone probes in UTC and Sydney, the documented port handlers
 	## with bounded queues and browser-resource cleanup, and the ingress
 	## queue's rules over seeded sessions, without a browser.
+	## A second fixture, tests/apps/runtime-scaling, guards the runtime's
+	## and the host's work for a batch at small sizes (the `runtime-scaling`
+	## task runs it at large ones).
 	## A Wasm fixture, tests/apps/write-scaling, also guards sparse-write
 	## allocation scaling on its development build (the one its specs use)
 	## and on a shipping build (`--opt=size`), and its declared protocol
@@ -520,7 +572,7 @@ Targets := [].{
 		Proc.run!({ program: o.tooling, args: ["scripts/test_parallel.roc"], cwd: o.root })?
 		Proc.run!({ program: o.tooling, args: ["scripts/test_protocol.roc"], cwd: o.root })?
 		Proc.run!({ program: o.tooling, args: ["scripts/test_worker_entries.roc"], cwd: o.root })?
-		for script in ["monitor-unit.mjs", "environment-unit.mjs", "port-recipes-unit.mjs", "protocol-facts.mjs", "boot-fault-unit.mjs", "forget-fault-unit.mjs", "work-request-unit.mjs", "crypto-unit.mjs", "file-service.test.mjs", "handoffs-unit.mjs", "storage-text-unit.mjs", "port-answer-unit.mjs", "ingress-unit.mjs", "conduit-urls.mjs", "dbg.test.mjs", "replay-errors.test.mjs", "compiler-profile.test.mjs"] {
+		for script in ["monitor-unit.mjs", "environment-unit.mjs", "port-recipes-unit.mjs", "protocol-facts.mjs", "boot-fault-unit.mjs", "forget-fault-unit.mjs", "work-request-unit.mjs", "crypto-unit.mjs", "file-service.test.mjs", "handoffs-unit.mjs", "storage-text-unit.mjs", "port-answer-unit.mjs", "ingress-unit.mjs", "conduit-urls.mjs", "dbg.test.mjs", "replay-errors.test.mjs", "compiler-profile.test.mjs", "http-request-unit.mjs"] {
 			code = Proc.status!({ program: o.node, args: ["tests/runtime/${script}"], cwd: o.root })?
 			if code != 0 {
 				$failures = $failures.append("${script} failed (exit ${code.to_str()})")
@@ -534,13 +586,22 @@ Targets := [].{
 		# Both builds come from the caller's batch (`CheckPlan.needs`): the
 		# development build the app's specs use, and its shipping build.
 		dev = SpecSuite.wasm_of(o, "write-scaling")
-		# A substituted size artifact must satisfy size's allocation contract,
-		# never development's stronger keyed-write expectation (#12957).
+		# Each artifact is measured once, against the guarantees of the
+		# lowering it was built with: Boxy copies three kinds of write that a
+		# specialized build makes in place.
 		for build in SpecSuite.allocation_builds(o, "write-scaling") {
-			code = Proc.status!({ program: o.node, args: ["tests/runtime/write-scaling.mjs", build.wasm, build.opt], cwd: o.root })?
+			lowering = SpecSuite.lowering_of(o, "tests/apps/write-scaling/main.roc", build.opt)
+			code = Proc.status!({ program: o.node, args: ["tests/runtime/write-scaling.mjs", build.wasm, build.opt, lowering], cwd: o.root })?
 			if code != 0 {
-				$failures = $failures.append("write-scaling.mjs ${build.opt} failed (exit ${code.to_str()})")
+				$failures = $failures.append("write-scaling.mjs ${build.opt} ${lowering} failed (exit ${code.to_str()})")
 			}
+		}
+		# The runtime's scaling guard, smoke sizes, on the development build.
+		rs_opt = SpecSuite.web_opt(o, "dev")
+		rs_lowering = SpecSuite.lowering_of(o, "tests/apps/runtime-scaling/main.roc", rs_opt)
+		scaling = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", SpecSuite.wasm_of(o, "runtime-scaling"), rs_opt, "smoke", rs_lowering], cwd: o.root })?
+		if scaling != 0 {
+			$failures = $failures.append("runtime-scaling.mjs smoke ${rs_opt} ${rs_lowering} failed (exit ${scaling.to_str()})")
 		}
 		facts = Proc.status!({ program: o.node, args: ["tests/runtime/protocol-production.mjs", dev], cwd: o.root })?
 		if facts != 0 {
@@ -742,22 +803,72 @@ Targets := [].{
 		Proc.run!(SpecSuite.build_job(o, opt, "${Targets.jfb_dir}/app/main.roc", "wasm32", "${dist}/app.wasm"))?
 		SpecSuite.copy_runtime!(o.root, dist)?
 		Path.copy!(Path.utf8("${o.root}/${Targets.jfb_dir}/src/main.mjs"), Path.utf8("${dist}/main.mjs"))?
-		code = Proc.status!({ program: o.node, args: ["tests/browser/jfb-check.mjs", "--dist", dist, "--chrome", o.chrome], cwd: o.root })?
+		# `check` also counts each keyed operation's work at about 1,000 and
+		# 2,000 rows; the `runtime-scaling` task counts it at 10,000.
+		counts = match build {
+			Measured => []
+			Checked => ["--counts", "smoke"]
+		}
+		code = Proc.status!({ program: o.node, args: ["tests/browser/jfb-check.mjs", "--dist", dist, "--chrome", o.chrome].concat(counts), cwd: o.root })?
 		Ok(if (code == 0) [] else ["jfb-check failed (exit ${code.to_str()})"])
+	}
+
+	## The `runtime-scaling` task, local only: the browser runtime's and the
+	## Wasm host's work for a batch at large sizes. It builds
+	## tests/apps/runtime-scaling in development and `--opt=size` builds,
+	## each with Boxy (the optimizers' default) and with `--specialize=yes`,
+	## and runs `tests/runtime/runtime-scaling.mjs` at 2,500 to 10,000 rows
+	## on each; then it builds the js-framework-benchmark app `--opt=size`
+	## into its own directory and counts each keyed operation's work at
+	## 1,000 and 10,000 rows in Chrome (`jfb-check.mjs --counts full`).
+	runtime_scaling! : SpecSuite.Options => Try(List(Str), _)
+	runtime_scaling! = |o| {
+		var $problems = []
+		main = "tests/apps/runtime-scaling/main.roc"
+		# The development optimizer the compiler profile gives Wasm, which may
+		# be `size` itself, and `size`.
+		opts = [SpecSuite.web_opt(o, "dev"), "size"].fold([], |kept, opt| if (kept.contains(opt)) kept else kept.append(opt))
+		for opt in opts {
+			profile_lowering = SpecSuite.lowering_of(o, main, opt)
+			for lowering in [{ label: "boxy", flags: ["--specialize=no"] }, { label: "specialized", flags: ["--specialize=yes"] }] {
+				if lowering.label == "boxy" and profile_lowering == "specialized" {
+					Proc.note!("SKIP runtime scaling (--opt=${opt}, boxy) on ${o.nightly}: compiler profile requires --specialize=yes for ${main}")
+				} else {
+					dir = "${o.build_dir}/runtime-scaling/${opt}-${lowering.label}"
+					SpecSuite.fresh_dir!(dir)?
+					wasm = "${dir}/app.wasm"
+					job = SpecSuite.build_job(o, opt, main, "wasm32", wasm)
+					Proc.run!({ ..job, args: job.args.drop_if(|arg| arg.starts_with("--specialize=")).concat(lowering.flags) })?
+					Proc.note!("== runtime scaling: --opt=${opt}, ${lowering.label}")
+					code = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", wasm, opt, "full", lowering.label], cwd: o.root })?
+					if code != 0 {
+						$problems = $problems.append("runtime-scaling.mjs ${opt} ${lowering.label} failed (exit ${code.to_str()})")
+					}
+				}
+			}
+		}
+		dist = "${o.build_dir}/runtime-scaling/jfb"
+		SpecSuite.fresh_dir!(dist)?
+		Proc.run!(SpecSuite.build_job(o, "size", "${Targets.jfb_dir}/app/main.roc", "wasm32", "${dist}/app.wasm"))?
+		SpecSuite.copy_runtime!(o.root, dist)?
+		Path.copy!(Path.utf8("${o.root}/${Targets.jfb_dir}/src/main.mjs"), Path.utf8("${dist}/main.mjs"))?
+		Proc.note!("== runtime scaling: js-framework-benchmark, --opt=size")
+		code = Proc.status!({ program: o.node, args: ["tests/browser/jfb-check.mjs", "--dist", dist, "--chrome", o.chrome, "--counts", "full"], cwd: o.root })?
+		Ok(if (code == 0) $problems else $problems.append("jfb-check --counts full failed (exit ${code.to_str()})"))
 	}
 }
 
 ## A target in the tree that is not listed is named, and so is a listed one
 ## that is gone.
-expect Targets.registry_problems([{ name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }, { name: "b", main: "examples/b/fuzz-b.roc", property: "examples/b/fuzz-b.roc", suite: "examples/b/fuzz-b.roc" }], [], ["examples/b/fuzz-b.roc", "tests/apps/c/fuzz-c.roc"]) == ["tests/apps/c/fuzz-c.roc is a fuzz target that neither Targets.fuzz_targets lists nor Targets.fuzz_skipped skips with a reason, so no task builds or replays it", "the Targets registry names fuzz/a/main.roc, which is not a fuzz target in the tree"]
+expect Targets.registry_problems([{ name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }, { name: "b", main: "examples/b/fuzz-b.roc", property: "examples/b/fuzz-b.roc", suite: "examples/b/fuzz-b.roc" }], [], [], ["examples/b/fuzz-b.roc", "tests/apps/c/fuzz-c.roc"]) == ["tests/apps/c/fuzz-c.roc is a fuzz target that neither Targets.fuzz_targets lists nor Targets.fuzz_skipped skips with a reason, so no task builds or replays it", "the Targets registry names fuzz/a/main.roc, which is not a fuzz target in the tree"]
 
 ## Equal lists in any order agree, and a skip with a reason accounts for its
 ## target.
-expect Targets.registry_problems([{ name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }], [{ main: "examples/b/fuzz-b.roc", reason: "needs a browser" }], ["examples/b/fuzz-b.roc", "fuzz/a/main.roc"]) == []
+expect Targets.registry_problems([{ name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }], [{ main: "examples/b/fuzz-b.roc", reason: "needs a browser" }], [], ["examples/b/fuzz-b.roc", "fuzz/a/main.roc"]) == []
 
 ## A skip without a reason, a file both listed and skipped, and a name or file
 ## named twice are each reported once.
-expect Targets.registry_problems([{ name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }, { name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }], [{ main: "fuzz/a/main.roc", reason: " " }], ["fuzz/a/main.roc"]) == ["fuzz/a/main.roc is both listed in Targets.fuzz_targets and skipped in Targets.fuzz_skipped", "Targets.fuzz_skipped skips fuzz/a/main.roc without a reason", "the Targets registry names the name a more than once", "the Targets registry names the file fuzz/a/main.roc more than once"]
+expect Targets.registry_problems([{ name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }, { name: "a", main: "fuzz/a/main.roc", property: "fuzz/a/main.roc", suite: "fuzz/a/main.roc" }], [{ main: "fuzz/a/main.roc", reason: " " }], [], ["fuzz/a/main.roc"]) == ["fuzz/a/main.roc is both listed in Targets.fuzz_targets and skipped in Targets.fuzz_skipped", "Targets.fuzz_skipped skips fuzz/a/main.roc without a reason", "the Targets registry names the name a more than once", "the Targets registry names the file fuzz/a/main.roc more than once"]
 
 ## A skipped target is printed with its reason.
 expect Targets.skip_line({ main: "fuzz/a/main.roc", reason: "needs a browser" }) == "SKIP fuzz target fuzz/a/main.roc: needs a browser"
@@ -799,8 +910,8 @@ expect Targets.is_target("fuzz/dom/fuzz-package.roc", "app [target] {}\n")
 expect {
 	entry = "fuzz/suites/FuzzSyntax.roc"
 	member = { name: "links", main: "fuzz/links/main.roc", property: "fuzz/links/FuzzLinksProperty.roc", suite: entry }
-	Targets.registry_problems([member], [], [member.main, entry]).is_empty() and
-		Targets.registry_problems([member], [], [member.main]) == ["the Targets registry names fuzz/suites/FuzzSyntax.roc, which is not a fuzz target in the tree"]
+	Targets.registry_problems([member], [], [], [member.main, entry]).is_empty() and
+		Targets.registry_problems([member], [], [], [member.main]) == ["the Targets registry names fuzz/suites/FuzzSyntax.roc, which is not a fuzz target in the tree"]
 }
 
 ## A suite is discovered even when its platform appears after its member packages.

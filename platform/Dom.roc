@@ -97,7 +97,9 @@ Dom := [].{
 	AfterCmd : [Ref(RefCmd), Show(ShownCmd), Effect(FxCmd)]
 
 	## Parsed keymaps index canonical labels separately from physical fallback.
-	Chord : { key : Str, ctrl : Bool, alt : Bool, shift : Bool, meta : Bool }
+	## A `primary` chord also requires the system's shortcut modifier, which
+	## the model learns from the spec's environment rather than the keymap.
+	Chord : { key : Str, ctrl : Bool, alt : Bool, shift : Bool, meta : Bool, primary : Bool }
 
 	## An incoming key keeps its logical label separate from its physical code.
 	## Composition suppresses explicit chords while still allowing an every-key
@@ -112,7 +114,12 @@ Dom := [].{
 	## Lookup groups include the non-Shift modifiers; Shift is checked inside
 	## the selected group using the punctuation rule. Exact labels, physical
 	## fallbacks and the final every-key policy remain distinct.
-	KeyIndex : { exact : Dict(Str, List(KeyEntry)), physical : Dict(Str, List(KeyEntry)), every : [None, Anywhere, OutsideText] }
+	KeyGroups : { exact : Dict(Str, List(KeyEntry)), physical : Dict(Str, List(KeyEntry)) }
+
+	## A map is indexed once for each system: a primary chord's groups hold
+	## Control under `ctrl` and Meta under `meta`, and a key event consults
+	## the one its environment names, so matching never resolves per event.
+	KeyIndex : { ctrl : KeyGroups, meta : KeyGroups, every : [None, Anywhere, OutsideText] }
 
 	## A selected key declaration supplies both its route and the chord heard
 	## by the handler. Its prevention decision is available before delivery, as
@@ -165,7 +172,9 @@ Dom := [].{
 	parse_keymap = |text| {
 		bs = text.to_utf8()
 		var $at = 0.U64
-		var $index = { exact: Dict.empty(), physical: Dict.empty(), every: None }
+		empty_groups : KeyGroups
+		empty_groups = { exact: Dict.empty(), physical: Dict.empty() }
+		var $index = { ctrl: empty_groups, meta: empty_groups, every: None }
 		while $at < bs.len() {
 			policy = Dom.byte(bs, $at)
 			if (policy == 'a' or policy == 'o') and bs.get($at + 1) == Ok('*') {
@@ -175,7 +184,7 @@ Dom := [].{
 				$index = { ..$index, every: if (policy == 'a') Anywhere else OutsideText }
 				$at = $at + 2
 			} else {
-				if bs.len() - $at < 8 {
+				if bs.len() - $at < 9 {
 					crash "executor: truncated keymap entry"
 				}
 				if policy != 'p' and policy != 'k' {
@@ -186,14 +195,14 @@ Dom := [].{
 					crash "executor: invalid keymap place"
 				}
 				var $flags = []
-				for (offset, expected) in [(2.U64, 'C'), (3, 'A'), (4, 'S'), (5, 'M')] {
+				for (offset, expected) in [(2.U64, 'C'), (3, 'A'), (4, 'S'), (5, 'M'), (6, 'P')] {
 					flag = Dom.byte(bs, $at + offset)
 					if flag != '-' and flag != expected {
 						crash "executor: invalid keymap modifier"
 					}
 					$flags = $flags.append(flag == expected)
 				}
-				$at = $at + 6
+				$at = $at + 7
 				start = $at
 				var $length = 0.U64
 				while $at < bs.len() and Dom.byte(bs, $at) >= '0' and Dom.byte(bs, $at) <= '9' {
@@ -212,21 +221,26 @@ Dom := [].{
 				}
 				key = Str.from_utf8(bs.sublist({ start: $at + 1, len: $length })) ?? crash "executor: invalid keymap UTF-8"
 				$at = $at + 1 + $length
-				chord = { key, ctrl: $flags.get(0) ?? Bool.False, alt: $flags.get(1) ?? Bool.False, shift: $flags.get(2) ?? Bool.False, meta: $flags.get(3) ?? Bool.False }
+				chord = { key, ctrl: $flags.get(0) ?? Bool.False, alt: $flags.get(1) ?? Bool.False, shift: $flags.get(2) ?? Bool.False, meta: $flags.get(3) ?? Bool.False, primary: $flags.get(4) ?? Bool.False }
 				entry = { chord, prevent: policy == 'p', outside: entry_place == 'o' }
-				mods = { ctrl: chord.ctrl, alt: chord.alt, meta: chord.meta }
-				group = Dom.key_group(key, mods)
-				index = $index
 				physical = Dom.physical_key(key)
-				pg = Dom.key_group(physical, mods)
+				add = |groups, mods| {
+					group = Dom.key_group(key, mods)
+					pg = Dom.key_group(physical, mods)
+					{
+						exact: groups.exact.insert(group, (groups.exact.get(group) ?? []).append(entry)),
+						physical: if physical == "" {
+							groups.physical
+						} else {
+							groups.physical.insert(pg, (groups.physical.get(pg) ?? []).append(entry))
+						},
+					}
+				}
+				index = $index
 				$index = {
 					..index,
-					exact: index.exact.insert(group, (index.exact.get(group) ?? []).append(entry)),
-					physical: if physical == "" {
-						index.physical
-					} else {
-						index.physical.insert(pg, (index.physical.get(pg) ?? []).append(entry))
-					},
+					ctrl: add(index.ctrl, { ctrl: chord.ctrl or chord.primary, alt: chord.alt, meta: chord.meta }),
+					meta: add(index.meta, { ctrl: chord.ctrl, alt: chord.alt, meta: chord.meta or chord.primary }),
 				}
 			}
 		}
@@ -313,11 +327,12 @@ Dom := [].{
 
 	## Exact entries win over all physical fallbacks; every is tried last,
 	## including while composition suppresses the explicit chord entries.
-	key_match : KeyIndex, Key, Bool -> Try({ heard : Chord, prevent : Bool }, [Unheard])
-	key_match = |index, key, in_text| {
+	key_match : KeyIndex, [Ctrl, Meta], Key, Bool -> Try({ heard : Chord, prevent : Bool }, [Unheard])
+	key_match = |map, primary, key, in_text| {
 		if key.key.is_empty() {
 			return Err(Unheard)
 		}
+		index = if (primary == Meta) map.meta else map.ctrl
 		mods = { ctrl: key.ctrl, alt: key.alt, meta: key.meta }
 		fits = |e| (!e.outside or !in_text) and (e.chord.shift == key.shift or Dom.key_symbol(e.chord.key))
 		if !key.composing {
@@ -334,16 +349,16 @@ Dom := [].{
 				}
 			}
 		}
-		if index.every == Anywhere or (index.every == OutsideText and !in_text) {
-			return Ok({ heard: { key: key.key, ctrl: key.ctrl, alt: key.alt, shift: key.shift, meta: key.meta }, prevent: Bool.False })
+		if map.every == Anywhere or (map.every == OutsideText and !in_text) {
+			return Ok({ heard: { key: key.key, ctrl: key.ctrl, alt: key.alt, shift: key.shift, meta: key.meta, primary: Bool.False }, prevent: Bool.False })
 		}
 		Err(Unheard)
 	}
 
 	## Resolve a matching element handler first, then the newest live document
 	## handler. The latter list is populated by LISTEN and emptied by RELEASE.
-	key_target : Model, U64, Str, Key -> Try(KeyTarget, [NoHandler])
-	key_target = |dom, i, event, key| {
+	key_target : Model, U64, Str, Key, [Ctrl, Meta] -> Try(KeyTarget, [NoHandler])
+	key_target = |dom, i, event, key, primary| {
 		if key.key.is_empty() {
 			return Err(NoHandler)
 		}
@@ -354,7 +369,7 @@ Dom := [].{
 			for listener in n.hs {
 				if listener.event == event and listener.kind == 4 and listener.policies.bitwise_and(16) == 0 {
 					index = n.keymaps.get(event) ?? Dom.parse_keymap("")
-					match Dom.key_match(index, key, in_text) {
+					match Dom.key_match(index, primary, key, in_text) {
 						Ok(matched) => {
 							var $route = $at
 							while Dom.node(dom, $route).rn == 0 {
@@ -378,7 +393,7 @@ Dom := [].{
 			if doc.event == event {
 				n = Dom.node(dom, doc.index)
 				listener = n.hs.find_first(|h| h.event == event and h.policies.bitwise_and(16) != 0) ?? crash "Dom.key_target: registered listener"
-				match Dom.key_match(n.keymaps.get(event) ?? Dom.parse_keymap(""), key, in_text) {
+				match Dom.key_match(n.keymaps.get(event) ?? Dom.parse_keymap(""), primary, key, in_text) {
 					Ok(matched) => return Ok({ target: { node: n.rn, handler: listener.handler, event, kind: 4, policies: listener.policies, declaring: doc.index }, heard: matched.heard, prevent: matched.prevent })
 					Err(_) => {}
 				}
@@ -388,8 +403,8 @@ Dom := [].{
 	}
 
 	## The selected rendered entry determines the synchronous default policy.
-	key_prevents : Model, U64, Str, Key -> Bool
-	key_prevents = |dom, i, event, key| Dom.key_target(dom, i, event, key).map_ok(|m| m.prevent) ?? Bool.False
+	key_prevents : Model, U64, Str, Key, [Ctrl, Meta] -> Bool
+	key_prevents = |dom, i, event, key, primary| Dom.key_target(dom, i, event, key, primary).map_ok(|m| m.prevent) ?? Bool.False
 
 	## Rendered handler metadata stores the payload kind and policy bits beside
 	## the handler number. Stream decoding validates that closed vocabulary before
@@ -1214,6 +1229,12 @@ Dom := [].{
 				Dom.service_end(payload, after_body + 6)
 				timeout = Dom.u32(payload, after_body)
 				options = Dom.http_options(payload, after_body + 4, progress_ms, kind == 12)
+				# Fetch refuses a body on GET and HEAD, and the platform never
+				# sends one without it, so a request asking for both breaks the
+				# protocol (design.md, Appendix B, kind 1).
+				if kind == 1 and !body.is_empty() and ["GET", "HEAD"].contains(Dom.ascii_upper(method)) {
+					crash "contract: an HTTP ${Dom.ascii_upper(method)} request carries a body"
+				}
 				match kind {
 					1 => Http(id, method, url, $headers, body, timeout, options)
 					12 => Upload(id, method, url, $headers, file, timeout, options)
@@ -1407,6 +1428,11 @@ Dom := [].{
 		[token] if token.shr_wrap(16).to_u8_wrap() == 1 => { token, start: Dom.u64(payload, at), len: Dom.u64(payload, at + 8) }
 		_ => crash "contract: a file service needs exactly one Blob handle"
 	}
+
+	## A method's spelling with ASCII letters upper-cased, as Fetch compares
+	## it; other bytes are unchanged.
+	ascii_upper : Str -> Str
+	ascii_upper = |text| Str.from_utf8(text.to_utf8().map(|letter| if (letter >= 'a' and letter <= 'z') letter - 32 else letter)) ?? text
 
 	## Check that a decoded service operand consumed its entire framed payload.
 	service_end : List(U8), U64 -> {}
@@ -2306,8 +2332,8 @@ Dom := [].{
 ## duplicate places are considered only inside the selected chord group.
 expect {
 	key = { key: "л", code: "KeyK", ctrl: True, alt: False, shift: False, meta: False, composing: False }
-	map = Dom.parse_keymap("paC---1:kkaC---2:л")
-	matched = Dom.key_match(map, key, False)?
+	map = Dom.parse_keymap("paC----1:kkaC----2:л")
+	matched = Dom.key_match(map, Ctrl, key, False)?
 	{ heard: matched.heard.key, prevent: matched.prevent } == { heard: "л", prevent: Bool.False }
 }
 
@@ -2315,15 +2341,32 @@ expect {
 ## explicit entry while an every declaration preserves their own spelling.
 expect {
 	base = { key: "k", code: "KeyK", ctrl: True, alt: False, shift: False, meta: False, composing: False }
-	map = Dom.parse_keymap("paC---1:k")
-	{ dvorak: Dom.key_match(map, { ..base, key: "t" }, False).is_err(), cyrillic: Dom.key_match(map, { ..base, key: "л" }, False).map_ok(|m| m.heard.key), composing: Dom.key_match(map, { ..base, composing: True }, False).is_err(), every: Dom.key_match(Dom.parse_keymap("a*"), { ..base, composing: True }, False).map_ok(|m| m.heard.key) } == { dvorak: Bool.True, cyrillic: Ok("k"), composing: Bool.True, every: Ok("k") }
+	map = Dom.parse_keymap("paC----1:k")
+	{ dvorak: Dom.key_match(map, Ctrl, { ..base, key: "t" }, False).is_err(), cyrillic: Dom.key_match(map, Ctrl, { ..base, key: "л" }, False).map_ok(|m| m.heard.key), composing: Dom.key_match(map, Ctrl, { ..base, composing: True }, False).is_err(), every: Dom.key_match(Dom.parse_keymap("a*"), Ctrl, { ..base, composing: True }, False).map_ok(|m| m.heard.key) } == { dvorak: Bool.True, cyrillic: Ok("k"), composing: Bool.True, every: Ok("k") }
+}
+
+## A primary chord is heard with Meta on a Meta system and with Control
+## elsewhere, never with the other modifier, and the heard chord is the
+## declared primary one. A Cyrillic key still falls back to its physical key.
+expect {
+	ctrl_b = { key: "b", code: "KeyB", ctrl: True, alt: False, shift: False, meta: False, composing: False }
+	meta_b = { ..ctrl_b, ctrl: False, meta: True }
+	map = Dom.parse_keymap("pa----P1:b")
+	heard = |primary, key| Dom.key_match(map, primary, key, False).map_ok(|m| (m.heard.primary, m.heard.ctrl, m.heard.meta))
+	{
+		meta_on_meta: heard(Meta, meta_b),
+		ctrl_on_meta: heard(Meta, ctrl_b).is_err(),
+		ctrl_on_ctrl: heard(Ctrl, ctrl_b),
+		meta_on_ctrl: heard(Ctrl, meta_b).is_err(),
+		cyrillic: heard(Meta, { ..meta_b, key: "и" }).is_ok(),
+	} == { meta_on_meta: Ok((True, False, False)), ctrl_on_meta: True, ctrl_on_ctrl: Ok((True, False, False)), meta_on_ctrl: True, cyrillic: True }
 }
 
 ## OutsideText duplicates fall through without changing their listed order.
 expect {
 	key = { key: "/", code: "Slash", ctrl: False, alt: False, shift: False, meta: False, composing: False }
-	map = Dom.parse_keymap("po----1:/ka----1:/o*")
-	{ outside: Dom.key_match(map, key, False).map_ok(|m| m.prevent), inside: Dom.key_match(map, key, True).map_ok(|m| m.prevent), every: Dom.key_match(map, { ..key, key: "Escape" }, True).is_err() } == { outside: Ok(Bool.True), inside: Ok(Bool.False), every: Bool.True }
+	map = Dom.parse_keymap("po-----1:/ka-----1:/o*")
+	{ outside: Dom.key_match(map, Ctrl, key, False).map_ok(|m| m.prevent), inside: Dom.key_match(map, Ctrl, key, True).map_ok(|m| m.prevent), every: Dom.key_match(map, Ctrl, { ..key, key: "Escape" }, True).is_err() } == { outside: Ok(Bool.True), inside: Ok(Bool.False), every: Bool.True }
 }
 
 ## Shift-insensitive Unicode categories exclude letters and Space, and require
@@ -2346,8 +2389,8 @@ expect {
 ## key dispatches nothing even when every is declared.
 expect {
 	key = { key: "", code: "", ctrl: False, alt: False, shift: False, meta: False, composing: False }
-	map = Dom.parse_keymap("pa----0:a*")
-	{ empty: Dom.key_match(map, key, False).is_err(), every: Dom.key_match(map, { ..key, key: "F2" }, False).map_ok(|m| m.heard.key) } == { empty: Bool.True, every: Ok("F2") }
+	map = Dom.parse_keymap("pa-----0:a*")
+	{ empty: Dom.key_match(map, Ctrl, key, False).is_err(), every: Dom.key_match(map, Ctrl, { ..key, key: "F2" }, False).map_ok(|m| m.heard.key) } == { empty: Bool.True, every: Ok("F2") }
 }
 
 ## REF decoding captures lifetimes and keeps all legacy modes byte-for-byte.
@@ -2807,19 +2850,47 @@ render_children = |dom, { state, models, container, depth, mode, initial_lf }| {
 	Ok({ ..$state, containers: $state.containers.set(container, { ..previous, children: $children }) ?? crash "Dom.render: container completion" })
 }
 
+## The render state has one holder. The element takes what it needs of the
+## state it was handed apart with `match` and rebuilds the state from its
+## parts before anything else reads it, keeping only scalars: the startup
+## ownership to restore at the end, whether a controlled select's option is
+## eligible, and the startup, mode and scripting props. Reading them from
+## `state` instead made every element copy the state's lists, so rendering n
+## children cost O(n²) (705 MiB requested for 1,000 children). Under
+## `--opt=speed` the element got its state borrowed, the shape
+## roc-lang/roc#13624 records; under `--opt=dev` and Boxy, binding the
+## props record whole kept the state alive while the binding was. The
+## `Diagnostic` and `Picture` sites of the `oracle-scaling` gate hold it in
+## every lowering.
 render_element : Dom.Model, { state : RenderState, model : U64, node : Dom.DNode, depth : U64 } -> Try({ state : RenderState, ordinal : U64 }, Dom.RenderError)
 render_element = |dom, { state, model, node, depth }| {
 	if Dom.is_opaque(node) {
 		return Err(InvalidModel({ model, rule: "unsafe HTML is opaque; a prerendered picture cannot contain Html.unsafe_html, even with empty contents" }))
 	}
-	checked = if (state.props.startup == Annotated) startup_gate(state, { model, node })? else state
-	props = checked.props
-	deferred_selected = node.namespace == Dom.html_namespace and node.tag == "option" and match state.selection {
-		Uncontrolled => False
-		Controlled(selection) => selection.eligible
+	# TODO(roc-lang/roc#13624, and roc-lang/roc#13674, a bound record field
+	# keeps its parent alive): read
+	# `state` directly, and keep `props` whole, once the pinned compiler keeps
+	# a parameter owned across a field read and a bound field holding a `Str`
+	# no longer keeps its record alive.
+	(entered, { entry_owned, eligible, annotated, picture, scripting }) = match state {
+		{ tokens, minimum_bytes, physical, containers, logical, text_runs, scaffolds, seen, selection, startup_owned, startup_gates, props } => {
+			facts = {
+				entry_owned: startup_owned,
+				eligible: match selection {
+					Uncontrolled => False
+					Controlled(value) => value.eligible
+				},
+				annotated: props.startup == Annotated,
+				picture: props.mode == Picture,
+				scripting: props.scripting,
+			}
+			({ tokens, minimum_bytes, physical, containers, logical, text_runs, scaffolds, seen, selection, startup_owned, startup_gates, props }, facts)
+		}
 	}
+	checked = if (annotated) startup_gate(entered, { model, node })? else entered
+	deferred_selected = node.namespace == Dom.html_namespace and node.tag == "option" and eligible
 	name = render_name(node)
-	behavior = render_behavior(name, props.scripting)
+	behavior = render_behavior(name, scripting)
 	var $reserved = render_reserve(checked, 2 + Dom.written_name(name).count_utf8_bytes() + if (behavior.is_void) 0 else 3 + Dom.written_name(name).count_utf8_bytes())?
 	for (key, value) in node.attrs {
 		if !(deferred_selected and key.namespace.is_empty() and key.local == "selected") {
@@ -2883,7 +2954,7 @@ render_element = |dom, { state, model, node, depth }| {
 	match $content {
 		NoContent => {}
 		Content(container) => {
-			if props.mode == Picture and !node.kids.is_empty() {
+			if picture and !node.kids.is_empty() {
 				return Err(InvalidModel({ model, rule: "ordinary children of an HTML template cannot be serialized into its content" }))
 			}
 			$state = render_children(dom, { state: $state, models: $content_models, container, depth: depth + 1, mode: Data, initial_lf: False })?
@@ -2926,7 +2997,7 @@ render_element = |dom, { state, model, node, depth }| {
 	if !behavior.is_void {
 		$state = { ..$state, tokens: $state.tokens.append(Close(ordinal)) }
 	}
-	Ok({ state: { ..$state, startup_owned: state.startup_owned }, ordinal })
+	Ok({ state: { ..$state, startup_owned: entry_owned }, ordinal })
 }
 
 render_scaffold : RenderState, Dom.Scaffold -> Try(RenderState, Dom.RenderError)
@@ -3247,15 +3318,19 @@ render_parsed_name = |name| {
 	{ namespace, prefix, local: name.local }
 }
 
+## The bound is read before the loop: reading it from `projection` inside the
+## loop would keep the projection handed in alive, and the first append of
+## every element's children would copy its lists.
 render_project_children : Markup.Tree, { projection : ParseProjection, roots : List(U64), container : U64 } -> Try(ParseProjection, Dom.RenderError)
 render_project_children = |tree, { projection, roots, container }| {
+	maximum = projection.maximum
 	var $projection = projection
 	var $children = []
 	for index in roots {
 		node = tree.nodes.get(index) ?? crash "Dom.render: parser child position"
 		ordinal = $projection.physical.len()
-		if ordinal >= projection.maximum {
-			return Err(RenderLimit({ resource: Nodes, maximum: projection.maximum }))
+		if ordinal >= maximum {
+			return Err(RenderLimit({ resource: Nodes, maximum }))
 		}
 		match node.kind {
 			Text(text) => {
@@ -3268,15 +3343,15 @@ render_project_children = |tree, { projection, roots, container }| {
 				expanded = render_parsed_name(name)
 				attributes = node.attributes.map(|attribute| (render_parsed_name(attribute.name), attribute.value))
 				children = $projection.containers.len()
-				if children >= projection.maximum {
-					return Err(RenderLimit({ resource: Nodes, maximum: projection.maximum }))
+				if children >= maximum {
+					return Err(RenderLimit({ resource: Nodes, maximum }))
 				}
 				$projection = { ..$projection, containers: $projection.containers.append({ owner: Element(ordinal), role: Children, children: [] }) }
 				var $content = NoContent
 				if expanded.namespace == Dom.html_namespace and expanded.local == "template" {
 					content = $projection.containers.len()
-					if content >= projection.maximum {
-						return Err(RenderLimit({ resource: Nodes, maximum: projection.maximum }))
+					if content >= maximum {
+						return Err(RenderLimit({ resource: Nodes, maximum }))
 					}
 					$projection = { ..$projection, containers: $projection.containers.append({ owner: Element(ordinal), role: Content, children: [] }) }
 					$content = Content(content)

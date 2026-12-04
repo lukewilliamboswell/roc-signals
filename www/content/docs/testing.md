@@ -209,6 +209,7 @@ deployment limit.
 | `(seed N)` | U128 seed; document k from 0 uses N + k |
 | `(languages "TAG" ...)` | One to sixteen language strings, at most 64 UTF-8 bytes each |
 | `(time-zone "NAME" MINUTES (FROM_MS MINUTES) ...)` | Initial I32 offset and ascending changes at I64 integer milliseconds, true for all I64 time; at most 128 offsets, name at most 64 UTF-8 bytes |
+| `(primary-modifier meta)` | The system's shortcut modifier, `ctrl` (the default) or `meta`: which of Control and Meta the app's `Chord.primary` chords hear, and `boot.primary_modifier`. Use `meta` to test the app as a Mac user meets it |
 | `(local-storage "key" "value")` | Seed local storage before mount |
 | `(local-storage-unavailable)` | Every local-storage access throws, as with site data disabled. Seeding storage in the same setup is a spec error |
 | `(session-storage "key" "value")` | Seed session storage before mount |
@@ -235,6 +236,7 @@ number.
 |---|---|
 | `(click LOC)` | A real mouse click: `pointermove`, `mousemove`, `pointerdown`, `mousedown`, focus moves to the nearest focusable element (or away), `pointerup`, `mouseup`, `click`, then the default action unless the click handler prevented it — a checkbox toggles and a radio checks (each with `input` and `change`), a submit button submits its form if the form's controls are valid, a link navigates. A prevented `pointerdown` suppresses `mousedown`, `mouseup` and the focus change; `click` still fires. A disabled control gets no click |
 | `(real-click LOC)` | The same click, but a disabled control fails the step |
+| `(context-menu LOC)` | One `contextmenu` event at the element, as a right-click or the menu key raises it, and nothing else: no pointer, mouse or focus events, and never the browser's own menu, whatever the handler's `prevent` policy. A disabled control fails the step. For the press around it, see [Pointer gestures](#pointer-gestures) |
 | `(fill LOC "text")` | Playwright's `fill`: focus an enabled text input or textarea and deliver the whole value as one `input` event. The control must be a textarea or an `<input>` of type `text`, `password`, `email`, `search`, `tel`, `url` or `number`, and not disabled (by itself or by a field set). A value the control cannot hold fails the step in both runners: anything but a floating-point number or `""` in an `<input type=number>`, any text in a read-only control, text longer than `maxlength`, a line break in a single-line control, CR in a textarea, white space around an email address (or around one of a `multiple` control's addresses) |
 | `(change LOC "value")` | Set the value and fire `change`; on a radio or checkbox the value must equal the control's `value`, and it becomes checked. A value the control's value setter would rewrite fails the step: a line break in a text, search, tel or password control, a line break or surrounding white space in an email or URL control, a malformed number, date, month or time, a color other than lowercase `#rrggbb`, CR in a textarea, and any value but `""` in a file input. Natively, so does a range value that is not a canonical integer within the control's integer `min` and `max` on its integer `step`, and any week or local date and time value, whose rewriting is not modelled |
 | `(select-option LOC "value")` | Choose an option of a `<select>`, firing `input` and `change`; the option must exist |
@@ -287,10 +289,18 @@ cannot model. Contract tests cover dispatch of those events, and a hover
 handler's pure logic can be tested as a function. The move events in the
 click sequence above are delivered in both runners.
 
-`contextmenu`, `gotpointercapture` and `lostpointercapture` are also outside
-the spec grammar. Context-menu timing differs by operating system; capture
-lifecycle callbacks are outside the four pointer events modeled below.
-The browser replay filters them, while production dispatch and its
+A secondary press raises no `contextmenu`: the browser sends it at the press
+on macOS and Linux and at the release on Windows, so no one place in a
+gesture means the same on every system. The browser replay stops that
+event, and `context-menu` delivers it where the spec puts it, alone or
+between a `pointer-down LOC :button secondary` and its `pointer-up`. An
+app that opens its own menu from a `contextmenu` handler, which usually
+prevents the browser's, is tested by those three steps and then an
+assertion that its menu is drawn.
+
+`gotpointercapture` and `lostpointercapture` are outside the spec grammar:
+capture lifecycle callbacks are outside the four pointer events modeled
+below. The browser replay filters them, while production dispatch and its
 contract tests retain them.
 
 ### Pointer gestures
@@ -536,7 +546,9 @@ checks physical evidence for both phases.
 `press` uses exact `Control`, `Alt`, `Shift` and `Meta` prefixes. Its one
 US-key table is declared in `Scm.roc` and emitted for the browser runner:
 printable ASCII, Enter, Escape, Tab, Space, Backspace, Delete, arrows,
-Home, End, PageUp, PageDown and F1–F12. There is no `ControlOrMeta`.
+Home, End, PageUp, PageDown and F1–F12. There is no `ControlOrMeta`: press
+the exact keys, and set `(primary-modifier meta)` in a spec's setup to model
+a system whose primary chords hear Meta rather than Control.
 Write `Shift+?` and `Shift+A`; omitting required Shift is a parse error,
 as is `Shift+a` (use `Shift+A`). A named key may also carry Shift.
 
@@ -558,10 +570,21 @@ varies by platform. A keymap that prevents it permits the step. Plain Enter
 on a link remains supported, and this driver restriction does not limit
 production keyboard handling.
 
-Use `fill` for text entry. A press refuses an unprevented default the native
+Plain Enter in a textarea is its line break: the step puts the caret at the
+end of the value, wherever an earlier click left it, and unless a keymap
+prevents the key the textarea's value gains `"\n"` at the end, delivered as
+one `input` event, as `fill` would deliver it. A read-only textarea, one
+whose `maxlength` the line would pass, and a keydown handler that moves
+focus away all fail the step in both runners. So a composer that sends on
+Ctrl+Enter is tested by pressing plain Enter, checking the value with
+`expect-value` and that nothing was sent, then pressing `Control+Enter`.
+The step never inserts anywhere else, because the native model has no
+caret.
+
+Use `fill` for other text entry. A press refuses an unprevented default the native
 model cannot reproduce: printable keys and Space without Ctrl/Meta,
-Backspace/Delete and Ctrl/Meta+A/C/V/X/Y/Z in text entry, Enter in textarea
-or contenteditable, and arrows/Home/End/PageUp/PageDown in selects, radios
+Backspace/Delete and Ctrl/Meta+A/C/V/X/Y/Z in text entry, Enter with any
+modifier in a textarea, Enter in contenteditable, and arrows/Home/End/PageUp/PageDown in selects, radios
 and number, range, date, time, month, week or datetime-local inputs. The
 refusal rules and their input-type selectors are emitted from `Scm.roc`;
 Chrome checks the actual event's `defaultPrevented`. A keymap that prevents
@@ -614,7 +637,7 @@ location Chrome reports instead.
 | `(stub-http-reject "label" :kind network :detail "offline")` | Stage a failure: `network` with the browser's message, or `timeout` with an empty `:detail` |
 | `(run-effect N)` | Answer the N-th HTTP request, upload, fetch, timer, worker job, cryptographic operation or operation on a file the current document issued (1-based, in issue order; port calls share the numbering but are answered with `answer-port` (see [Ports](#ports)); subscriptions, commands and storage reads not counted). It must still be pending. A timer fires; a worker job runs its task (in Chrome in a real worker, natively in a child process that serves the job's effects from the setup files, the step waiting for its result: a task that crashes loses its job with the crash's fault class, and one that has not finished after 30 s fails the step); an HTTP request or an upload takes the staged answer, and an HTTP response's `:url` must equal the request's; a page read, a digest or a file URL is performed on the setup file (see [Files](#files)); cryptography performs real PBKDF2, AES-GCM or SHA-2, with the same deterministic test entropy in both runners |
 | `(run-opportunity)` | Deliver exactly one currently armed placeholder opportunity through the ordinary turn. Fails when none is armed; grants no user activation. Earlier held reports drain first; the hold itself remains in force |
-| `(expect-request N :method "GET" :url "/api/status" :cache no-store :credentials include)` | Assert selected fields of currently pending HTTP, upload or fetch occurrence N; every keyword is optional. Cache values are `default`, `no-store`, `reload`, `no-cache`, `force-cache`; credentials are `same-origin`, `include` |
+| `(expect-request N :method "GET" :url "/api/status" :cache no-store :credentials include)` | Assert selected fields of currently pending HTTP, upload or fetch occurrence N; every keyword is optional. Cache values are `default`, `no-store`, `reload`, `no-cache`, `force-cache`; credentials are `same-origin`, `include`. `:headers (("name" "value") …)` is the request's whole header list exactly as the app gave it, in order and spelling, and `:body "text"` its body exactly as sent (see below) |
 | `(progress-effect N sending 1024 4096)` | Report progress for pending occurrence N without answering it; direction is `sending` or `receiving`, counts are exact U64, and the total may be `unknown`. Fails when N did not ask for progress; honours `hold-reports` |
 | `(expect-pending-effects N)` | Exactly N HTTP requests, uploads, fetches, timers, worker jobs, operations on files, cryptographic operations and port calls are waiting to be answered |
 | `(expect-pending-work "task" N)` | Exactly N worker jobs of the task of that name are waiting |
@@ -631,6 +654,16 @@ An interval step's `MS` is a period an interval can have: 1 to 2147483647,
 the longest a browser timer holds, past which the engine refuses an
 interval. The parser refuses any other at its position, so a step never
 names a period no interval can have, or one that would wrap onto another.
+
+`:body` compares text, because an HTTP request's body is always text: bytes
+are sent as a file, in an upload. The step fails, rather than compare a body
+nothing sends, on an upload (check its file and range with `expect-upload`),
+on a fetch, and on a `GET` or `HEAD`, which carries none (`Engine.http`
+refuses one given a body).
+Write JSON exactly as the app encodes it, with its quotes escaped, as in
+`:body "{\"user\":{\"email\":\"kim@conduit.test\"}}"`. A header list is
+compared as the app wrote it, before the browser folds names to lower case,
+so `("Content-Type" …)` does not match `("content-type" …)`.
 
 `expect-request` and `progress-effect` number the **current pending list**,
 in issue order, including timers, calls and jobs. Completed and cancelled
@@ -903,7 +936,7 @@ does not fail your spec.
 | `set_value` / `set_checked` | Control `value` / `checked` the engine set |
 | `patches_emitted` | DOM commands; excludes `RELEASE`, `TRANSITION` and `GUARD`, which do not change the DOM |
 | `registrations_released` | `RELEASE` commands emitted for nodes owning document-key registrations or layout observations |
-| `derived_calls_into_roc` | Evaluations of app closures: holes, conditions, list reads, `derive` inputs, `remount_on` keys, watched values, cleanup values. For a table view: each read of its query or its window, and each row it places with the query's `keep` and `sort` (two for a written key, the row before and after; every row of the table for a mount or a rebuild) |
+| `derived_calls_into_roc` | Signal reads the engine makes to propagate, one per call of a signal's reader however many signals it combines: varying holes, conditions, `switch` values, `remount_on` keys, placeholder readiness, `derive` and `resource` inputs, list reads, watched values, `guard_leave` values and cleanup values, at mount and again where a turn changed what they read; each varying hole of a created row, and each hole of a kept row that reads what changed. For a table view: each read of its query or its window, and each row it places with the query's `keep` and `sort` (one for each side of a written key on which the row exists, so two for an update; every row of the table for a mount, a rebuild or a changed query). Key functions, comparisons, handlers and decisions are not counted |
 | `scopes_created` / `scopes_disposed` | `when` and `switch` branches, `remount_on` bodies, and the rows of `each` and table view sites, mounted / disposed |
 | `dirty_source_roots` | What a turn wrote: the local states and the cells. A decision that returns no write counts nothing |
 | `each_key_hashes` / `each_key_compares` | Keys hashed and full-key comparisons in keyed reconciliation |

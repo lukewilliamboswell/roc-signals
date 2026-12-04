@@ -88,7 +88,7 @@ const defaults = Buffer.concat([new Uint8Array([
   0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127,
   1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0,
   11, 5, 0, 0, 0, 1, 0, 0, 0, 0,
-]), section(13, rootBytes), section(14, startup.profile === 1 ? Buffer.concat([new Uint8Array([1, 0]), u32(0)]) : new Uint8Array([0])), section(15, Buffer.concat([new Uint8Array([0]), u32(8 << 20)]))]);
+]), section(13, rootBytes), section(14, startup.profile === 1 ? Buffer.concat([new Uint8Array([1, 0]), u32(0)]) : new Uint8Array([0])), section(15, Buffer.concat([new Uint8Array([0]), u32(8 << 20)])), section(18, new Uint8Array([1]))]);
 const other = (await WebAssembly.instantiate(module, { env })).exports;
 other.boot_keys();
 const p = other.payload_reserve(defaults.length);

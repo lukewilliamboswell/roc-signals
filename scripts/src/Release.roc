@@ -167,6 +167,19 @@ Release := [].{
 	## The examples' browser builds must already exist (`SpecSuite.build!`),
 	## so the caller prepares the platform inputs before building them.
 	## Returns problems found while testing the assets.
+	## Check the assets `build!` wrote into `out` with `roc-stable`, the
+	## numbered Roc release, as the release workflow's `stable` job checks a
+	## release before it is published (`tests/release/candidate.mjs`): every
+	## archived example checked, built and mounted, and the engine package
+	## contract, against the candidate bundles served from loopback. Run on
+	## `check`'s dry run, it shows a change that breaks the numbered release
+	## while the nightly still builds it, in the pull request that makes it.
+	candidate! : SpecSuite.Options, Str => Try(List(Str), _)
+	candidate! = |o, out| {
+		code = Proc.status!({ program: o.node, args: ["tests/release/candidate.mjs", o.tooling, out], cwd: o.root })?
+		Ok(if (code == 0) [] else ["the release dry run fails with ${o.tooling} (tests/release/candidate.mjs exited with ${code.to_str()})"])
+	}
+
 	build! : SpecSuite.Options, Str, Str => Try(List(Str), _)
 	build! = |o, version, out| {
 		SpecSuite.fresh_dir!(out)?
@@ -283,9 +296,7 @@ Release := [].{
 		\\
 		\\## Compiler compatibility and contributor checks
 		\\
-		\\On `nightly-2026-11-18-a520eed` and `nightly-2026-11-19-54c51c9`, `signals.roc` builds requested development Wasm with `--opt=size` to avoid unwanted native imports in browser workers ([roc#13195](https://github.com/roc-lang/roc/issues/13195)). It prints the skipped profile and the actual profile; all behavior checks still run. Rebuilds take longer while this workaround is active. Other compiler versions retry the requested profile.
-		\\
-		\\Checked markup uses published roc-parser 6.0.0-rc.5. Contributor fuzz checks use roc-star 0.9.0-rc1 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
+		\\Checked markup uses published roc-parser 6.0.0-rc.5. Contributor fuzz checks use roc-star 0.9.0 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
 		\\
 		\\## Breaking: checked links and typed clicks
 		\\
@@ -334,20 +345,20 @@ Release := [].{
 		\\## Compilers
 		\\
 		\\- Built and tested with `${compiler}`, the Roc nightly resolved for this release.
-		\\- Release tooling ran on `${tooling}` (`roc-stable`).
+		\\- Release tooling ran on `${tooling}` (`roc-stable`), which also checked, built and mounted the archived examples against this release's bundles before it was published.
 		\\${Release.store_ownership}
 
 	## What the platform cannot yet promise about in-place writes, under every
-	## compiler a release can be built with: the compiler limitations that
-	## `design.md` lists for roc-lang/roc#12957 and #13012. It is in every
-	## release's notes while those limitations are, and is removed, with its
-	## `expect`, in the commit that removes their rows from `design.md`.
+	## compiler a release can be built with: the Boxy sparse-write limitation
+	## that `design.md` lists among its compiler limitations. It is in every
+	## release's notes while that limitation is, and is removed, with its
+	## `expect`, in the commit that removes its row from `design.md`.
 	store_ownership : Str
 	store_ownership =
 		\\
 		\\## Store ownership
 		\\
-		\\The instance holds its store as plain data beside its sites and moves it through each turn. A check compares the bytes a sparse write requests at two sizes, in a development and a shipping (`--opt=size`) build: a write of one element of a list in a store cell, and a small write, are in place in both. In a shipping build a keyed write of a table still copies the table's rows ([roc-lang/roc#12957](https://github.com/roc-lang/roc/issues/12957)), and in both builds a write of a local state's value copies it, because a site's boxed closure captures it ([roc-lang/roc#13012](https://github.com/roc-lang/roc/issues/13012)). These are compiler limitations, not different reactive semantics.
+		\\The instance holds its store as plain data beside its sites and moves it through each turn. A check compares the bytes a sparse write requests at two sizes, in a development and a shipping (`--opt=size`) build. Built with `--specialize=yes`, a keyed write of a table, a write of one element of a list in a store cell or in a local state, and a small write are all in place. Built with Boxy, which Roc 0.1.0 uses for development and `--opt=size` builds by default, only the small write is in place: the other three copy the value they write. This is a limitation of Roc 0.1.0 that later compilers fix, not different reactive semantics.
 }
 
 ## Examples name the released bundle instead of the working tree.
@@ -362,11 +373,11 @@ expect Release.released_main("app [main] { pf: platform \"https://y\" }", "u") =
 ## Recorded output is escaped as JSON.
 expect Release.json_str("a\"b\nc") == "\"a\\\"b\\nc\""
 
-## Every release's notes disclose the open store-ownership limitations,
+## Every release's notes disclose the open store-ownership limitation,
 ## whatever compiler built it; this goes with `Release.store_ownership`.
 expect {
 	text = Release.notes("1.0.0", "https://x/1.0.0/h.tar.zst", { compiler: "roc nightly-x", tooling: "roc nightly-y" })
-	text.contains("\n## Store ownership\n") and text.contains("roc-lang/roc#12957") and text.contains("roc-lang/roc#13012")
+	text.contains("\n## Store ownership\n") and text.contains("Built with Boxy")
 }
 
 ## The notes tell a spec's author each evidence rule that now refuses a

@@ -65,7 +65,10 @@ import SpecFiles
 ##   element losing focus and `focus` to the one gaining it, when handlers
 ##   listen.
 ## - `fill` is Playwright's: it types into an enabled text input or textarea
-##   that can hold the value, as one `input` event.
+##   that can hold the value, as one `input` event. Plain Enter in a textarea
+##   adds a line feed at the end of its value the same way.
+## - `context-menu` delivers one `contextmenu` and nothing else: no press,
+##   no focus change and never the browser's menu.
 ## - Work assertions (design.md, "Work assertions") read the engine's work
 ##   counters (`Scm.metric_names`); at every one the runner also checks that
 ##   the engine's per-opcode counters agree with the commands the oracle
@@ -248,7 +251,7 @@ SpecRunner := [].{
 
 		## Policy metadata for pending network requests only; removed by final
 		## delivery or cancel, so the engine’s in-flight cap bounds this map.
-		network : Dict(U32, { method : Str, options : Dom.HttpOptions }),
+		network : Dict(U32, { method : Str, headers : List((Str, Str)), options : Dom.HttpOptions }),
 
 		## One source index and epoch over the same ingress queue as focus
 		## callbacks. Slots are absolute while a drain removes its prefix.
@@ -815,9 +818,12 @@ SpecRunner := [].{
 	environment_with_file_limit : Scm.Environment, U64 -> List(U8)
 	environment_with_file_limit = |env, maximum| SpecRunner.encode_environment_prefix(env).concat(SpecRunner.file_capabilities(env, maximum))
 
-	## Append the file capability section in the Web decoder's framing.
+	## Append the file capability section and the primary modifier after
+	## it, boot's last two sections, in the Web decoder's framing.
 	file_capabilities : Scm.Environment, U64 -> List(U8)
-	file_capabilities = |env, maximum| SpecRunner.put_section([], { tag: FileCapabilities.section, body: FileCapabilities.encode({ save_in_place: env.save_in_place, max_save_bytes: maximum }) })
+	file_capabilities = |env, maximum|
+		SpecRunner.put_section([], { tag: FileCapabilities.section, body: FileCapabilities.encode({ save_in_place: env.save_in_place, max_save_bytes: maximum }) })
+			.concat(SpecRunner.put_section([], { tag: 18, body: [if (env.primary_modifier == Meta) 2 else 1] }))
 
 	## Encode the sections both a mount and an environment answer carry.
 	encode_environment_prefix : Scm.Environment -> List(U8)
@@ -1182,7 +1188,7 @@ SpecRunner := [].{
 				}
 				ServiceCommand(unknown) => { ..b, deferred_error: "no native executor for Web service command ${unknown.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
-				Http(id, method, url, _, body, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
+				Http(id, method, url, headers, body, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
 				SessionGet(id, key) => { ..b, gets: b.gets.append(Read({ id, key, session: True })) }
 				StorageSub(id, key) => { ..b, subs: b.subs.append({ id, sub: StorageSub(key) }), report_sources: b.report_sources.insert(id, {}) }
@@ -1242,7 +1248,7 @@ SpecRunner := [].{
 				Title(t) => { ..b, title: t, title_writes: b.title_writes + 1 }
 				Ref(_) | Shown(_) => b
 				FileRead(id, mode, file, max_bytes) => { ..b, pending: b.pending.append({ id, url: "read", body: "", kind: ReadRequest({ mode, file, max_bytes }) }), issued: b.issued.append(id) }
-				Upload(id, method, url, _, file, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
+				Upload(id, method, url, headers, file, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
 				Crypto(id, request) => {
 					# Reserve when this FX performs, before later commands or turns can
 					# cancel its predecessors. Capture may wait for a native boundary;
@@ -1267,7 +1273,7 @@ SpecRunner := [].{
 				PortUnsent(_) => b
 				PortCall(id, port, msg, timeout_ms) => { ..b, pending: b.pending.append({ id, url: "port", body: "", kind: PortRequest({ port, json: msg.json, timeout_ms }) }), issued: b.issued.append(id) }
 				PortListen(id, port, msg) => { ..b, subs: b.subs.append({ id, sub: PortSub(port, msg.json) }), report_sources: if (b.latest_ports.contains(port)) b.report_sources.insert(id, {}) else b.report_sources }
-				Fetch(id, method, url, _, _, options) => { ..b, network: b.network.insert(id, { method, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: FetchRequest }), issued: b.issued.append(id) }
+				Fetch(id, method, url, headers, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: FetchRequest }), issued: b.issued.append(id) }
 				# The runtime resolves a save's file when it applies the batch,
 				# while a handle the batch released still names its file.
 				Save(file, name) => { ..b, saves: b.saves.append({ name, bytes: SpecRunner.file_bytes(b, file) }) }
@@ -1463,7 +1469,7 @@ SpecRunner := [].{
 				MaxPasteBytes(max_paste) => {
 					$settings = { ..$settings, max_paste }
 				}
-				MountRoot(_) | SessionStorage(_) | SessionStorageUnavailable | InitialLocation(_) | LocalStorage(_) | InitialOnline(_) | InitialVisibility(_) | InitialMedia(_) | InitialTime(_) | Seed(_) | Languages(_) | TimeZone(_) | LocalStorageUnavailable => {}
+				MountRoot(_) | SessionStorage(_) | SessionStorageUnavailable | InitialLocation(_) | LocalStorage(_) | InitialOnline(_) | InitialVisibility(_) | InitialMedia(_) | InitialTime(_) | Seed(_) | Languages(_) | TimeZone(_) | PrimaryModifier(_) | LocalStorageUnavailable => {}
 			}
 		}
 		queries = SpecRunner.decode_declarations((program.keys)()).media
@@ -3342,6 +3348,13 @@ SpecRunner := [].{
 				Err(_) => False
 			}
 		}
+		ContextMenu(loc) => match SpecRunner.find(s.dom, loc) {
+			Err(_) => False
+			Ok(node) => match Dom.target(s.dom, node, "contextmenu", True) {
+				Ok(target) => target.kind == 1
+				Err(_) => False
+			}
+		}
 		PointerDown(_) | PointerUp(_) | PointerCancel(_) => Bool.True
 		PointerMove(place) => !SpecRunner.paced_move(s, place)
 		EmitPort({ port, .. }) => !s.browser.latest_ports.contains(port)
@@ -3353,7 +3366,7 @@ SpecRunner := [].{
 	one_ready : Program(state), S(state), Scm.Op -> Try(S(state), Str)
 	one_ready = |program, s, op| {
 		match op {
-			Click(loc) | RealClick(loc) | Fill(loc, _) | Focus(loc) | Blur(loc) | Check(loc) | Uncheck(loc) | SelectOption(loc, _) | Change(loc, _) | Submit(loc) | ChooseFiles(loc, _) | DropFiles(loc, _) | PasteFiles(loc, _) | PasteText(loc, _) => {
+			Click(loc) | RealClick(loc) | ContextMenu(loc) | Fill(loc, _) | Focus(loc) | Blur(loc) | Check(loc) | Uncheck(loc) | SelectOption(loc, _) | Change(loc, _) | Submit(loc) | ChooseFiles(loc, _) | DropFiles(loc, _) | PasteFiles(loc, _) | PasteText(loc, _) => {
 				i = SpecRunner.need(s.dom, loc)?
 				if Dom.find(s.dom, i, Dom.is_opaque).is_ok() {
 					return Err("unsupported interaction: unsafe HTML descendants are opaque to specs")
@@ -3495,6 +3508,14 @@ SpecRunner := [].{
 				i = SpecRunner.need(dom, loc)?
 				if (SpecRunner.actually_disabled(dom, i)) Err("${Scm.show_loc(loc)} is disabled") else SpecRunner.mouse_click(program, s, i)
 			}
+			ContextMenu(loc) => {
+				# One bubbling `contextmenu` with the text kind's empty payload,
+				# as replay dispatches it: no press, focus change or menu,
+				# whatever the handler's policy. A disabled control's mouse
+				# events differ between Chrome versions, so it is refused.
+				i = SpecRunner.need(dom, loc)?
+				if (SpecRunner.actually_disabled(dom, i)) Err("${Scm.show_loc(loc)} is disabled, so context-menu cannot reach it") else Ok(SpecRunner.fire_if(program, s, i, "contextmenu", ""))
+			}
 			Fill(loc, v) => SpecRunner.fill(program, s, loc, v)
 			ChooseFiles(_, _) | DropFiles(_, _) | PasteFiles(_, _) => SpecRunner.give_files(program, s, op, SpecRunner.plain_handles(s, SpecRunner.file_count(dom, op) ?? 0))
 			ExpectKeys(_) => Err("expect-keys needs the native crypto host")
@@ -3622,7 +3643,7 @@ SpecRunner := [].{
 			ExpectNoLocalStorage(key) => check(!b.env.storage.any(|(name, _)| name == key), "local storage ${key} is present")
 			ExpectPendingEffects(n) => check(b.pending.len() == n, "expected ${n.to_str()} pending effects, got ${b.pending.len().to_str()}")
 			RunEffect(n) => SpecRunner.run_effect(program, s, n)
-			ExpectRequest({ n, checks }) => {
+			ExpectRequest({ n, checks, headers }) => {
 				if n == 0 {
 					return Err("pending request index is one-based")
 				}
@@ -3634,13 +3655,20 @@ SpecRunner := [].{
 						"url" => request.url
 						"cache" => network.options.cache
 						"credentials" => network.options.credentials
+						"body" => SpecRunner.sent_body({ n, method: network.method, kind: request.kind, body: request.body })?
 						_ => crash "SpecRunner: parser supplied unknown request field"
 					}
 					if actual != field.value {
 						return Err("request ${n.to_str()} ${field.key}: expected ${JsonOut.quote(field.value)}, got ${JsonOut.quote(actual)}")
 					}
 				}
-				Ok(s)
+				match headers {
+					Unchecked => Ok(s)
+					Exactly(want) => {
+						wanted = want.map(|h| (h.name, h.value))
+						check(network.headers == wanted, "request ${n.to_str()} headers: expected ${SpecRunner.show_headers(wanted)}, got ${SpecRunner.show_headers(network.headers)}")
+					}
+				}
 			}
 			ProgressEffect({ n, direction, done, total }) => {
 				if n == 0 {
@@ -3880,6 +3908,24 @@ SpecRunner := [].{
 		}
 	}
 
+	## The text an HTTP request sends as its body, which `expect-request :body`
+	## compares. Only a text HTTP request carries one: an upload's body is a
+	## range of a file (`expect-upload` checks it), a fetch sends none, and
+	## a GET or HEAD carries none (`Engine.http` refuses one given a body),
+	## so the step fails on each rather than compare text no request sends. `replay.mjs` refuses the same requests with the same messages.
+	sent_body : { n : U64, method : Str, kind : PendingKind, body : Str } -> Try(Str, Str)
+	sent_body = |{ n, method, kind, body }| match kind {
+		HttpRequest if method == "GET" or method == "HEAD" => Err("request ${n.to_str()} is a ${method}, which sends no body")
+		HttpRequest => Ok(body)
+		UploadRequest(_) => Err("request ${n.to_str()} is an upload, whose body is a file; check it with expect-upload")
+		FetchRequest => Err("request ${n.to_str()} is a fetch, which sends no body")
+		_ => Err("pending request ${n.to_str()} is not HTTP, upload or fetch")
+	}
+
+	## Headers as a spec writes them, for a failure message.
+	show_headers : List((Str, Str)) -> Str
+	show_headers = |headers| "(${Str.join_with(headers.map(|(name, value)| "(${JsonOut.quote(name)} ${JsonOut.quote(value)})"), " ")})"
+
 	## The pending port call that is the N-th effect occurrence.
 	pending_port_call : S(state), U64 -> Try({ id : U32, port : Str, json : Str, timeout_ms : U32 }, Str)
 	pending_port_call = |s, n| {
@@ -3958,9 +4004,31 @@ SpecRunner := [].{
 		if v == "" and Dom.live_value(Dom.node(s1.dom, i), "value") == "" {
 			return Ok(s1)
 		}
+		Ok(SpecRunner.type_value(program, s1, i, v))
+	}
+
+	## The focused control `i` now holds `v`, typed by the user: one `input`
+	## event carries it, and `change` follows when focus leaves.
+	type_value : Program(state), S(state), U64, Str -> S(state)
+	type_value = |program, s, i, v| {
 		# An input that echoes the held value makes it moot.
-		s2 = if (s1.deferred == Held(v)) { ..s1, deferred: NoValue } else s1
-		Ok(SpecRunner.fire_if(program, SpecRunner.set_attr(s2, i, "value", v), i, "input", v))
+		s1 = if (s.deferred == Held(v)) { ..s, deferred: NoValue } else s
+		SpecRunner.fire_if(program, SpecRunner.set_attr(s1, i, "value", v), i, "input", v)
+	}
+
+	## Plain Enter's default in a focused textarea: a line feed at the end of
+	## its value, where the step puts the caret (replay places it there in
+	## Chrome before the key goes down), as one `input`. A textarea that could
+	## not take it is refused as `fill` refuses it, and so is a keydown turn
+	## that moved focus away, since the browser would edit the new focus.
+	enter_line : Program(state), S(state), U64 -> Try(S(state), Str)
+	enter_line = |program, s, i| {
+		if !SpecRunner.attached(s.dom, i) or s.focused != i + 1 {
+			return Err("press Enter: its keydown moved focus away from the textarea, so where its line break goes is not modelled")
+		}
+		v = "${SpecRunner.value_of(s.dom, i)}\n"
+		SpecRunner.fill_refusal(Dom.node(s.dom, i), v) ? |why| "press Enter in a textarea that ${why}"
+		Ok(SpecRunner.type_value(program, s, i, v))
 	}
 
 	## Deliver one keyboard phase with the entry selected by the rendered map.
@@ -3969,10 +4037,10 @@ SpecRunner := [].{
 	key_phase = |program, s, event, key| {
 		i = if (s.focused == 0) s.dom.root else s.focused - 1
 		input = { key: key.key, code: key.code, ctrl: key.ctrl, alt: key.alt, shift: key.shift, meta: key.meta, composing: Bool.False }
-		matched = Dom.key_target(s.dom, i, event, input) ?? return (s, Bool.False)
+		matched = Dom.key_target(s.dom, i, event, input, s.browser.env.primary_modifier) ?? return (s, Bool.False)
 		flags = (if (key.ctrl) 1.U8 else 0).bitwise_or(if (key.alt) 2 else 0).bitwise_or(if (key.shift) 4 else 0).bitwise_or(if (key.meta) 8 else 0)
 		heard = matched.heard
-		hflags = (if (heard.ctrl) 1.U8 else 0).bitwise_or(if (heard.alt) 2 else 0).bitwise_or(if (heard.shift) 4 else 0).bitwise_or(if (heard.meta) 8 else 0)
+		hflags = (if (heard.ctrl) 1.U8 else 0).bitwise_or(if (heard.alt) 2 else 0).bitwise_or(if (heard.shift) 4 else 0).bitwise_or(if (heard.meta) 8 else 0).bitwise_or(if (heard.primary) 16 else 0)
 		payload = SpecRunner.put_str(SpecRunner.put_str([flags], key.key), key.code).append(hflags)
 		(SpecRunner.send(program, s, matched.target.node, matched.target.handler, SpecRunner.put_str(payload, heard.key)), matched.prevent)
 	}
@@ -4115,7 +4183,10 @@ SpecRunner := [].{
 			}
 			else if key.key == "Enter" {
 				n = Dom.node($s.dom, down_index)
-				if SpecRunner.link_href(n).is_ok() or (!key.ctrl and !key.meta and (Dom.html_tag(n, "button") or (Dom.html_tag(n, "input") and ["button", "submit", "reset"].contains(Dom.input_type(n))))) {
+				if Dom.html_tag(n, "textarea") and !key.ctrl and !key.alt and !key.shift and !key.meta {
+					$s = SpecRunner.enter_line(program, $s, down_index)?
+				}
+				else if SpecRunner.link_href(n).is_ok() or (!key.ctrl and !key.meta and (Dom.html_tag(n, "button") or (Dom.html_tag(n, "input") and ["button", "submit", "reset"].contains(Dom.input_type(n))))) {
 					$s = SpecRunner.key_activate(program, $s, down_index, key)?
 				}
 				else if Dom.html_tag(n, "input") and !key.ctrl and !key.meta and ["file", "color"].contains(Dom.input_type(n)) {
@@ -6730,8 +6801,6 @@ SpecRunner := [].{
 	}
 
 	## A spec's id: its file name without the directory or `.scm`.
-	## TODO https://github.com/roc-lang/roc/issues/13221: split_on().last()
-	## corrupts long interior strings in x64mac dev; split_last preserves them.
 	id_of : Str -> Str
 	id_of = |path| {
 		base = match path.split_last("/") {
@@ -7054,7 +7123,7 @@ SpecRunner := [].{
 
 ## Wire encoding: strings are length-prefixed, integers little-endian, and
 ## each boot section is tagged and length-bounded in ascending order.
-expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0, 15, 5, 0, 0, 0, 0, 0, 0, 128, 0]
+expect SpecRunner.encode_boot({ url: "/a", storage: [("k", "v")], online: Bool.False }) == [1, 6, 0, 0, 0, 2, 0, 0, 0, '/', 'a', 2, 15, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 'k', 1, 0, 0, 0, 'v', 3, 1, 0, 0, 0, 0, 4, 1, 0, 0, 0, 1, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 13, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 101, 110, 45, 85, 83, 10, 39, 0, 0, 0, 3, 0, 0, 0, 85, 84, 67, 0, 0, 0, 0, 0, 0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 127, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 11, 5, 0, 0, 0, 1, 0, 0, 0, 0, 13, 12, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 'd', 'i', 'v', 14, 1, 0, 0, 0, 0, 15, 5, 0, 0, 0, 0, 0, 0, 128, 0, 18, 1, 0, 0, 0, 1]
 
 ## An HTTP result carries status, headers and the body as the rest.
 expect SpecRunner.encode_http(422, [{ name: "a", value: "b" }], "x") == [1, 0xA6, 0x01, 1, 0, 0, 0, 1, 0, 0, 0, 'a', 1, 0, 0, 0, 'b', 'x']
@@ -9080,3 +9149,15 @@ expect {
 ## Filename IDs preserve long and Unicode components, with identical suffix
 ## rules for basenames, directory paths, empty components and repeated suffixes.
 expect ["counter.scm", "specs/round-trip-search-on-the-timeline.scm", "rép/λ-long-identifier-with-unicode.scm", "a/", "a/.scm", "a/x.scm.scm", "a/no-suffix"].map(SpecRunner.id_of) == ["counter", "round-trip-search-on-the-timeline", "λ-long-identifier-with-unicode", "", "", "x.scm", "no-suffix"]
+
+## A body is compared only where a request sends text: never for a GET or
+## HEAD, an upload's file or a fetch.
+expect {
+	body = |method, kind| SpecRunner.sent_body({ n: 1, method, kind, body: "{}" })
+	body("POST", HttpRequest) == Ok("{}")
+		and body("DELETE", HttpRequest) == Ok("{}")
+		and body("GET", HttpRequest) == Err("request 1 is a GET, which sends no body")
+		and body("HEAD", HttpRequest) == Err("request 1 is a HEAD, which sends no body")
+		and body("POST", UploadRequest({ token: 1, start: 0, len: 2 })) == Err("request 1 is an upload, whose body is a file; check it with expect-upload")
+		and body("GET", FetchRequest) == Err("request 1 is a fetch, which sends no body")
+}

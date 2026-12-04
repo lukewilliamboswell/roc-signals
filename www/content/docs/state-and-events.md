@@ -111,7 +111,16 @@ The old `Html.on_keydown` is removed; text handlers on keydown or keyup are
 contract errors naming `on_key`.
 
 `Chord.plain` builds a chord. `with_ctrl`, `with_alt`, `with_shift` and
-`with_meta` add modifiers; `primary` gives Ctrl and Cmd alternatives.
+`with_meta` add modifiers. `primary` requires the system's shortcut
+modifier: Cmd on macOS and iOS, Ctrl elsewhere, and never the other one, so
+Cmd+K on a Mac leaves Ctrl+K to a text field, where macOS uses it to edit.
+`heard` is then the primary chord itself: compare it with
+`Chord.plain("k").primary()`. `boot.primary_modifier` (`Ctrl` or `Meta`)
+names the system, for a hint that spells the shortcut as the user's
+keyboard does:
+
+{{ sample(file="keys/main.roc", region="hint") }}
+
 `Keymap.prevent(chords)` hears and prevents those chords, while `keep`
 hears them with their default intact. `concat` lists the left entries
 first. An empty keymap hears nothing and costs no turns. An empty declared chord

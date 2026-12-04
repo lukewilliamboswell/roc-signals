@@ -777,6 +777,11 @@ async function observeKeyInput(page, state) {
         if (key.startsWith("modified:")) return (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) && event.key === key.slice(9);
         return event.key === key;
       }));
+      // Plain Enter in a textarea is modelled (`SpecRunner.enter_line`):
+      // keep the control and its value before any handler, to check the
+      // browser's default against the model once the key is down.
+      const plainEnter = event.key === "Enter" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
+      if (event.type === "keydown" && html("textarea") && plainEnter) window.__specLine = { target, value: target.value, readOnly: target.readOnly, maxLength: target.maxLength };
       pending = { event, refused };
     };
     for (const type of ["keydown", "keyup"]) window.addEventListener(type, capture, true);
@@ -796,6 +801,24 @@ async function flushKeyInput(page) {
   await page.evaluate(() => window.__flushKeyInput?.()).catch((error) => {
     if (!/Execution context was destroyed|Cannot find context/.test(error.message)) throw error;
   });
+}
+
+// Plain Enter in a textarea, unprevented: the caret the step put at the end
+// of the value must have taken one line feed there, refused as `fill` refuses
+// a value the control cannot hold (`SpecRunner.enter_line`, same messages).
+async function checkLine(page) {
+  const problem = await page.evaluate(() => {
+    const line = window.__specLine;
+    delete window.__specLine;
+    if (!line) return null;
+    const want = `${line.value}\n`;
+    if (!line.target.isConnected || document.activeElement !== line.target) return "press Enter: its keydown moved focus away from the textarea, so where its line break goes is not modelled";
+    if (line.readOnly) return "press Enter in a textarea that is read-only";
+    if (line.maxLength >= 0 && want.length > line.maxLength) return `press Enter in a textarea that cannot hold ${JSON.stringify(want)}: it is longer than its maxlength ${line.maxLength}`;
+    if (line.target.value !== want) return `press Enter left the textarea holding ${JSON.stringify(line.target.value)}, not ${JSON.stringify(want)}`;
+    return null;
+  });
+  if (problem) throw new Error(problem);
 }
 
 // Keep the actual KeyboardEvent until dispatch has returned. A passive CDP
@@ -821,6 +844,13 @@ async function press(page, step, state) {
   }
   page.keyFacts = [];
   page.keyFactsError = null;
+  // The step puts a textarea's caret at the end of its value, where plain
+  // Enter's line feed goes in both runners; the native model has no caret.
+  if (step.key.key === "Enter") await page.evaluate(() => {
+    delete window.__specLine;
+    const e = document.activeElement;
+    if (e?.namespaceURI === "http://www.w3.org/1999/xhtml" && e.localName === "textarea" && (e.selectionStart !== e.value.length || e.selectionEnd !== e.value.length)) e.setSelectionRange(e.value.length, e.value.length);
+  });
   await observeKeyInput(page, state);
   let pressed = false, released = false;
   try {
@@ -833,6 +863,7 @@ async function press(page, step, state) {
       const down = page.keyFacts.find((fact) => fact.type === "keydown");
       if (!down) throw new Error("press is missing physical keydown evidence");
       if (down.refused && !down.prevented) throw new Error("press has an unmodelled browser default; use fill for text input or prevent it with a keymap");
+      if (!down.prevented) await checkLine(page);
     });
     // Navigation caused by down has the ordinary bounded fresh-mount wait.
     // Only then release the physical key, with capture installed in that
@@ -928,6 +959,21 @@ async function leavePage(page, step, state) {
 }
 
 const STEPS = {
+  // One contextmenu at the element and nothing else, as the native runner
+  // delivers it: a dispatched event, which opens no browser menu whatever
+  // the app's policy, never the system-timed one a right button raises.
+  "context-menu": async (page, step) => {
+    await reachable(page, step.loc);
+    const disabled = await onEl(page, step.loc, (element) => {
+      if (element.matches(":disabled")) return true;
+      const event = new PointerEvent("contextmenu", { bubbles: true, cancelable: true, composed: true, button: 2, pointerType: "mouse", pointerId: 1, isPrimary: true });
+      window.__specContextMenu = event;
+      try { element.dispatchEvent(event); } finally { window.__specContextMenu = null; }
+      return false;
+    });
+    if (disabled) throw new Error(`${showLoc(step.loc)} is disabled, so context-menu cannot reach it`);
+    return settle(page);
+  },
   "paste-text": async (page, step) => {
     await reachable(page, step.loc);
     await onEl(page, step.loc, (element, text) => {
@@ -1239,15 +1285,27 @@ const STEPS = {
     if (r.files) await syncSpecFiles(page, state);
     return settle(page);
   },
+  // The request as the runtime holds it to send. `:body` is refused where
+  // no text is sent (`SpecRunner.sent_body`): an upload, a fetch, and a GET
+  // or HEAD, whose text the runtime does not send.
   "expect-request": async (page, s) => {
     const got = await page.evaluate(n => {
       const req = window.__rt.pendingEffects()[n - 1];
       if (!req) return { error: `no current pending request ${n}` };
       if (!["http", "upload", "fetch"].includes(req.op)) return { error: `pending request ${n} is not HTTP` };
-      return { method: req.method, url: req.url, cache: req.cache, credentials: req.credentials };
+      return { op: req.op, method: req.method, url: req.url, cache: req.cache, credentials: req.credentials, headers: req.headers, body: req.body };
     }, s.n);
     if (got.error) throw new Error(got.error);
-    for (const key of ["method", "url", "cache", "credentials"]) if (s[key] !== undefined && s[key] !== got[key]) throw new Error(`request ${s.n} ${key} is ${JSON.stringify(got[key])}, expected ${JSON.stringify(s[key])}`);
+    if (s.body !== undefined) {
+      if (got.op === "upload") throw new Error(`request ${s.n} is an upload, whose body is a file; check it with expect-upload`);
+      if (got.op === "fetch") throw new Error(`request ${s.n} is a fetch, which sends no body`);
+      if (got.method === "GET" || got.method === "HEAD") throw new Error(`request ${s.n} is a ${got.method}, which sends no body`);
+    }
+    for (const key of ["method", "url", "cache", "credentials", "body"]) if (s[key] !== undefined && s[key] !== got[key]) throw new Error(`request ${s.n} ${key}: expected ${JSON.stringify(s[key])}, got ${JSON.stringify(got[key])}`);
+    if (s.headers !== undefined && JSON.stringify(s.headers) !== JSON.stringify(got.headers)) {
+      const show = (headers) => `(${headers.map(([name, value]) => `(${JSON.stringify(name)} ${JSON.stringify(value)})`).join(" ")})`;
+      throw new Error(`request ${s.n} headers: expected ${show(s.headers)}, got ${show(got.headers)}`);
+    }
   },
   "progress-effect": async (page, s) => {
     const ok = await page.evaluate((n, direction, done, total) => {
@@ -1565,6 +1623,7 @@ const SETUP = {
   seed: () => {},
   languages: () => {},
   "time-zone": () => {},
+  "primary-modifier": () => {},
   file: (out, s) => {
     if (out.files.has(s.name)) throw new Error(`file ${JSON.stringify(s.name)} is declared twice`);
     out.files.set(s.name, { type: s.type, text: s.text, count: s.count, writable: s.writable });
@@ -1640,6 +1699,13 @@ const ENVIRONMENT_SECTIONS = {
     };
   },
   languages: () => { window.__mountOptions.environment.languages = () => window.__env.languages; },
+  "primary-modifier": () => {
+    window.__mountOptions.environment.primaryModifier = () => {
+      const modifier = { ctrl: "Control", meta: "Meta" }[window.__env.primary_modifier];
+      if (modifier === undefined) throw new Error(`the parser supplied an unknown primary modifier ${JSON.stringify(window.__env.primary_modifier)}`);
+      return modifier;
+    };
+  },
   "time-zone": () => {
     window.__mountOptions.environment.timeZone = () => {
       const zone = window.__env.zone;
@@ -1726,8 +1792,13 @@ async function installEnvironment(page, state, seed = false) {
 // mutations after the callback that inserted it).
 function install(attrOfSource) {
   if (window !== window.top) return;
-  // Its OS-dependent timing is outside the portable grammar, as hover is.
-  window.addEventListener("contextmenu", (event) => { event.preventDefault(); event.stopImmediatePropagation(); }, true);
+  // A right button's own contextmenu comes at press or release depending on
+  // the system, so the physical one never reaches the page. The
+  // `context-menu` step's one event, marked in `__specContextMenu`, passes.
+  window.addEventListener("contextmenu", (event) => {
+    if (event === window.__specContextMenu) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+  }, true);
   for (const type of ["gotpointercapture", "lostpointercapture"]) window.addEventListener(type, (event) => event.stopImmediatePropagation(), true);
   // Hover depends on layout, outside the native oracle. Exclude it from
   // every replay, including boundary events Chrome raises after a DOM change.

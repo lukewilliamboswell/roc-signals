@@ -52,6 +52,24 @@ export function browserLanguages(navigator) {
   return fitting.length > 0 ? fitting : ["en-US"];
 }
 
+// The system's shortcut modifier, read once per instance: boot section 18
+// carries it as 1 (Control) or 2 (Meta), and the runtime resolves a keymap's
+// primary chords with the same value (design.md, "Keyboard input").
+export function checkedPrimaryModifier(value) {
+  if (value === "Control") return 1;
+  if (value === "Meta") return 2;
+  throw new Error('options.environment.primaryModifier must answer "Control" or "Meta"');
+}
+
+// Meta (Command) on Apple's systems, as their browsers' own shortcuts use,
+// and Control elsewhere. `userAgentData.platform` names the system where the
+// browser offers it; otherwise the older `navigator.platform` does.
+export function browserPrimaryModifier(navigator) {
+  const named = navigator?.userAgentData?.platform;
+  const system = typeof named === "string" && named !== "" ? named : navigator?.platform;
+  return typeof system === "string" && /^(mac|iphone|ipad|ipod|ios)/i.test(system) ? "Meta" : "Control";
+}
+
 export function checkedSeed(value) {
   if (!(value instanceof Uint8Array) || value.length !== 16) throw new Error("options.environment.seed must answer a Uint8Array of exactly 16 bytes");
   return value.slice();

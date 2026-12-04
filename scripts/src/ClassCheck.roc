@@ -604,7 +604,7 @@ sample_html =
 	\\	h1 = |t, cls| Engine.element("h1", [Engine.class(cls)], [Engine.text(t)])
 	\\	h2 = |t, cls| Engine.element("h2", [Engine.class(cls)], [Engine.text(t)])
 	\\	p = |t, cls| Engine.element("p", [Engine.class(cls)], [Engine.text(t)])
-	\\	icon_button = |glyph, name, cls, h| Engine.element("button", [Engine.attr_s("aria-label", name), Engine.attr("type", "button"), Engine.class(cls), Engine.on_click(h)], [Engine.text(glyph)])
+	\\	icon_button = |glyph, name, attrs, h| Engine.element("button", [Engine.attr_s("aria-label", name), Engine.attr("type", "button")].concat(attrs).append(Engine.on_click(h)), [Engine.text(glyph)])
 	\\	div_s = |cls, kids| Engine.element("div", [Engine.class_s(cls)], kids)
 	\\	h3 = |t, cls| Engine.element("h3", [Engine.class(cls)], [Engine.text(t)])
 
@@ -615,7 +615,7 @@ sample_uses = |source| ClassCheck.uses(ClassCheck.constructors_of(sample_html) ?
 ## Every function of the module that passes a parameter to `Engine.class` is
 ## a constructor at that parameter's place; one passing a signal to
 ## `Engine.class_s` is not.
-expect ClassCheck.constructors_of(sample_html) == Ok([{ name: "Engine.class", position: 1 }, { name: "Html.div", position: 1 }, { name: "Html.section", position: 2 }, { name: "Html.section_s", position: 2 }, { name: "Html.h1", position: 2 }, { name: "Html.h2", position: 2 }, { name: "Html.p", position: 2 }, { name: "Html.icon_button", position: 3 }, { name: "Html.h3", position: 2 }])
+expect ClassCheck.constructors_of(sample_html) == Ok([{ name: "Engine.class", position: 1 }, { name: "Html.div", position: 1 }, { name: "Html.section", position: 2 }, { name: "Html.section_s", position: 2 }, { name: "Html.h1", position: 2 }, { name: "Html.h2", position: 2 }, { name: "Html.p", position: 2 }, { name: "Html.h3", position: 2 }])
 
 ## A class passed from a definition the check cannot read is an error at its
 ## line, never a constructor left out.
@@ -666,7 +666,7 @@ expect {
 ## The parser selects actual class arguments, never text content, comments,
 ## other attributes, function names inside strings or dynamic producers.
 expect {
-	source = "value = Html.div(\"outer\", [Html.p(\"prose is not a class\", \"small\"), Html.h1(\"heading\", \"title\"), Html.h2(\"heading\", \"title\"), Html.h3(\"heading\", \"title\"), Html.section(\"Region\", \"region\", []), Html.section_s(name, \"region\", []), Html.icon_button(\"↑\", name, \"button\", handler), Engine.class((\"direct\")), Engine.class(producer()), Engine.attr(\"title\", \"not-a-class\"), Engine.text(\"Engine.class(\\\"fake\\\")\")])\n# Engine.class(\"comment\")\n"
+	source = "value = Html.div(\"outer\", [Html.p(\"prose is not a class\", \"small\"), Html.h1(\"heading\", \"title\"), Html.h2(\"heading\", \"title\"), Html.h3(\"heading\", \"title\"), Html.section(\"Region\", \"region\", []), Html.section_s(name, \"region\", []), Html.icon_button(\"↑\", name, [Engine.class(\"button\")], handler), Engine.class((\"direct\")), Engine.class(producer()), Engine.attr(\"title\", \"not-a-class\"), Engine.text(\"Engine.class(\\\"fake\\\")\")])\n# Engine.class(\"comment\")\n"
 	uses = sample_uses(source)?
 	uses.map(|use| use.name).sort_with(|a, b| SpecSuite.compare_str(a, b)) == ["button", "direct", "outer", "region", "region", "small", "title", "title", "title"]
 }

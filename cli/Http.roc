@@ -1,5 +1,3 @@
-import Text
-
 ## The little HTTP the development server speaks: which file a request asks
 ## for, and the bytes of a response. Only `GET` and `HEAD` of files and one
 ## event stream; every response closes its connection.
@@ -23,7 +21,7 @@ Http :: [].{
 	## Route a request line such as `GET /index.html HTTP/1.1`.
 	route : Str, List(Str) -> Route
 	route = |line, runtime_names|
-		match Text.split(line, ' ') {
+		match line.split_on(" ") {
 			[method, target, ..] if method == "GET" or method == "HEAD" => {
 				path = target.split_on("?").first() ?? target
 				if path == "/" or path == "/index.html" {
@@ -62,7 +60,7 @@ Http :: [].{
 	## a multi-line compiler report arrives whole.
 	event : Str, Str -> Str
 	event = |name, data| {
-		lines = Text.lines(data).map(|line| "data: ${line.drop_suffix("\r")}")
+		lines = data.split_on("\n").map(|line| "data: ${line.drop_suffix("\r")}")
 		"event: ${name}\n${Str.join_with(lines, "\n")}\n\n"
 	}
 
@@ -110,7 +108,7 @@ Http :: [].{
 ## hidden, no backslash.
 is_safe : Str -> Bool
 is_safe = |path|
-	!path.is_empty() and !path.contains("\\") and Text.split(path, '/').all(|part| !part.is_empty() and !part.starts_with("."))
+	!path.is_empty() and !path.contains("\\") and path.split_on("/").all(|part| !part.is_empty() and !part.starts_with("."))
 
 ## Decode `%XX` escapes. A malformed escape or a result that is not UTF-8 is
 ## refused.

@@ -206,9 +206,9 @@ SheetStore := [Workbook].{
 				.concat(
 					if (editing == Typing) [] else
 						[Engine.Chord.plain("ArrowLeft"), Engine.Chord.plain("ArrowRight"), Engine.Chord.plain("Delete")]
-							.concat(Engine.Chord.plain("c").primary()),
+							.append(Engine.Chord.plain("c").primary()),
 				)
-				.concat(Engine.Chord.plain("ArrowUp").primary()).concat(Engine.Chord.plain("ArrowDown").primary()),
+				.concat([Engine.Chord.plain("ArrowUp").primary(), Engine.Chord.plain("ArrowDown").primary()]),
 		)
 	}
 

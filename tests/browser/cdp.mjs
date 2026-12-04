@@ -13,8 +13,10 @@ import os from "node:os";
 import path from "node:path";
 
 // `args` adds command-line switches, such as `--js-flags=...` to pin the
-// engine's Wasm tiers for a test of stack depth.
-export async function launch({ executablePath, timeoutMs = 20000, args = [], pipe = false }) {
+// engine's Wasm tiers for a test of stack depth. `env` adds environment
+// variables to Chrome's own, such as a private XDG data directory for a test
+// that installs an app.
+export async function launch({ executablePath, timeoutMs = 20000, args = [], pipe = false, env = {} }) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "roc-signals-chrome-"));
   const child = spawn(
     executablePath,
@@ -35,7 +37,7 @@ export async function launch({ executablePath, timeoutMs = 20000, args = [], pip
       ...args,
       "about:blank",
     ],
-    { stdio: pipe ? ["ignore", "ignore", "pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"], detached: true },
+    { stdio: pipe ? ["ignore", "ignore", "pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"], detached: true, env: { ...process.env, ...env } },
   );
   // Chrome never outlives this process: whatever ends it (a normal exit, a
   // thrown error, a failed test's process.exit, or SIGINT/SIGTERM from a

@@ -1967,11 +1967,12 @@ inference:
   sets the layer to `resolve(s, a, res)` with the value `a` it was issued for.
   The layer prunes like `derive`, which means the site holds the previous
   value while `pending` and `resolve` run; they receive it shared, so a large layer
-  should be rebuilt rather than updated in place. Inside a row an answer
-  refreshes the site's own subtree at once, since the root's Changed pass
-  cannot reach the layer by signature there; elsewhere the site reports its
-  layer upward, and its static reads include its own layer so that pass
-  finds it. The site is a scope: disposing it disposes its body and applies
+  should be rebuilt rather than updated in place. An answer that changes
+  the layer refreshes the site's own subtree at once, at any depth, and
+  reports no write upward: it writes nothing else, so no pass above has
+  anything to settle first, and only the site's subtree can read the layer
+  (see [One turn](#one-turn)). An answer that folds to an equal value
+  refreshes nothing. The site is a scope: disposing it disposes its body and applies
   the per-kind rules to its requests, and an admitted answer reparented to a
   surviving ancestor writes the retired layer, a snapshot, so the write is
   skipped and counted. Each request a site owns records its position in the
@@ -2084,7 +2085,11 @@ carry the browser's timer coarsening, reported as measured rather than
 corrected. By default it holds sizes, names and times, never payload bytes.
 Its cost is a few clock reads per job, and none for a turn nobody asked to
 see. The engine's own account stays the work record: the monitor reads it
-and adds nothing to it.
+and adds nothing to it. The engine's probe ([The probe](#the-probe)) is
+observation in the same sense, for harnesses only: the engine writes its
+facts after it has acted and never reads one back, so a harness that
+records a session sees the same commands, counters and results as one that
+does not.
 
 ### `dbg`
 
@@ -2116,8 +2121,10 @@ a later field breaks neither a program nor a pure test that builds one.
 
 The mount's `environment` option supplies read-only fact readers, each
 optional: `online()`, `visible()`, `matchMedia(query)`, `now()`, `seed()`,
-`languages()` and `timeZone(days)`; the last four are described under
-[Time, entropy and locale](#time-entropy-and-locale). `online()` and
+`languages()`, `timeZone(days)` and `primaryModifier()`; four are described under
+[Time, entropy and locale](#time-entropy-and-locale), and the last, which
+answers `"Control"` or `"Meta"` once at mount, under
+[Keyboard input](#keyboard-input). `online()` and
 `visible()` are called at boot and on their browser events for live
 subscriptions. `matchMedia(query)` is called at boot for each
 declared query and when its subscription is created; that subscription
@@ -2826,8 +2833,10 @@ and a malformed payload is a `contract` fault naming the site.
 `Keymap`, an optional `on: Down|Up` (default `Down`) and `stop` (default
 false). `Key` carries `key`, `code`, Ctrl, Alt, Shift, Meta, repeat and
 composing flags, and `heard`, the original declared `Chord` that matched.
-`Chord.plain` and its modifier methods build chords; `primary` returns
-Ctrl and Meta alternatives. The ordinary handler constructors and `also`
+`Chord.plain` and its modifier methods build chords; `primary` requires
+the system's shortcut modifier, Meta (Command) on macOS and iOS and Ctrl
+elsewhere, and never the other one, as browsers' own shortcuts and
+Playwright's `ControlOrMeta` do. The ordinary handler constructors and `also`
 serve this payload too. `Html.on_keydown` is removed, and a text
 handler cannot be attached to `keydown` or `keyup` at all: the event type
 is refused where it is made, a literal when the app is checked
@@ -2869,6 +2878,24 @@ under `every` it is the event's own chord. Missing or empty event keys do
 not dispatch. A key or code that is not well-formed Unicode names no key a
 chord can name, so no keymap hears it, `every` included: any page script can
 dispatch such an event, and it is external input, never a fault.
+
+The system is a browser fact, not app meaning. The runtime reads it once
+at mount through the environment's `primaryModifier()` reader (default:
+`navigator.userAgentData.platform`, else `navigator.platform`; an Apple
+system is Meta, any other Ctrl), carries it in boot (`Boot.primary_modifier`,
+section 18) for apps that show shortcut hints, and keeps it for the
+instance. A primary chord crosses the wire as its own flag, not as Ctrl or
+Meta: the engine never resolves it, so a keymap is the same value on every
+system, a prerendered frame and its binding agree, and a keymap signal never
+changes when the fact arrives. Matching resolves the flag against the
+instance's fact as it indexes a rendered map, exactly as the native oracle
+does against the spec's `(primary-modifier …)`. The resolved modifier then
+follows the ordinary exact rule: `Chord.plain("b").primary()` on a Mac
+hears Cmd+B and not Ctrl+B, which a macOS text field keeps for moving the
+caret. `heard` is the declared primary chord, so a handler compares it with
+`Chord.plain("b").primary()`; it is not equal to the Ctrl or Meta chord it
+resolved to. A chord with `primary` and an explicit `with_ctrl` or
+`with_meta` requires both modifiers on the system where they differ.
 
 A matching entry decides prevention synchronously. A policy is matched
 against the DOM the browser dispatched over; the turn that delivers the
@@ -3707,6 +3734,10 @@ Wasm memory growth is an allocator mechanism, not a resource policy. Persistent
 columns and free lists must plateau under repeated valid activity; soak runs
 assert it.
 
+The engine's probe ([The probe](#the-probe)) keeps no bound on the facts it
+records, by design: an instance a host runs never records, and only a
+harness starts recording and takes the facts, after every step it runs.
+
 ## Testing Architecture
 
 ### The `.scm` spec language
@@ -3720,7 +3751,7 @@ of steps written against the rendered UI:
 - **Locators** — `role` (implicit or explicit role plus accessible name),
   `label` (`aria-label`), `text` (the element holding a text node),
   `test-id` (`data-testid`).
-- **Actions** — click and real-click, fill, change, select an option, check
+- **Actions** — click and real-click, a context menu, fill, change, select an option, check
   and uncheck, submit, focus and blur, navigation and history back/forward,
   and giving the app setup files: `choose-files` in a file input,
   `drop-files` and `paste-files` on an element. A setup file, `(file NAME
@@ -3756,8 +3787,13 @@ of steps written against the rendered UI:
   request or upload with the staged answer, fire a timer, run a worker job,
   or perform an operation on a file, in issue order), `expect-upload N FILE
   START LEN` (the N-th is a pending upload of that range of a setup file),
-  `expect-request N` checks selected method, URL, cache and credentials of
-  the N-th currently pending effect, in issue order; `progress-effect N`
+  `expect-request N` checks selected method, URL, cache, credentials, the
+  whole ordered header list as the app gave it, and the body text as sent,
+  of the N-th currently pending effect, in issue order. A body is text
+  because an HTTP request's always is; `:body` fails on an upload (its body
+  is a file range, which `expect-upload` checks), a fetch, and a `GET` or
+  `HEAD`, which the runtime sends without one, rather than compare text no
+  request sends; `progress-effect N`
   reports exact U64 sending or receiving counts for a current pending
   transfer that requested progress, without retiring it. These two steps
   number the current pending list, including timers, calls and jobs;
@@ -3961,8 +3997,8 @@ across the supported same-origin document navigations and reloads;
 A fresh tab starts false. The native model preserves this browser fact,
 separately from a new document's reset CloseWatcher cancellation allowance.
 
-This carry-over deliberately corrects the earlier assumption that all
-activation resets on a new document. A plain-HTML Chrome contract verifies
+Activation does not all reset on a new document. A plain-HTML Chrome
+contract verifies
 new document identity, expired transient activation, retained sticky
 activation and the later real leave dialog. It agrees with the
 [upstream same-origin activation test](https://github.com/web-platform-tests/wpt/blob/master/html/user-activation/navigate-to-sameorigin.html)
@@ -3980,6 +4016,9 @@ steps deliver nothing and fire no timer. `run-effect` and `tick-interval`
 use the clock as it stands; timer order is issue order, never time order.
 
 `(seed N)` takes a U128; each new document uses the next checked value.
+`(primary-modifier ctrl|meta)` names the system's shortcut modifier, `ctrl`
+by default; both runners resolve primary chords with it and the Chrome
+replay installs it as the `primaryModifier()` reader.
 `(languages TAG ...)` supplies one to sixteen strings of at most 64 UTF-8
 bytes. `(time-zone NAME MINUTES (AT MINUTES) ...)` gives a first offset
 from the start of I64 time and ascending changes, true over all I64 time.
@@ -4158,14 +4197,20 @@ after layout shifts needs layout the oracle lacks, and Chrome can raise
 these events without a step. Contract tests cover their dispatch, and an
 author can test a hover handler as a pure function.
 
-`contextmenu` is also excluded from both runners. Chromium sends it on
-press on Mac/Linux and release on Windows, so one portable native meaning
-cannot reproduce it. Replay stops it at the window and prevents its
-default menu. Production runtime dispatch remains available and is
-covered by its contract tests. This is an explicit limit of pointer
-steps; secondary pointer payloads and auxclick remain in the grammar.
-The platform-dependent placement follows
+A pointer step never raises `contextmenu`. Chromium sends it on press on
+Mac/Linux and release on Windows, so no place in a gesture has one portable
+meaning; the placement follows
 [Chromium's mouse-up implementation](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc).
+Replay stops the browser's own at the window and prevents its default menu.
+The event is instead its own step, `(context-menu LOC)`: one bubbling
+`contextmenu` at the element, carrying the text kind's empty payload, with
+no pointer, mouse or focus event and never a browser menu, whatever the
+handler's policy. Replay dispatches it; the native runner delivers it to the
+nearest handler as any bubbling event. A spec that wants the press writes
+it around the step, so the order is the spec's on every system. A disabled
+control fails the step in both runners, since which mouse events reach one
+is not stable across Chrome versions. It grants no activation, as a
+dispatched event does not.
 
 `gotpointercapture` and `lostpointercapture` are likewise outside the
 spec grammar: its capture model drives the four pointer events above and
@@ -4181,7 +4226,8 @@ to load and mount before releasing the key there; both phases require
 physical browser evidence. `(press "Escape")` instead uses the current
 focus or body. Prefixes
 are `Control`, `Alt`, `Shift` and `Meta`, with exact modifiers. There is no
-platform-dependent `ControlOrMeta`. One US-key table in `Scm.roc` supplies
+platform-dependent `ControlOrMeta`: a spec presses the exact keys, and
+`(primary-modifier meta)` says which of them an app's primary chords hear. One US-key table in `Scm.roc` supplies
 key, code and modifiers to both runners through the emitted JSON. It
 contains printable ASCII, Enter, Escape, Tab, Space, Backspace, Delete,
 arrows, Home, End, PageUp, PageDown and F1–F12. Write `Shift+?` and
@@ -4200,10 +4246,22 @@ function keys and caret-only movement have no modelled change.
 Modified Enter on a link has platform-dependent navigation, download or
 new-context defaults. Both runners refuse it unless the app prevented the
 default, for any Ctrl, Alt, Shift or Meta modifier. Plain Enter remains
-supported. The model does not type text or edit a caret. Both runners
+supported. The model does not type text or keep a caret, with one
+exception that needs neither: plain Enter in a textarea, unprevented, is its
+line break. The step first puts the caret at the end of the value (replay
+moves it there, as a user would with Ctrl+End, wherever a click left it),
+so the value gains `"\n"` at the end with one `input`, as `fill` delivers
+it, and `change` on blur as for any typed text. A read-only textarea, a
+line the `maxlength` cannot hold and a keydown turn that moves focus away
+fail the step, as `fill` refuses, instead of guessing what the browser does
+with them; Chrome checks the value it actually took. Modelling the line is
+chosen over an opt-in such as `:allow-default`, which would let the browser
+act where the oracle cannot follow, so a later `expect-value` would mean
+something in Chrome only. Both runners
 refuse an unprevented default they cannot model: printable keys or Space without
 Ctrl/Meta, Backspace/Delete and Ctrl/Meta+A/C/V/X/Y/Z in text entry; Enter
-in textarea or contenteditable; arrows, Home, End and PageUp/PageDown in
+with any modifier in a textarea, whose effect varies by system; Enter in
+contenteditable; arrows, Home, End and PageUp/PageDown in
 selects, radios and number, range, date, time, month, week or datetime-local
 inputs. These key/control rules and their input-type selectors are data in
 `Scm.roc`, emitted once for Chrome rather than restated there. A prevented
@@ -4310,7 +4368,7 @@ metric: soak plateaus assert it.
 | `set_text` | `SETTEXT` and `TEXT` commands |
 | `set_value`, `set_checked` | Control state the engine set: `PROP` and `HPROP` for the `value` / `checked` rows, and `INST` property holes of those rows |
 | `patches_emitted` | DOM commands (opcodes 1–12 and `PROP`/`HPROP`, 21–22) |
-| `derived_calls_into_roc` | Evaluations of app closures: holes, conditions, list reads, `derive` inputs, `remount_on` keys, watched values, cleanup values; for a table view, each read of its query or its window and each row it places with the query's `keep` and `sort` (two for a written key it absorbs, the row before and after; every row of the table for a mount or a rebuild). A table view's comparisons are not counted |
+| `derived_calls_into_roc` | Signal reads the engine makes to propagate, one for each call of a signal's reader however many signals it combines (a `map2`, a record of signals or an interpolated text is one). At mount: each hole, a text, attribute, property or reference given as a signal, even one that reads nothing (a key handler's keymap is a property hole, read once as its element is built, though a constant keymap reads no layer); a literal is not a hole, and the authoring API makes a constant text, attribute or property one, the condition of a `when`, the value of a `switch`, the key of a `remount_on`, a placeholder's readiness, the input of a `derive` or a `resource`, the list of an `each`, the watched value of every effect site (`watch_changes` and `on_post` included, though they issue nothing then) and the value of a `guard_leave`. In a pass, each of those again where its signature meets what the pass carries, and each hole a browser echo marked; a placeholder's readiness again on its activation. A row created by a mount, a reconciliation or a view's window: each varying hole of its template once (a constant property, a handler and a nested site's anchor count none; the nested site counts its own). A kept row marked by the turn: each of its live holes that reads what marked it (the row, an outer layer or its selection), and a hole a browser echo marked. A cleanup's value when its scope is disposed. A table view: each read of its query or its window (both at mount; in a pass, each whose signature meets what the pass carries) and each row it places with the query's `keep` and `sort`, one for the pair: every row of the table at mount and for a rebuild (missed writes, a whole rewrite, changes large next to the table), one for each side of a written key it absorbs on which the row exists (two for an update, one for an insert or a removal), and every row of the table again when the query changed to an unequal value. Not counted: an `each` site's key function, key and item comparisons, the per-row value of a keyed selection, handlers, decisions and their readings (`handle_by`, `react_by`), plans, reactions, reducers, `pending` and `resolve`, a `keep_current` orphan's question, a table view's comparisons, and the settle check, whose pass runs on a copy whose counters are dropped |
 | `scopes_created` / `scopes_disposed` | Scopes mounted / disposed: `when` and `switch` branches, `remount_on` bodies, and the rows of `each` and table view sites |
 | `dirty_source_roots` | What a turn wrote: one for each cell, and one for each layer when its readers are refreshed, whether its site started the pass, joined it or was reached by the walk after it (a layer disposed before then counts none; a `resource` answer that folds to an equal value writes none, and a decision that returns no write counts nothing) |
 | `each_key_hashes` / `each_key_compares` | Keys hashed and full-key comparisons made by keyed reconciliation (lookups and inserts; a key hashed for a lookup is not hashed again to insert it, and a removal uses the stored hash) |
@@ -4352,6 +4410,93 @@ operations on its own type are tested the same way. This is the check that
 sees a transition that left out a reset or wrote the wrong cell of the right
 type, which no propagation check can.
 
+### The reference semantics
+
+What a turn means is stated twice: in prose here, and as an executable
+reference in Roc, the turn kernel under `fuzz/turns`. It holds programs as
+data, the reference (the page from scratch, and a turn as "apply the
+event's writes, then render again": a local state lives exactly while its
+identity is live, and one event's writes compose in order) and, separately,
+a second specification of the work a turn may do (which readers it must
+evaluate, what each must see, which texts it sets and which scopes it
+creates). Beside them is the incremental algorithm this document describes,
+with one known-bad variant for each ordering and identity gap a turn can
+open; the algorithms are what is checked, never a reference. The kernel
+imports nothing of the engine or the platform, so it shares no code with
+what it checks.
+
+The `turns` target is a `Model.Machine` that mounts a program and clicks
+its buttons; after every step the algorithm must keep every rule against
+the reference and the second specification. Its top-level `expect`s search
+every click sequence of hand-written programs and of the first programs of
+a tiny generated world, at an exact and an aliasing signature abstraction,
+and kill every known-bad variant as a mutant of the machine; under a
+fuzzer, programs decode from bytes by the kernel's generator.
+
+The engine and the value and count models inside the `structure` target
+are held to the same kernel. Its `Translation` makes a kernel program of a
+generated tree, and the trees of `fuzz/structure/trees.txt` become traces
+the kernel writes when the target is tested: the page after each click with
+the evaluations the turn must make, and for each known-bad variant the
+traces it gets wrong. The target's `expect`s hold its value model and count
+model to those traces, every known-bad trace rejected at the step the
+kernel rejects it (by the value model, or, for a trace whose page is right
+and whose work is not, by the count model), and its fixed examples run the
+same trees through the engine. A table's changes and its table views have
+no separate reference: `fuzz/table-changes` and `fuzz/view-follow` each
+hold `TableCore`, the generated modifier and `View` to a model of their
+own, and search every session of a small world under `roc test` beside
+their fuzzed sessions. When the engine and a reference disagree, the
+reference decides, unless this document says otherwise; a disagreement
+between a reference and this document is a design change, made here first
+and then in the reference, in one change. Every check runs in CI with the
+fuzz targets' `expect`s and fixed examples.
+
+### The probe
+
+The command stream says what a turn emitted; the probe says what the engine
+holds and what a turn did, so a harness can check rules the commands cannot
+show. It is two functions of `Core` beside `Core.settled`, for test
+platforms and harnesses only; nothing an app can name reaches it.
+
+- `Core.probe_tree` describes the site tree as it is stored, in document
+  order: each site's kind, its layer, whether it waits for a pass, the
+  signal it reads itself and the cap it was mounted under; each block's
+  reported reads, each hole's mask and last value, and each child with the
+  reads its parent tests a pass against; each drawn row with the marks a
+  pass may give it and the reads its nested sites are tested against; the
+  node ids every site and row holds, the request ids each effect site owns
+  and the orphans each site adopted; and the node id allocator, the
+  follow-ups waiting and the requests in flight. A table view's keys,
+  window and version are not facts: the settle check already compares its
+  drawn rows with its window and its view with one built from scratch.
+  Like the settle check, it asks a copy of the tree that is then dropped
+  (`Describe`).
+- `Core.probe_start` and `Core.probe_take` record what turns do: the start
+  of each turn; the pass that settles it, from the root for cells or from
+  the site of its outermost written layer (or of an asynchronous layer an
+  answer changed); each waiting layer that joins it or that the walk after
+  it reaches; each call into a child or a drawn row; each hole and row hole
+  evaluated, with the mask that woke it and whether it kept its value; each
+  `derive` input read and each branch decided; and each site mounted in a
+  turn, with what it reads as mounted and what its static reads give.
+
+The rule for a fact: a stored fact is read from the storage a pass tests,
+never kept or recomputed beside it, and an event fact is noted at the call
+it names, beside the counter that call bumps. So a fact cannot be right
+while the engine is wrong about the thing the fact describes.
+
+The probe is observation ([Observation](#observation)): the engine writes
+facts and never reads one back, so recording changes no command, no counter
+and no scheduling. An instance a host runs never starts recording: a note
+then costs a test of one tag and allocates nothing, and a fact that costs
+work to build (a static read mask) is built only while recording. Only a
+harness starts recording and only a harness takes the facts, which is why
+what the engine keeps between two takes needs no bound of its own: it grows
+with the turns the harness runs between takes, and the harness takes them
+after every step. The structure target and the effect-channel target read
+it after every step; what each requires of it is below.
+
 ### Fuzzing, walks, soak and contract tests
 
 Each kind of test lives where its subject does. An app's behaviour is its
@@ -4366,15 +4511,89 @@ know nothing of the platform.
   beside the effect-channel and controls test apps; roc-star apps on the
   engine package) decode arbitrary bytes into valid programs and check the
   engine against a reference model: keyed reconciliation, tables and their
-  views (generated keyed writes, whole rewrites, many writes in one event,
-  changes of query and window, and events that write several of them at
-  once, against a model that filters and sorts the table from scratch and
-  takes each view from the window before an event to the window after it
-  in one change), effect lifecycle (issue, supersede, dispose,
-  reparent, deliver, refuse, cancel, stale), generated site trees with guard
-  sites checked against whether any live guard reads true, and the
-  spec, wire and port formats. Their oracles, not their inputs, carry the
-  value.
+  views (`fuzz/table-view`: generated keyed writes, whole rewrites, many
+  writes in one event, changes of query and window, and events that write
+  several of them at once, against a model that filters and sorts the
+  table from scratch and takes each view from the window before an event
+  to the window after it in one change), the effect channel (below),
+  generated site trees (below), guard sites checked against whether any
+  live guard reads true, and the spec, wire and port formats. Every target
+  that drives the engine runs the settle check after every step. Their
+  oracles, not their inputs, carry the value.
+- **Generated structure** (`fuzz/structure`) decodes bytes into a site tree
+  over every site kind, bounded in depth and size, and a session of clicks
+  and timer and worker-job answers over it, so the settle check meets
+  nestings no fixed app contains. When every write goes to the root state,
+  the page is a function of that state, and after every step it must equal a
+  fresh mount started at it. The settle check sees where a turn ends, not
+  what it emitted on the way, so the target also holds each turn to what a
+  reader may see. One click may write two layers, and a generated reader
+  shows a layer, a `derive` of it and a second layer together, in a text
+  and in a `watch`'s title: a turn may write a node once, never a node it
+  created, and a title must name a derived value that follows its layer. A
+  reader evaluated between two of an event's writes breaks one of these.
+  The generator stays monomorphic by nesting layers a fixed number deep: a
+  generator recursing through `state` would need polymorphic recursion.
+
+  The target's valued modes check the page against a **value model**
+  (`fuzz/structure/Reference.roc`), which imports nothing of the platform:
+  the page drawn from scratch for the tree and the local states alive, and
+  a click as "apply every write of the handler, in order, then draw again",
+  where a local state is carried exactly when its structural identity (its
+  path of child positions, branches taken and row keys) is drawn before and
+  after. Every state is written there, resources issue nothing and the
+  session only clicks. After every click the engine's page must show the
+  model's texts in document order, button labels included, and offer as
+  many click candidates as the model has buttons. That comparison sees a
+  kept scope whose state started again, a state carried across a removal
+  and a structural reader that settled on one new value beside one old one.
+  Structural readers may follow two values at once, rows keep their key
+  while their item changes and keys leave and come back, derived values
+  include one that maps two inputs to one, and the decoder is biased toward
+  one shape bytes rarely build: a button writing an outer and an inner
+  state with a reader of both below, one of them through a derived value,
+  holding state. A pure tally of the seeded series (clicks writing two
+  states one structural reader follows, of those some through a derived
+  value, clicks disposing a state not at its start, rows drawn again after
+  a removal, kept rows whose item changed) is held by `expect`s to minimum
+  shares of its clicks, set at about half the shares at which the series
+  finds an event's writes settled by two passes and a kept row's state
+  reset, so a generator change that stops reaching these shapes fails
+  rather than passes vacuously. One mode runs the trees and clicks of
+  `trees.txt`, whose traces the turn kernel writes, through the engine, so
+  the engine meets every tree the value model is held to.
+
+  In the valued modes every click is also held to a **count and shape
+  model** (`fuzz/structure/Counts.roc`, which imports nothing of the
+  platform): the signal reads `derived_calls_into_roc` counts, the scopes
+  created and disposed, and the written layers refreshed, which
+  `dirty_source_roots` counts and the probe must show in the model's order.
+  The model compares the page before the turn with the page after it. A
+  reader is due when its scope is new, or when it reads, on its own path, a
+  layer the turn wrote or a `derive`, `resource` or row item whose value the
+  turn changed; a written state is refreshed whatever value it was given,
+  and a `derive` that recomputes an equal value carries nothing below it.
+  The same model counted the kernel's way (which leaves out guards, form
+  controls and watches, and counts a `Pair`'s text and watch as one reader)
+  must give every step's count in the kernel's traces. A write that gives
+  a state the value it had is checked on its own: its turn emits no
+  command, and `dirty_source_roots` and its reader's evaluation still count
+  it.
+
+  After every step the target also checks the probe, whatever the mode
+  (`fuzz/structure/ProbeRules.roc`). No site waits and the root holds no
+  write set. Each child's reads, a drawn row's marks and its nested sites'
+  reads cover every mask held below them except the child site's own
+  layer: the hypothesis under which a pass that skips a child skips no
+  reader. The node ids the sites hold are exactly the live ones, none
+  twice. Within a turn no hole or row hole is evaluated twice and no
+  `derive` input or branch is read twice at one place; a `derive` is read
+  before anything below it is evaluated; a turn runs at most one pass and
+  refreshes each written layer once, below where that pass started; and a
+  site mounted in a turn reads nothing beyond its static reads and the cap
+  it was mounted under. A site mounted by the first mount is not checked by
+  that last rule, since recording starts once the instance exists; it is
+  when a turn mounts it again.
 - **The effect channel** (`tests/apps/effects/fuzz-channel.roc`) drives
   issue, supersede, dispose, reparent, deliver, refuse, cancel and stale
   results over timers, HTTP requests, worker jobs, port calls and
@@ -4390,13 +4609,19 @@ know nothing of the platform.
   paths, owned lists or table: it numbers ids itself and records each
   request's scope, mount, issuing step, kind and holder, and the engine's
   commands, counters, ids in flight and states shown must equal its own.
-  It requires that an orphan is a kept request, that a scoped request of a
-  disposed site is cancelled and its late result stale, that an orphan's
-  write to a state its scope's disposal retired is skipped and counted and
-  never reaches a state mounted again in its place, that what a
-  `watch_latest` site gave up is cancelled, that a live `watch_latest`
-  site holds only requests of its current value and its own mount, and the
-  counter law ([Counters](#counters)) after every call.
+  It requires that
+  an orphan is a kept request, that a scoped request of a disposed site is
+  cancelled and its late result stale, that an orphan's write to a state
+  its scope's disposal retired is skipped and counted and never reaches a
+  state mounted again in its place, that what a `watch_latest` site gave
+  up is cancelled, and the counter law ([Counters](#counters)) after every
+  call. Through the probe, the request ids each effect site owns and the
+  orphans each `when` adopted must be exactly those the model gives each
+  site, and together they must cover the requests in flight once each (the
+  table agrees with the sites, so a site's own check that it holds an id
+  never has to refuse a result the table routed to it); a live
+  `watch_latest` site owns only requests of its current value and its own
+  mount, and no follow-up waits after a call.
 - **Pure cores** have targets of their own with no engine in the loop,
   built in the `fuzz/suites/FuzzSyntax.roc` suite. Each core is a module that shares
   nothing with the sites, so its target calls it directly with inputs no
@@ -4422,13 +4647,15 @@ know nothing of the platform.
     those the window gained and lost, the moves are the rows off one
     longest run that kept its order, and absorbing places at most two rows
     for each written key.
-  - Both table targets also replay fixed histories whose every turn
-    states its outcome, written as Roc values beside the target
-    (`ChangeVectors.roc`, `FollowVectors.roc`): a top-level `expect` holds
-    the target's model to them, and its fixed examples hold the real code
-    (`TableCore`, the generated modifier and `View`, and a table view
-    site's change of its drawn rows) to them, so `fuzz-smoke` replays them
-    too.
+  - Both table targets also run their turns as a `Model.Machine` under
+    `roc test` and visit every session of a few turns of a small world:
+    keyed writes, undos, whole rewrites, copies from another history or
+    another cell, new tables, query and window changes and a turn a site
+    sits out. Each defect a table's design rules out (a change keeping the
+    latest row, changes not cleared when a writing turn begins, `kept`
+    judging a table without its phase, a `follow` that never says a change
+    reached the window, a site that draws twice) breaks a rule within two
+    turns there.
   - `fuzz/fx-core` holds `FxCore`'s request lifecycle to a model that
     numbers ids itself and tags each follow-up with its chain depth, from
     an adversarial host: the cap and refusal exactly at it, each id's fate,
@@ -4459,7 +4686,73 @@ know nothing of the platform.
   allocated, and give the expected commands or rows. An ownership loss
   that makes one quadratic has shown under one lowering and not another,
   so `fuzz-smoke` replays them on development, shipping and both speed
-  lowerings (`Targets.lowered_suites`).
+  lowerings (`Targets.lowered_suites`). `fuzz/keyed-turn-scaling` holds a
+  turn of an app-like program (a store, a table of T rows drawn through a
+  table view's fixed window, a decision that writes one key) to the
+  complexity budget of a keyed write: at T and 4T, the same commands, no
+  more retained and at most a fixed few more bytes. Its turn is driven as
+  the host drives one (`fuzz/scaling-harness`), with the instance uniquely
+  held. `fuzz/ordered-write-scaling` holds 32 writes of each kind to an
+  ordered table, and `fuzz/ordered-turn-scaling` turns through an
+  `ordered_view` (one key inserted, moved, removed or written; a mount; a
+  scroll) and an `ordered_view_where` (one key placed; a change of query,
+  linear in T), to the budget of each: the same commands at T and 4T, the
+  same work counters and probe facts (`EngineTurn.counts!`, so a pass that
+  evaluates rows fails even when it allocates nothing; the query's
+  evaluations grow by exactly one `keep` a row), and at most a fixed few
+  more bytes. `fuzz/cell-turn-scaling` holds the budgets of writing a store
+  cell and a local state (beside unrelated static siblings, table view
+  rows and readers of other cells, and a cell holding a large list written
+  at one element), of routing (down n nested sites and past n sibling
+  sites), of a written layer whose block holds n child sites, of a
+  decision of k writes and of two writes of one event (two cells; a local
+  state and a cell through `also`) read together by `derive`s and texts.
+  Beside the byte rules it counts the closures the turn evaluates, which
+  must be exactly the readers of what it wrote at both sizes.
+  `fuzz/view-window-scaling`, `fuzz/view-query-scaling`,
+  `fuzz/view-selection-scaling` and `fuzz/table-reclaim-scaling` hold
+  table-view window changes, query changes and pruning, keyed selection
+  changes over every row drawn, and delayed table-change reclamation to
+  their budgets and exact work counts. `fuzz/effects-scaling` holds
+  in-flight effect turns (admit, deliver, cancel, stale, tick, refuse,
+  reparenting disposal) and unrelated-site effect turns (including focus
+  and document keys) to their budgets and exact effect counters;
+  `fuzz/boot-scaling` holds boot row decoding, declaration encoding and
+  saved storage decoding linear; `fuzz/port-json-scaling` and
+  `fuzz/wire-encode-scaling` hold port JSON and wire codecs linear at n
+  and 8n items across every lowering; and `fuzz/each-turn-scaling`,
+  `fuzz/dispose-scaling` and `fuzz/row-width-scaling` hold `each` list
+  changes (append, change one value, swap, remove, reverse), scope and
+  row disposal (including exact zero-leak mount/dispose cycles), and wide
+  static row templates to their budgets and exact work counts.
+  `tests/runtime/runtime-scaling.mjs` holds the browser runtime and Wasm
+  host to constant DOM operations, runtime table operations, engine work
+  counters, command bytes and host allocator traffic per batch across
+  2,500–10,000 page rows (and 100–400 rows in `check`), and
+  `tests/browser/jfb-check.mjs --counts` verifies keyed DOM mutations and
+  engine work counts in Chrome at two table sizes.
+- **Scaling workloads** (`fuzz/suites/EngineBench.roc`, the local
+  `scaling` task, never CI) are the other half of each scaling gate:
+  roc-star `bench` workloads that sweep the same turn over sizes a factor
+  of 16 apart and fit its retired instructions against the class the
+  complexity budget states (`max_growth`), in every lowering. Bytes catch
+  a copy and miss a scan that allocates nothing; instructions catch the
+  scan and miss a copy, which `memcpy` makes cheaply; so a gate has both.
+  A budget of O(chunk + T/chunk) with a fixed chunk is linear in T with a
+  slope that no class tells apart from a pass over the rows; its
+  workloads declare `Linear`, and the scaling task also holds their
+  growth per row, from the smallest case to the largest, to a quarter of
+  a pass over an order's keys a write, measured in the same build (a
+  closure costs many times more under Boxy), and to a requested byte a
+  row (`Scaling.per_row_bounds`), which a pass over the rows or a copy of
+  the table exceeds. A linear budget that forbids a sort (a filtered
+  view's change of query) is held straight: its growth per row over the
+  upper half of the sweep within 5% of the lower half's
+  (`Scaling.straight`), which a sort beside it is not.
+  A compiler defect that makes a gate copy in some build is declared for
+  that exact compiler and lowering beside its row in the compiler
+  limitations below (`Scaling.known_defects`); the gate is then expected
+  to fail its allocation rule there, and fails once it passes.
 - **Walks.** The native spec runner walks an app (`RUNNER --walk STEPS
   --seed N FILE.scm...`) from a fresh mount, mounted as the first spec's
   setup: each step is a user event on a live control (chosen from the live
@@ -4511,20 +4804,6 @@ know nothing of the platform.
   mis-encoded command or a wrong `last` agree with themselves and pass.
   While the copy lives it shares the instance's storage, so the pass copies
   what it touches; it stays out of measured regions.
-- **Generated structure** (`fuzz/structure`) decodes bytes into a site tree
-  over every site kind, bounded in depth and size, and a session of clicks
-  and timer and worker-job answers over it, so the settle check meets
-  nestings no fixed app contains. When every write goes to the root state,
-  the page is a function of that state, and after every step it must equal a
-  fresh mount started at it. The settle check sees where a turn ends, not
-  what it emitted on the way, so the target also holds each turn to what a
-  reader may see. One click may write two layers, and a generated reader
-  shows a layer, a `derive` of it and a second layer together, in a text
-  and in a `watch`'s title: a turn may write a node once, never a node it
-  created, and a title must name a derived value that follows its layer. A
-  reader evaluated between two of an event's writes breaks one of these.
-  The generator stays monomorphic by nesting layers a fixed number deep: a
-  generator recursing through `state` would need polymorphic recursion.
 - **Soak.** Every app runs a long random walk in Chrome, with Wasm pages
   and live allocations asserted flat across repeated round trips. Natively,
   each app's round trip is an ordinary spec that the spec runner also
@@ -4550,7 +4829,44 @@ know nothing of the platform.
 - **Contract tests** (`tests/`) cover the host (`host.zig` tests: staging,
   containment, refusal after poison) and the runtime (`runtime.mjs` against the
   wire protocol: every opcode, payload encoding, effect performance and
-  cancellation, controlled inputs, containment and recovery).
+  cancellation, controlled inputs, containment and recovery). The ingress
+  queue's rules are checked over seeded sessions of the real runtime with
+  only the Wasm call and the browser's callbacks faked
+  (`tests/runtime/ingress-unit.mjs`): its two budgets, order by joining,
+  an occurrence after every earlier report and before every later one,
+  nothing non-lossy dropped short of a poison, and a poison only from a
+  real feedback loop.
+
+### What the checks cannot see
+
+Each check above is bounded by what it is about, and these bounds are
+part of the arrangement, not gaps a passing run closes:
+
+- The reference is about the programs its kernel can express, and the
+  structure traces about the trees of `trees.txt`, which the Roc
+  generator can build. The
+  generator's typed levels reach scopes four deep below the root's, with
+  one layer inside a row and no scope inside a row of a row; a property
+  that needs a deeper shape, a timer, a job or an effect is not covered by
+  the reference or the traces. Depth beyond the generator's levels is
+  tested only on the pure cores, which take indices and lengths no app
+  reaches.
+- The value model compares texts in document order and the number of
+  buttons. Attributes, properties and the order of nodes without text are
+  outside it, and it counts no evaluations; the count model counts them,
+  only for valued programs.
+- That a hole's mask covers what its closure reads is checked directly
+  only for generated programs, whose reads the count model knows. In an
+  app, the settle check sees a missing read only once a walk changes what
+  was missed.
+- `Seq`'s chunks are checked by `fuzz/view-follow` against a plain list.
+- Every reference is checked over bounded worlds and fuzzed inputs; none
+  is proved for every program or every history. The small-world searches
+  are exhaustive only up to their depth and their menus of steps.
+- The settle check sees propagation only, and the value model what a
+  generated handler wrote; neither sees a wrong reducer or decision, which
+  agrees with itself. That is what [Decisions as
+  functions](#decisions-as-functions) checks.
 
 ## Tooling
 
@@ -4558,8 +4874,8 @@ Tooling follows the roc-automation model. Only the parts that shape the
 architecture are recorded here:
 
 - **Pinned tooling, floating compiler.** `Blueprint.roc` and its lock pin the
-  scripts' Roc nightly (`roc-stable`), Zig, Node and Chrome. The platform,
-  the examples and the tests are built with `roc`, the latest Roc nightly,
+  scripts' numbered Roc release (`roc-stable`), Zig, Node and Chrome. The
+  platform, the examples and the tests are built with `roc`, the latest Roc nightly,
   which floats except for exact, documented compiler regressions. Each pull
   request runs the checks with the resolved nightly. No platform or example file names a
   compiler or carries an absolute path.
@@ -4580,9 +4896,12 @@ architecture are recorded here:
   The Web archive contains the Wasm host and runtime and the native spec
   runner with its link inputs for Linux x86-64, macOS and Windows. The release
   also publishes `runtime.mjs`, an examples archive naming that bundle, and the
-  generated API docs; `check` builds the same assets as a dry run. The shared
-  roc-automation nightly runner builds the latest release's examples with the
-  latest Roc nightly. Changing `roc-stable` is a maintainer's pull request.
+  generated API docs; `check` builds the same assets as a dry run. Before a
+  release is published, its examples are built and mounted against its own
+  bundles with `roc-stable`, so it works with both the nightly that built it
+  and the numbered Roc release. The shared roc-automation nightly runner
+  builds the latest release's examples with the latest Roc nightly. Changing
+  `roc-stable` is a maintainer's pull request.
 - **Docs samples compile.** Every Roc sample in the documentation is a file
   that `check` type-checks, and a sample app's specs run in both runners.
 - **Documentation stays on the site.** Contributor and user documentation live
@@ -4599,13 +4918,12 @@ of them is platform semantics.
 
 | Issue | Defect | Effect on the engine |
 |---|---|---|
-| [roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572) | On `nightly-2026-11-27-f79ae91`, the cached compiler path segfaults on some app builds and tests, including the Files app with an empty cache | Repository app builds and tests and the tool’s app builds use `--no-cache` on this exact nightly, through `cli/compiler-profiles.tsv`. All requested targets, optimizer modes, specs and expectations still run. |
-| [Related Boxy stack overflow report, roc-lang/roc#12778](https://github.com/roc-lang/roc/issues/12778) | On `nightly-2026-11-27-f79ae91`, Boxy development Wasm exhausts V8’s call stack while encoding recursive worker answers before the payload depth bound | The repository selects `--specialize=yes` for development Wasm builds of the `workers` and `deep-payload` fixtures. Both suites retain their full depth and result assertions. |
-| [roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619) | On `nightly-2026-11-27-f79ae91`, Boxy crashes lowering the write-scaling fixture, the description-preparation fixture and Log Explorer | The repository build profiles select `--specialize=yes` for these apps on that nightly. The write-scaling allocation guard runs in both development and shipping optimizer modes. CSV Converter also reproduces the Boxy lowering crash in development Wasm on Linux x86-64 and macOS arm64, and in its native development runner on macOS arm64. It selects the same specialization on this nightly. |
+| [roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572) | On `nightly-2026-11-30-67e986d` (and `nightly-2026-11-27-f79ae91` before it), the cached compiler path segfaults on some app builds and tests, including the Files app with an empty cache | Repository app builds and tests and the tool’s app builds use `--no-cache` on that exact nightly, through `cli/compiler-profiles.tsv`. All requested targets, optimizer modes, specs and expectations still run. |
+| [roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619) | On `nightly-2026-11-30-67e986d` (and `nightly-2026-11-27-f79ae91` before it), Boxy crashes lowering the write-scaling fixture, the description-preparation fixture and Log Explorer, and intermittently CSV Converter: on macOS arm64 its development builds segfault in `boxy_lowering` in about three of five attempts, Wasm and native alike, while its `--opt=size` builds succeeded five of five | The repository build profiles select `--specialize=yes` for these four apps on that nightly. Roc 0.1.0 builds all four with Boxy. The write-scaling allocation guard runs in both development and shipping optimizer modes, and holds each build to the guarantees of its lowering. |
+| [Related Boxy stack overflow report, roc-lang/roc#12778](https://github.com/roc-lang/roc/issues/12778) | On `nightly-2026-11-30-67e986d` (and `nightly-2026-11-27-f79ae91` before it), Boxy development Wasm can exhaust V8’s call stack while encoding recursive worker answers before the payload depth bound: in Chrome on macOS arm64 the `workers` deep spec and three `deep-payload` specs see the job lost, while Linux CI's Chrome passes them | The repository selects `--specialize=yes` for development Wasm builds of the `workers` and `deep-payload` fixtures. Both suites retain their full depth and result assertions. |
+| [roc-lang/roc#13195](https://github.com/roc-lang/roc/issues/13195), still in Roc 0.1.0: development Wasm imports an unreached entry's effects | A Roc 0.1.0 `--opt=dev` Wasm build under Boxy (its default lowering) keeps every function the platform provides, so the spec runner's entry (`roc_spec_main`), which the Wasm host never calls, stays in the module with the native runner's hosted functions as imports (`env.roc_test_read_file` and the other `roc_test_*`). Removing that entry from `provides`, building with `--specialize=yes` or with `--opt=size`, or using `nightly-2026-11-30-67e986d` leaves only the `env.js_*` imports. A worker instantiates a module only with the imports the platform defines (`worker.mjs`), so every job of such a build is lost (`lost Executor` in the `files` and `workers` Chrome specs); the page's own instance stubs every import, so mounting works | Repository builds and the tool's builds substitute `--opt=size` for development Wasm on 0.1.0, through the `wasm32` row of `cli/compiler-profiles.tsv`, and print the `SKIP`; every story and contract still runs. The release's `roc-stable` check is unaffected: it mounts each archived app's development build on the page alone. Fixed upstream after 0.1.0 (`nightly-2026-11-30-67e986d` imports nothing); the row goes when `roc-stable` moves past 0.1.0. |
 | [roc-lang/roc#13620](https://github.com/roc-lang/roc/issues/13620) | On `nightly-2026-11-27-f79ae91`, checking the table fixture can crash with visibility tags inferred from initialization and later cell writes | The table fixture declares the full union when it creates its visibility cells. The fixture runs the same expectations and specs. |
 | [roc-lang/roc#13618](https://github.com/roc-lang/roc/issues/13618) | On `nightly-2026-11-27-f79ae91`, an aggregate constant can substitute another same-length list of records for a referenced list literal | `Protocol` initializes the credential and namespace constants through calls so the aggregate retains both vocabularies. Their contents and the encoded metadata stay identical; remove the calls when the existing canonical round trip passes with literal initializers. |
-| [roc-lang/roc#13412](https://github.com/roc-lang/roc/issues/13412), [roc-lang/roc#13413](https://github.com/roc-lang/roc/issues/13413) | Lambda-set specialization can take excessive compilation time or memory for Signals workloads | On `nightly-2026-11-24-ff5e544` and `nightly-2026-11-25-d5a4f1e`, the rendering and lifecycle fixed-example smoke suites select Boxy with `--specialize=no`. Both retain the speed optimizer and replay every case with the original deadlines |
-| [roc-lang/roc#13020](https://github.com/roc-lang/roc/issues/13020) | The development Wasm backend retains removed refcounted elements after empty and partial `List.drop_last`/`Dict.remove` results until their owner is dropped; optimized builds release them | Development builds keep a removed file-valued row alive until its table is dropped. There is no workaround in the engine: no container rebuild or host-forced release substitutes for ownership. On the verified nightlies (`nightly-2026-11-13-03dce41`, `nightly-2026-11-14-a87808d`, `nightly-2026-11-15-f25da45`) the spec suite skips the Files test app's `table-a-record-keeps-handles-until-the-next-write` and `table-d-retained-handles-count-at-the-bound` in Chrome on the development Wasm build only, printing `SKIP`, and runs them in Chrome on an `--opt=size` build instead, where they must pass; natively they always run. The skip is data in `scripts/src/CompilerSkips.roc`; any other compiler runs them, and the entries go when a nightly fixes the defect |
 | [roc-lang/roc#13056](https://github.com/roc-lang/roc/issues/13056) | Native compilation of an empty preparation catalogue whose error type is `Worker.Never` crashes in monotype lowering | The declaration-refusal fixture gives its always-succeeding empty preparation a named inhabited error type. Restore `Worker.Never` once fixed; no engine or declaration semantics change |
 | [roc-lang/roc#13005](https://github.com/roc-lang/roc/issues/13005) | A top-level annotated constant using a missing method can crash `roc check` in `boxy_lowering` instead of reporting the missing item | The table-bookkeeping rejection fixture uses the unannotated spelling and links the issue. It still requires the compiler's missing-method diagnostic; an annotated spelling may crash until the compiler is fixed |
 | [roc-lang/roc#13011](https://github.com/roc-lang/roc/issues/13011) | `nightly-2026-11-12-ce942d6` assigns callable evidence scope to a non-function stored value in an open-tag initializer test, leaving a child call without evidence during Mono and Boxy lowering | Log Explorer initializes its theme through the full union constructor and its viewer geometry through a typed producer, and the time sample closes its action initializer through its typed producer; their pure tests remain enabled |
@@ -4614,33 +4932,30 @@ of them is platform semantics.
 | [roc-lang/roc#12978](https://github.com/roc-lang/roc/issues/12978) | Since `nightly-2026-11-11-7679cc5`, a method's nominal defaulted props reject `{}` inside a callback stored in a record passed to a generic function | The File Effects test app gives its empty read props the explicit `Engine.ReadProps` type before constructing the callback, preserving the default read bound and every spec |
 | [roc-lang/roc#12949](https://github.com/roc-lang/roc/pull/12949) | Native links now require PIC libraries and PIE startup; roc-fuzz 0.6.0's immutable Linux inputs predate that requirement | The platform builds matching PIC musl inputs with its pinned Zig. Fuzz examples and campaigns always attempt their requested targets; compiler, linker and runtime failures fail the task. Linux needs matching PIC roc-star inputs |
 | [roc-lang/roc#12846](https://github.com/roc-lang/roc/issues/12846) | A record captured by one closure is copied on every update under `--opt=speed/size` in some call shapes | Sites return rebuilt closures from each branch; row sites rebuilt before running a handler |
-| [roc-lang/roc#13624](https://github.com/roc-lang/roc/issues/13624) | On `nightly-2026-11-27-f79ae91`, under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`), a function in another module that returns its record parameter whole on one path and takes a refcounted field of it on another keeps a borrowed signature: a whole-program build keeps per-module emission units but commits the owned field-take convention only for workers it marks exported, so the caller retains the field and every write copies it. The same source in the caller's module, or a body that takes the record apart with `match` before deciding, is linear. Every `Table.insert`, `put`, `replace`, `update` and `remove` an app folded over n keys copied every row: 99 ms at 10,000 keys and 391 ms at 20,000 under `--opt=size`; specialized builds were linear | `TableCore.keyed_write` takes the table apart with `match`, looks the key up in its parts and applies the operation's decision; each keyed operation is one call of it. Same rows, changes, versions and phases. `View.window_changes` numbers the new window's rows with a loop over the dictionary rather than a fold whose state was a record holding it, which copied it for every row of a turn that redrew every row. The table-write scaling gate measures every operation at N and 4N keys in development, shipping and both speed lowerings. Restore the reads once the pinned compiler keeps a parameter owned across a field read |
-| [roc-lang/roc#13087](https://github.com/roc-lang/roc/issues/13087) | Under Boxy (`--specialize=no`, the default for size builds), `Dict.remove` copies its bucket data on every removal, making a sequence of removals quadratic; reproduced on `nightly-2026-11-18-a520eed` and `nightly-2026-11-27-f79ae91` | A table's keyed removal (`TableCore.drop_key`) and a table view site forgetting a row's slot (`Core.drop_slot`) are the equivalent `Dict.update` callback returning `Err(Missing)`, in a function of its own: on `nightly-2026-11-27-f79ae91` the same call written inline in `TableCore.keyed_write` copied the rows on every removal under `--opt=speed`. The independent DOM oracle removes row membership through the same callback. Removed keys leave the dictionary, with no tombstones, retained history or shared engine index. The original allocation-scaling guard and all inputs remain unchanged. An ordered table's order removes a key from its chunk index the same way (`PosSeq.drop_key`), and a move writes the key's new chunk id over the old one with `Dict.insert`, never removing it; 1,000 moves cost the same at 5,000, 20,000 and 80,000 rows in both `--opt=speed` and `--opt=size`. Restore direct removal after the upstream fix passes those controls |
-| [roc-lang/roc#13221](https://github.com/roc-lang/roc/issues/13221) | On `nightly-2026-11-18-a520eed`, x64mac development builds corrupt interior strings extracted or rejoined after `Str.split_on`; retained lines from repeated `split_first` also reproduce it. Runtime inputs demonstrate lost leading bytes in filename IDs, compiler versions, scaffold lines, reports, requests and paths; the original filename control preserves its bytes on arm64mac and the Nov15 compiler | Validated filename, version and parent boundaries use equivalent `split_first`/`split_last` operations. The private CLI text helper assembles owned UTF-8 parts for affected ASCII-delimited lines, requests and path guards; hidden paths are classified directly from prefixes. No character is invented or repaired, all exact native/CLI checks remain required, and a byte comparison checks generated scaffolds. Remove the helper and workaround notes once the compiler preserves slicing |
+| [roc-lang/roc#13624](https://github.com/roc-lang/roc/issues/13624) | On `nightly-2026-11-27-f79ae91`, under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`), a function in another module that returns its record parameter whole on one path and takes a refcounted field of it on another keeps a borrowed signature: a whole-program build keeps per-module emission units but commits the owned field-take convention only for workers it marks exported, so the caller retains the field and every write copies it. The same source in the caller's module, or a body that takes the record apart with `match` before deciding, is linear. Every `Table.insert`, `put`, `replace`, `update` and `remove` an app folded over n keys copied every row: 99 ms at 10,000 keys and 391 ms at 20,000 under `--opt=size`; specialized builds were linear | `TableCore.keyed_write` takes the table apart with `match`, looks the key up in its parts and applies the operation's decision; each keyed operation is one call of it. Same rows, changes, versions and phases. `View.window_changes` numbers the new window's rows with a loop over the dictionary rather than a fold whose state was a record holding it, which copied it for every row of a turn that redrew every row. `View.absorb` places a turn's written keys in the ordered keys with a loop for the same reason: a fold whose state was a record holding them copied, under Boxy on `nightly-2026-11-30-67e986d`, the chunk each placement changed and the list of chunks, so a keyed `remove` or `insert` requested bytes in the table's size; the keyed-turn scaling gate holds it. The table-write scaling gate measures every operation at N and 4N keys in development, shipping and both speed lowerings. `Core`'s `add_node` and `mount_elem` take a site's block apart with `match` for a specialized relative seen under `--opt=speed` on `nightly-2026-11-30-67e986d` and Roc 0.1.0, within one module: some programs got `mount_elem`'s block borrowed, so every static node copied the block's node list and mounting n children through `Core.mount` was quadratic; the row-mount scaling gate's `CoreChildren` site holds it in every lowering. The `Dom.roc` oracle's `render_element` takes the render state it was handed apart with `match` the same way: reading the state's startup, selection and props directly made every element of a render copy the state's lists under `--opt=speed` on Roc 0.1.0, 705 MiB requested for 1,000 children; the oracle-scaling gate's `Diagnostic` and `Picture` sites hold it in every lowering. `OrderedTableCore.update` and `replace` test that the order holds the key before writing the row, as `insert_at` does, although the table's own write keeps a missing key: written straight through inside the `match` that takes the ordered table apart, an `update` of one drawn row in an engine turn requested 16 bytes per row of the table under Boxy on `nightly-2026-11-30-67e986d` (`--opt=size`, `--opt=speed --specialize=no`), filed with a standalone three-module reproducer as [roc-lang/roc#13695](https://github.com/roc-lang/roc/issues/13695); the ordered-turn scaling gate's `update-drawn` and `replace-drawn` hold it. Restore the reads once the pinned compiler keeps a parameter owned across a field read |
+| [roc-lang/roc#13087](https://github.com/roc-lang/roc/issues/13087) | Under Boxy (`--specialize=no`, the default for size builds), `Dict.remove` copies its bucket data on every removal, making a sequence of removals quadratic. Removing 20,000 and 80,000 keys from a native `--opt=size` build takes 0.3 s and 6 s with `Dict.remove`, against 0.05 s and 0.2 s with the equivalent `Dict.update`, on both Roc 0.1.0 and `nightly-2026-11-30-67e986d`. The upstream fix (roc-lang/roc#13573, merged 2026-12-01) is in neither | A table's keyed removal (`TableCore.drop_key`) and a table view site forgetting a row's slot (`Core.drop_slot`) are the equivalent `Dict.update` callback returning `Err(Missing)`, in a function of its own: on `nightly-2026-11-27-f79ae91` the same call written inline in `TableCore.keyed_write` copied the rows on every removal under `--opt=speed`. The independent DOM oracle removes row membership through the same callback. Removed keys leave the dictionary, with no tombstones, retained history or shared engine index. The original allocation-scaling guard and all inputs remain unchanged. An ordered table's order removes a key from its chunk index the same way (`PosSeq.drop_key`), and a move writes the key's new chunk id over the old one with `Dict.insert`, never removing it; 1,000 moves cost the same at 5,000, 20,000 and 80,000 rows in both `--opt=speed` and `--opt=size`; the ordered-write scaling gate holds every kind of ordered write (`insert_at` at the front, the middle and the end, `move` near and far, `remove`) to that in every lowering, from 1,536 to 98,304 rows. In an engine turn the workaround follows the whole program's ownership graph: `TableCore.drop_key` (`Dict.update`) can still copy the rows in a smaller `--opt=speed --specialize=yes` program (as in standalone `fuzz/dispose-scaling/main.roc`), whereas both `fuzz/suites/FuzzScaling.roc` and the full `fuzz/suites/EngineBench.roc` suite now remove in place on both Roc 0.1.0 and `nightly-2026-11-30-67e986d` (`FxCore.drop_live`, `FxCore.drop_waiting` and `Core.drop_shown_node` use the same `Dict.update` workaround under Boxy). Restore direct removal after the upstream fix passes those controls |
 | [roc-lang/roc#13374](https://github.com/roc-lang/roc/issues/13374) | An erased closure that rebuilds itself reads its captures borrowed, so an update of a captured list copies it, when the erased call is in tail position (a deferred call never transfers the closure) or when the closure's result holds exactly one function (the callee keeps its own closure as the destination for it). The host boxes the engine state, so every site's function is erased: a turn copied the child list of every block on the event's path, linear in the block's fan-out | `Core.call` binds the site's answer before returning it, and `Inst` has a variant, `Spare(List(Inst(ctx)))`, that is never built (`call` crashes on it as internal), so a site's answer holds more than one function. Neither half alone keeps the captures owned. Commands, turns and counters are unchanged; `Inst` grows by its tag. Remove both once the pinned compiler owns an erased callee's captures |
 | Not filed upstream: [destructure-sharing and dict-update-sharing](https://github.com/lukewilliamboswell/roc-native-macos/blob/59f1746/patches/roc-compiler/README.adoc) | In optimized builds, a record taken apart by a destructuring statement or a parameter pattern keeps its refcounted fields shared until the function returns when it has two or more of them, and `Dict.update` copies a dictionary it shares when it grows. A table's keyed write (`TableCore.write`'s `{ rows, record, .. } = table`), `Engine.inner`'s `|{ t }| t` inlined into a cell's modifier, and a modifier handed a table its lens still held each copied the table's rows, so a turn that wrote a few rows cost the table and a loop of `Table.insert` was quadratic | `TableCore.keyed_write` and `Engine.inner` take the table apart with `match`; the change record takes a key with `contains` and `insert`; the table cell's lens (`Core.table_of`) keeps the table it began unwrapped and wraps it only to call the modifier. Same changes recorded, commands and turns. Restore the statements once the pinned compiler moves the parts of a destructured value |
 | Not filed upstream: [destructure-sharing](https://github.com/lukewilliamboswell/roc-native-macos/blob/59f1746/patches/roc-compiler/README.adoc) | The same behaviour at a turn: `turn` took the root's answer apart with a statement, so the root instance stayed shared through the root's pass, its block's child list was copied when the pass replaced a site in it, and a table view below it copied its columns, the size of its table, on every turn that reached it | `turn` takes the root's answer apart with a `match` and hands the parts to `fired_turn`, the rest of the turn unchanged. The two later statements that take a call's answer apart in a turn remain: their instance is called again only for a walk of local-state layers. Restore the statement once the pinned compiler moves the parts of a destructured value |
-| [roc-lang/roc#13195](https://github.com/roc-lang/roc/issues/13195) | Official artifact `release-fast-e17a7826` and published nightlies `nightly-2026-11-18-a520eed` and `nightly-2026-11-19-54c51c9` retain hosted imports reachable only from unexported platform provides in development Wasm; the same source on `nightly-2026-11-15-f25da45` drops them | The worker host keeps its closed import vocabulary and refuses native spec-runner I/O. On those two published nightlies, CLI development builds and repository builders print `SKIP` for that compiler profile and use `--opt=size`, which passes the unchanged worker stories with only the declared worker imports. One complete match table, `cli/compiler-profiles.tsv`, serves the CLI, Roc scripts and direct Node CI driver. Every behavior check remains enabled; results identify the effective size profile, allocation guards use its guarantees, and shared size artifacts are built and measured once. Other compiler versions retry development builds automatically. No host imports, stubs or engine semantics change |
-| [roc-lang/roc#13196](https://github.com/roc-lang/roc/issues/13196) | On `nightly-2026-11-18-a520eed` and official artifact `release-fast-e17a7826`, an optimized native JSON reader carrying text, a position and a set copies the set on each insertion after reading a string. The same function-free, file-free source is linear on `nightly-2026-11-15-f25da45`; this is separate from #13081 | `PortJson.State` is an opaque cursor over one private boxed body. Advancing it allocates a constant-sized box, preserving linear total work at a constant-factor cost on the older compiler. Its dictionary frames retain only open dictionaries' decoded names. The port-json fuzz target bounds cumulative requested bytes as well as peak memory, with large distinct-key fixed inputs; an unboxed cursor returns only after the upstream fix and those guards establish linear work |
-| [roc-lang/roc#13197](https://github.com/roc-lang/roc/issues/13197) | Official artifact `release-fast-e17a7826` segfaults in post-check `lambda_solve` when optimizing the wire and placeholder lifecycle fuzz targets. The identical sources check on both compilers and pass optimized fixed replays on `nightly-2026-11-15-f25da45` | Optimized fixed replays remain required. The shared build-profile policy selects `--opt=size` instead of speed for native fuzz builds on `nightly-2026-11-18-a520eed` and `nightly-2026-11-19-54c51c9`, prints the substitution and records the actual profile; unknown compiler versions retry speed. Every member, saved input, model and leak check still runs. A compiler or replay failure remains a failed gate, and no compiler patch is part of the platform |
-| [roc-lang/roc#13217](https://github.com/roc-lang/roc/issues/13217) | On `nightly-2026-11-18-a520eed`, parsing a CBOR `Value` through roc-cbor 0.6.3's generic whole-item entrypoint retains one allocation, even for one integer byte; the same ordinary native program and strict fuzz replay release it on `nightly-2026-11-15-f25da45` | The wire fuzz target validates encoded bytes through `Cbor.Raw.from_bytes`, which enforces the same strict whole-item rules without constructing an unused recursive value tree. Every original input, codec round trip and leak check remains required. Remove the workaround note after the compiler fix; the raw validation remains sufficient for this property |
+| [roc-lang/roc#13196](https://github.com/roc-lang/roc/issues/13196) | An optimized native JSON reader carrying text, a position and a set copies the set on each insertion after reading a string, so decoding a dictionary is quadratic in its keys. It first appeared between `nightly-2026-11-15-f25da45` and `nightly-2026-11-18-a520eed`, and the issue's function-free, file-free reproduction still takes 0.35 s at 5,000 keys and 5.5 s at 20,000 in a native `--opt=size` build on Roc 0.1.0 and on `nightly-2026-11-30-67e986d`; this is separate from #13081 | `PortJson.State` is an opaque cursor over one private boxed body. Advancing it allocates a constant-sized box, preserving linear total work at a constant-factor cost on the older compiler. Its dictionary frames retain only open dictionaries' decoded names. The port-json fuzz target bounds cumulative requested bytes as well as peak memory, with large distinct-key fixed inputs; an unboxed cursor returns only after the upstream fix and those guards establish linear work |
 | [roc-lang/roc#13194](https://github.com/roc-lang/roc/issues/13194) | On `nightly-2026-11-15-f25da45`, a Wasm dictionary moved through one opaque boxed holder allocates in proportion to all entries when reinserting after removal, in both development and size builds. Native direct-loop and some optimized engine shapes do not reproduce it; the cause is not established | The placeholder ready-owner index uses a private compressed U64 radix tree: at most 64 forks per traversal, at most two traversals per edit, and only live entries retained. Restore the builtin dictionary only after the upstream fix and development/shipping Wasm scaling controls prove that removal/reinsertion no longer copies the whole pending set |
 | [roc-lang/roc#12841](https://github.com/roc-lang/roc/issues/12841) | A list captured by two closures is copied on every update | One closure per site's storage |
 | [roc-lang/roc#12847](https://github.com/roc-lang/roc/issues/12847) | Calling a closure from a borrowed position emits a second copy of its body | Owned child-call loops; code size |
 | [roc-lang/roc#12848](https://github.com/roc-lang/roc/issues/12848) | Every proc gets `inlinehint`; `--opt=size` emits no `minsize` | Code size of larger apps |
 | [roc-lang/roc#12836](https://github.com/roc-lang/roc/issues/12836) | `Box.box` of a capture-free callable allocates on every call | Extra allocations per call |
-| [roc-lang/roc#13012](https://github.com/roc-lang/roc/issues/13012) | Updating storage captured by a boxed closure can borrow that capture and copy it, in development builds and, through the host's box, in optimized ones | The instance holds its store as plain data beside boxed sites. Local state still lives in a site's closure and remains affected: a write of a list in local state copies it, in development and `--opt=size` builds. The allocation guard measures and prints it; it asserts it once the compiler is fixed |
-| [roc-lang/roc#13081](https://github.com/roc-lang/roc/issues/13081) | On nightlies `2026-11-13-03dce41` and `2026-11-14-a87808d`, an opaque nominal record (`::`) with a function anywhere in its fields loses its unique hold on the list beside that field under `--opt=speed` and `--opt=size`, so every write of it copies the whole list | Three places hold such a record. `WireCodec`'s `Enc`, `Items` and `State` and `PortJson`'s `Out` and `Entries` hold each `Engine.File`'s job effects; `Core.App` and `Core.Sites` hold the root site beside the store. Each stays opaque, so an application cannot build or open it, and wraps a transparent body (`EncBody`, `ItemsBody`, `StateBody`; `PortJsonBody.Out`, `PortJsonBody.Entries`; `AppBody`, `SitesBody`) that only its module wraps, from a module an app cannot import: `PortJson`'s bodies live in the unexposed `PortJsonBody`, so an app can neither name one nor make an `Out` (fixtures `port-opaque-out`, `port-opaque-body`). A worker payload is then written and read in place, with the allocations of plain roc-cbor on the same values, and a write of a store cell's list is in place in a shipping build. Each body goes back into its opaque type once the compiler is fixed |
+| [roc-lang/roc#13674](https://github.com/roc-lang/roc/issues/13674): a bound record field keeps its parent alive (Roc 0.1.0, `nightly-2026-11-30-67e986d`) | Binding a field of a record whose value holds a refcounted part (`props = state.props`, where the props hold a `Str`), then passing the record on and reading the binding afterwards, keeps the record alive across the call under `--opt=dev` and Boxy (`--opt=size`, `--opt=speed --specialize=no`): the callee's first write to any list of the record copies it. Binding only a scalar of the field, or last reading the binding before the record moves, is in place, as is a specialized build | `Dom.render_element` keeps only scalars of the render props (its mode, startup and scripting), taken out of the state with `match` at entry (see roc-lang/roc#13624 above); binding the props whole made every element of a render copy the state's lists under `--opt=dev`. The oracle-scaling gate's `Diagnostic` and `Picture` sites hold it in every lowering. Restore the whole-props binding once a compiler the repository uses contains the fix. |
+| Not filed: Boxy copies a sparse write of a large value (Roc 0.1.0 only) | Under Boxy, the default lowering of `--opt=dev` and `--opt=size`, Roc 0.1.0 copies the value written by a keyed write of a table (its rows), by a write of one element of a list in a store cell and by one in a local state, on every write; the same source built with `--specialize=yes` makes all three in place, in development and size builds alike, as do `nightly-2026-11-30-67e986d`'s specialized builds. The nightlies since 2026-11-27 cannot lower the fixture with Boxy at all (roc-lang/roc#13619). The reductions of roc-lang/roc#12957 and roc-lang/roc#13012, which first showed the keyed-write and local-state copies, are fixed upstream | No workaround in code. The allocation guard (`tests/runtime/write-scaling.mjs`) is told each build's lowering: a specialized build asserts all four writes in place, and a Boxy build asserts the small write and measures and prints the three copies beside this defect (see [In-place ownership](engine/design.md#in-place-ownership)). The keyed-turn scaling gate shows the same copy in a native engine turn: every keyed write retains and requests 16 bytes per row of the table under Roc 0.1.0's `--opt=size`, `--opt=dev` and `--opt=speed --specialize=no`, and is declared known there (`Scaling.known_defects`); `nightly-2026-11-30-67e986d`'s Boxy builds make all five in place. The ordered-turn scaling gate shows the same in the same builds and declares it the same way: every keyed write of an ordered table drawn by an `ordered_view` or `ordered_view_where` copies its rows (16 to 108 bytes a row of the table), a move inside one chunk copies the order's chunk list (24 bytes a chunk), and a change of a filtered view's query retains a copy of the rows; the nightly's Boxy builds make them in place. The cell-turn scaling gate shows it in more turns under the same three builds of Roc 0.1.0: a turn copies, and retains, the hole and child lists of each block on the event's path and of the root block its pass refreshes (linear in their width: unrelated readers in the root block, sibling sites beside the path, a written state's child sites) and the list a decision writes one element of, and these are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The table-view scaling gates (`view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`) show the same in the same three builds of Roc 0.1.0 (copying and retaining the table rows, drawn columns or ordered keys) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The effects scaling gate (`effects-scaling` and its in-flight `admit`, `deliver`, `cancel` and `tick` workloads) shows the same in the same three builds of Roc 0.1.0 (copying and retaining the in-flight request table) and is declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The list and disposal scaling gates (`each-turn-scaling` across all five ops, `dispose-scaling` `when-hide`, `each-row`, `view-row` and `view-row-windowed`, and the `dispose view-row-windowed` workload) show the same in the same three builds of Roc 0.1.0 (copying and retaining the cell list, row columns, free-id list or table rows) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. In Wasm, the runtime scaling guard (`tests/runtime/runtime-scaling.mjs`) shows the same 0.1.0 Boxy sparse-write copy on `remove` and `restore` (~85 B per page row when `free_id`/`set_row_route` updates `routes`) while DOM, runtime-table, work-counter, command-byte, allocation and all other turns stay flat, and declares those two turns `XFAIL` (`XPASS` fails) in Boxy builds; specialized Wasm builds on both Roc 0.1.0 and `nightly-2026-11-30-67e986d` are flat across all six turns (and `nightly-2026-11-30-67e986d` builds `tests/apps/runtime-scaling/main.roc` specialized under roc-lang/roc#13619). Not filed: a standalone reduction of the engine's cell and keyed-write shapes copies on Roc 0.1.0 and writes in place on `nightly-2026-11-30-67e986d`'s Boxy builds, so it is fixed upstream after 0.1.0. Assert the three writes in place in Boxy builds once `roc-stable` moves past 0.1.0 and roc-lang/roc#13619 lets the nightly lower the fixture. |
+| [roc-lang/roc#13081](https://github.com/roc-lang/roc/issues/13081) | On nightlies `2026-11-13-03dce41` and `2026-11-14-a87808d`, an opaque nominal record (`::`) with a function anywhere in its fields loses its unique hold on the list beside that field under `--opt=speed` and `--opt=size`, so every write of it copies the whole list. The issue's fix (roc-lang/roc#13129) is in Roc 0.1.0 and `nightly-2026-11-30-67e986d`, but the same shape still copies in Roc 0.1.0: with every body put back into its opaque type, the write-scaling fixture's `--opt=size --specialize=yes` build on 0.1.0 copies a local state's list on every write (12,782 B at 1,000 elements and 84,782 B at 10,000, against a flat 2,806 B with the bodies), while 0.1.0's development build and the nightly's specialized development and size builds stay flat. With only `WireCodec`'s and `PortJson`'s bodies put back, that build stays flat at 2,806 B, and the wire, port-json and wire-encode-scaling fuzz targets and the worker and port specs pass on both compilers, so the copy comes from `Core.App` and `Core.Sites`. Roc 0.1.0 only: the nightly's specialized builds stay flat, and a standalone reduction does not reproduce it, so it is not filed | One place holds such a record: `Core.App` and `Core.Sites` hold the root site beside the store. Each stays opaque, so an application cannot build or open it, and wraps a transparent body (`AppBody`, `SitesBody`) that only `Core` names, so a write of a store cell's list is in place in a shipping build. `WireCodec`'s `Enc`, `Items` and `State` and `PortJson`'s `Out` and `Entries`, which hold each `Engine.File`'s job effects, are opaque records themselves again. Each body goes back into its opaque type once the compiler is fixed |
+| [roc-lang/roc#13667](https://github.com/roc-lang/roc/issues/13667) | Under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`; and `--opt=dev`), a lambda that a generic function calls with a record and a refcounted value, and that hands the record to a function of another module, hands it on shared, so an append to a list inside it copies the list. Every derived encoder has this shape: `List.encoder_for` folds over its items and the codec glue calls each item's encoder with the format's state. Encoding a payload of refcounted items (texts, lists, records holding them) copies the whole output at every item: 15,000 records of five short texts (1 MB) take 12 s to encode natively under `--opt=size` on Roc 0.1.0 and on `nightly-2026-11-30-67e986d`, against 65 ms with `--opt=size --specialize=yes` and 39 ms with `--opt=speed`; decoding is linear in every build. Plain roc-cbor 0.6.3 is affected the same way | No workaround in code: boxing `WireCodec`'s encoder state, and boxing roc-cbor's carried writer and container as well, both leave the copy in place, since the state arrives shared at the format's `encode_str` whatever it holds. A worker input or answer of refcounted items is quadratic to encode in a shipping build, on the page's thread for a job's input. The `wire-encode-scaling` and `port-json-scaling` gates measure the encode and decode of each container shape at n and 8n items in `FuzzScaling`'s lowered builds: decoding and specialized `--opt=speed` encoding pass on both compilers, while the affected Boxy encodes (`wire-encode-scaling` `Records`, `Tuples`, `Tags`, `Lists`, `Dict` in `size` and `speed-specialize-no` on both compilers, all five in `dev` on Roc 0.1.0, and `Records` in `dev` on `nightly-2026-11-30-67e986d`; `port-json-scaling` `Records` and `Texts` in `size` and `speed-specialize-no` on both compilers) are declared known (`Scaling.known_defects`) on Roc 0.1.0 and `nightly-2026-11-30-67e986d` until the compiler is fixed |
 | [roc-lang/roc#13022](https://github.com/roc-lang/roc/issues/13022) | Format derivation cannot resolve inherited hooks through a public format alias | Port.Registering declares its safe format hooks directly; catalogue accumulation remains in the unexposed PortRegistry module. Web's `Wire.Sendable` names the canonical `WireCodec.Format` in its constraint. `Wire` gives handwritten codecs names for that format and its opaque cursor and attachment types |
 | [roc-lang/roc#13057](https://github.com/roc-lang/roc/issues/13057) | A derived `Dict` parser inserts each decoded entry without a format hook that sees the key under its type's equality, so two encoded keys that the type equates silently become one entry | `WireCodec` admits only keys with the builtin equality (numbers, `Bool`, `Str`, tags without payloads) and notes, for each open dictionary, the zero signs of its `F32` and `F64` keys, refusing a dictionary holding both: under the strict reader that is the only collision such a key can have |
 | [roc-lang/roc#12919](https://github.com/roc-lang/roc/issues/12919) | A format with `encode_key_start` crashes monotype lowering when a derived encoder writes a `Dict` key that is a tuple, a record or a nominal type (even one over `U64` with derived codecs); `roc check` passes. Reproduced on `nightly-2026-11-13-03dce41` and `nightly-2026-11-14-a87808d` | `WireCodec` declares no `encode_key_start` or `parse_key_start`, so such a key in a payload is a `roc check` error naming the missing method (fixtures `wire-record-key`, `wire-nominal-key`). Restoring the hooks once #12919 and #13057 are fixed lets these keys cross |
 | [roc-lang/roc#13002](https://github.com/roc-lang/roc/issues/13002) | Compile-time Dict and Set work can be quadratic in the default page's rows | Engine.mounts has inherent default-mount work; the compiler's extra superlinear cost remains upstream. Removing the app constant disables the check |
 | [roc-lang/roc#13092](https://github.com/roc-lang/roc/issues/13092) | The compiler expands a mutually recursive group of two or more functions that are generic in a type variable again at every other function that calls into it, so its work is the number of calling functions times the size of the group. The native spec runner is generic in the app's state, and its event loop is such a group; reached directly from fifty other functions, it made a development build of the smallest app take about 25 seconds, against 1.1 on 0.5.0 | `SpecRunner`'s event-loop functions are named `*_in_loop` and call each other by those names; every other function reaches them through a one-line wrapper of the plain name, which the compiler expands once. `change_shown_with` calls itself rather than `change_shown`, so that pair is no group. The same build takes about 9 seconds. The wrappers and the suffix go once the compiler reuses a finished group |
-| [roc-lang/roc#13080](https://github.com/roc-lang/roc/issues/13080) | `roc bump` cannot extract a package's API when an exposed method's signature names an opaque type from a module the package does not expose, though `roc check` accepts the package | The API comparison's baseline is the published 0.7.0 bundle with `WorkerCodec` added to its exposed modules in a copy, a difference the gate prints; the repair verifies the published asset's SHA-256 and fails the gate once 0.7.0 is no longer the latest release. |
+| [roc-lang/roc#13080](https://github.com/roc-lang/roc/issues/13080) | `roc bump` cannot extract a package's API when an exposed method's signature names an opaque type from a module the package does not expose, though `roc check` accepts the package | This required exposing `WorkerCodec` in a digest-verified copy of the 0.7.0 baseline. The gate reads 0.8.0 as published. |
 | [roc-lang/roc#12953](https://github.com/roc-lang/roc/issues/12953) | Since roc-lang/roc#12887, the host boundary rejects an opaque `Box` of a value that contains functions, though it accepts the same value as `Box(Iter(...))` | The sites cross as `Box(Iter(Core.Sites(st)))` inside the one outer `Handle`, beside the plain store; `platform/main.roc` alone wraps and unwraps them. `Core.Kept` holds its task runner as a `Box` of its own |
 | [roc-lang/roc#12945](https://github.com/roc-lang/roc/issues/12945) | Under `--specialize=no`, a derived record decode leaks on every call | Worker instances grow per job in that build, so the scaling task's memory checks fail for it |
 | [roc-lang/roc#12951](https://github.com/roc-lang/roc/issues/12951) | A lambda passed to a generic function is rejected when its body uses `?` on a method of its own parameter and then `?` again | A task whose `run!` reads a file and then uses `?` again is written as a named function, not a lambda in the props record; the Workers guide says so |
-| [roc-lang/roc#12957](https://github.com/roc-lang/roc/issues/12957) | Nested aggregate captures in closures taken from a list can copy a uniquely held list or `Dict` on each write under `--opt=size` and `--opt=speed` | A keyed write of a table still copies the table's rows in a shipping build, also in a pure `Store.after`: a write reached through a decision's list of writes loses the unique hold on the rows. The allocation guard measures and prints it (see [In-place ownership](engine/design.md#in-place-ownership)) |
 | [roc-lang/roc#12963](https://github.com/roc-lang/roc/issues/12963) | Roc has no field accessor or updater as a value | A store's storage cannot be a record the author wrote, addressed field by field. The record builder generates it as nested pairs, with a lens for each position (see [The store](engine/design.md#the-store)) |
 | [roc-lang/roc#12971](https://github.com/roc-lang/roc/issues/12971) | Under `--opt=size` and `--opt=speed`, a `while` loop over a `var` holding a record of two `Dict`s, which a table is, copies both on every iteration when the function holding the loop has two or more callers | Many writes to a table in one event are a fold over the keys (`List.fold`), never a loop over a `var` that holds the table |
 | [roc-lang/roc#13003](https://github.com/roc-lang/roc/issues/13003) | A `from_interpolation` rejection in a function nothing calls is not reported | `roc check` reports no rejection of a markup literal, with or without holes, in a view nothing calls or bound and never used, until something calls it. No workaround in code; the markup guide says so, and a fixture that checks a rejection calls its view |
@@ -4655,8 +4970,8 @@ ownership. Remove the split once the reproducer scales without it.
 
 Code size is the main open cost of the architecture and is tracked against
 #12847 and #12848, with each example’s reported size beside them.
-In-place writes of large values in shipping builds are tracked against
-#12957; boxed local-state captures are also affected by #13012.
+In-place writes of large values in Boxy builds, which shipping builds are
+by default, are tracked in the Boxy sparse-write row above.
 
 ## Measures of Effectiveness
 
@@ -4838,7 +5153,8 @@ StoreRoot(st)                                 # the top context of a program who
 Boot := { url : Str ?? "/", storage : List((Str, Str)) ?? [], online : Bool ?? True,
           visible : Bool ?? True, storage_available : Bool ?? True, media : List((Str, Bool)) ?? [],
           now_ms : I64 ?? 0, seed : U128 ?? 0, languages : List(Str) ?? ["en-US"], zone : Zone ?? utc,
-          session : List((Str, Str)) ?? [], session_available : Bool ?? True }
+          session : List((Str, Str)) ?? [], session_available : Bool ?? True,
+          primary_modifier : [Ctrl, Meta] ?? Ctrl }
 Zone                                          # opaque: made only by boot and utc
 Zone.name : Zone -> Str                       # the browser's IANA name, or ""
 Zone.offset_at : Zone, I64 -> Try(I32, [OutsideZone])   # minutes east of UTC within the span
@@ -5027,7 +5343,7 @@ Key : { key : Str, code : Str, ctrl : Bool, alt : Bool, shift : Bool,
 Chord                                        # opaque; compares with ==
 Chord.plain : Str -> Chord
 Chord.with_ctrl, Chord.with_alt, Chord.with_shift, Chord.with_meta : Chord -> Chord
-Chord.primary : Chord -> List(Chord)         # Ctrl and Meta alternatives
+Chord.primary : Chord -> Chord               # the system's modifier: Meta on Apple systems, else Ctrl
 Keymap                                       # opaque ordered chords with policies
 Keymap.prevent, Keymap.keep : List(Chord) -> Keymap
 Keymap.every : Keymap
@@ -5368,7 +5684,7 @@ a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **24**. The engine declares it
+This appendix is protocol version **25**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5501,6 +5817,7 @@ space. A dash means that section does not occur in that direction.
 | 15 | file-capabilities | — | `save_in_place:u8 max_save_bytes:u32` | Defaults to unavailable and 8 MiB |
 | 16 | handoffs | `instances:u8 n:u32 (form:u8 name:str entry:str body)*n` | — | Mandatory for Web modules, with zero kinds when no receiver is registered |
 | 17 | worker catalogue | `n:u32 (name:str)*n` | — | At most 64 distinct task and preparation names. Omitted for an empty catalogue |
+| 18 | primary-modifier | — | `modifier:u8`: `1` Ctrl, `2` Meta | `environment.primaryModifier()`, default from `navigator`; Ctrl in a spec and in fixed-profile neutral boot |
 
 A fresh profile uses `entry = 0xffffffff` followed by a pathname when the
 host requests path selection. Binding supplies the concrete entry index.
@@ -5565,7 +5882,7 @@ and vocabulary checks apply before acceptance; the JavaScript schema reader
 also bounds each array and text length before constructing its value.
 
 Each applicable section is required exactly once, in ascending tag order:
-boot has 1–4, 6–11, 13 and 14; compiled-module declarations have 2, 5, 6, 10, 11, 12 and 14. The pure engine driver
+boot has 1–4, 6–11, 13, 14, 15 and 18; compiled-module declarations have 2, 5, 6, 10, 11, 12 and 14. The pure engine driver
 retains its internal sections 2, 5, 6, 10, 11 and 14; the native runner reads
 consumer facts directly. Unknown, repeated, out-of-order
 or missing sections are errors; tags are not a compatibility mechanism.
@@ -5590,8 +5907,13 @@ The zone declaration is two bytes and at most 7305 days. Languages carry
 1–16 strings of at most 64 UTF-8 bytes. A zone name has at most 64 bytes, its
 span has `from_ms <= until_ms`, and its 1–128 offsets are strictly ascending,
 inside the inclusive span, with the first exactly at `from_ms`. Each section
-is consumed exactly. Empty boot defaults include time 0, seed 0, `en-US` and
-UTC across the entire I64 range.
+is consumed exactly. Empty boot defaults include time 0, seed 0, `en-US`,
+UTC across the entire I64 range and the Ctrl primary modifier. Section 18
+is boot's last section, after 15; its body is exactly one byte, `1` or `2`,
+and anything else is a `contract` fault naming it. Fixed-profile neutral
+boot carries Ctrl there, but the runtime still matches primary chords with
+the modifier it read at mount: the keymap's wire bytes do not depend on
+the system, so the cold frame and its binding cannot disagree about it.
 Storage declarations have no additional bound or duplicate check; declaring
 a key twice reads it twice. Only existing keys are included in boot pairs.
 `Core.read_boot_media(bytes, queries)` is the total structural decoder; its
@@ -5729,7 +6051,7 @@ that has run, in first-run order, with its run count.
 | 1–18 | Commands emitted by opcode, except slot 13 counts `SERVICE_FX` (opcode 32) and retired slots 15–17 are reserved |
 | 19 | `set_value`: control values set (`PROP`/`HPROP` for property 1, and `INST` value property holes) |
 | 20 | `set_checked`: the same for `checked` |
-| 21 | Evaluations of app closures (`derived_calls_into_roc`) |
+| 21 | Signal reads made to propagate (`derived_calls_into_roc`, defined in [Work assertions](#work-assertions)) |
 | 22 | Rows removed by reconciliation, and rows that left a table view's window (`rows_removed`) |
 | 23 | Rows reused by a reconciliation that changed something (`rows_reused`) |
 | 24 | Kept rows whose item changed, and rows a view kept whose row in the table was written (`rows_updated`) |
@@ -5962,7 +6284,7 @@ The service envelope carries progress frequency, with zero or at least 16 ms.
 
 | Kind | Payload | Request |
 |---|---|---|
-| 1 | HTTP with `body:str` | HTTP text response |
+| 1 | HTTP with `body:str`; a nonempty body on a `GET` or `HEAD` (any ASCII case) is a contract fault | HTTP text response |
 | 2 | `key:str` | Local storage read |
 | 3 | `ms:u32` | Timer, 0 to 2,147,483,647 ms |
 | 4 | `ms:u32` | Interval subscription, 1 to 2,147,483,647 ms |
@@ -6148,8 +6470,8 @@ its controlled helper.
 Key kind **4** is allowed only on `keydown` and `keyup`, delivered by
 `event`. Its payload is `flags:u8 key:str code:str heard:u8 heard_key:str`.
 `flags` contains Ctrl `1`, Alt `2`, Shift `4`, Meta `8`, repeat `16` and
-composing `32`. `heard` has only the first four modifier bits and names the
-original chord, or the event's chord for `every`. `key` and `heard_key` must be nonempty;
+composing `32`. `heard` has the first four modifier bits and primary `16`,
+and names the original chord, or the event's chord (never primary) for `every`. `key` and `heard_key` must be nonempty;
 code may be empty. Unknown bits, invalid UTF-8, truncation and trailing
 bytes are a routed-site `contract` fault. Dispatch passes over a local
 handler whose rendered keymap does not hear the event, as specified above;
@@ -6226,12 +6548,14 @@ position and is invalidated by a later property decision or target removal.
 
 Rows 4 and 5 are private to `on_key` and `on_document_key`, never exposed
 as `Prop` constructors. Each entry concatenates policy `p` (prevent) or
-`k` (keep), place `a` (anywhere) or `o` (outside text), four modifier
-characters `C/- A/- S/- M/-` without spaces, canonical decimal UTF-8 byte length (zero, or no leading zero),
+`k` (keep), place `a` (anywhere) or `o` (outside text), five modifier
+characters `C/- A/- S/- M/- P/-` without spaces (`P` is primary, resolved
+by the runtime and the oracle against the instance's section 18), canonical decimal UTF-8 byte length (zero, or no leading zero),
 `:`, then the key's bytes. `every` is a final `a*` or `o*`, at most once.
 Zero length is a valid, unhearable declared chord. The empty string hears
 nothing. For example prevent Ctrl+backquote is
-`paC---1:` followed by the backquote byte. A malformed encoding is an
+`paC----1:` followed by the backquote byte, and prevent primary+B is
+`pa----P1:b`. A malformed encoding is an
 `executor` fault. Parsing counts UTF-8 bytes, never UTF-16 code units.
 
 A property on another element, one declared twice, and an ordinary

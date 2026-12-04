@@ -1,0 +1,303 @@
+import star.Fuzz
+import star.Target
+import engine.Engine
+import harness.EngineTurn
+
+## A turn that writes a store cell or a local state costs its readers and
+## the path to them, never the rest of the page (`engine/design.md`,
+## "Complexity budget": "Write a local state", "Write a store cell", "Route
+## an event to its handler", "Write several things in one event (`also`)",
+## "Apply a decision's list"). Each case is an app-like page at a size n,
+## one click of whose `turn` button is the measured turn; a warm-up click
+## of the same button first leaves the page in the state any later turn
+## finds it in. The property measures the turn at n and 4n through the
+## host's driver (`fuzz/scaling-harness`): its requested bytes, its
+## commands, what it retains, and the app closures it evaluates, which
+## must be exactly the readers of what it wrote at both sizes. The
+## workloads fit its retired instructions over sizes a factor of 16 apart
+## against the class the budget states.
+##
+## Beside unrelated work, n is that work's size and the turn's cost must not
+## follow it: n static siblings, a table view drawing every one of n rows,
+## and n readers of unrelated cells.
+##
+## - `Cell`: a decision writes a counter cell read by one text; the
+##   unrelated work sits under a site of its own, which the root's pass
+##   skips by its reads.
+## - `CellFlat`: the same, with the unrelated readers as holes of the root
+##   block itself. The pass makes one 128-bit test of every hole of a block
+##   it refreshes (`engine/Sig.roc`), so its instructions are linear in the
+##   holes of the blocks on its path, the "static structure on the path";
+##   it evaluates none of them, and requests no more bytes.
+## - `State`: a local state's handler writes it, read by one text, beside
+##   the unrelated work and n sibling states, each read by a text of its
+##   own: the pass starts at the written state's site and never visits a
+##   sibling's readers.
+## - `ListCell`: a cell holds a list of n numbers and the decision writes
+##   one of them, read by one text: the list is written in place.
+##
+## Along an event's path:
+##
+## - `Depth`: the handler sits under n nested `when` sites and writes a
+##   cell read at the top, so the turn is routed down n sites: linear in n
+##   (O(path depth)), with the same commands at every depth. Its bytes are
+##   held below linear: a specialized build requests none per site on the
+##   path, and a Boxy build a fixed few hundred, as each site it passes
+##   answers with a new closure.
+## - `Width`: the handler sits under four nested `when` sites and writes a
+##   local state there, beside n sibling `when` sites with a handler each:
+##   routing costs the path, not its siblings.
+## - `FanOut`: the written state's block holds n + 1 child sites. The
+##   first holds the button and the one text that reads the state; the
+##   others read a cell. The event and then the pass enter the first
+##   through the block's child list, which must be updated in place, not
+##   copied (roc-lang/roc#13374's shape), so the bytes are flat in n; the
+##   pass tests each child's reads, so its instructions are linear in n.
+##
+## Decisions and `also`:
+##
+## - `Decision`: a decision writes n distinct cells of a store of 32, each
+##   read by one text: n evaluations and linear in n. Here n is at most 32.
+## - `TwoCells`: a decision writes two cells, read together by a `derive`
+##   (with one text below it) and by a text, beside the unrelated work:
+##   each is evaluated once.
+## - `Also`: one click writes a local state and, through `also`, a cell.
+##   Inside the state a `derive` of both, a text of both, a `derive` of the
+##   state read beside the cell and a `derive` of the cell read beside the
+##   state each evaluate once, after every write (design.md, "Glitch
+##   freedom and ordering").
+Case : [Cell, CellFlat, State, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
+
+Input : { case : Case, n : U64 }
+
+CellRoom := [CellRoom]
+
+## Four counters, as a list of their cells.
+four = |_| { w: Engine.cell(0.U64), x: Engine.cell(0.U64), y: Engine.cell(0.U64), z: Engine.cell(0.U64) }.Engine.Cells.map(|h| [h.w, h.x, h.y, h.z])
+
+sixteen = |_| { w: four({}), x: four({}), y: four({}), z: four({}) }.Engine.Cells.map(|h| h.w.concat(h.x).concat(h.y).concat(h.z))
+
+## The store: 41 cells, each with a read-signature bit of its own (cells 64
+## apart would share one).
+store = Engine.store(
+	CellRoom.CellRoom,
+	{
+		count: Engine.cell(0.U64),
+		other: Engine.cell(0.U64),
+		more: Engine.cell(0.U64),
+		flag: Engine.cell(Bool.True),
+		values: Engine.cell([]),
+		a: Engine.cell(0.U64),
+		b: Engine.cell(0.U64),
+		items: Engine.table(Engine.Table.empty({})),
+		query: Engine.cell({}),
+		many: { l: sixteen({}), r: sixteen({}) }.Engine.Cells.map(|h| h.l.concat(h.r)),
+	}.Engine.Cells,
+)
+
+cells = store.cells()
+
+inc : U64 -> U64
+inc = |v| v + 1
+
+## Key k holds 1,000,000 + k, so every drawn row's text has one width.
+rows : U64 -> Engine.Table(U64, U64)
+rows = |n| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, key| acc.append({ key, row: 1000000 + key }))) ?? crash "cell-turn-scaling: distinct keys refused"
+
+repeat : U64, (U64 -> a) -> List(a)
+repeat = |n, f| (0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(f(k)))
+
+button = |handler| Engine.element("button", [Engine.test_id("turn"), Engine.on("click", handler)], [])
+
+reader = |value| Engine.element("p", [], [Engine.text_s(value.map(U64.to_str))])
+
+## n static siblings, a table view drawing every one of n rows, and n
+## readers of two cells no case writes.
+unrelated = |n| [
+	Engine.element("ul", [], repeat(n, |_| Engine.element("li", [], [Engine.text("x")]))),
+	Engine.element(
+		"ul",
+		[],
+		[
+			Engine.table_view(
+				cells.items,
+				{ query: cells.query.signal(), plan: |_| Engine.sort_by({ keep: |_, _| Bool.True, sort: |key, _| key }), window: Engine.const(Engine.every_row) },
+				|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(U64.to_str))]),
+			),
+		],
+	),
+	Engine.element("ol", [], repeat(n, |k| reader(if (k % 2 == 0) cells.other.signal() else cells.more.signal()))),
+]
+
+## The unrelated work under a site of its own, whose reads the root's pass
+## tests once.
+grouped = |n| Engine.state({}, |_| Engine.element("div", [], unrelated(n)))
+
+## `body` under `d` nested `when` sites.
+nest = |d, body| if d == 0 {
+	body()
+} else {
+	Engine.when(cells.flag.signal(), || Engine.element("div", [], [nest(d - 1, body)]), || Engine.text(""))
+}
+
+## Write one element of a list in place; a list too short is left as it
+## is. The list is not named again after the update, which would hold it
+## shared and copy it.
+bump : List(U64) -> List(U64)
+bump = |values| if values.len() <= 7 {
+	values
+} else {
+	values.update(7, inc) ?? crash "cell-turn-scaling: a list longer than 7 has index 7"
+}
+
+view = |case, n| match case {
+	Cell => Engine.element("div", [], [button(Engine.does([cells.count.update(inc)])), reader(cells.count.signal()), grouped(n)])
+	CellFlat => Engine.element("div", [], [button(Engine.does([cells.count.update(inc)])), reader(cells.count.signal())].concat(unrelated(n)))
+	State => Engine.element(
+		"div",
+		[],
+		[Engine.state(0.U64, |s| Engine.element("div", [], [button(s.update(inc)), reader(s.signal())]))]
+			.concat(unrelated(n))
+			.concat(repeat(n, |_| Engine.state(0.U64, |t| reader(t.signal())))),
+	)
+	ListCell => Engine.element("div", [], [button(Engine.does([cells.values.update(bump)])), reader(cells.values.signal().map(|l| l.get(7) ?? 0))])
+	Depth => Engine.element("div", [], [reader(cells.count.signal()), nest(n, || button(Engine.does([cells.count.update(inc)])))])
+	Width => Engine.element(
+		"div",
+		[],
+		[nest(4, || Engine.state(0.U64, |s| Engine.element("div", [], [button(s.update(inc)), reader(s.signal())])))]
+			.concat(repeat(n, |_| Engine.when(cells.flag.signal(), || Engine.element("button", [Engine.on("click", Engine.does([]))], []), || Engine.text("")))),
+	)
+	FanOut => Engine.state(
+		0.U64,
+		|s| Engine.element(
+			"div",
+			[],
+			[Engine.when(cells.flag.signal(), || Engine.element("div", [], [button(s.update(inc)), reader(s.signal())]), || Engine.text(""))]
+				.concat(repeat(n, |_| Engine.when(cells.flag.signal(), || reader(cells.other.signal()), || Engine.text("")))),
+		),
+	)
+	Decision => Engine.element(
+		"div",
+		[],
+		[button(Engine.does(cells.many.take_first(n).map(|c| c.update(inc))))]
+			.concat(cells.many.map(|c| reader(c.signal()))),
+	)
+	TwoCells => Engine.element(
+		"div",
+		[],
+		[
+			button(Engine.does([cells.a.update(inc), cells.b.update(inc)])),
+			Engine.derive(cells.a.signal().map2(cells.b.signal(), |x, y| x + y), |sum| reader(sum)),
+			reader(cells.a.signal().map2(cells.b.signal(), |x, y| x * 1000 + y)),
+			grouped(n),
+		],
+	)
+	Also => Engine.element(
+		"div",
+		[],
+		[
+			Engine.state(
+				0.U64,
+				|s| Engine.element(
+					"div",
+					[],
+					[
+						button(s.update(inc).also(Engine.does([cells.a.update(inc)]))),
+						Engine.derive(s.signal().map2(cells.a.signal(), |x, y| x + y), |sum| reader(sum)),
+						reader(s.signal().map2(cells.a.signal(), |x, y| x * 1000 + y)),
+						Engine.derive(s.signal(), |inner| reader(inner.map2(cells.a.signal(), |x, y| x * 1000 + y))),
+						Engine.derive(cells.a.signal(), |outer| reader(outer.map2(s.lift().signal(), |y, x| x * 1000 + y))),
+					],
+				),
+			),
+			grouped(n),
+		],
+	)
+}
+
+program : Input -> Engine.Program(_)
+program = |{ case, n }| Engine.program_store(
+	{},
+	|| store.with_initial(cells.items, rows(n)).with_initial(cells.values, List.repeat(0, n)),
+	|| view(case, n),
+)
+
+## A page of size `n` after one warm-up click, aimed at the same button.
+mounted : Case -> (U64 -> EngineTurn.Mounted(_))
+mounted = |case| |n| EngineTurn.mount(program({ case, n }), { before: ["turn"], aimed: "turn" })
+
+name_of : Case -> Str
+name_of = |case| match case {
+	Cell => "cell"
+	CellFlat => "cell-flat"
+	State => "state"
+	ListCell => "list-cell"
+	Depth => "depth"
+	Width => "width"
+	FanOut => "fan-out"
+	Decision => "decision"
+	TwoCells => "two-cells"
+	Also => "also"
+}
+
+## What each case's gate holds: its bytes between n and 4n, its commands,
+## the closures its turn evaluates (a function of n for `Decision`), the
+## class of its instructions, the sizes the workload sweeps and the two the
+## fixed examples measure.
+Rule : { bytes : EngineTurn.Bytes, commands : EngineTurn.Commands, evals : U64 -> U64, growth : Target.Growth, cases : List(U64), examples : List(U64) }
+
+rule : Case -> Rule
+rule = |case| {
+	flat = { bytes: Flat(64), commands: Same, evals: |_| 1, growth: Constant, cases: EngineTurn.sizes, examples: [256, 1024] }
+	match case {
+		Cell => flat
+		CellFlat => { ..flat, growth: Linear }
+		State => flat
+		ListCell => flat
+		Depth => { ..flat, bytes: Below(5), growth: Linear, cases: [32, 64, 128, 256, 512], examples: [16, 64] }
+		Width => flat
+		FanOut => { ..flat, growth: Linear }
+		Decision => { ..flat, bytes: Below(5), commands: Any, evals: |k| k, growth: Linear, cases: [2, 4, 8, 16, 32], examples: [2, 8] }
+		TwoCells => { ..flat, evals: |_| 3 }
+		Also => { ..flat, evals: |_| 7 }
+	}
+}
+
+test! : Input => Fuzz.Outcome
+test! = |{ case, n }| {
+	name = "cell-turn-scaling ${name_of(case)}"
+	{ bytes, commands, evals, growth: _, cases: _, examples: _ } = rule(case)
+	EngineTurn.evaluated({ name, n, setup: mounted(case), expected: evals })
+	EngineTurn.gate!({ name, n, setup: mounted(case), bytes, commands })
+}
+
+all : List(Case)
+all = [Cell, CellFlat, State, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
+
+fuzz_target = Fuzz.target_with!({
+	name: "cell-turn-scaling",
+	examples: all.map(|case| rule(case).examples.map(|n| Fuzz.example({ name: "${name_of(case)}-${n.to_str()}", revision: "1", make: || { case, n } }))).join(),
+	generator: Fuzz.map2(
+		Fuzz.u8,
+		Fuzz.u64_in(1, 8),
+		|byte, k| {
+			case = all.get(byte.to_u64() % all.len()) ?? Cell
+			{ case, n: k * (rule(case).examples.first() ?? 1) }
+		},
+	),
+	test!,
+	show: Str.inspect,
+})
+
+## One `bench` workload per case: one turn on a page of each size, its
+## instructions held to the class the complexity budget states.
+bench_workloads : List(Target)
+bench_workloads = all.map(|case| EngineTurn.workload({ name: "cell-turn ${name_of(case)}", cases: rule(case).cases, setup: mounted(case), max_growth: rule(case).growth }))
+
+## The same property, model and saved inputs used by the standalone app and
+## suite, and the workloads `fuzz/suites/EngineBench.roc` runs.
+FuzzCellTurnScalingProperty := [].{
+	target = fuzz_target
+	workloads = bench_workloads
+}

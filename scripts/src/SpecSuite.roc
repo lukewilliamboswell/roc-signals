@@ -39,7 +39,7 @@ SpecSuite := [].{
 	## browser services, work counters, worker jobs (byte-level and typed) and
 	## superseding effect sites the examples do not exercise.
 	test_apps : List(Str)
-	test_apps = ["unsafe-html", "crypto", "services", "workers", "worker-typed", "supersede", "worker-search", "files", "file-effects", "handoffs", "prepared", "description-preparation", "startup", "startup-queue", "placeholder-retention", "startup-effects", "startup-corpus", "ports", "tasks", "gather", "outbox", "deep", "deep-payload", "handlers", "remount", "store", "writes", "table", "controls", "write-scaling", "keep-current", "selection", "ordered", "signal-text", "markup", "namespaces", "construction", "prerender", "dbg", "dbg-job-only"]
+	test_apps = ["unsafe-html", "crypto", "services", "workers", "worker-typed", "supersede", "worker-search", "files", "file-effects", "handoffs", "prepared", "description-preparation", "startup", "startup-queue", "placeholder-retention", "startup-effects", "startup-corpus", "ports", "tasks", "gather", "outbox", "deep", "deep-payload", "handlers", "remount", "store", "writes", "table", "controls", "write-scaling", "runtime-scaling", "keep-current", "selection", "ordered", "signal-text", "markup", "namespaces", "construction", "prerender", "dbg", "dbg-job-only"]
 
 	## Every spec-bearing app, examples first.
 	spec_apps : List(Str)
@@ -222,8 +222,13 @@ SpecSuite := [].{
 
 	## The browser build of an app or test app (built by `build!`).
 	wasm_of : Options, Str -> Str
-	wasm_of = |o, name|
-		if SpecSuite.web_opt(o, "dev") == "size" {
+	wasm_of = |o, name| SpecSuite.wasm_at(o, name, SpecSuite.web_opt(o, "dev"))
+
+	## The browser build of `name` when its development build compiles at
+	## `dev_opt`: a development build substituted by `size` is the size build.
+	wasm_at : Options, Str, Str -> Str
+	wasm_at = |o, name, dev_opt|
+		if dev_opt == "size" {
 			SpecSuite.size_wasm_of(o, name)
 		} else {
 			"${o.build_dir}/wasm/${name}/app.wasm"
@@ -252,25 +257,32 @@ SpecSuite := [].{
 	## Distinct artifacts and their actual allocation contracts. A substituted
 	## size build is measured once, with size's guarantees rather than dev's.
 	allocation_builds : Options, Str -> List({ opt : Str, wasm : Str })
-	allocation_builds = |o, name|
+	allocation_builds = |o, name| SpecSuite.allocation_builds_at(o, name, SpecSuite.web_opt(o, "dev"))
+
+	## `allocation_builds` when the development build compiles at `dev_opt`
+	## (`web_opt(o, "dev")`, which the compiler profile decides).
+	allocation_builds_at : Options, Str, Str -> List({ opt : Str, wasm : Str })
+	allocation_builds_at = |o, name, dev_opt|
 		[
-			{ opt: SpecSuite.web_opt(o, "dev"), wasm: SpecSuite.wasm_of(o, name) },
+			{ opt: dev_opt, wasm: SpecSuite.wasm_at(o, name, dev_opt) },
 			{ opt: "size", wasm: SpecSuite.size_wasm_of(o, name) },
 		].fold([], |kept, build| if (kept.contains(build)) kept else kept.append(build))
+
+	## The lowering a Wasm build of `main` at `opt` gets, as the allocation
+	## guard names it: `specialized` when the compiler profile asks for
+	## `--specialize=yes` there, otherwise `boxy`, which the development and
+	## size optimizers use by default.
+	lowering_of : Options, Str, Str -> Str
+	lowering_of = |o, main, opt|
+		if (CompilerProfile.app_lowering(o.nightly, main, { target: "wasm32", opt }).contains("--specialize=yes")) "specialized" else "boxy"
 
 	## A build of an app's `main.roc` for `target` at optimisation level `opt`.
 	build_job : Options, Str, Str, Str, Str -> Proc.Job
 	build_job = |o, opt, main, target, output| {
 		profile = { compiler: o.nightly, target, requested: opt }
 		actual = CompilerProfile.effective(profile)
-		# ff5e544's Boxy lowering copies cells and keyed rows in this fixture.
-		# The shared profile table covers f79ae91's lowering crashes.
 		build_args = ["build", "--opt=${actual}", "--target=${target}", main, "--output=${output}"]
-		lowering = if o.nightly == "nightly-2026-11-24-ff5e544" and target == "wasm32" and main == "tests/apps/write-scaling/main.roc" {
-			["--specialize=yes"]
-		} else {
-			CompilerProfile.app_lowering(o.nightly, main, { target, opt: actual })
-		}
+		lowering = CompilerProfile.app_lowering(o.nightly, main, { target, opt: actual })
 		{ program: o.compiler, args: build_args.concat(lowering).concat(CompilerProfile.build_cache(o.nightly).flags), cwd: o.root }
 	}
 
@@ -365,8 +377,6 @@ SpecSuite := [].{
 	## A spec's id, as every runner reports it: its file name without the
 	## directory or `.scm` (`SpecRunner.id_of`).
 	id_of : Str -> Str
-	# TODO(https://github.com/roc-lang/roc/issues/13221): restore split_on
-	# once the compiler preserves interior filename slices on x64 dev builds.
 	id_of = |path| {
 		base = match path.split_last("/") {
 			Ok(parts) => parts.after
@@ -708,8 +718,8 @@ expect {
 	actual == [Ok(["a"]), Ok([]), Ok([]), Err("CompilerSkips names files/a, which is not a spec of files; remove or correct the entry")]
 }
 
-## The shipped skips name specs of their app, on the verified nightlies only.
-expect CompilerSkips.skips.all(|s| s.example == "files" and s.issue == "roc-lang/roc#13020" and s.compilers == ["nightly-2026-11-13-03dce41", "nightly-2026-11-14-a87808d", "nightly-2026-11-15-f25da45"])
+## Every shipped skip names the compilers it was verified on and its issue.
+expect CompilerSkips.skips.all(|s| s.compilers != [] and s.issue != "" and s.link.starts_with("https://github.com/roc-lang/roc/issues/"))
 
 ## The summary shows a skip, which is never a pass.
 expect SpecSuite.summary("files", Browser, { ..SpecSuite.empty_tally, passed: 12, skipped: 2 }) == "files (Browser): 12 passed, 0 failed, 2 skipped"
@@ -735,18 +745,40 @@ expect SpecSuite.listing_problems({ examples: ["a"], tests: ["c"], found: [{ dir
 ## A selection of no spec is a problem; any spec at all is not.
 expect SpecSuite.selection_problems("nothing*", 0).len() == 1 and SpecSuite.selection_problems("*", 1) == []
 
-## The allocation guard uses the effective artifact once: a520 has only
-## size coverage, while a future compiler retries separate dev and size.
+## The allocation guard names the lowering the profile table gives the
+## write-scaling fixture: specialized where a compiler crashes lowering it
+## with Boxy, Boxy on any other compiler.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-11-18-a520eed", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
-	actual = {
-		affected: SpecSuite.allocation_builds(o, "fixture"),
-		future: SpecSuite.allocation_builds({ ..o, nightly: "nightly-2026-11-19-future" }, "fixture"),
-		label: SpecSuite.browser_label(o, "fixture"),
-	}
-	actual == {
-		affected: [{ opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
-		future: [{ opt: "dev", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
-		label: "fixture (size Wasm; development profile skipped)",
-	}
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-11-30-67e986d", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	main = "tests/apps/write-scaling/main.roc"
+	[
+		SpecSuite.lowering_of(o, main, "dev"),
+		SpecSuite.lowering_of(o, main, "size"),
+		SpecSuite.lowering_of(o, "tests/apps/table/main.roc", "dev"),
+		SpecSuite.lowering_of({ ..o, nightly: "0.1.0" }, main, "dev"),
+	] == ["specialized", "specialized", "boxy", "boxy"]
+}
+
+## With no development-Wasm substitution for the compiler, the allocation
+## guard measures a development and a shipping build, under the app's name.
+expect {
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-next", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	SpecSuite.allocation_builds(o, "fixture") == [{ opt: "dev", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }]
+		and SpecSuite.browser_label(o, "fixture") == "fixture"
+}
+
+## A compiler whose profile substitutes `size` for development Wasm (a
+## `wasm32` `dev` row, as in CompilerProfile's fixture table) has one
+## artifact, measured once with size's guarantees; any other development
+## mode is a build of its own.
+expect {
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-old", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	[
+		SpecSuite.allocation_builds_at(o, "fixture", "size"),
+		SpecSuite.allocation_builds_at(o, "fixture", "speed"),
+	]
+		== [
+			[{ opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
+			[{ opt: "speed", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }],
+		]
 }

@@ -133,9 +133,9 @@ editor = |props, { key, field }| {
 					Html.div(
 						"flex shrink-0 items-center gap-1",
 						[
-							Html.icon_button("↑", named("Move up"), "button button-sm", move(Earlier)),
-							Html.icon_button("↓", named("Move down"), "button button-sm", move(Later)),
-							Html.icon_button("✕", named("Delete"), "button-danger button-sm", Engine.handle_by(key, |number, _event| Designer.requested(props.confirm, number))),
+							Html.icon_button("↑", named("Move up"), [Engine.class("button button-sm"), Engine.attr_s("title", named("Move up"))], move(Earlier)),
+							Html.icon_button("↓", named("Move down"), [Engine.class("button button-sm"), Engine.attr_s("title", named("Move down"))], move(Later)),
+							Html.icon_button("✕", named("Delete"), [Engine.class("button-danger button-sm"), Engine.attr_s("title", named("Delete"))], Engine.handle_by(key, |number, _event| Designer.requested(props.confirm, number))),
 						],
 					),
 				],

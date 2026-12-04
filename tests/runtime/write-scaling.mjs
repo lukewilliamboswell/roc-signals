@@ -4,29 +4,29 @@
 // a keyed write of a table, one element of a list in a store cell and of one
 // in local state, and a small write beside them.
 //
-// `node tests/runtime/write-scaling.mjs MODULE.wasm dev|size` names the build.
-// Each build asserts the kinds that are flat in it, so a regression fails;
-// the kinds that still copy for a compiler defect are measured and printed
-// beside their issue, so a fix shows, and nothing is claimed for them.
+// `node tests/runtime/write-scaling.mjs MODULE.wasm dev|size specialized|boxy`
+// names the build: its optimizer and the compiler's lowering of it. The
+// development and size optimizers lower with Boxy unless the build asks for
+// `--specialize=yes`, and what a sparse write costs follows the lowering:
+// the same source and engine are flat in every kind when specialized, and
+// copy in three kinds under Boxy. Each lowering asserts the kinds that are
+// flat in it, so a regression fails; the kinds that still copy for a
+// compiler defect are measured and printed beside it, so a fix shows, and
+// nothing is claimed for them.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const [file, build] = process.argv.slice(2);
-// What each build guarantees. A copying kind names the defect that copies it.
+const [file, build, lowering] = process.argv.slice(2);
+// Reproduced on Roc 0.1.0 at --opt=dev and --opt=size, and not yet filed
+// upstream: the nightlies since 2026-11-27 crash lowering this fixture with
+// Boxy (roc-lang/roc#13619), so CI builds it specialized there.
+const boxy = "Boxy lowering (--specialize=no) copies the written value; the same build with --specialize=yes is in place (not yet filed upstream)";
+// What each lowering guarantees. A copying kind names the defect that copies it.
 const expectations = {
-  dev: {
-    flat: ["keyed", "small", "cell"],
-    copying: { local: "https://github.com/roc-lang/roc/issues/13012 (a boxed closure's captures are borrowed)" },
-  },
-  size: {
-    flat: ["small", "cell"],
-    copying: {
-      keyed: "https://github.com/roc-lang/roc/issues/12957 (a keyed write copies the table's rows; tracked with the optimized copies there)",
-      local: "https://github.com/roc-lang/roc/issues/13012 (a boxed closure's captures are borrowed)",
-    },
-  },
+  specialized: { flat: ["keyed", "small", "cell", "local"], copying: {} },
+  boxy: { flat: ["small"], copying: { keyed: boxy, cell: boxy, local: boxy } },
 };
-assert.ok(file && expectations[build], "usage: node tests/runtime/write-scaling.mjs MODULE.wasm dev|size");
+assert.ok(file && ["dev", "size"].includes(build) && expectations[lowering], "usage: node tests/runtime/write-scaling.mjs MODULE.wasm dev|size specialized|boxy");
 const module = await WebAssembly.compile(await readFile(file));
 const imports = {};
 for (const entry of WebAssembly.Module.imports(module)) {
@@ -107,22 +107,22 @@ for (const size of [1000, 10000]) {
 }
 try {
   // The measurements come first, so a failure names every kind that copies.
-  console.log(JSON.stringify({ build, samples: 21, results }));
+  console.log(JSON.stringify({ build, lowering, samples: 21, results }));
   const growth = kind => {
     const [low, high] = results.map(result => result[kind].bytes);
     return { low, high, flat: high <= low + 1024 };
   };
-  for (const [kind, issue] of Object.entries(expectations[build].copying)) {
+  for (const [kind, issue] of Object.entries(expectations[lowering].copying)) {
     const { low, high, flat } = growth(kind);
     console.log(flat
-      ? `${kind}: now flat in a ${build} build (${low} B at size 1000, ${high} B at 10000); assert it here and update design.md (${issue})`
-      : `${kind}: still copies in a ${build} build, ${low} B at size 1000 and ${high} B at 10000, not asserted: ${issue}`);
+      ? `${kind}: now flat in a ${lowering} ${build} build (${low} B at size 1000, ${high} B at 10000); assert it here and update design.md (${issue})`
+      : `${kind}: still copies in a ${lowering} ${build} build, ${low} B at size 1000 and ${high} B at 10000, not asserted: ${issue}`);
   }
-  const copied = expectations[build].flat.flatMap(kind => {
+  const copied = expectations[lowering].flat.flatMap(kind => {
     const { low, high, flat } = growth(kind);
     return flat ? [] : [`${kind} write allocates ${low} B at size 1000 and ${high} B at size 10000 (allowed: ${low + 1024})`];
   });
-  assert.deepEqual(copied, [], `a sparse write's allocation grows with the data it writes in a ${build} build`);
+  assert.deepEqual(copied, [], `a sparse write's allocation grows with the data it writes in a ${lowering} ${build} build`);
 } finally {
   wasm.drop();
   assert.equal(Number(wasm.metric(4)), 0, "no live allocations after drop");

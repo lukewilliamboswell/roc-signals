@@ -232,7 +232,7 @@ Scm := [].{
 	unmodelled_key_defaults : List({ control : Str, keys : List(Str) })
 	unmodelled_key_defaults = [
 		{ control: "text", keys: ["printable", "Backspace", "Delete", "primary:A", "primary:C", "primary:V", "primary:X", "primary:Y", "primary:Z"] },
-		{ control: "textarea", keys: ["Enter"] },
+		{ control: "textarea", keys: ["modified:Enter"] },
 		{ control: "link", keys: ["modified:Enter"] },
 		{ control: "editable", keys: ["Enter"] },
 		{ control: "choice", keys: ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"] },
@@ -297,6 +297,11 @@ Scm := [].{
 		Seed(U128),
 		Languages(List(Str)),
 		TimeZone(WebBoot.Zone),
+
+		## The system's shortcut modifier, which `Chord.primary` requires:
+		## `(primary-modifier meta)` models macOS or iOS, `ctrl` (the default)
+		## any other system.
+		PrimaryModifier([Ctrl, Meta]),
 		LocalStorage({ key : Str, value : Str }),
 
 		## Local storage cannot be used at all: every access throws, as in a
@@ -388,6 +393,7 @@ Scm := [].{
 				Seed(seed) => { ..env, seed }
 				Languages(languages) => { ..env, languages }
 				TimeZone(zone) => { ..env, zone }
+				PrimaryModifier(modifier) => { ..env, primary_modifier: modifier }
 				InitialLocation(url) => { ..env, url }
 				InitialOnline(value) => { ..env, online: value == Online }
 				InitialVisibility(value) => { ..env, visible: value == Visible }
@@ -436,7 +442,7 @@ Scm := [].{
 	## Every environment section by its wire-table name. The browser replay's
 	## appliers must cover exactly this list, checked with the rest of its grammar.
 	environment_sections : List(Str)
-	environment_sections = ["location", "local-storage", "connectivity", "visibility", "media", "time", "seed", "languages", "time-zone", "session-storage"]
+	environment_sections = ["location", "local-storage", "connectivity", "visibility", "media", "time", "seed", "languages", "time-zone", "session-storage", "primary-modifier"]
 
 	## Full-width seeds are decimal data; larger numeric atoms remain symbols
 	## in the generic s-expression parser and are interpreted only here.
@@ -713,6 +719,10 @@ Scm := [].{
 		PointerMove(PointerPlace),
 		PointerUp(PointerPlace),
 		PointerCancel(U32),
+
+		## One `contextmenu` event at the element, with no pointer, mouse or
+		## focus events and no browser menu.
+		ContextMenu(Loc),
 		Press(KeyPress),
 		Dismiss,
 		ExpectElement({ target : Loc, namespace : Str, name : Str }),
@@ -752,7 +762,7 @@ Scm := [].{
 		StubHttp({ label : Str, stub : Stub }),
 		RunEffect(U64),
 		RunOpportunity,
-		ExpectRequest({ n : U64, checks : List({ key : Str, value : Str }) }),
+		ExpectRequest({ n : U64, checks : List({ key : Str, value : Str }), headers : [Unchecked, Exactly(List(Header))] }),
 		ProgressEffect({ n : U64, direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }),
 		ExpectPortSubscriptionArg({ port : Str, n : U64, json : Str }),
 		ExpectPendingEffects(U64),
@@ -987,6 +997,7 @@ Scm := [].{
 		PointerMove({ target, .. }) => { shows: [Locator(target)], needs: [] }
 		PointerUp({ target, .. }) => { shows: [Locator(target)], needs: [] }
 		PointerCancel(_) => { shows: [], needs: [] }
+		ContextMenu(loc) => { shows: [Locator(loc)], needs: [] }
 		Press({ target, .. }) => match target {
 			At(loc) => { shows: [Locator(loc)], needs: [] }
 			Focused => { shows: [], needs: [] }
@@ -1095,6 +1106,7 @@ Scm := [].{
 		Seed(_) => { shows: [], needs: [] }
 		Languages(_) => { shows: [], needs: [] }
 		TimeZone(_) => { shows: [], needs: [] }
+		PrimaryModifier(_) => { shows: [], needs: [] }
 		LocalStorage({ key, .. }) => { shows: [Storage({ store: Local, key })], needs: [] }
 		LocalStorageUnavailable => { shows: [], needs: [] }
 		SessionStorage({ key, .. }) => { shows: [Storage({ store: Session, key })], needs: [] }
@@ -1570,6 +1582,16 @@ Scm := [].{
 			other => Err(Scm.bad(sx, "visibility is visible or hidden, got ${other}"))
 		}
 
+	## Validate the system's shortcut modifier. A misspelt one is a source
+	## error rather than the Control default.
+	primary_modifier : Sx -> Try([Ctrl, Meta], Problem)
+	primary_modifier = |sx|
+		match Scm.symbol(sx, "primary modifier")? {
+			"ctrl" => Ok(Ctrl)
+			"meta" => Ok(Meta)
+			other => Err(Scm.bad(sx, "primary-modifier is ctrl or meta, got ${other}"))
+		}
+
 	## Validate the online/offline connectivity vocabulary shared by setup and
 	## reports. This selects an observed browser fact while effect steps retain
 	## control of request outcomes.
@@ -1642,6 +1664,7 @@ Scm := [].{
 		{ name: "seed", parse: |form, args| Ok(Seed(Scm.seed_value(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "languages", parse: |form, args| Ok(Languages(Scm.read_languages(form, args)?)) },
 		{ name: "time-zone", parse: |form, args| Ok(TimeZone(Scm.time_zone(form, args)?)) },
+		{ name: "primary-modifier", parse: |form, args| Ok(PrimaryModifier(Scm.primary_modifier(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "initial-location", parse: |form, args| Ok(InitialLocation(Scm.location(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "initial-visibility", parse: |form, args| Ok(InitialVisibility(Scm.visibility(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
 		{ name: "initial-online", parse: |form, args| Ok(InitialOnline(Scm.online(Scm.arg(Scm.arity(form, args, 1)?, 0))?)) },
@@ -1894,7 +1917,10 @@ Scm := [].{
 		}
 	}
 
-	## Parse only the request fields an assertion states, rejecting unknown policies.
+	## Parse only the request fields an assertion states, rejecting unknown
+	## policies. `:body` is text, as an HTTP request's body always is, and
+	## `:headers` is the whole ordered list the app gave, in `stub-http`'s
+	## form, so neither runner canonicalizes either before comparing.
 	request_assertion : Sx, List(Sx) -> Try(Op, Problem)
 	request_assertion = |form, args| {
 		if args.is_empty() {
@@ -1905,10 +1931,14 @@ Scm := [].{
 			return Err(Scm.bad(form, "the pending occurrence is one-based"))
 		}
 		fields = Scm.keywords(form, args.drop_first(1))?
+		headers = match fields.find_first(|f| f.key == ":headers") {
+			Ok(f) => Exactly(Scm.header_list(f.value)?)
+			Err(_) => Unchecked
+		}
 		var $checks = []
-		for field in fields {
+		for field in fields.drop_if(|f| f.key == ":headers") {
 			value = match field.key {
-				":method" | ":url" => Scm.string(field.value, field.key)?
+				":method" | ":url" | ":body" => Scm.string(field.value, field.key)?
 				":cache" => {
 					policy = Scm.symbol(field.value, "a cache policy")?
 					if !["default", "no-store", "reload", "no-cache", "force-cache"].contains(policy) {
@@ -1923,11 +1953,11 @@ Scm := [].{
 					}
 					policy
 				}
-				_ => return Err(Scm.bad(form, "expect-request accepts :method, :url, :cache and :credentials"))
+				_ => return Err(Scm.bad(form, "expect-request accepts :method, :url, :cache, :credentials, :headers and :body"))
 			}
 			$checks = $checks.append({ key: field.key.drop_prefix(":"), value })
 		}
-		Ok(ExpectRequest({ n, checks: $checks }))
+		Ok(ExpectRequest({ n, checks: $checks, headers }))
 	}
 
 	## `:key value` pairs, each key at most once.
@@ -2133,6 +2163,7 @@ Scm := [].{
 		{ name: "pointer-move", parse: |form, args| Scm.pointer_place({ form, args, mode: Place }).map_ok(|p| PointerMove({ target: p.target, at: p.at, id: p.id })) },
 		{ name: "pointer-up", parse: |form, args| Scm.pointer_place({ form, args, mode: Place }).map_ok(|p| PointerUp({ target: p.target, at: p.at, id: p.id })) },
 		{ name: "pointer-cancel", parse: |form, args| Scm.pointer_cancel({ form, args }) },
+		{ name: "context-menu", parse: |form, args| Ok(ContextMenu(Scm.loc1(form, args)?)) },
 		{ name: "hold-reports", parse: |form, args| Scm.arity(form, args, 0).map_ok(|_| HoldReports) },
 		{ name: "release-reports", parse: |form, args| Scm.arity(form, args, 0).map_ok(|_| ReleaseReports) },
 		{ name: "expect-reports-replaced", parse: |form, args| Ok(ExpectReportsReplaced(Scm.unsigned(Scm.arg(Scm.arity(form, args, 1)?, 0), "the replacement count")?)) },
@@ -2725,6 +2756,7 @@ Scm := [].{
 		{ op: "pointer-move", grant: Never },
 		{ op: "pointer-up", grant: PointerRelease },
 		{ op: "pointer-cancel", grant: Never },
+		{ op: "context-menu", grant: Never },
 		{ op: "hold-reports", grant: Never },
 		{ op: "release-reports", grant: Never },
 		{ op: "expect-reports-replaced", grant: Never },
@@ -2834,6 +2866,7 @@ Scm := [].{
 			PointerMove(_) => "pointer-move"
 			PointerUp(_) => "pointer-up"
 			PointerCancel(_) => "pointer-cancel"
+			ContextMenu(_) => "context-menu"
 			Press(_) => "press"
 			Dismiss => "dismiss"
 			ExpectElement(_) => "expect-element"
@@ -3006,7 +3039,15 @@ Scm := [].{
 		JsonOut.field("online", Bool(env.online)),
 		JsonOut.field("visible", Bool(env.visible)),
 		JsonOut.field("media", Array(env.media.map(|(query, matches)| Array([Text(query), Bool(matches)])))),
+		JsonOut.field("primary_modifier", Text(Scm.primary_modifier_name(env.primary_modifier))),
 	])
+
+	## The spelling of a primary modifier in specs and their emitted JSON.
+	primary_modifier_name : [Ctrl, Meta] -> Str
+	primary_modifier_name = |modifier| match modifier {
+		Ctrl => "ctrl"
+		Meta => "meta"
+	}
 
 	## Emit a semantic address, never a resolved DOM node or engine id.
 	## The browser resolves this locator at its step, preserving the same timing
@@ -3088,6 +3129,7 @@ Scm := [].{
 			Seed(seed) => ("seed", [JsonOut.field("seed", Text(seed.to_str()))])
 			Languages(languages) => ("languages", [JsonOut.field("languages", Array(languages.map(|language| Text(language))))])
 			TimeZone(zone) => ("time-zone", [JsonOut.field("zone", Scm.zone_json(zone))])
+			PrimaryModifier(modifier) => ("primary-modifier", [JsonOut.field("text", Text(Scm.primary_modifier_name(modifier)))])
 			MountRoot(root) => ("mount-root", [JsonOut.field("namespace", Text(root.namespace)), JsonOut.field("prefix", Text(root.prefix)), JsonOut.field("local", Text(root.local))])
 			InitialLocation(url) => ("initial-location", [JsonOut.field("text", Text(url))])
 			InitialVisibility(v) => ("initial-visibility", [JsonOut.field("text", Text(Scm.visibility_name(v)))])
@@ -3154,6 +3196,7 @@ Scm := [].{
 			])
 			PointerMove(p) | PointerUp(p) => Scm.pointer_place_json(p)
 			PointerCancel(id) => [JsonOut.field("id", Nat(id.to_u64()))]
+			ContextMenu(l) => [loc(l)]
 			Press(p) => [JsonOut.field("key", Scm.key_json(p.key))].concat(
 				match p.target {
 					Focused => []
@@ -3209,7 +3252,13 @@ Scm := [].{
 			ExpectUpdates(l, n) => [loc(l), JsonOut.field("count", Nat(n))]
 			StubHttp(fixture) => Scm.stub_fields(fixture)
 			RunEffect(n) => [JsonOut.field("count", Nat(n))]
-			ExpectRequest({ n, checks }) => [JsonOut.field("n", Nat(n))].concat(checks.map(|field| JsonOut.field(field.key, Text(field.value))))
+			ExpectRequest({ n, checks, headers }) => {
+				stated = match headers {
+					Unchecked => []
+					Exactly(list) => [JsonOut.field("headers", Array(list.map(|h| Array([Text(h.name), Text(h.value)]))))]
+				}
+				[JsonOut.field("n", Nat(n))].concat(checks.map(|field| JsonOut.field(field.key, Text(field.value)))).concat(stated)
+			}
 			ProgressEffect({ n, direction, done, total }) => [
 				JsonOut.field("n", Nat(n)),
 				JsonOut.field("direction", Text(if (direction == Sending) "sending" else "receiving")),
@@ -3388,7 +3437,7 @@ expect {
 		\\${JsonOut.render(Scm.spec_fields("w", spec))}
 	expected =
 		\\[LoseWork({ fault: AppCrash, occurrence: 1 }), TimeOutWork(2), ExpectPendingWork({ count: 3, task: "example.org/search/filter" })]
-		\\{"id":"w","name":"work","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[]},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"lose-work","line":3,"column":5,"count":1,"fault":"app_crash"},{"op":"time-out-work","line":4,"column":5,"count":2},{"op":"expect-pending-work","line":5,"column":5,"task":"example.org/search/filter","count":3}]}
+		\\{"id":"w","name":"work","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[],"primary_modifier":"ctrl"},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"lose-work","line":3,"column":5,"count":1,"fault":"app_crash"},{"op":"time-out-work","line":4,"column":5,"count":2},{"op":"expect-pending-work","line":5,"column":5,"task":"example.org/search/filter","count":3}]}
 	actual == expected
 }
 
@@ -3596,7 +3645,7 @@ expect {
 expect {
 	spec = Scm.parse("(test \"j\" (setup (local-storage \"k\" \"v\")) (steps (expect-checked (role checkbox :name \"A\") true)))")?
 	actual = JsonOut.render(Scm.spec_fields("j-file", spec))
-	actual == "{\"id\":\"j-file\",\"name\":\"j\",\"setup\":[{\"op\":\"local-storage\",\"line\":1,\"column\":18,\"key\":\"k\",\"text\":\"v\"}],\"environment\":{\"url\":\"/\",\"now_ms\":\"0\",\"seed\":\"0\",\"languages\":[\"en-US\"],\"zone\":{\"name\":\"UTC\",\"from_ms\":\"-9223372036854775808\",\"until_ms\":\"9223372036854775807\",\"offsets\":[{\"from_ms\":\"-9223372036854775808\",\"minutes\":0}]},\"storage\":[[\"k\",\"v\"]],\"storage_available\":true,\"session\":[],\"session_available\":true,\"online\":true,\"visible\":true,\"media\":[]},\"mount_root\":{\"namespace\":\"http://www.w3.org/1999/xhtml\",\"prefix\":\"\",\"local\":\"div\"},\"steps\":[{\"op\":\"expect-checked\",\"line\":1,\"column\":50,\"loc\":{\"kind\":\"role\",\"role\":\"checkbox\",\"name\":\"A\"},\"value\":true}]}"
+	actual == "{\"id\":\"j-file\",\"name\":\"j\",\"setup\":[{\"op\":\"local-storage\",\"line\":1,\"column\":18,\"key\":\"k\",\"text\":\"v\"}],\"environment\":{\"url\":\"/\",\"now_ms\":\"0\",\"seed\":\"0\",\"languages\":[\"en-US\"],\"zone\":{\"name\":\"UTC\",\"from_ms\":\"-9223372036854775808\",\"until_ms\":\"9223372036854775807\",\"offsets\":[{\"from_ms\":\"-9223372036854775808\",\"minutes\":0}]},\"storage\":[[\"k\",\"v\"]],\"storage_available\":true,\"session\":[],\"session_available\":true,\"online\":true,\"visible\":true,\"media\":[],\"primary_modifier\":\"ctrl\"},\"mount_root\":{\"namespace\":\"http://www.w3.org/1999/xhtml\",\"prefix\":\"\",\"local\":\"div\"},\"steps\":[{\"op\":\"expect-checked\",\"line\":1,\"column\":50,\"loc\":{\"kind\":\"role\",\"role\":\"checkbox\",\"name\":\"A\"},\"value\":true}]}"
 }
 
 ## Metric names are checked: an unknown one is a parse error, and a known one
@@ -3608,7 +3657,7 @@ expect {
 		\\${JsonOut.render(Scm.spec_fields("m", spec))}
 	expected =
 		\\x.scm:1:47: unknown metric rows_painted; the metrics are rows_created, rows_removed, rows_reused, rows_updated, rows_moved, create_element, set_text, set_value, set_checked, bind_event, registrations_released, set_metadata, patches_emitted, derived_calls_into_roc, scopes_created, scopes_disposed, dirty_source_roots, each_key_hashes, each_key_compares, effects_issued, effects_delivered, effects_stale, effects_refused, effects_cancelled, effects_reparented, effects_skipped, effects_progress, view_transitions, startup, startup_ack, startup_complete, opportunity_commands, opportunity_requested, opportunity_cancelled, opportunity_delivered, opportunity_stale
-		\\{"id":"m","name":"m","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[]},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"mark-metrics","line":1,"column":18},{"op":"expect-metric-delta","line":1,"column":33,"metric":"set_text","counters":[2,12],"delta":2}]}
+		\\{"id":"m","name":"m","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[],"primary_modifier":"ctrl"},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"mark-metrics","line":1,"column":18},{"op":"expect-metric-delta","line":1,"column":33,"metric":"set_text","counters":[2,12],"delta":2}]}
 	actual == expected
 }
 
@@ -3914,6 +3963,15 @@ expect {
 }
 
 ## Invalid environment setup is rejected by the shared parser.
+## The primary modifier is Control unless a spec names Meta, and only the
+## two spellings are accepted.
+expect {
+	meta = Scm.parse("(test \"cmd\" (setup (primary-modifier meta)) (steps (mark-metrics)))")?
+	ctrl = Scm.parse("(test \"ctrl\" (steps (mark-metrics)))")?
+	bad = ["(primary-modifier cmd)", "(primary-modifier)", "(primary-modifier ctrl meta)", "(primary-modifier \"meta\")"]
+	(meta.environment.primary_modifier, ctrl.environment.primary_modifier, bad.all(|form| Scm.parse("(test \"bad\" (setup ${form}) (steps (mark-metrics)))").is_err())) == (Meta, Ctrl, True)
+}
+
 expect ["(seed -1)", "(seed 340282366920938463463374607431768211456)", "(languages)", "(time-zone \"x\" 2147483648)", "(time-zone \"x\" 0 (1 20) (1 30))", "(initial-time \"2001-02-29T00:00:00Z\")"].all(|form| Scm.parse("(test \"bad\" (setup ${form}) (steps (mark-metrics)))").is_err())
 
 ## Session setup resolves once, permits a full store's existing seed, and
@@ -3955,9 +4013,22 @@ expect {
 	}
 }
 
+## A request's body is compared as text and its headers as the app's whole
+## ordered list, emitted for replay exactly as written.
+expect {
+	spec = Scm.parse("(test \"posted\" (steps (expect-request 1 :body \"{\\\"a\\\":1}\" :headers ((\"content-type\" \"application/json\") (\"x-a\" \"\")))))")?
+	JsonOut.render(Scm.step_json(spec.steps.get(0)?)) == "{\"op\":\"expect-request\",\"line\":1,\"column\":23,\"n\":1,\"body\":\"{\\\"a\\\":1}\",\"headers\":[[\"content-type\",\"application/json\"],[\"x-a\",\"\"]]}"
+}
+
+## A context menu names exactly one element.
+expect {
+	ok = Scm.parse("(test \"menu\" (steps (context-menu (test-id \"row\"))))").map_ok(|spec| spec.steps.map(|step| step.op)) == Ok([ContextMenu(TestId("row"))])
+	ok and ["(context-menu)", "(context-menu (test-id \"a\") (test-id \"b\"))", "(context-menu (test-id \"a\") :button secondary)"].all(|form| Scm.parse("(test \"bad\" (steps ${form}))").is_err())
+}
+
 ## Network assertions reject unknown, duplicate and unsupported policies at the parser boundary.
 expect {
-	forms = ["(expect-request)", "(expect-request 0)", "(expect-request 1 :cache only-if-cached)", "(expect-request 1 :mode \"cors\")", "(expect-request 1 :url \"/a\" :url \"/b\")", "(expect-request 1 :credentials omit)", "(progress-effect 1 sent 2 unknown)", "(progress-effect 1 receiving 18446744073709551616 unknown)", "(expect-port-subscription-arg \"feed\" 0 \"{}\")"]
+	forms = ["(expect-request)", "(expect-request 0)", "(expect-request 1 :cache only-if-cached)", "(expect-request 1 :mode \"cors\")", "(expect-request 1 :url \"/a\" :url \"/b\")", "(expect-request 1 :credentials omit)", "(expect-request 1 :body 7)", "(expect-request 1 :body \"a\" :body \"b\")", "(expect-request 1 :headers (\"content-type\" \"text/plain\"))", "(expect-request 1 :headers ((\"\" \"v\")))", "(expect-request 1 :headers ((\"a\" \"b\")) :headers ())", "(progress-effect 1 sent 2 unknown)", "(progress-effect 1 receiving 18446744073709551616 unknown)", "(expect-port-subscription-arg \"feed\" 0 \"{}\")"]
 	forms.all(|form| Scm.parse("(test \"invalid\" (steps ${form}))").is_err())
 }
 
@@ -4036,6 +4107,7 @@ expect {
 		"(pointer-down (test-id \"row-7\"))",
 		"(pointer-move (test-id \"row-7\"))",
 		"(pointer-up (test-id \"row-7\"))",
+		"(context-menu (test-id \"row-7\"))",
 		"(press (test-id \"row-7\") \"Escape\")",
 		"(scroll (test-id \"row-7\") 0 0)",
 		"(report-size (test-id \"row-7\") 1 1)",

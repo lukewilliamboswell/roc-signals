@@ -2,7 +2,7 @@ import star.Fuzz
 import star.Star
 import engine.TableCore exposing [Table]
 import engine.View
-import FollowVectors
+import star.Model
 
 ## A table view kept from its table's changes, held to a filter, a sort and
 ## a slice of a plain list: bytes decode into turns over one table cell and
@@ -41,6 +41,14 @@ import FollowVectors
 ## - `follow` says how it brought the view up to date as the model expects,
 ##   and absorbing places at most two rows for each written key.
 ## A seeded series must reach `Absorbed` and each reason to rebuild.
+##
+## Under `roc test` the same turns run as a `Model.Machine` over a small
+## world (`small_machine`): every session of four turns drawn from a menu of
+## keyed writes, a long run, a whole rewrite, a new table, query and window
+## changes and a turn the site sits out keeps every rule and reaches every
+## way `follow` answers. A `follow` that never says a change reached the
+## window, and a site that draws once for the table and again for the
+## window, each break a rule there within two turns.
 
 # ------------------------------------------------------------------ steps
 
@@ -474,82 +482,165 @@ expected_how = |since| {
 	{ how, last }
 }
 
+## A session between turns: the table, the model's rows, the site and its
+## window, the turns that wrote the table since the site last followed it,
+## and the tally so far.
+Session : { table : Table(U64, U64), rows : List((U64, U64)), site : Site, window : Window, since : List(Written), tally : Tally }
+
+## A session's start.
+first_session : Session
+first_session = {
+	table: first_table,
+	rows: first_rows,
+	site: { view: View.build(first_table, { query: plan(0), window: first_window, limit: 4, site: "view-follow" }), q: 0, drawn: spec_window(spec_keys(0, first_rows), first_window) },
+	window: first_window,
+	since: [],
+	tally: no_tally,
+}
+
+## One turn of a session: the session after it, or the first rule it broke.
+advance : Session, Step -> Try(Session, Str)
+advance = |session, step| {
+	writes = step.fresh.is_ok() or !step.ops.is_empty()
+	start = {
+		rows: match step.fresh {
+			Ok(seed) => fresh_rows(seed).sort_with(by_key)
+			Err(Kept) => session.rows
+		},
+		keys: [],
+		whole: step.fresh.is_ok(),
+	}
+	model = step.ops.fold(start, model_op)
+	table = if (writes) write_table(session.table, step) else session.table
+	since = if (writes) session.since.append(model) else session.since
+	if step.skip and writes {
+		Ok({ ..session, table, rows: model.rows, since })
+	} else {
+		q2 = step.query ?? session.site.q
+		w2 = step.window ?? session.window
+		recorded = match table.changes() {
+			Keyed(record) => record.len()
+			Rewritten => 0
+		}
+		{ how: want_how, last } = expected_how(since)
+		# What an `Engine.table_view` site does on `Changed`.
+		old = session.site
+		followed = old.view.follow(table)
+		draws = followed.reached or (step.query.is_ok() and q2 != old.q) or (step.window.is_ok() and w2 != session.window)
+		(view, changes) =
+			if !draws {
+				(followed.view, followed.touched.map(|key| Changed(key)))
+			} else if q2 == old.q {
+				drawn = followed.view.draw(table, { query: Same, window: w2, wrote: followed.wrote })
+				(drawn.view, drawn.changes)
+			} else {
+				drawn = followed.view.draw(table, { query: New(plan(q2)), window: w2, wrote: followed.wrote })
+				(drawn.view, drawn.changes)
+			}
+		drawn_after = apply_changes(old.drawn, changes)?
+		after = { view, q: q2, drawn: drawn_after }
+		every = want_how == Rebuilt(Behind) or want_how == Rebuilt(Rewritten)
+		check({ site: old, after, changes, how: followed.how, placed: followed.placed, table, rows: model.rows, window: w2, written: last.keys, every, want_how, recorded })?
+		tally = session.tally
+		counted = match followed.how {
+			Absorbed => { ..tally, absorbed: tally.absorbed + 1 }
+			Rebuilt(Many) => { ..tally, many: tally.many + 1 }
+			Rebuilt(Rewritten) => { ..tally, rewritten: tally.rewritten + 1 }
+			Rebuilt(Behind) => { ..tally, behind: tally.behind + 1 }
+			Unchanged => { ..tally, unchanged: tally.unchanged + 1 }
+		}
+		Ok({ table, rows: model.rows, site: after, window: w2, since: [], tally: if (view.chunk_count() >= 3) { ..counted, split: counted.split + 1 } else counted })
+	}
+}
+
 ## Run one session and give its tally; the first broken rule crashes with
 ## the turn it broke at.
 run : List(Step) -> Tally
 run = |steps| {
-	var $table = first_table
-	var $rows = first_rows
-	var $site = { view: View.build(first_table, { query: plan(0), window: first_window, limit: 4, site: "view-follow" }), q: 0, drawn: spec_window(spec_keys(0, first_rows), first_window) }
-	var $window = first_window
-	# The turns that wrote the table since the site last followed it.
-	var $since = []
-	var $tally = no_tally
+	var $session = first_session
 	var $n = 0
 	for step in steps {
-		writes = step.fresh.is_ok() or !step.ops.is_empty()
-		start = {
-			rows: match step.fresh {
-				Ok(seed) => fresh_rows(seed).sort_with(by_key)
-				Err(Kept) => $rows
-			},
-			keys: [],
-			whole: step.fresh.is_ok(),
+		match advance($session, step) {
+			Ok(next) => {
+				$session = next
+			}
+			Err(problem) => crash "view-follow: at turn ${$n.to_str()} (${Str.inspect(step)}): ${problem}"
 		}
-		model = step.ops.fold(start, model_op)
-		table = if (writes) write_table($table, step) else $table
-		since = if (writes) $since.append(model) else $since
-		if step.skip and writes {
-			$since = since
-		} else {
-			q2 = step.query ?? $site.q
-			w2 = step.window ?? $window
-			recorded = match table.changes() {
-				Keyed(record) => record.len()
-				Rewritten => 0
-			}
-			{ how: want_how, last } = expected_how(since)
-			# What an `Engine.table_view` site does on `Changed`.
-			old = $site
-			followed = old.view.follow(table)
-			draws = followed.reached or (step.query.is_ok() and q2 != old.q) or (step.window.is_ok() and w2 != $window)
-			(view, changes) =
-				if !draws {
-					(followed.view, followed.touched.map(|key| Changed(key)))
-				} else if q2 == old.q {
-					drawn = followed.view.draw(table, { query: Same, window: w2, wrote: followed.wrote })
-					(drawn.view, drawn.changes)
-				} else {
-					drawn = followed.view.draw(table, { query: New(plan(q2)), window: w2, wrote: followed.wrote })
-					(drawn.view, drawn.changes)
-				}
-			drawn_after = match apply_changes(old.drawn, changes) {
-				Ok(keys) => keys
-				Err(problem) => crash "view-follow: at turn ${$n.to_str()} (${Str.inspect(step)}): ${problem}"
-			}
-			after = { view, q: q2, drawn: drawn_after }
-			every = want_how == Rebuilt(Behind) or want_how == Rebuilt(Rewritten)
-			match check({ site: old, after, changes, how: followed.how, placed: followed.placed, table, rows: model.rows, window: w2, written: last.keys, every, want_how, recorded }) {
-				Ok(_) => {}
-				Err(problem) => crash "view-follow: at turn ${$n.to_str()} (${Str.inspect(step)}): ${problem}"
-			}
-			$tally = match followed.how {
-				Absorbed => { ..$tally, absorbed: $tally.absorbed + 1 }
-				Rebuilt(Many) => { ..$tally, many: $tally.many + 1 }
-				Rebuilt(Rewritten) => { ..$tally, rewritten: $tally.rewritten + 1 }
-				Rebuilt(Behind) => { ..$tally, behind: $tally.behind + 1 }
-				Unchanged => { ..$tally, unchanged: $tally.unchanged + 1 }
-			}
-			$tally = if (view.chunk_count() >= 3) { ..$tally, split: $tally.split + 1 } else $tally
-			$site = after
-			$window = w2
-			$since = []
-		}
-		$table = table
-		$rows = model.rows
 		$n = $n + 1
 	}
-	$tally
+	$session.tally
+}
+
+# ------------------------------------------------------- the small world
+
+## What a search remembers a session by: the table's rows, changes, count,
+## start and phase, the model's rows, the site's query, window and drawn
+## rows, the view's ordered keys, window, count and chunks, and the writes
+## the site has not followed. The table and the view have no hash.
+observed : { session : Session, broken : Try({}, Str) } -> Str
+observed = |{ session, broken }| {
+	t = session.table
+	v = session.site.view
+	changes = match t.changes() {
+		Rewritten => "rewritten"
+		Keyed(record) => Str.inspect(record.fold([], |acc, key, before| acc.append((key, before))).sort_with(|(a, _), (b, _)| if (a < b) Before else if (a > b) After else Same))
+	}
+	Str.inspect((broken, (sorted_rows(t), changes, TableCore.version(t), TableCore.changes_start(t), TableCore.is_ready(t)), session.rows, (session.site.q, session.window, session.site.drawn), (v.keys(), v.shown_keys(), View.version(v), v.chunk_count()), session.since))
+}
+
+sorted_rows : Table(U64, U64) -> List((U64, U64))
+sorted_rows = |table| table.to_list().map(|{ key, row }| (key, row)).sort_with(by_key)
+
+## The small world's turns: keyed writes inside, before and after the
+## window and of a key not drawn, a run long enough to rebuild, a whole
+## rewrite, a new table, a change of the query and of the window (alone and
+## with a write), and a write the site sits out.
+small_steps : List(Step)
+small_steps = [
+	writes([Put(5, 7)]),
+	writes([Insert(1, 0)]),
+	writes([Remove(0)]),
+	writes([Update(45 % key_space)]),
+	writes([Replace(10, 0), Remove(15)]),
+	writes([Fill(0, 16)]),
+	writes([All]),
+	{ ..writes([Insert(2, 2)]), fresh: Ok(4) },
+	{ ..writes([]), query: Ok(2) },
+	{ ..writes([]), query: Ok(1) },
+	{ ..writes([Put(20, 1)]), window: Ok({ start: 0, count: 2 }) },
+	{ ..writes([]), window: Ok({ start: 2, count: U64.highest }) },
+	{ ..writes([Put(10, 5)]), skip: Bool.True },
+]
+
+small_machine : Model.Machine({ session : Session, broken : Try({}, Str) }, Step)
+small_machine = {
+	init: { session: first_session, broken: Ok({}) },
+	enabled: |_| small_steps,
+	step: |state, step| match state.broken {
+		Err(_) => state
+		Ok(_) => match advance(state.session, step) {
+			Ok(session) => { session, broken: Ok({}) }
+			Err(problem) => { ..state, broken: Err(problem) }
+		}
+	},
+	rules: [
+		Model.always("every turn draws the window of the model's query", |state| state.broken.is_ok()),
+		Model.sometimes("a view absorbs its table's changes", |state| state.session.tally.absorbed > 0),
+		Model.sometimes("a view rebuilds for many changes", |state| state.session.tally.many > 0),
+		Model.sometimes("a view rebuilds for a whole rewrite", |state| state.session.tally.rewritten > 0),
+		Model.sometimes("a view finds itself behind its table", |state| state.session.tally.behind > 0),
+		Model.sometimes("a view finds its table unchanged", |state| state.session.tally.unchanged > 0),
+	],
+}
+
+## Every session of four turns of the small world keeps every rule and
+## reaches every way `follow` answers.
+expect {
+	report = Model.explore(small_machine, { depth: 4, key: observed, verify: EveryStep })
+	match report.verdict {
+		Holds(_) => Bool.True
+		_ => crash Model.explain(report)
+	}
 }
 
 # ---------------------------------------------------------------- examples
@@ -643,231 +734,16 @@ expect {
 	t.absorbed > 0 and t.many > 0 and t.rewritten > 0 and t.behind > 0 and t.unchanged > 0
 }
 
-# ------------------------------------------------------------- the vectors
-
-## The queries a vector names: 0 keeps
-## every row by row then key, 1 the rows of 1 or more by row then key, 2
-## every row by key descending.
-vector_plan : U64 -> Plan
-vector_plan = |q| match q {
-	0 => { keep: |_, _| Bool.True, sort: |key, row| (row, key), compare: ascending }
-	1 => { keep: |_, row| row >= 1, sort: |key, row| (row, key), compare: ascending }
-	2 => { keep: |_, _| Bool.True, sort: |key, _| (0, key), compare: descending }
-	_ => crash "view-follow: a vector names query ${q.to_str()}, which is not defined"
-}
-
-## A vector's operation as the session's; `undo` is not in its
-## vocabulary, and no vector here holds one.
-op_from : FollowVectors.Op -> Op
-op_from = |op| match op {
-	Insert(k, r) => Insert(k, r)
-	Put(k, r) => Put(k, r)
-	Replace(k, r) => Replace(k, r)
-	Update(k) => Update(k)
-	Remove(k) => Remove(k)
-	All => All
-	Undo => crash "view-follow: a vector holds an undo, which the model does not describe"
-}
-
-## `View.roc` fixes the rebuild thresholds; a vector with others cannot be
-## replayed here.
-fixed_thresholds : FollowVectors.Vector -> Try({}, Str)
-fixed_thresholds = |vector|
-	if vector.ratio == 8 and vector.floor == 64 {
-		Ok({})
-	} else {
-		Err("vector ${vector.seed.to_str()} asks for rebuild thresholds ${vector.ratio.to_str()} and ${vector.floor.to_str()}; View.roc fixes 8 and 64")
-	}
-
-## A vector's record with its keys in order.
-record_text : FollowVectors.Record -> Str
-record_text = |record| match record {
-	Rewritten => "rewritten"
-	Keyed(entries) => Str.inspect(entries.sort_with(|a, b| if (a.key < b.key) Before else if (a.key > b.key) After else Same))
-}
-
-## An outcome as text, its record's keys in order.
-outcome_text : FollowVectors.Outcome -> Str
-outcome_text = |o| Str.inspect({ how: o.how, rows: o.rows, record: record_text(o.record), counts: (o.version, o.start), keys: o.keys, drawn: o.drawn, changes: o.changes })
-
-## The model through a vector's turns, against the outcome each states:
-## the rows, how `follow` must bring the view up to date, the ordered keys,
-## the rows drawn, and the changes of the rows drawn by `drawn_rules`.
-vector_model : FollowVectors.Vector -> Try({}, Str)
-vector_model = |vector| {
-	fixed_thresholds(vector)?
-	var $rows = vector.rows.sort_with(by_key)
-	var $q = vector.query
-	var $window = vector.window
-	var $drawn = spec_window(plan_keys(vector_plan($q), $rows), $window)
-	var $saved = []
-	var $n = 0.U64
-	for turn in vector.turns {
-		$n = $n + 1
-		saved = $saved
-		copy = |i| saved.get(i) ?? crash "view-follow: vector ${vector.seed.to_str()} names copy ${i.to_str()}, which was not kept"
-		model = turn.modifiers.fold(
-			{ rows: $rows, keys: [], whole: Bool.False },
-			|w, modifier| match modifier {
-				On(ops) => ops.map(op_from).fold(w, model_op)
-				Saved(i, ops) => ops.map(op_from).fold({ ..w, rows: copy(i), whole: Bool.True }, model_op)
-				Other(i) => { ..w, rows: copy(i), whole: Bool.True }
-				Fresh(rows) => { ..w, rows: rows.sort_with(by_key), whole: Bool.True }
-			},
-		)
-		q2 = turn.query ?? $q
-		w2 = turn.window ?? $window
-		keys = plan_keys(vector_plan(q2), model.rows)
-		shown = spec_window(keys, w2)
-		want_how = expected_how([model]).how
-		want = turn.outcome
-		at = "vector ${vector.seed.to_str()}, turn ${$n.to_str()}"
-		if model.rows != want.rows or want_how != want.how or keys != want.keys or shown != want.drawn {
-			return Err("${at}: the model holds ${Str.inspect(model.rows)}, follows by ${Str.inspect(want_how)}, orders ${Str.inspect(keys)} and draws ${Str.inspect(shown)}; the vector states ${Str.inspect(want.rows)}, ${Str.inspect(want.how)}, ${Str.inspect(want.keys)} and ${Str.inspect(want.drawn)}")
-		}
-		match apply_changes($drawn, want.changes) {
-			Ok(after) if after == shown => {}
-			Ok(after) => return Err("${at}: the vector's changes take the rows drawn from ${Str.inspect($drawn)} to ${Str.inspect(after)}, not ${Str.inspect(shown)}")
-			Err(problem) => return Err("${at}: ${problem}")
-		}
-		every = want_how == Rebuilt(Behind) or want_how == Rebuilt(Rewritten)
-		match drawn_rules({ before: $drawn, shown, changes: want.changes, written: model.keys, every }) {
-			Ok(_) => {}
-			Err(problem) => return Err("${at}: the vector's changes break a rule: ${problem}")
-		}
-		$saved = if (turn.keep) $saved.append(model.rows) else $saved
-		$rows = model.rows
-		$q = q2
-		$window = w2
-		$drawn = shown
-	}
-	Ok({})
-}
-
-## The identity a kept copy is handed under for `Other`: no cell's.
-other_id : U64
-other_id = 1000000
-
-## The code through a vector's turns: the cell's modifier as `write_table`
-## makes it, then what an `Engine.table_view` site does on `Changed`,
-## against the outcome each states, write counts and the exact changes of
-## the rows drawn included.
-vector_code : FollowVectors.Vector -> Try({}, Str)
-vector_code = |vector| {
-	fixed_thresholds(vector)?
-	start = TableCore.with_id(TableCore.clear_changes(Table.from_list(vector.rows.map(|(key, row)| { key, row })) ?? crash "view-follow: a vector's rows repeat a key"), 1)
-	view0 = View.build(start, { query: vector_plan(vector.query), window: vector.window, limit: 4, site: "view-follow vectors" })
-	var $table = start
-	var $site = { view: view0, q: vector.query, drawn: view0.shown_keys() }
-	var $window = vector.window
-	var $saved = []
-	var $n = 0.U64
-	for turn in vector.turns {
-		$n = $n + 1
-		saved = $saved
-		copy = |i| saved.get(i) ?? crash "view-follow: vector ${vector.seed.to_str()} names copy ${i.to_str()}, which was not kept"
-		run_ops = |table, ops| ops.map(op_from).fold(table, run_op)
-		written = turn.modifiers.fold(
-			$table,
-			|t0, modifier| {
-				began = TableCore.begin_changes(t0)
-				mark = TableCore.mark(began)
-				out = match modifier {
-					On(ops) => run_ops(began, ops)
-					Saved(i, ops) => run_ops(copy(i), ops)
-					Other(i) => TableCore.with_id(copy(i), other_id)
-					Fresh(rows) => Table.from_list(rows.map(|(key, row)| { key, row })) ?? crash "view-follow: a vector's new table repeats a key"
-				}
-				TableCore.kept(out, mark)
-			},
-		)
-		table = TableCore.finish_changes(written)
-		q2 = turn.query ?? $site.q
-		w2 = turn.window ?? $window
-		old = $site
-		followed = old.view.follow(table)
-		draws = followed.reached or (turn.query.is_ok() and q2 != old.q) or (turn.window.is_ok() and w2 != $window)
-		(view, changes) =
-			if !draws {
-				(followed.view, followed.touched.map(|key| Changed(key)))
-			} else if q2 == old.q {
-				drawn = followed.view.draw(table, { query: Same, window: w2, wrote: followed.wrote })
-				(drawn.view, drawn.changes)
-			} else {
-				drawn = followed.view.draw(table, { query: New(vector_plan(q2)), window: w2, wrote: followed.wrote })
-				(drawn.view, drawn.changes)
-			}
-		got = {
-			how: followed.how,
-			rows: table.to_list().map(|{ key, row }| (key, row)).sort_with(by_key),
-			record: match table.changes() {
-				Rewritten => Rewritten
-				Keyed(entries) => Keyed(entries.fold([], |acc, key, before| acc.append({ key, before })))
-			},
-			version: TableCore.version(table),
-			start: TableCore.changes_start(table),
-			keys: view.keys(),
-			drawn: View.apply_changes(old.drawn, changes),
-			changes,
-		}
-		want = turn.outcome
-		if outcome_text(got) != outcome_text(want) {
-			return Err("vector ${vector.seed.to_str()}, turn ${$n.to_str()}: the code leaves ${outcome_text(got)}; the vector states ${outcome_text(want)}")
-		}
-		$saved = if (turn.keep) $saved.append(table) else $saved
-		$table = table
-		$site = { view, q: q2, drawn: got.drawn }
-		$window = w2
-	}
-	Ok({})
-}
-
-## Crash naming every vector a replay does not hold to.
-vectors_hold : (FollowVectors.Vector -> Try({}, Str)), Str -> Bool
-vectors_hold = |replay, what| {
-	wrong = FollowVectors.vectors.keep_oks(
-		|vector| match replay(vector) {
-			Ok(_) => Err(Held)
-			Err(problem) => Ok(problem)
-		},
-	)
-	if !wrong.is_empty() {
-		crash "fuzz/view-follow/FollowVectors.roc, by the ${what}:\n${Str.join_with(wrong, "\n")}"
-	}
-	!FollowVectors.vectors.is_empty()
-}
-
-## The model leaves the outcome every vector's turns state.
-expect vectors_hold(vector_model, "model")
-
-## `TableCore`, `View` and the site's `Changed` leave the outcome every
-## vector's turns state.
-expect vectors_hold(vector_code, "code")
-
 ## `events` are a session's bytes. Mode 0 runs the session, as every
 ## generated input does; mode 1 with no events runs a seeded series of
-## sessions instead; mode 2 with one event replays the vector that byte
-## names through the code. Any other input, whatever its mode byte, runs
-## the session, so exploration never repeats one fixed series.
+## sessions instead. Any other input, whatever its mode byte, runs the
+## session, so exploration never repeats one fixed series.
 Input : { mode : U8, events : List(U8) }
 
 test! : Input => Fuzz.Outcome
 test! = |{ mode, events }| {
 	if mode == 1 and events.is_empty() {
 		Star.expect_no_leaks!(|| series(200))
-	} else if mode == 2 and events.len() == 1 {
-		Star.expect_no_leaks!(
-			|| {
-				# A declared example names its vector by index; an explored input
-				# may name any number, counted round the list.
-				at = (events.first() ?? 0).to_u64() % FollowVectors.vectors.len()
-				vector = FollowVectors.vectors.get(at) ?? crash "view-follow: there are no vectors"
-				match vector_code(vector) {
-					Ok(_) => {}
-					Err(problem) => crash "view-follow: ${problem}"
-				}
-			},
-		)
 	} else {
 		Star.expect_no_leaks!(|| run(steps_of(events)))
 	}
@@ -879,10 +755,10 @@ ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { mode: 0, event
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-follow",
-	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })).append(Fuzz.example({ name: "vector-index-past-end", revision: "1", make: || { mode: 2, events: [200] } })).concat(FollowVectors.vectors.map_with_index(|vector, at| Fuzz.example({ name: "vector-${vector.seed.to_str()}", revision: "1", make: || { mode: 2, events: [at.to_u8_wrap()] } }))),
+	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })),
 	generator: { mode: Fuzz.constant(0), events: Fuzz.list(Fuzz.u8, 400) }.Fuzz,
 	test!,
-	show: |{ mode, events }| if (mode == 1) "a seeded series" else if (mode == 2) "vector ${Str.inspect(events)}" else Str.inspect(steps_of(events)),
+	show: |{ mode, events }| if (mode == 1) "a seeded series" else Str.inspect(steps_of(events)),
 })
 
 ## The same property, model and saved inputs used by the standalone app and suite.

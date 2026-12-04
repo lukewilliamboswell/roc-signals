@@ -60,7 +60,7 @@ export async function installProtocolFixture(page) {
       const memory = new WebAssembly.Memory({ initial: 2 });
       let length = 0;
       const x = {
-        memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 24,
+        memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 25,
         boot_keys() { new Uint8Array(memory.buffer).set(declarations); length = declarations.length; },
         cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 65536,
         init() { new Uint8Array(memory.buffer)[0] = 0; length = 1; return 0; },

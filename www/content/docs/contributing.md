@@ -18,7 +18,7 @@ Guide](https://gist.github.com/lukewilliamboswell/241a4e8adb7c89c7e0e02f1d303a8f
 
 [Blueprint](https://github.com/lukewilliamboswell/roc-blueprint) provides
 every tool but the package compiler. `Blueprint.roc` declares the scripts'
-Roc nightly (`roc-stable`), Zig, Node, Zola, Tailwind and roc-docs, and the
+Roc release (`roc-stable`), Zig, Node, Zola, Tailwind and roc-docs, and the
 tasks below; `Blueprint.lock` records the SHA-256 of every download. Install
 the `blueprint` release that `Blueprint.roc` names (no Nix is needed) and the
 current Roc nightly as `roc` (see [Compilers](#compilers)). `blueprint shell`
@@ -43,7 +43,7 @@ recipe ready.
 | `engine/` | The pure Roc engine package (`main.roc`), its authoring types and its host interface (`EngineHost.roc`). The engine implements scheduling (`Core.roc`, `Sig.roc`), reconciliation (`Reconcile.roc`), requests (`FxCore.roc`) and tables and their views (`TableCore.roc`, `View.roc`, `Seq.roc`). Its internal test root is `main-fuzz.roc`. |
 | `platform/` | The Web platform wraps the engine's authoring API and adds the HTML and SVG vocabularies, hosted worker effects, the Wasm host and JavaScript runtime, and the native spec runner. Its internal `main-fuzz.roc` also exposes the Web oracle and spec parser for properties that exercise them. |
 | `tests/` | Native lifetime contracts, browser contract tests and the apps they drive (`tests/apps/`, for example `store` for cells read and written at depth, `writes` for decisions, resets and `also`, `table` for a table and its table views, `selection` for keyed selections read by the rows of a table view and an `each`, `ordered` for an ordered table drawn through a filtered, counted ordered view, `remount` for `remount_on`, `files` for file handles, `file-effects` for operations on files, `ports` for ports, `worker-typed` for the task API, `deep-payload` for the payload's nesting bound, `prepared` for preparations, `tasks` for jobs that read and build files, `outbox` for posting requests and `gather` for one question split over several jobs, with the platform's fuzz targets of the effect channel and the controls beside their test apps as `fuzz-<subject>.roc`), the Chrome spec replay, and the release check helper |
-| `fuzz/` | The platform's fuzz targets of the shared support (the spec, wire and port formats, generated site trees, and tables with their views) and of the engine's pure cores (read signatures and write sets, a table's changes, a view kept from them, the request lifecycle and the reconciliation plan) |
+| `fuzz/` | The platform's fuzz targets of the shared support (the spec, wire and port formats, generated site trees, and tables with their views), of the engine's pure cores (read signatures and write sets, a table's changes, a view kept from them, the request lifecycle and the reconciliation plan), and the turn kernel that says what a turn means (`fuzz/turns`, below, [The reference models](#the-reference-models)) |
 | `examples/` | The example apps, each with its specs, any fuzz targets of its own pure logic (`fuzz-<subject>.roc`), and any JavaScript of its own beside it (the port handlers of the Reading List, the Status Page and the Million-Row Explorer, `ports.mjs`; the simulated service of Conduit, Field Notes and the Status Page, `backend.mjs`; the Log Explorer's `log-timings` element, `timings.mjs`, the Status Page's `latency-feed-monitor`, `feed-monitor.mjs`, and the Million-Row Explorer's `query-meter`, `meter.mjs`); `examples/shared/` holds the JavaScript several examples load (the `plume-chart` and `worker-pool-panel` elements) |
 | `cli/` | The source of `signals.roc`, the tool app authors run to create, serve, build and test an app (below) |
 | `benchmarks/` | The js-framework-benchmark adapter |
@@ -139,6 +139,8 @@ These are the development environment's Blueprint tasks, not an app's
 | `blueprint run startup-browsers -- [--with-deps]` | The small startup boundary corpus in Chromium, Firefox and WebKit: independent malformed-wire/native-state controls plus native prerendered HTML adopted by the same typed app compiled to Wasm. Builds only that app; the full SCM suite keeps its native/Chrome validation |
 | `blueprint run fuzz-smoke -- [TARGET...]` | Every registered fuzz target's fixed examples on plain optimized native builds, or the named targets; `-- --shard K/N` runs shard K of N, as CI does; never explores |
 | `blueprint run sizes -- [--runtime-only]` | Check shipped JavaScript Brotli sizes (gzip is reported); without the flag, also build and report each example's shipping module and development-only scripts |
+| `blueprint run scaling -- [--smoke] [--lowering LABEL]... [GATE...]` | The engine's scaling gates (`fuzz/suites/EngineBench.roc`), local only: builds the suite in each lowering (`size`, `dev`, `speed-specialize-no`, `speed`) with the `roc` on PATH, checks each gate's fixed examples and runs every `bench` workload against its `max_growth`, then prints a growth table; `--smoke` runs the fixed examples only (see [Scaling gates](#scaling-gates)) |
+| `blueprint run runtime-scaling` | The browser runtime's and the Wasm host's work for a batch, counted at large sizes, and the js-framework-benchmark's per-operation counts on its `--opt=size` build, local only (see [The runtime's scaling guards](#the-runtimes-scaling-guards)) |
 | `blueprint run fuzz -- [--time S] [TARGET...]` | A fuzz campaign (600 s of exploration per target by default), local only: CI never runs one |
 | `blueprint run api` | Build and audit the API reference alone, including methods inherited through public aliases, without rebuilding the site examples |
 | `blueprint run site -- [--base-url URL] [--tool-url URL]` | Build the website, the API docs and the example apps into `dist/`; check sample highlighting, copying, themes and contrast in Chrome |
@@ -201,10 +203,8 @@ published baseline. A release `roc bump` cannot read as it shipped is compared
 through one reviewed repair, recorded in `ApiDocs.baseline_repairs`: the gate
 downloads the published bundle, refuses it unless its SHA-256 is the recorded
 one, makes the repair's exact edits to its `main.roc` and says so in its
-output. 0.7.0 is repaired by exposing `WorkerCodec`, because `roc bump` cannot
-extract an API whose signatures name a type from an unexposed module. A repair
-kept after its release is no longer the latest fails the gate until it is
-removed.
+output. A repair kept after its release is no longer the latest fails the gate
+until it is removed. The gate reads 0.8.0 as published.
 
 The candidate comparison bundles the local engine, stages the Web root
 with a versioned engine URL and warms Roc's package cache with the archive.
@@ -217,7 +217,7 @@ stop the later stages; every problem is printed as a `FAIL` line at the end,
 and a stage that cannot run at all aborts the task after printing the
 problems found before it.
 
-1. Every script names the `roc-stable` nightly that `Blueprint.roc` pins,
+1. Every script names the `roc-stable` release that `Blueprint.roc` pins,
    except `scripts/unicode_symbols.roc`, which `roc` builds and which names
    no compiler, and no other Roc file names a compiler; no two source paths differ only
    in letter case, which a checkout on macOS or Windows would merge; and
@@ -291,7 +291,8 @@ problems found before it.
     aggregation and bounds) and `tests/fuzz/check-report-unit.mjs`, and the
     sparse-write allocation check of `tests/apps/write-scaling` on the
     development build its specs use and on a shipping (`--opt=size`)
-    build.
+    build, and the runtime scaling guard of `tests/apps/runtime-scaling`
+    at small sizes (see [The runtime's scaling guards](#the-runtimes-scaling-guards)).
 18. The runtime's contract tests in Chrome (`Targets.browser_contracts!`, one
     script under `tests/browser/` each): the protocol facts, names,
     namespaces and Unicode classes against the native oracle; effects,
@@ -314,7 +315,14 @@ problems found before it.
     `worker.mjs`, the `signals.roc` tool's package and app, the examples
     archive with every app mounted by its check helper, and the release
     notes.
-21. The tool, end to end (`scripts/src/ToolCheck.roc`): the dry run's
+21. The release dry run with `roc-stable` alone, exactly as the release
+    workflow checks a release before publishing it
+    (`tests/release/candidate.mjs`, below): every app of its examples
+    archive checked, built and mounted against its bundles served from
+    loopback, and the engine package contract, so a change the numbered Roc
+    release cannot build fails its pull request rather than a release.
+    It needs `unzip`.
+22. The tool, end to end (`scripts/src/ToolCheck.roc`): the dry run's
     `signals.roc` run from empty directories as an author runs it, on the
     counter and on the Worker Lab, as six independent scenarios run in
     parallel, each a process of `scripts/tool_check.roc` (built once; run
@@ -355,8 +363,8 @@ nothing, fails. Before its first stage that needs builds, a run makes, in
 one bounded batch, the native runners and browser builds of its apps and
 of what its stages need, with the `--opt=size` builds a stage checks
 (write-scaling's allocation guard, and the module a compiler-keyed skip
-runs specs on), so a slow shipping build runs beside the others; the tool's check runs in the release dry run's
-part, from its copy. `CheckPlan.builds_made` lists every build a run
+runs specs on), so a slow shipping build runs beside the others; its check with `roc-stable` and the
+tool's check run in the release dry run's part, from its copy. `CheckPlan.builds_made` lists every build a run
 makes as its root, target and opt with the stages that use it (the
 `signals.roc` tool's own builds of its apps excepted: compiling them is
 what it checks). `check -- --plan` prints, for each part, its stages, its
@@ -738,7 +746,7 @@ that answers them.
 ## Fuzzing
 
 Every fuzz property has an ordinary [roc-star](https://github.com/lukewilliamboswell/roc-star)
-app using the published 0.9.0-rc1 platform (`star`). Its implementation and saved
+app using the published 0.9.0 platform (`star`). Its implementation and saved
 inputs live beside the modules it tests. There are two kinds.
 
 The platform's own targets import `engine/main-fuzz.roc` as `engine` and
@@ -749,13 +757,20 @@ arbitrary bytes into valid programs and check the engine against a model:
 the effect channel's lifecycle including worker jobs, port calls and
 subscriptions, a gather's jobs settling at their positions and an outbox's
 posts, with a second model of effect sites in nested scopes,
-`tests/apps/effects/NestedModel.roc` (`fx-channel`,
-`tests/apps/effects/fuzz-channel.roc`), controlled inputs,
+`tests/apps/effects/NestedModel.roc`, that also reads the probe
+(`fx-channel`, `tests/apps/effects/fuzz-channel.roc`), controlled inputs,
 pointer gestures with held reports checked against an input-side model,
 and more than 4,095 `each` sites (`controls`,
 `tests/apps/controls/fuzz-controls.roc`), generated site trees
 (`fuzz/structure`, whose pure mode also compares the page with a fresh
-mount, so the settle check meets nestings no app contains), tables and
+mount, so the settle check meets nestings no app contains, and whose valued
+modes compare the page after every click with a value model,
+`fuzz/structure/Reference.roc`, that draws it from scratch for the local
+states alive, and the click's work with a count and shape model,
+`fuzz/structure/Counts.roc`; every mode checks the engine's probe after
+every step, `fuzz/structure/ProbeRules.roc`, and top-level `expect`s hold
+the seeded valued series to minimum shares of the shapes that expose
+ordering and identity bugs), tables and
 their views against a model that filters, sorts and windows the table from
 scratch, over keyed writes, whole rewrites and events that write the table,
 the query and the window together (`fuzz/table-view`), the `.scm`
@@ -774,7 +789,9 @@ sets against exact sets, at indices past 64), `fuzz/table-changes`
 drawn rows, against a filter, a sort and a slice of a plain list),
 `fuzz/fx-core` (`FxCore`'s request lifecycle against a model with an
 explicit depth for every follow-up) and `fuzz/reconcile` (`Reconcile.plan`
-applied to lists of up to thousands of keys), and `fuzz/table-write-matrix`
+applied to lists of up to thousands of keys), `fuzz/turns` (the turn
+kernel's incremental algorithm against its reference, with no engine at
+all), and `fuzz/table-write-matrix`
 (every single-key keyed write of `TableCore.Table` and `Engine.Table`, from
 every state one key can be in, against a pure reference),
 `fuzz/ordered-place-matrix` (every single write of an ordered table of up to
@@ -784,14 +801,12 @@ over branching `Store.after` histories, with chunks of four keys and their
 structural invariants). `fuzz/ordered-view` drives the engine: an ordered
 table drawn by `ordered_view_counted`, `ordered_view` and
 `ordered_view_where`, checked against the `Dom.roc` oracle, the settle check
-and the exact rows created, removed and moved. `fuzz/table-changes` and
-`fuzz/view-follow` also replay fixed histories whose every turn states its
-outcome, kept as Roc values beside each target (`ChangeVectors.roc`,
-`FollowVectors.roc`): `roc test` on the target's root replays them against
-its model and the real code and fails naming the history and the turn at
-which they disagree, and the target's fixed examples replay them through
-the real code, so `fuzz-smoke` does too. Add a history when a campaign
-finds a shape they miss, with the outcome the design says it must have.
+and the exact rows created, removed and moved. `fuzz/structure` also
+holds its models and the engine to the traces the turn kernel writes
+([The reference models](#the-reference-models)). `fuzz/table-changes` and
+`fuzz/view-follow` also run their turns as a `Model.Machine` under
+`roc test` and visit every session of a few turns of a small world,
+failing with the shortest trace that breaks a rule.
 
 `fuzz/startup-placeholders` checks readiness and scoped replacement against a
 separate list-based FIFO/lifetime model. Its histories include cold-frame
@@ -838,7 +853,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -853,16 +868,47 @@ the engine-driving targets and are the slowest to build.
 
 `fuzz/suites/FuzzScaling.roc` is a root of its own because it is built more
 than once. Its members are allocation-scaling gates: mounting n and 4n rows
-in a table view, an `each` and plain children, a turn that redraws or
-removes rows of a table view of n and 4n rows, and folding n and 4n keyed
-writes over an `Engine.Table`, each must request less than six times the
-bytes at 4n, release everything it allocated, and give the expected
-commands or rows. An ownership loss that makes one of these quadratic has
+in a table view, an `each` and plain children (through a program's mount
+and through `Core.mount`, the test harnesses' path), a turn that redraws or
+removes rows of a table view of n and 4n rows, folding n and 4n keyed
+writes over an `Engine.Table`, and the spec runner's own work over n and
+4n parts (`oracle-scaling`: applying a first render's commands to the
+`Dom.roc` oracle, rendering the model they build as a diagnostic and as a
+parsed-back picture, and parsing a `.scm` spec), each must request less than six times the
+bytes at 4n (five for the oracle's work, which grows no hash table by
+steps), release everything it allocated, and give the expected
+commands, rows or output; one keyed write of a table drawn through a
+table view (`keyed-turn-scaling`), which must request at most a fixed few
+more bytes at 4n, retain no more, and emit the same commands; the
+turns of `cell-turn-scaling`: a store cell's or a local state's write
+beside unrelated sites, routing down a deep path or past wide siblings,
+a written layer with many child sites, a decision of many writes, and
+two writes of one event met by one reader, each of which must also
+evaluate exactly its readers at both sizes; the effect channel's turns
+(`effects-scaling`: admitting, answering, cancelling and refusing one
+request, a stale result, a subscription's message, a reference's command
+and a document key, with k requests in flight and with n unrelated sites,
+and disposing a scope that owns k requests, which must stay below five
+times the bytes at 4k), held to the same rules and to exact effect
+counters; and a boot of n and 4n initial rows, declaration bytes and
+saved storage entries (`boot-scaling`), below five times the bytes at 4n.
+These are the property halves of scaling gates whose `bench` workloads run only
+locally ([Scaling gates](#scaling-gates)). An ownership loss that makes one of these quadratic has
 shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
 `--opt=size`, `--opt=dev`, `--opt=speed --specialize=no` and
 `--opt=speed --specialize=yes`, and replays each selected member's fixed
 examples on every one of those builds, beside its own profile's replay.
+
+`wire-encode-scaling` and `port-json-scaling` are the same kind of gate
+for worker payloads and port messages: each encodes and decodes n and 8n
+items of each container shape through `WireCodec` or `PortJson` and holds
+the 8n one below 24 times the bytes of the n one. Both are `FuzzScaling`
+members, so the shipping `--opt=size` lowering is measured. Under Boxy a
+derived encode of refcounted items copies its output (design.md's compiler
+limitations): `Scaling.known_defects` lists the compilers, lowerings and
+subjects (`wire-encode-scaling <shape> encode`) where it shows, the replay
+prints `XFAIL` there, and an `XPASS` flags the compiler's fix.
 
 The driver builds each selected suite once, verifies its complete
 `--list-targets` inventory, then selects each member with `--target=NAME`.
@@ -908,14 +954,11 @@ Reports keep compiler and replay batch durations separately. Do not compare
 those batch durations as individual member timings.
 
 The requested native fuzz profile is `--opt=speed`, with `--fuzz` added for
-instrumented builds. On `nightly-2026-11-18-a520eed` and
-`nightly-2026-11-19-54c51c9`, the shared compiler-profile policy selects
-`--opt=size` for native fuzzing to avoid
-[roc-lang/roc#13197](https://github.com/roc-lang/roc/issues/13197). It prints the
+instrumented builds. A `native-fuzz` row of `cli/compiler-profiles.tsv` can
+select another optimizer for one exact compiler: the build prints the
 unavailable and actual profiles, retains every member and replay, and records
 the actual compiler flags, optimizer and profile in the evidence. Other
-compiler versions retry speed. Remove these compatibility rows once the
-upstream compiler defect is fixed.
+compiler versions retry speed. No compiler needs such a row today.
 
 ### No target is left out silently
 
@@ -939,7 +982,7 @@ look unchanged: every run builds every target it runs afresh.
 
 ### The plain and the instrumented builds
 
-The maintained targets pin roc-star 0.9.0-rc1. Its `Fuzz` module declares
+The maintained targets pin roc-star 0.9.0. Its `Fuzz` module declares
 properties and fixed examples, and its `Star` module combines targets into
 suites and measures allocation. Saved inputs and reports from new runs use
 `.roc-star/` when no path is supplied.
@@ -1010,6 +1053,41 @@ an independent fragment encoder. Conduit's platform-free `fuzz-routes` checks
 decoded route parts; pure location tests and paired specs cover its fragment
 layout and browser navigation.
 
+## The reference models
+
+`fuzz/turns` holds the reference semantics of a turn in Roc: a kernel of
+programs as data (`Kernel`), the page from scratch and a turn as "apply
+the event's writes, then render again" (`Meaning`), a second
+specification of the work a turn may do (`Work`), the incremental
+algorithm of `design.md` with one known-bad variant per gap a turn can
+open (`Incremental`), the rules that hold an algorithm to both
+specifications (`Rules`) and the kernel's program generator (`Programs`).
+It imports nothing of the engine or the platform. Its `roc test` searches
+every click sequence of its hand-written programs and of the first
+programs of a tiny generated world, and requires `Model.check_mutants` to
+kill every known-bad variant; its fixed examples and campaigns decode
+programs from bytes.
+
+`fuzz/structure` translates each tree of `trees.txt` into a kernel program
+(`Translation.roc`), and `Vectors.roc` has the kernel write a trace of it
+when the target is tested: the page after each click, the evaluations the
+turn must make, and the traces each known-bad variant gets wrong. `roc
+test` holds the target's value model and count model to them, failing
+naming the trace and the step; every known-bad trace must be rejected at
+the step the kernel rejects it. The target's fixed examples run the same
+trees through the engine. To cover a new shape, add a tree and its clicks
+to `trees.txt`.
+
+A table's changes and its table views are checked by `fuzz/table-changes`
+and `fuzz/view-follow`, each against a model of its own and over every
+session of a small world under `roc test`.
+
+A change to what a turn, a table or a table view means lands in one pull
+request, in this order: `design.md`; the reference in `fuzz/turns` or the
+table target's model; then the engine. When the engine and a reference
+disagree, the reference decides unless `design.md` says otherwise; a
+disagreement between a reference and `design.md` is a design change.
+
 ## Performance
 
 The platform's JavaScript ships with its comments, without a minifier. Its
@@ -1064,11 +1142,156 @@ growth or scaling.
 warm-up, it compares the bytes requested by a keyed write of a table, a write
 of one element of a list in a store cell and of one in local state, and a
 small write, at two sizes. Allocation count alone misses a growing copy made
-by one allocation. Each build asserts the writes that are in place in it and
-prints each that still copies beside its compiler issue: in a shipping build
-the table's rows (roc-lang/roc#12957), and in both a local state's value
-(roc-lang/roc#13012). When a fix lands, move the write into the build's
-asserted list in the script. The guard checks teardown too.
+by one allocation. The script is told each build's lowering, `specialized`
+when the compiler profile builds the fixture with `--specialize=yes` and
+`boxy` otherwise (`SpecSuite.lowering_of`), because the cost follows it: a
+specialized build makes all four writes in place and asserts them, while
+Boxy (on Roc 0.1.0) copies the table's rows, the store cell's list and the
+local state's list, and asserts only the small write, printing the three
+copies beside their defect. When a fix lands, move the write into the
+lowering's asserted list in the script. The guard checks teardown too.
+
+### Scaling gates
+
+The engine advertises work proportional to what a turn changes
+(engine/design.md's complexity budget). Its scaling gates hold real turns
+of app-like programs to that, in every lowering an app may ship, because
+the copies that broke it have depended on whole-program ownership and
+shown in one lowering and not another. A gate drives the engine as the
+host does (`fuzz/scaling-harness/EngineTurn.roc`): it mounts a program
+with a store of real cells and tables and a table view, finds its controls
+in the `Dom.roc` oracle by test id, and clicks one through the driver's
+`event` with the instance moved in, so the turn it measures receives the
+instance uniquely held. Each gate has two halves, which catch different
+regressions:
+
+- **A property** (`EngineTurn.gate!`), whose fixed examples mount the page
+  at n and 4n rows and measure the turn's allocator traffic: the same
+  commands at both sizes, no more retained, and requested bytes within a
+  fixed slack (`Flat`) or below a ratio (`Below`). It catches a copy,
+  which costs bytes in proportion to what it copies. It is a member of
+  `fuzz/suites/FuzzScaling.roc`, so `fuzz-smoke` replays it in CI in its
+  own profile and in the four lowerings of `Targets.lowered_suites`.
+- **`bench` workloads** (`EngineTurn.workload`, roc-star's `Bench.in_place`),
+  which sweep the turn over sizes a factor of 16 apart
+  (`EngineTurn.sizes`) and fit its retired instructions against the
+  workload's declared `max_growth`. They catch a scan that allocates
+  nothing, which no byte count sees, but miss a copy: `memcpy` moves a
+  whole table in fewer instructions than the turn's fixed cost. They live
+  in `fuzz/suites/EngineBench.roc` and run only locally.
+
+`blueprint run scaling` builds `EngineBench.roc` in each lowering, one at
+a time, with the `roc` on PATH (put a nightly first on PATH to measure
+it), checks every property's fixed examples, and runs each workload with
+`bench --fail-on=max-growth,super-linear`. It also holds each workload's
+requested bytes to its `max_growth`, which `bench` reports but does not
+enforce. A turn's instructions drift by a few percent with the allocator's
+heap, from run to run and case to case, so a workload that fails is
+measured once more and fails the task only if it fails again: a
+regression repeats. It ends with a table of every workload's growth for a pull
+request; `bench`'s reports, with the functions that grow and the sites
+that copy, stay under `.build/scaling/<lowering>/bench/`. `--smoke` runs
+the properties only, `--lowering size` one lowering, and naming gates
+runs those. A full run takes a few minutes per compiler.
+
+The table view's gates hold the rest of its budget the same way, and
+also hold each turn's work counters to the exact counts the design names
+at both sizes (`EngineTurn.work`: evaluations, rows created, moved and
+removed): `view-window-scaling` (a change of the window, constant in the
+table and linear in the window; a move within it), `view-query-scaling`
+(a change of query rebuilds in `NLogN` of the table with no row of an
+unchanged window evaluated; an equal query or window is pruned; an event
+writing the table, the query and the window together changes the rows
+drawn once), `view-selection-scaling` (a keyed selection over every row
+drawn re-evaluates the two rows it names) and `table-reclaim-scaling`
+(a writing turn reclaims the previous writing turn's changes in their
+size, not the table's).
+
+A compiler defect that makes a gate copy in some builds is declared in
+`Scaling.known_defects`, for an exact compiler (`roc version`), the
+suite apps and lowerings it shows in (a copy that follows whole-program
+ownership can show in one suite and not another) and the gate's subjects, naming its row in
+design.md's compiler limitations. In those builds the gate's allocation
+rule is expected to fail: the run prints `XFAIL` with the defect, and
+fails with `XPASS` once the defect no longer shows, so the entry is
+removed with the fix. Nothing else is excused: a failure of another rule,
+another subject or another build fails the task, and so does a failed
+example that did not crash. `fuzz-smoke` judges the gates' replays
+against the same table.
+
+To add a workload:
+
+1. Write the program in the gate's property module (or a new member beside
+   `fuzz/keyed-turn-scaling/`, registered in `Targets.fuzz_targets` with
+   suite `fuzz/suites/FuzzScaling.roc` and added to
+   `fuzz/suites/EngineBench.roc`): a store, the site under test, and a
+   button with a test id whose handler is the turn to measure, with
+   `before` controls for any warm-up that puts the page in a session's
+   steady state.
+2. Give the property an example per case at two sizes from
+   `EngineTurn.sizes` that calls `EngineTurn.gate!` with the byte rule the
+   design budgets (`Flat(64)` for work independent of the size,
+   `Below(5)` for linear work) and `Same` commands where the turn draws
+   the same change at every size. Where the budget counts the readers a
+   turn evaluates, hold the count too (`EngineTurn.evaluated`, the
+   engine's evaluation counter at n and 4n): it sees a reader evaluated
+   twice, or an unrelated one evaluated at all, that neither bytes nor
+   instructions show.
+3. Add `EngineTurn.workload({ name, cases: EngineTurn.sizes, setup, max_growth })`
+   to the module's `workloads`, with the budget's class as `max_growth`.
+   A budget that passes over a table's chunk ids (O(chunk + T/chunk),
+   an ordered table's write) is `Linear` with a slope of a fraction of an
+   instruction a row, which a pass over the rows shares the class of:
+   list the workload in `Scaling.per_row_bounds` too, which holds its
+   growth per row to a quarter of a pass over an order's keys a write
+   (`ordered-write pass`, measured in the same build) and to a requested
+   byte a row. A linear budget that forbids a sort goes in
+   `Scaling.straight`, which holds its growth per row level across the
+   sweep. Where
+   a property counts as well as measures (`EngineTurn.counts!`), a pass
+   that evaluates rows fails it even when it allocates nothing.
+4. Run `blueprint run scaling -- GATE` with Roc 0.1.0 and with the latest
+   nightly. Where a compiler defect fails it, list the defect in design.md's
+   compiler limitations and in `Scaling.known_defects`, never by loosening
+   the rule.
+5. Prove the gate: seed the regression it exists to catch (a pass over the
+   table, a copy) and show it fail, then revert.
+
+### The runtime's scaling guards {#the-runtimes-scaling-guards}
+
+The browser runtime applies an already-decided command stream, so its work
+for a batch is linear in the batch and never in the page, and so is the
+Wasm host's: it stages one payload and hands the last command buffer back
+to Roc, never a copy of it. Two guards count that work without a clock.
+
+- `tests/runtime/runtime-scaling.mjs` mounts `tests/apps/runtime-scaling`
+  at n, 2n and 4n rows in Node, through `runtime.mjs` onto a counting
+  document (`tests/runtime/counting-dom.mjs`), and takes turns that each
+  change one text or one row of a short table drawn in the same list. It counts every DOM operation the runtime
+  performs, each step of a traversal included, every lookup, write and
+  visit of the runtime's own tables (the node table, the sites' rows,
+  listeners, observations, the ingress queue), the engine's work counters,
+  the batch's bytes and the host allocator's bytes, allocations and
+  reallocations. A turn must count exactly the same at every size; the
+  mount must be exactly linear (what 2n to 4n rows adds is twice what n to
+  2n adds), and its requested bytes below five times from n to 4n. The
+  turns never write the page's own rows: a table view's turn is linear in
+  its window, and under Boxy on Roc 0.1.0 a keyed write copies its table,
+  so such a turn would measure the engine (its own gates do) rather than
+  the runtime and the host.
+- `tests/browser/jfb-check.mjs --counts` counts each js-framework-benchmark
+  operation in Chrome at two table sizes: the mutations a MutationObserver
+  records and the engine's work counters. Select, swap, remove and add
+  1,000 count the same at both sizes, "update every 10th" writes one text
+  in ten rows and "clear" removes every row. The `each` site's key hashes,
+  key comparisons and kept rows, and the requested bytes, are linear in its
+  list by design and are printed.
+
+`check` runs both at small sizes: the first at 100 to 400 rows on the
+development build, the second at about 1,000 and 2,000 rows. `blueprint run
+runtime-scaling`, local only, runs the first at 2,500 to 10,000 rows on
+development and `--opt=size` builds in each lowering, and the second at
+1,000 and 10,000 rows on an `--opt=size` build of the benchmark.
 
 ## Compilers
 
@@ -1082,36 +1305,45 @@ nightly automatically retries the original work. Remove the branch once the
 upstream fix is available; do not extend a skip to an unverified compiler
 version.
 
-On `nightly-2026-11-18-a520eed` and `nightly-2026-11-19-54c51c9`,
-development Wasm retains native-runner imports and cannot start a worker
-([roc-lang/roc#13195](https://github.com/roc-lang/roc/issues/13195)).
 The complete compatibility match is `cli/compiler-profiles.tsv`: the CLI,
-Roc builders and direct Node CI driver read that same table. They print
-`SKIP` for the unavailable development profile and build with `--opt=size`
-instead. Every story and contract still runs; summaries identify size Wasm,
-and allocation guards use size's expectations. A shared shipping artifact is
-built and measured once, never counted as development coverage. Other
-compiler versions retry development builds automatically. For a manual raw
-build on this nightly, use `roc build --target=wasm32 --opt=size main.roc`;
-`signals.roc serve` selects it automatically. Native builds are unaffected.
-The shipping optimizer makes development rebuilds slower on this nightly.
+Roc builders and direct Node CI driver read that same table. Each row names
+one exact compiler (`roc version`), what it changes and the upstream issue.
+A `wasm32` row substitutes an optimizer for development Wasm: builders
+print `SKIP` for the unavailable profile, every story and contract still
+runs, summaries identify the substituted Wasm and allocation guards use its
+expectations. An `app-build` row adds a flag to every app build and test,
+and an `app-lowering` or `wasm-dev-lowering` row adds one to an app's
+builds, or only to its development Wasm. A row stays only while a compiler
+the repository builds with, the scripts' pinned `roc-stable` or CI's latest
+nightly, is affected; retire it with its compiler.
 
-On `nightly-2026-11-27-f79ae91`, the cached compiler path can crash on
-app builds and tests, even with a fresh cache
+On `nightly-2026-11-30-67e986d`, the cached compiler path can crash on app
+builds and tests, even with a fresh cache
 ([roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572)).
 The app builders, app expectations and `signals.roc` use `--no-cache`
-for this nightly, selected by the `app-build` row in
-`cli/compiler-profiles.tsv`. Raw commands on this nightly may also need
-`--no-cache`. The same optimization modes and behavior checks still run.
+on it, selected by the `app-build` row. Raw commands on this nightly may
+also need `--no-cache`. The same optimization modes and behavior checks
+still run.
 
 On that nightly, Boxy development Wasm can exhaust V8's native call stack
-while encoding recursive worker values. The repository builds the `workers`
-and `deep-payload` fixtures with `--specialize=yes` for development Wasm.
-Their native and shipping builds keep the usual flags. [Roc’s V8 Boxy stack report](https://github.com/roc-lang/roc/issues/12778)
+while encoding recursive worker values (in Chrome on macOS; Linux CI's
+Chrome passes). The repository builds the `workers` and `deep-payload`
+fixtures with `--specialize=yes` for development Wasm through
+`wasm-dev-lowering` rows; their native and shipping builds keep the usual
+flags. [Roc’s V8 Boxy stack report](https://github.com/roc-lang/roc/issues/12778)
 
-CSV Converter can also crash during Boxy lowering on this nightly. Its
-repository builds select `--specialize=yes` and run the same native and
-browser specs. [Roc’s Boxy lowering report](https://github.com/roc-lang/roc/issues/13619)
+On that nightly, Boxy also crashes lowering Log Explorer and the
+`description-preparation` and `write-scaling` fixtures, and intermittently
+CSV Converter's development builds
+([roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619)). Their
+repository builds select `--specialize=yes` through `app-lowering` rows and
+run the same native and browser specs.
+
+On Roc 0.1.0, a Boxy development Wasm build keeps the platform's spec runner
+entry, which the Wasm host never calls, and with it imports of the native
+runner's `roc_test_*` functions, which a worker instance refuses, so every
+job is lost. The `wasm32` row for 0.1.0 builds development Wasm with
+`--opt=size` instead; see design.md's compiler limitations.
 
 A spec a compiler defect keeps from passing is skipped the same way, and
 only through `scripts/src/CompilerSkips.roc`: each entry names the app, the
@@ -1122,18 +1354,16 @@ line per skipped spec, in `check` and `blueprint run spec` alike, counts it
 as skipped (never passed) in the app's summary, and fails when an entry
 names a spec the app does not have. A spec skipped on the development build
 also runs in Chrome on an `--opt=size` build of its app, which it must pass.
-Today that is the Files app's two handle-lifetime specs, for
-[roc-lang/roc#13020](https://github.com/roc-lang/roc/issues/13020). To
-remove a skip, delete its entry once a nightly fixes the defect, with the
-note in `design.md`'s compiler limitations; a nightly not listed already
-runs the spec.
+No spec is skipped today. To remove a skip, delete its entry once a
+nightly fixes the defect, with the note in `design.md`'s compiler
+limitations; a nightly not listed already runs the spec.
 
-The tooling compiler is `nightly-2026-11-27-f79ae91`. The scripts that read
-Roc source or markup import roc-parser, so `roc-stable` moves only to a
-nightly the pinned parser release checks on; toolchains before
-`nightly-2026-11-13-03dce41` cannot resolve the parser's nominal type
-aliases. The scripts and the `signals.roc` tool use basic-cli 0.28.1, which
-checks without warnings on the tooling compiler. `Blueprint.lock` records the
+The tooling compiler is Roc 0.1.0, the first numbered Roc release, from
+[roc-lang/roc's releases](https://github.com/roc-lang/roc/releases/tag/0.1.0).
+The scripts that read Roc source or markup import roc-parser, so
+`roc-stable` moves only to a release the pinned parser release checks on.
+The scripts and the `signals.roc` tool use basic-cli 0.28.1, which checks
+without warnings on the tooling compiler. `Blueprint.lock` records the
 published archive digests for each supported system.
 
 The repository follows roc-automation's three-compiler model:
@@ -1141,7 +1371,7 @@ The repository follows roc-automation's three-compiler model:
 | Compiler | Selected by | Used for |
 |---|---|---|
 | Blueprint's own | The `blueprint` release `Blueprint.roc` names | Evaluating `Blueprint.roc` |
-| `roc-stable` | The nightly tag in `Blueprint.roc` | Running and checking the scripts under `scripts/`, except the keyboard oracle's exporter `scripts/unicode_symbols.roc`, which imports the platform and is built by `roc` |
+| `roc-stable` | The Roc release in `Blueprint.roc`'s `roc_stable` recipe | Running and checking the scripts under `scripts/`, except the keyboard oracle's exporter `scripts/unicode_symbols.roc`, which imports the platform and is built by `roc`; checking each release before it is published |
 | `roc`, the latest Roc nightly | Nothing: whatever `roc-lang/nightlies` published last | Checking, building and testing the platform, the examples, the tests and the docs samples |
 
 The platform floats on purpose: the question each pull request answers is
@@ -1152,9 +1382,13 @@ file outside `scripts/` names a compiler, and `check` fails if one does.
 
 To move `roc-stable`, in one pull request:
 
-1. Change the `Recipes.roc_nightly(...)` tag in `Blueprint.roc`.
-2. Change the `roc` field of every script under `scripts/` that has one to the same tag;
-   `check` fails until they match.
+1. Change the release in the `roc_stable` recipe in `Blueprint.roc`: its
+   download URLs, and the top directory of each archive, which the release
+   names. Every URL must name the same release.
+2. Change the `roc` field of every script under `scripts/` that has one to the
+   same release, as `roc version` prints it (`roc: "0.1.0"`); `check` fails
+   until they match, and Roc itself warns when the field and the running
+   compiler differ.
 3. Run `blueprint update` and commit `Blueprint.lock`.
 4. Run `blueprint run check`.
 
@@ -1260,6 +1494,18 @@ The workflow builds the assets with `blueprint run release` and creates a draft 
 - notes stating both compilers (the `roc` nightly that built and tested it,
   and `roc-stable`), to which the maintainer adds the narrative on GitHub
   before publishing.
+
+Before the draft is created, a second job checks the same assets with
+`roc-stable`, the numbered Roc release, alone:
+`blueprint run release-candidate -- dist-release` (`tests/release/candidate.mjs`)
+checks, builds and mounts every app of the examples archive exactly as its
+`spec.json` names it, against the candidate platform and engine bundles
+served from loopback in place of their release URLs, and runs the engine
+package contract on them. The draft is created only when both jobs pass, so
+a release works with the nightly that built it and with the latest numbered
+Roc release that `roc-stable` names. `check` runs the same check on its
+release dry run, so a pull request meets it first. Run the task on a local
+`blueprint run release` output to check it before dispatching.
 
 For a version `X.Y.Z` the task also runs the API comparison with
 `roc bump --expect X.Y.Z`, so a release whose number is smaller than its API

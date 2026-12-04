@@ -3,12 +3,13 @@ app [main!] {
 	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
 	http: "https://github.com/roc-lang/http/releases/download/1.0.0/6ZUwqYhCS8PU9Mo6MF7oV82ET2o7KYb57CLKDq4cq4sS.tar.zst",
 	parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/6.0.0-rc.5/822J9njyNR1vgyX1KG4ck496dBx3AnLfvn2zHXn15Ksw.tar.zst",
-	roc: "nightly-2026-11-27-f79ae91",
+	roc: "0.1.0",
 }
 
 import cli.OsStr
 import cli.Path
 import src/Checks
+import src/CompilerProfile
 import src/CompilerSkips
 import src/CheckPlan
 import src/FuzzPlan
@@ -137,9 +138,10 @@ main! = |raw_args| {
 		$run,
 		"platform expects",
 		|| {
-			shipped = check!({ program: o.compiler, args: ["test", "platform/main.roc"], cwd: "." }, "roc test platform/main.roc")?
-			engine = check!({ program: o.compiler, args: ["test", "engine/main-fuzz.roc"], cwd: "." }, "roc test engine/main-fuzz.roc")?
-			tool = check!({ program: o.compiler, args: ["test", "cli/main.roc"], cwd: "." }, "roc test cli/main.roc")?
+			cache = CompilerProfile.build_cache(o.nightly).flags
+			shipped = check!({ program: o.compiler, args: ["test"].concat(cache).append("platform/main.roc"), cwd: "." }, "roc test platform/main.roc")?
+			engine = check!({ program: o.compiler, args: ["test"].concat(cache).append("engine/main-fuzz.roc"), cwd: "." }, "roc test engine/main-fuzz.roc")?
+			tool = check!({ program: o.compiler, args: ["test"].concat(cache).append("cli/main.roc"), cwd: "." }, "roc test cli/main.roc")?
 			Ok(shipped.concat(engine).concat(tool))
 		},
 	)?
@@ -243,6 +245,7 @@ main! = |raw_args| {
 	$run = stage!(plan, $run, "example journeys in Chrome", || Targets.example_journeys!(o))?
 	$run = stage!(plan, $run, "js-framework-benchmark", || Targets.jfb!(o, Checked))?
 	$run = stage!(plan, $run, "release dry run", || Release.build!(o, "0.0.1-dryrun", "${o.build_dir}/release"))?
+	$run = stage!(plan, $run, "release candidate", || Release.candidate!(o, "${o.build_dir}/release"))?
 	$run = stage!(plan, $run, "signals.roc", || ToolCheck.run!(o))?
 
 	problems = $run.problems.concat(CheckPlan.called_problems(CheckPlan.stages, $run.called))
@@ -423,13 +426,9 @@ expect case_collisions(["a/B.roc", "a/c.roc", "A2/b.roc", "a/c.roc"]) == []
 ## outside `scripts/` (roc-automation's model; the package compiler floats).
 script_pins! : () => Try(List(Str), _)
 script_pins! = || {
-	blueprint = Path.read_utf8!(Path.utf8("Blueprint.roc"))?
-	tag = match blueprint.split_on("Recipes.roc_nightly(\"") {
-		[_, rest, ..] => rest.split_on("\"").first() ?? ""
-		_ => ""
-	}
-	if tag == "" {
-		return Ok(["Blueprint.roc names no roc-stable nightly"])
+	tag = match stable_release(Path.read_utf8!(Path.utf8("Blueprint.roc"))?) {
+		Ok(release) => release
+		Err(problem) => return Ok([problem])
 	}
 	var $scripts = []
 	for path in SpecSuite.files_with!("scripts", ".roc")? {
@@ -450,7 +449,31 @@ script_pins! = || {
 	Ok($out)
 }
 
-## The scripts `roc-stable` runs pin its tag. The root `roc` builds
+## The numbered Roc release `roc-stable` is, from the one roc-lang/roc
+## release Blueprint.roc downloads. Every download of it must name the same
+## release, so a recipe that mixes two is refused rather than read as one.
+stable_release : Str -> Try(Str, Str)
+stable_release = |blueprint| {
+	prefix = "https://github.com/roc-lang/roc/releases/download/"
+	releases = blueprint.split_on(prefix).drop_first(1).map(|rest| (rest.split_on("\"").first() ?? "").split_on("/").first() ?? "")
+	match releases {
+		[] => Err("Blueprint.roc downloads no roc-stable release from ${prefix}")
+		[release, ..] if release != "" and releases.all(|other| other == release) => Ok(release)
+		_ => Err("Blueprint.roc downloads more than one Roc release for roc-stable: ${Str.inspect(releases)}")
+	}
+}
+
+## The release is read from its download URL, and two releases are refused.
+expect {
+	base = "https://github.com/roc-lang/roc/releases/download"
+	one = "\"${base}/0.1.0/roc-linux_x86_64-0.1.0.tar.gz\"\n\"${base}/0.1.0/roc-linux_arm64-0.1.0.tar.gz\""
+	# Blueprint.roc's own shape: the release ends one quoted URL, and later URLs name it through an interpolation.
+	interpolated = Str.concat("$", "{base}")
+	recipe = "base = \"${base}/0.1.0\"\nmatch system {\n\t\"x86_64-linux\" => Archive(\"${interpolated}/roc.tar.gz\", TarGz, \"roc/roc\")\n}"
+	stable_release(one) == Ok("0.1.0") and stable_release(recipe) == Ok("0.1.0") and stable_release("${one}\n\"${base}/0.2.0/roc.tar.gz\"").is_err() and stable_release("Recipes.roc_nightly(\"nightly-1\")").is_err()
+}
+
+## The scripts `roc-stable` runs pin its release. The root `roc` builds
 ## (`Targets.unicode_symbols_root`) names no compiler, as an app does: `roc`
 ## floats, and a header pin that differs from it is a warning that fails
 ## the build.
@@ -472,12 +495,13 @@ script_pin_problems = |tag, scripts|
 ## A tooling script must pin the tag; the root the package compiler builds
 ## must not pin any compiler.
 expect {
-	tag = "nightly-1"
-	pinned = { path: "scripts/a.roc", text: "app [main!] {\n\troc: \"nightly-1\",\n}\n" }
+	tag = "0.1.0"
+	pinned = { path: "scripts/a.roc", text: "app [main!] {\n\troc: \"0.1.0\",\n}\n" }
 	unpinned = { path: "scripts/b.roc", text: "app [main!] {\n}\n" }
+	nightly = { path: "scripts/c.roc", text: "app [main!] {\n\troc: \"nightly-2026-11-27-f79ae91\",\n}\n" }
 	oracle = { path: Targets.unicode_symbols_root, text: "app [main!] {\n\tpf: \"../platform/main-fuzz.roc\",\n}\n" }
-	pinned_oracle = { path: Targets.unicode_symbols_root, text: "app [main!] {\n\troc: \"nightly-1\",\n}\n" }
-	script_pin_problems(tag, [pinned, unpinned, oracle, pinned_oracle]) == ["scripts/b.roc does not pin roc: \"nightly-1\"", "scripts/unicode_symbols.roc is built by the package compiler, so it must not pin a compiler"]
+	pinned_oracle = { path: Targets.unicode_symbols_root, text: "app [main!] {\n\troc: \"0.1.0\",\n}\n" }
+	script_pin_problems(tag, [pinned, unpinned, nightly, oracle, pinned_oracle]) == ["scripts/b.roc does not pin roc: \"0.1.0\"", "scripts/c.roc does not pin roc: \"0.1.0\"", "scripts/unicode_symbols.roc is built by the package compiler, so it must not pin a compiler"]
 }
 
 ## The spec runner links for every other system it builds for: a worker

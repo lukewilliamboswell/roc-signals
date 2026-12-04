@@ -37,6 +37,13 @@ The engine therefore needs no node table, no erased value registry and no
 type tags: the closure's own captures are the typed storage, and the only
 dispatch is the message.
 
+A site also answers a fourth message, `Describe`, which is a harness's
+question and outside the reactive model (see
+[The probe](../design.md#the-probe)): the site notes what it holds and asks
+its children. It is sent only to a copy of the tree that is then dropped,
+never in a turn, so no site decides anything by it and no answer is read
+back by the engine.
+
 ### Contexts, layers and cells
 
 A site's environment is a typed context:
@@ -780,18 +787,21 @@ The law above is what the engine asks of the compiler, and the compilers the
 platform is built with fall short of it (see
 [Compiler Limitations](../design.md#compiler-limitations)). Through the host's box:
 
-- a write of one element of a list in a store cell, and a small write beside
-  it, are in place in development and shipping (`--opt=size`) builds;
-- a keyed write of a table is in place in a development build, and a
-  shipping build copies the table's rows on each one (roc-lang/roc#12957);
-- a write of a local state's value copies it in both, because a boxed site
-  closure captures it (roc-lang/roc#13012); a table view's ordered keys are
-  captured the same way, which the guard does not measure.
+- with `--specialize=yes`, a keyed write of a table, a write of one element
+  of a list in a store cell, a write of one in a local state and a small
+  write beside them are all in place, in development and shipping
+  (`--opt=size`) builds;
+- with Boxy, which lowers those builds by default, the small write is in
+  place and the other three copy the value written on each write; that is a
+  defect of Roc 0.1.0 alone, and the nightlies since 2026-11-27
+  cannot lower the fixture with Boxy at all (roc-lang/roc#13619). A table
+  view's ordered keys are captured by a boxed site closure as a local
+  state is, which the guard does not measure.
 
 The allocation guard (`tests/runtime/write-scaling.mjs`, development and
-shipping builds of one fixture) asserts the writes that are in place and
-prints, beside its issue, each that is not, so a regression fails and a fix
-shows.
+shipping builds of one fixture, each named with its lowering) asserts the
+writes that are in place in that lowering and prints each that is not,
+beside its defect, so a regression fails and a fix shows.
 
 The same law constrains apps. These patterns copy silently on every update:
 
@@ -881,8 +891,16 @@ State lives in three places, and each is written in its own way:
   cell replaces it. A decision composed second takes its reading from the
   environment `first` returned:
   `draft.update(|_| "").also(Engine.handle_by(draft.signal(), ..))` reads the
-  emptied draft. Both handlers have the same payload type, including when
-  that payload is the files of one event.
+  emptied draft. Writes compose: whatever `first` wrote, a local state or a
+  cell, a table's row included, is what `second` and its reading see. What
+  is computed from state is not recomputed between them. A `derive` or a
+  `resource` layer in that environment, and an `each` row's item, hold the
+  value of the last pass, before this event, until the event's own pass
+  recomputes them; a reading that combines a state `first` wrote with a
+  `derive` of it therefore sees the new state beside the old derived value.
+  A decision that needs a value computed from `first`'s write reads what
+  that value is computed from, not its `derive`. Both handlers have the same
+  payload type, including when that payload is the files of one event.
 - **One event is one atomic transition.** All writes made while an event
   fires are in place before any observation runs.
 - **A reset is a write the transition includes.** The generated reset of a
@@ -974,6 +992,17 @@ Rules:
 | Hide a region with an attribute or class | Its sites stay live | Nodes stay |
 | Write a store cell | The cell and everything mounted survive; its readers refresh | Update only changed holes |
 | Dispose the root | Dispose everything it owns; the instance drops the store | Remove its nodes |
+
+A turn decides each site's structure once, from what the turn left: a
+`when`, `switch` or `remount_on` reads its selector or key once, an `each`
+site reads its list and reconciles once, and a table view changes its rows
+drawn once (see [One turn](#one-turn)). So no scope is disposed and created
+again within one turn. A scope whose branch, case, key or row is the same
+after the turn as before it is kept, whatever the turn wrote between: a
+selector written away and back in one event, or a table's row removed and
+inserted again by one event, leaves its scope as it was. A scope ends
+within a turn only because its identity changed, and the scope created for
+the new identity is new.
 
 State that must survive filtering, pagination or route changes belongs in the
 store: a cell, or a field of a table's row. Keeping a scope alive is never
@@ -1143,11 +1172,24 @@ after the pass refreshes that layer's subtree at its own site, where the
 layers written below it join in the same way. The walk visits the sites on
 the event's path and evaluates nothing outside the subtrees it refreshes.
 
-The walk stops at a site whose block was built since the event descended
-through it. The saved child positions below the site refer to the disposed
-block, and the new block already reflects the turn's writes. A row that
-reuses a slot has its template's positions down to its first such site,
-which also stops the walk. A retained row keeps its slot.
+The walk follows the event's path by child positions, not by identities,
+and the turn may have changed what lies on it. Positions change only where
+the turn built a scope: a `when`, `switch`, `remount_on` or `placeholder`
+that built its block, in the pass or in a refresh the walk made, or a row
+the pass created, which may take the slot of a row it removed. Below such a
+site the event's positions name what the new block holds, not the event's
+path, so the walk never enters a block the turn built: a site that chooses
+its block stops the walk when it built that block after the event came down
+through it. Nothing there waits, since the block was built from the values
+the turn left. Rows of one `each` or table view share their template, so a
+new row in a reused slot has the old row's positions down to its first
+site that chooses its block, which was built with the row and stops the
+walk; a slot that holds no row ends it, and a kept row keeps its slot
+wherever it moves. A written layer whose scope the turn disposed is not
+refreshed anywhere: its value goes with its scope, as if the write had
+never been made, and it counts nothing in `dirty_source_roots`. Nothing is
+lost that a reader could see, since a layer is read only inside its own
+scope, and the event's writes to cells and to surviving layers stand.
 
 Effect results and follow-ups are turns of their own, applied in arrival
 order, except that a report replaced in place keeps the place of its
@@ -1343,7 +1385,8 @@ keys a turn wrote in a table.
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |
-| Effect result lookup | O(in-flight), bounded by the cap | unbounded tables |
+| Admit, deliver, cancel or refuse one request; a stale result | An expected O(1) lookup in the in-flight table, keyed by request id; an exclusive key's check passes over the table, bounded by the cap | a pass over the in-flight table per request; unbounded tables |
+| Dispose a scope that owns requests | O(requests it owns) to cancel or reparent them | O(owned × in-flight) |
 | Mount, rename, dispose or resolve a reference | One map lookup per affected name; duplicate checks visit only names touched by the turn | scanning all references |
 
 `each` is honest about its cost: comparing a new list value with the site's

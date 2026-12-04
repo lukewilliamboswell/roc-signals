@@ -12,18 +12,8 @@ CompilerSkips := [].{
 	## compilers (`roc version`) it fails on, the upstream issue and why.
 	Skip : { example : Str, spec : Str, runner : [Browser], build : [Development], compilers : List(Str), issue : Str, link : Str, reason : Str }
 
-	## The skips. The development Wasm backend keeps a removed `Dict` entry's
-	## file handle alive until its table is dropped (roc-lang/roc#13020), so
-	## these two handle-lifetime specs find live handles in Chrome on a
-	## development build; natively and on an `--opt=size` build they pass,
-	## and the suite runs them on that size build instead.
+	## The skips. Empty while no compiler the repository uses keeps a spec
+	## from passing.
 	skips : List(Skip)
-	skips = [
-		{ example: "files", spec: "table-a-record-keeps-handles-until-the-next-write", runner: Browser, build: Development, compilers: verified_13020, issue: "roc-lang/roc#13020", link: "https://github.com/roc-lang/roc/issues/13020", reason: "the development Wasm backend keeps a removed Dict entry's file handle alive" },
-		{ example: "files", spec: "table-d-retained-handles-count-at-the-bound", runner: Browser, build: Development, compilers: verified_13020, issue: "roc-lang/roc#13020", link: "https://github.com/roc-lang/roc/issues/13020", reason: "the development Wasm backend keeps a removed Dict entry's file handle alive" },
-	]
+	skips = []
 }
-
-## The nightlies on which roc-lang/roc#13020 was verified to fail these specs.
-verified_13020 : List(Str)
-verified_13020 = ["nightly-2026-11-13-03dce41", "nightly-2026-11-14-a87808d", "nightly-2026-11-15-f25da45"]

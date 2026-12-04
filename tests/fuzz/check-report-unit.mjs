@@ -168,13 +168,11 @@ try {
     assert.equal(JSON.parse(fs.readFileSync(path.join(test.directory, "validation.json"))).passed, expected === 0);
     assert.ok(fs.readFileSync(path.join(test.reportDir, "report.json")).equals(before)); checks++;
   }
-  // Compatibility selects a compiler profile, never fewer replay cases.
-  // The exact affected compiler may use size; a future compiler must retry
-  // speed, and the recorded optimizer must match the real command.
+  // Compatibility selects a compiler profile, never fewer replay cases: a
+  // compiler with no native-fuzz row in cli/compiler-profiles.tsv must build
+  // at speed, so a size build recorded for it fails.
   for (const [compilerVersion, optimizer, expected] of [
-    ["nightly-2026-11-18-a520eed", "size", 0],
-    ["nightly-2026-11-19-future", "size", 1],
-    ["nightly-2026-11-18-a520eed", "speed", 1],
+    ["nightly-next", "size", 1],
   ]) {
     const test = fixture({ profile: "fixed-examples-plain-size" });
     const result = cli(test, { compilerVersion, optimizer });
@@ -184,19 +182,17 @@ try {
     if (expected === 0) assert.equal(validation.build.optimizer, "size");
     checks++;
   }
-  for (const compilerVersion of ["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"]) {
-    for (const [overrides, status] of [
-      [{ entry: "fuzz/suites/FuzzRendering.roc", compilerFlags: ["--specialize=no"] }, 0],
-      [{ entry: "fuzz/suites/FuzzRendering.roc" }, 1],
-      [{ entry: "fuzz/suites/FuzzLifecycle.roc", compilerFlags: ["--specialize=no"] }, 0],
-      [{ entry: "fuzz/suites/FuzzLifecycle.roc" }, 1],
-      [{ entry: "entry.roc", compilerFlags: ["--specialize=no"] }, 1],
-      [{ entry: "fuzz/suites/FuzzRendering.roc", compilerVersion: "unit-test", compilerFlags: ["--specialize=no"] }, 1],
-    ]) {
-      const result = cli(fixture(), { compilerVersion, ...overrides });
-      assert.equal(result.status, status, result.stderr);
-      checks++;
-    }
+  // The smoke build's flags are exactly the plain profile's: an added
+  // lowering flag is refused on every compiler and every suite.
+  for (const [overrides, status] of [
+    [{ entry: "fuzz/suites/FuzzRendering.roc" }, 0],
+    [{ entry: "fuzz/suites/FuzzRendering.roc", compilerFlags: ["--specialize=no"] }, 1],
+    [{ entry: "fuzz/suites/FuzzLifecycle.roc", compilerFlags: ["--specialize=no"] }, 1],
+    [{ entry: "entry.roc", compilerFlags: ["--specialize=no"] }, 1],
+  ]) {
+    const result = cli(fixture(), overrides);
+    assert.equal(result.status, status, result.stderr);
+    checks++;
   }
   console.log(`Fixed-report transport contracts: ${checks} checks passed (no Roc compiler or property replay)`);
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

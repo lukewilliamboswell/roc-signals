@@ -3,7 +3,6 @@ import cli.Path
 import cli.Stdout
 import Bundle
 import Project
-import Text
 
 ## `init [DIR]`: create an app, the counter of the documentation's Getting
 ## Started page, in `DIR` (by default, this directory). It writes only files
@@ -46,8 +45,6 @@ Init :: [].{
 		}
 		for step in steps {
 			target = Init.place(dir, step.path)
-			# TODO https://github.com/roc-lang/roc/issues/13221: do not extract
-			# and rejoin parent components from split_on's interior strings.
 			match target.split_last("/") {
 				Ok({ before, .. }) => Path.create_all!(Path.utf8(before))?
 				Err(_) => {}
@@ -78,9 +75,7 @@ Init :: [].{
 	with_platform = |source, url|
 		match source.split_on("platform \"") {
 			[before, rest, ..] => {
-				# TODO https://github.com/roc-lang/roc/issues/13221: preserve
-				# the source after a long release URL without sliced quote parts.
-				after = Text.split(rest, '"').drop_first(1)
+				after = rest.split_on("\"").drop_first(1)
 				"${before}platform \"${url}\"${Str.join_with(after, "\"")}"
 			}
 			_ => source
@@ -90,7 +85,7 @@ Init :: [].{
 	## documentation quotes it by.
 	without_regions : Str -> Str
 	without_regions = |source| {
-		lines = Text.lines(source).drop_if(|line| line.trim().starts_with("# region ") or line.trim().starts_with("# endregion "))
+		lines = source.split_on("\n").drop_if(|line| line.trim().starts_with("# region ") or line.trim().starts_with("# endregion "))
 		Str.join_with(lines, "\n")
 	}
 

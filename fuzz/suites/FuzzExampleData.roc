@@ -6,7 +6,7 @@ app [target] {
 	p3: "../../examples/spreadsheet-lite/fuzz-package.roc",
 	p4: "../../examples/log-explorer/fuzz-package.roc",
 	p5: "../../examples/million-row-explorer/fuzz-package.roc",
-	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0-rc1/47WEERg4Tv2vSQ2YZhenqkxy2TEE38sJpfUkX1UgsRR8.tar.zst",
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
 import star.Star

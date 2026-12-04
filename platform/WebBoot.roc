@@ -77,6 +77,11 @@ WebBoot := [].{
 	## full-range UTC. Each returned record is an immutable sample; another
 	## environment request samples again, and timers supply time through Fired. Pure tests may name only the facts
 	## they need; a program supplies declared queries in their declaration order.
+	## `primary_modifier` is the system's shortcut modifier, the one
+	## `Chord.primary` requires: `Meta` (Command) on macOS and iOS, `Ctrl`
+	## elsewhere and by default. It is fixed for the instance; show it in
+	## shortcut hints ("⌘B" or "Ctrl+B") rather than building a second
+	## keymap from it.
 	Boot := {
 		url : Str ?? "/",
 		storage : List((Str, Str)) ?? [],
@@ -91,6 +96,7 @@ WebBoot := [].{
 		languages : List(Str) ?? ["en-US"],
 		zone : Zone ?? utc,
 		save_in_place : Bool ?? False,
+		primary_modifier : [Ctrl, Meta] ?? Ctrl,
 	}.{
 
 		## Compare all boot facts, including the initial storage and browser
@@ -143,11 +149,25 @@ WebBoot := [].{
 		}
 		length = (boot_u32(bytes, $at + 1) ? |reason| "${context} ${reason}").to_u64()
 		start = $at + 5
-		if length != bytes.len() - start {
-			return Err("${context} truncated body or trailing bytes")
+		if length > bytes.len() - start {
+			return Err("${context} truncated body")
 		}
 		files = FileCapabilities.decode(bytes.sublist({ start, len: length })) ? |reason| "${context} ${reason}"
-		Ok({ facts: { ..$boot, save_in_place: files.save_in_place }, files })
+		after_files = start + length
+		modifier_context = "contract: boot section ${primary_modifier_section.to_str()} (primary-modifier)"
+		if bytes.get(after_files) != Ok(primary_modifier_section) {
+			return Err("${modifier_context} missing, unknown, repeated or out of order")
+		}
+		modifier_length = (boot_u32(bytes, after_files + 1) ? |reason| "${modifier_context} ${reason}").to_u64()
+		if modifier_length != 1 or bytes.len() != after_files + 6 {
+			return Err("${modifier_context} expected a one-byte body at the end of boot")
+		}
+		primary_modifier = match bytes.get(after_files + 5) {
+			Ok(1) => Ctrl
+			Ok(2) => Meta
+			_ => return Err("${modifier_context} expected 1 (Ctrl) or 2 (Meta)")
+		}
+		Ok({ facts: { ..$boot, save_in_place: files.save_in_place, primary_modifier }, files })
 	}
 
 	## Encode only the declared app-visible facts, without mount or startup data.
@@ -172,7 +192,12 @@ WebBoot := [].{
 		}
 		zone_bytes = put_section(put_section(seed, 9, languages), 10, $offsets)
 		body = boot.session.fold(put_u32([if (boot.session_available) 1 else 0], boot.session.len().to_u32_wrap()), |bytes, (key, value)| put_str(put_str(bytes, key), value))
-		put_section(put_section(zone_bytes, 11, body), FileCapabilities.section, FileCapabilities.encode({ save_in_place: boot.save_in_place, max_save_bytes }))
+		files = put_section(put_section(zone_bytes, 11, body), FileCapabilities.section, FileCapabilities.encode({ save_in_place: boot.save_in_place, max_save_bytes }))
+		code = match boot.primary_modifier {
+			Ctrl => 1
+			Meta => 2
+		}
+		put_section(files, primary_modifier_section, [code])
 	}
 
 	## The boot value of a declared storage key, or `Missing` if it has none.
@@ -230,6 +255,11 @@ WebBoot := [].{
 		Ok({})
 	}
 }
+
+## Boot's last section: the system's shortcut modifier, after the file
+## capabilities. Its tag follows the declaration-only sections 16 and 17.
+primary_modifier_section : U8
+primary_modifier_section = 18
 
 put_u32 : List(U8), U32 -> List(U8)
 put_u32 = |buf, v| buf.append(v.to_u8_wrap()).append(v.shr_zf_wrap(8).to_u8_wrap()).append(v.shr_zf_wrap(16).to_u8_wrap()).append(v.shr_zf_wrap(24).to_u8_wrap())
@@ -651,3 +681,21 @@ read_default = |bytes| WebBoot.read_environment(bytes, [])
 
 write_default : WebBoot.Boot -> List(U8)
 write_default = |boot| WebBoot.write_environment(boot, FileCapabilities.defaults.max_save_bytes)
+
+## The primary modifier is boot's last section: Meta survives the wire, and
+## a missing section, a code other than 1 or 2, a longer body and trailing
+## bytes are each refused rather than read as Control.
+expect {
+	meta = write_default({ primary_modifier: Meta })
+	ctrl = write_default({})
+	without = ctrl.drop_last(6)
+	{
+		meta: read_default(meta).map_ok(|boot| boot.primary_modifier),
+		ctrl: read_default(ctrl).map_ok(|boot| boot.primary_modifier),
+		missing: read_default(without).is_err(),
+		zero: read_default(without.concat(put_section([], 18, [0]))).is_err(),
+		three: read_default(without.concat(put_section([], 18, [3]))).is_err(),
+		long: read_default(without.concat(put_section([], 18, [2, 0]))).is_err(),
+		trailing: read_default(meta.append(0)).is_err(),
+	} == { meta: Ok(Meta), ctrl: Ok(Ctrl), missing: True, zero: True, three: True, long: True, trailing: True }
+}

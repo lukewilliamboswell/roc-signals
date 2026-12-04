@@ -10,7 +10,8 @@ import pf.Dom
 ## rows is measured for each kind of site: a table view whose row template
 ## has a text hole, one whose template is static, an `each` with a key hole,
 ## and, as controls, n static children and n static children with a handler
-## each. Two turns are measured on a table view of n and 4n rows mounted
+## each, and n static children mounted through `Core.mount`, the path the
+## test harnesses take. Two turns are measured on a table view of n and 4n rows mounted
 ## beforehand: one that rewrites every row (`update_all`), so every drawn
 ## row is marked and settled, and one that leaves every other row of 2n. The 4n
 ## case must request less than six times the bytes of the n case (a
@@ -22,7 +23,7 @@ import pf.Dom
 ## The repository builds this target in the development, shipping and
 ## both speed lowerings (`Targets.lowered_suites`), since a lost hold on a
 ## column or the route list has shown in some of them only.
-Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
+Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
 
 Input : { site : Site, count : U64 }
 
@@ -60,10 +61,10 @@ table_view_program = |table, hole| Engine.program_store(
 
 ## A table view and a button whose click is the measured turn: a rewrite of
 ## n rows, or a table of the odd rows of 2n, so that n rows leave the view.
-## The removal is a whole table, not n keyed removes: under `--opt=speed`
-## n keyed removes through a decision's write copy the rows each time
-## (roc-lang/roc#12957, recorded in design.md), which is not what this
-## gate holds to.
+## The removal is a whole table, not n keyed removes: n keyed removes
+## through a decision's write have copied the rows each time (the shape of
+## roc-lang/roc#13624, which `TableCore.keyed_write` works around), and the
+## table-write scaling gate, not this one, holds keyed writes.
 turn_program = |n, remove| Engine.program_store(
 	{},
 	|| store.with_initial(cells.items, rows(if (remove) 2 * n else n)),
@@ -145,6 +146,16 @@ children_program = |n, handler| Engine.program(
 	),
 )
 
+## n static children mounted by `Core.mount`, which reaches `mount_elem`
+## from another caller than a program's mount: a block borrowed on this
+## path once made the harnesses' mount of n children quadratic while a
+## program's stayed linear.
+core_children_len : U64 -> U64
+core_children_len = |n| {
+	(_, cmds) = Core.take_cmds(Core.mount(Core.element("ul", [], (0.U64).until(n).fold(List.with_capacity(n), |acc, _| acc.append(Core.element("li", [], [Core.text("x")]))))), [])
+	cmds.len()
+}
+
 ## The length of the first render's commands. Everything else the mount
 ## built is dropped before it returns.
 mount_len : Input -> U64
@@ -154,6 +165,7 @@ mount_len = |{ site, count }| match site {
 	Each => init_len(each_program(count))
 	Children => init_len(children_program(count, False))
 	HandlerChildren => init_len(children_program(count, True))
+	CoreChildren => core_children_len(count)
 	RewriteTurn | RemoveTurn => crash "row-mount-scaling: a turn is measured by measured_turn!"
 }
 
@@ -173,7 +185,13 @@ measured! = |input, label| if input.site == RewriteTurn or input.site == RemoveT
 	{ len, stats }
 }
 
-## The ratio the 4n case's requested bytes must stay below.
+## The ratio the 4n case's requested bytes must stay below. Not five: a
+## hash table that grows by steps (the table's rows, an `each`'s key
+## index) puts linear work anywhere from four to eight times the bytes
+## at 4n, as n and 4n fall between its steps, and specialized builds
+## request 5.0 to 5.3 times for `insert`, `put` and `apply` into an
+## empty table and an `each` of 100 rows. A copy of everything on
+## every write requests about sixteen.
 bound : U64
 bound = 6
 
@@ -203,21 +221,22 @@ test! = |input| {
 }
 
 sites : List(Site)
-sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, RewriteTurn, RemoveTurn]
+sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
 
 fuzz_target = Fuzz.target_with!({
 	name: "row-mount-scaling",
-	examples: sites.map(|site| [1.U64, 500, 2000].map(|count| Fuzz.example({ name: "${Str.inspect(site)}-${count.to_str()}", revision: "1", make: || { site, count } }))).join(),
+	examples: sites.map(|site| [100.U64, 500, 2000].map(|count| Fuzz.example({ name: "${Str.inspect(site)}-${count.to_str()}", revision: "1", make: || { site, count } }))).join(),
 	generator: {
 		site: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 7 {
+			|byte| match byte % 8 {
 				0 => TableViewHole
 				1 => TableViewStatic
 				2 => Each
 				3 => Children
 				4 => HandlerChildren
-				5 => RewriteTurn
+				5 => CoreChildren
+				6 => RewriteTurn
 				_ => RemoveTurn
 			},
 		),

@@ -140,11 +140,12 @@ Seq(k, s) :: { chunks : List(List({ sort : s, key : k })), count : U64, limit : 
 	## the chunk sizes and the entries returned.
 	slice : Seq(k, s), { start : U64, count : U64 } -> List({ sort : s, key : k })
 	slice = |seq, { start, count }| {
-		var $out = List.with_capacity(count.min(seq.count - start.min(seq.count)))
+		want = count.min(seq.count - start.min(seq.count))
+		var $out = List.with_capacity(want)
 		var $skipped = 0
 		var $chunk = 0
 		chunks = seq.chunks
-		while $chunk < chunks.len() and $out.len() < count {
+		while $chunk < chunks.len() and $out.len() < want {
 			current = match chunks.get($chunk) {
 				Ok(c) => c
 				Err(_) => crash "Seq.slice: chunk index"
@@ -154,7 +155,13 @@ Seq(k, s) :: { chunks : List(List({ sort : s, key : k })), count : U64, limit : 
 				$skipped = $skipped + size
 			} else {
 				from = if (start > $skipped) start - $skipped else 0
-				$out = $out.concat(current.sublist({ start: from, len: (count - $out.len()).min(size - from) }))
+				end = from + (want - $out.len()).min(size - from)
+				var $i = from
+				while $i < end {
+					entry = current.get($i) ?? crash "Seq.slice: entry index"
+					$out = $out.append(entry)
+					$i = $i + 1
+				}
 				$skipped = $skipped + size
 			}
 			$chunk = $chunk + 1

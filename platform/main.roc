@@ -109,9 +109,9 @@ Step : { cmds : List(U8), state : Handle, work : List(U8) }
 ## the site tree beside it. The host neither inspects nor shares either part.
 ## The nested boxed Iter is the narrow #12953 workaround for sites containing
 ## functions: https://github.com/roc-lang/roc/issues/12953.
-## TODO https://github.com/roc-lang/roc/issues/13012: keeping the store outside
-## that closure avoids borrowed capture updates;
-## local site storage remains affected by https://github.com/roc-lang/roc/issues/13012.
+## The store stays outside that closure, so no site captures it. Under Boxy a
+## sparse write of a large store cell, table or local state still copies it
+## (design.md, compiler limitations: the Boxy sparse-write row: Roc 0.1.0 only).
 Handle : Box({ store : Store, sites : Box(Iter(EngineHost.Sites(Store))) })
 
 ## The handle over the state the host keeps until its next call.

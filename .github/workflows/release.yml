@@ -1,8 +1,11 @@
 name: Release
 
 # Dispatched by a maintainer with a version. The build job runs
-# `blueprint run release`, the same task `check` runs as its dry run, and
-# uploads the assets. The publish job, which runs no repository code,
+# `blueprint run release`, the same task `check` runs as its dry run, with
+# the latest Roc nightly, and uploads the assets. The stable job checks those
+# assets with `roc-stable`, the numbered Roc release Blueprint.roc pins, so a
+# release is published only when it works on both compilers. The publish job,
+# which runs no repository code,
 # creates a *draft* GitHub release with those exact files and the generated
 # notes; the maintainer writes the release narrative on GitHub and publishes
 # it. Release notes live on GitHub releases, not in the repository.
@@ -81,9 +84,37 @@ jobs:
           path: dist-release/
           if-no-files-found: error
 
+  # The release just built, unchanged, with `roc-stable` alone: every
+  # archived example is checked, built and mounted against the candidate
+  # bundles, served from loopback in place of their release URLs, and the
+  # engine package contract runs on them. Blueprint fetches `roc-stable` from
+  # Blueprint.roc's recipe and checks it against Blueprint.lock, so the
+  # version is named in one place and no other compiler is installed.
+  stable:
+    name: Check with roc-stable
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@2b0ffc9c556f465759ca81055bb819c7e15624eb
+        with:
+          cache: 'true'
+          cache-workload: release-candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-candidate
+          path: dist-release
+      - run: blueprint run release-candidate -- dist-release
+        shell: bash .github/retry-roc-downloads.sh {0}
+
   publish:
     name: Publish draft
-    needs: build
+    needs: [build, stable]
     runs-on: ubuntu-24.04
     environment: release
     permissions:

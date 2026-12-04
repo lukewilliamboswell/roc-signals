@@ -85,7 +85,7 @@ function checkTrace(trace, observations) {
 function nativeHost() {
   if (process.platform === "darwin" && process.arch === "arm64") return "arm64mac";
   if (process.platform === "linux" && process.arch === "x64") return "x64musl";
-  throw new Error("roc-star 0.9.0-rc1 has no native platform for this host");
+  throw new Error("roc-star 0.9.0 has no native platform for this host");
 }
 
 // Covered and plain profiles use exactly this validator. Expected names and
@@ -171,9 +171,6 @@ async function main(argv) {
     const entry = options.buildCommand[4];
     const output = options.buildCommand[5];
     const expected = ["build", `--opt=${optimizer}`, "--timings", entry, output];
-    if (["nightly-2026-11-24-ff5e544", "nightly-2026-11-25-d5a4f1e"].includes(options["compiler-version"]) && ["fuzz/suites/FuzzRendering.roc", "fuzz/suites/FuzzLifecycle.roc"].includes(entry)) {
-      expected.push("--specialize=no");
-    }
     need(options.buildCommand.length === expected.length + 1 && isDeepStrictEqual(options.buildCommand.slice(1), expected), "unexpected smoke compiler flags");
     need(typeof output === "string" && output.startsWith("--output=") && path.resolve(cwd, output.slice(9)) === binary, "smoke output path mismatch");
     need(typeof entry === "string" && entry.endsWith(".roc") && !path.isAbsolute(entry) && path.resolve(cwd, entry).startsWith(cwd + path.sep), "missing relative target entry");

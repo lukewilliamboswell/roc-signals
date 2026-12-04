@@ -120,6 +120,7 @@ Todos := [TodoList].{
 		where [r.store : () -> Engine.Reach(r, _)]
 	row = |key, todo| {
 		title = todo.signal().map(|held| held.title)
+		remove = title.map(|text| "Remove ${text}")
 		Html.li(
 			[],
 			[
@@ -132,8 +133,8 @@ Todos := [TodoList].{
 				Engine.text_s(title),
 				Html.icon_button(
 					"x",
-					title.map(|text| "Remove ${text}"),
-					"remove",
+					remove,
+					[Engine.class("remove"), Engine.attr_s("title", remove)],
 					Engine.handle_by(key, |id, _| [Todos.cells.todos.update(|table| table.remove(id))]),
 				),
 			],

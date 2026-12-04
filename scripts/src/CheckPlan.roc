@@ -41,8 +41,8 @@ CheckPlan := [].{
 	## and the key contracts; part 3 the docs samples and the
 	## js-framework-benchmark; part 4 the runtime's
 	## contract tests on the test apps and the stages beside them; part 5 the
-	## examples' journeys, the release dry run and the tool, which runs from
-	## the dry run's copy. Each part also runs every per-app stage for its
+	## examples' journeys, the release dry run, its check with `roc-stable`
+	## and the tool, which runs from the dry run's copy. Each part also runs every per-app stage for its
 	## own apps.
 	stages : List(Stage)
 	stages = [
@@ -80,6 +80,7 @@ CheckPlan := [].{
 		{ name: "example journeys in Chrome", placement: Part(5) },
 		{ name: "js-framework-benchmark", placement: Part(3) },
 		{ name: "release dry run", placement: Part(5) },
+		{ name: "release candidate", placement: Part(5) },
 		{ name: "signals.roc", placement: Part(5) },
 	]
 
@@ -102,7 +103,7 @@ CheckPlan := [].{
 			webs: ["unsafe-html", "tests/apps/effects", "controls", "services", "workers", "files", "file-effects", "handoffs", "ports", "markup", "description-preparation", "startup", "startup-corpus", "startup-queue", "placeholder-retention", "construction", "table", "outbox", "dbg", "dbg-job-only", "prepared", "tasks", "deep-payload", "prerender", "crypto"],
 			sized: ["startup-queue", "placeholder-retention"],
 		}
-		"runtime unit tests" => { natives: [], webs: ["write-scaling"], sized: ["write-scaling"] }
+		"runtime unit tests" => { natives: [], webs: ["write-scaling", "runtime-scaling"], sized: ["write-scaling"] }
 		"example journeys in Chrome" => { natives: [], webs: ["worker-lab", "reading-list", "status-page", "log-explorer", "million-row-explorer", "conduit"], sized: [] }
 		"release dry run" => { natives: [], webs: SpecSuite.apps, sized: [] }
 		_ => { natives: [], webs: [], sized: [] }
@@ -215,9 +216,10 @@ CheckPlan := [].{
 	}
 
 	## The stages that need what another stage made in the same run: the
-	## tool runs from the release dry run's copy, so they share a part.
+	## release candidate check and the tool run on the release dry run's
+	## assets, so they share its part.
 	together : List((Str, Str))
-	together = [("signals.roc", "release dry run")]
+	together = [("release candidate", "release dry run"), ("signals.roc", "release dry run")]
 
 	## What a run was asked for: the whole gate, or one part of it.
 	Selection : [Whole, OnePart({ index : U64, total : U64 })]

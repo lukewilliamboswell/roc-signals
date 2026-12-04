@@ -83,7 +83,7 @@ check_case = |word| {
 			match want {
 				Accepted =>
 					id == Admitted(reserved.next) and
-						changed.live == reserved.live.append({ id: reserved.next, path: [1, 2], sub: delivery == 1, progress: delivery == 2, exclusive: key }) and
+						changed.live == reserved.live.insert(reserved.next, { id: reserved.next, path: [1, 2], sub: delivery == 1, progress: delivery == 2, exclusive: key }) and
 							changed.queue == reserved.queue and
 								changed.counts == { ..reserved.counts, issued: reserved.counts.issued + 1 } and
 									changed.next == reserved.next + 1

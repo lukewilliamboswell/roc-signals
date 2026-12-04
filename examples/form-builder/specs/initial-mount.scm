@@ -31,6 +31,8 @@
     (click (role button :name "Settings f2"))
     (expect-checked (label "Required f2") true)
     (expect-visible (role button :name "Move up f1"))
+    (expect-attr (role button :name "Move up f1") "title" "Move up f1")
+    (expect-attr (role button :name "Delete f1") "class" "button-danger button-sm")
     (expect-visible (role button :name "Move down f1"))
     (expect-visible (role button :name "Delete f1"))
     (expect-visible (role region :name "Preview field f1"))
