@@ -851,7 +851,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `wire-encode-scaling`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -877,13 +877,20 @@ bytes at 4n (five for the oracle's work, which grows no hash table by
 steps), release everything it allocated, and give the expected
 commands, rows or output; one keyed write of a table drawn through a
 table view (`keyed-turn-scaling`), which must request at most a fixed few
-more bytes at 4n, retain no more, and emit the same commands; and the
+more bytes at 4n, retain no more, and emit the same commands; the
 turns of `cell-turn-scaling`: a store cell's or a local state's write
 beside unrelated sites, routing down a deep path or past wide siblings,
 a written layer with many child sites, a decision of many writes, and
 two writes of one event met by one reader, each of which must also
-evaluate exactly its readers at both sizes. The last two are
-the property halves of scaling gates whose `bench` workloads run only
+evaluate exactly its readers at both sizes; the effect channel's turns
+(`effects-scaling`: admitting, answering, cancelling and refusing one
+request, a stale result, a subscription's message, a reference's command
+and a document key, with k requests in flight and with n unrelated sites,
+and disposing a scope that owns k requests, which must stay below five
+times the bytes at 4k), held to the same rules and to exact effect
+counters; and a boot of n and 4n initial rows, declaration bytes and
+saved storage entries (`boot-scaling`), below five times the bytes at 4n.
+These are the property halves of scaling gates whose `bench` workloads run only
 locally ([Scaling gates](#scaling-gates)). An ownership loss that makes one of these quadratic has
 shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
@@ -891,13 +898,15 @@ shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `--opt=speed --specialize=yes`, and replays each selected member's fixed
 examples on every one of those builds, beside its own profile's replay.
 
-`wire-encode-scaling` is the same kind of gate for worker payloads: it
-encodes and decodes n and 8n items of each container shape through
-`WireCodec` and holds the 8n one below 24 times the bytes of the n one. It
-sits in `fuzz/suites/FuzzCodecs.roc` and is replayed in that suite's
-specialized profile only, because under Boxy every derived encode of
-refcounted items copies its output (design.md's compiler limitations); it
-moves into `FuzzScaling` once the compiler is fixed.
+`wire-encode-scaling` and `port-json-scaling` are the same kind of gate
+for worker payloads and port messages: each encodes and decodes n and 8n
+items of each container shape through `WireCodec` or `PortJson` and holds
+the 8n one below 24 times the bytes of the n one. Both are `FuzzScaling`
+members, so the shipping `--opt=size` lowering is measured. Under Boxy a
+derived encode of refcounted items copies its output (design.md's compiler
+limitations): `Scaling.known_defects` lists the compilers, lowerings and
+subjects (`wire-encode-scaling <shape> encode`) where it shows, the replay
+prints `XFAIL` there, and an `XPASS` flags the compiler's fix.
 
 The driver builds each selected suite once, verifies its complete
 `--list-targets` inventory, then selects each member with `--target=NAME`.

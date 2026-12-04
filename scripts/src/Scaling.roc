@@ -96,6 +96,13 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
+			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "dev", "speed-specialize-no"],
+			subjects: ["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight"].map(|op| "effects-scaling ${op}").concat(["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight"].map(|op| "effects ${op}")),
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an effect turn copies and retains the in-flight request table under Boxy; fixed after 0.1.0",
+		},
+		{
+			compiler: "0.1.0",
 			suites: [Scaling.suite],
 			lowerings: ["speed"],
 			subjects: keyed_turn(["remove"]),
@@ -107,6 +114,34 @@ Scaling := [].{
 			lowerings: ["speed"],
 			subjects: keyed_turn(["remove"]),
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13087: a table's keyed removal (TableCore.drop_key) copies the rows in an engine turn",
+		},
+		{
+			compiler: "nightly-2026-11-30-67e986d",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "dev", "speed-specialize-no"],
+			subjects: ["Records", "Tuples", "Tags", "Lists", "Dict"].map(|s| "wire-encode-scaling ${s} encode"),
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
+		},
+		{
+			compiler: "0.1.0",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "dev", "speed-specialize-no"],
+			subjects: ["Records", "Tuples", "Tags", "Lists", "Dict"].map(|s| "wire-encode-scaling ${s} encode"),
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
+		},
+		{
+			compiler: "nightly-2026-11-30-67e986d",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "speed-specialize-no"],
+			subjects: ["Records", "Texts"].map(|s| "port-json-scaling ${s} encode"),
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
+		},
+		{
+			compiler: "0.1.0",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "speed-specialize-no"],
+			subjects: ["Records", "Texts"].map(|s| "port-json-scaling ${s} encode"),
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
 		},
 	]
 

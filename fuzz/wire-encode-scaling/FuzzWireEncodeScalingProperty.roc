@@ -14,14 +14,14 @@ import engine.WireCodec
 ##
 ## A lost unique hold on the writer copies the whole output at every item
 ## written, so a 1 MB payload took seconds to encode
-## (https://github.com/lukewilliamboswell/roc-signals/issues/325). Under
-## Boxy (`--opt=size`, `--opt=dev`) every derived encode of refcounted items
-## still does, a compiler defect (https://github.com/roc-lang/roc/issues/13667)
-## listed in design.md's compiler limitations,
-## so this target is replayed in the specialized fuzz profile of
-## `FuzzCodecs`. Move it into `FuzzScaling`, whose members
-## `Targets.lowered_suites` replays in every lowering, once the compiler is
-## fixed.
+## (https://github.com/lukewilliamboswell/roc-signals/issues/325). The
+## target is a member of `FuzzScaling`, which `Targets.lowered_suites`
+## replays in every lowering an app may ship, `--opt=size` first. Where a
+## compiler's derived encode copies its output under Boxy
+## (https://github.com/roc-lang/roc/issues/13667, listed in design.md's
+## compiler limitations), `Scaling.known_defects` names the compiler, the
+## lowerings and the subjects (`wire-encode-scaling <shape> <step>`), so the
+## replay expects the byte rule to fail there and fails once it passes.
 Shape : [Records, Tuples, Tags, Lists, Dict]
 
 Input : { shape : Shape, count : U64 }
@@ -71,10 +71,15 @@ measured! : (() => Bool), Str, Str => { value : Bool, stats : Star.Stats }
 measured! = |work, step, label| {
 	{ value, stats } = Star.measure!(step, work)
 	if stats.exit_live_allocs > stats.entry_live_allocs or stats.exit_live_bytes > stats.entry_live_bytes {
-		crash "wire-encode-scaling: the ${step} of ${label} kept allocations past its return: ${Str.inspect(stats)}"
+		crash "${subject(label, step)}: retained allocations past its return: ${Str.inspect(stats)}"
 	}
 	{ value, stats }
 }
+
+## The subject a failure names, as `Scaling.known_defects` lists it:
+## `wire-encode-scaling <shape> <step>`, from a label `<shape> of <count>`.
+subject : Str, Str -> Str
+subject = |label, step| "wire-encode-scaling ${label.split_on(" of ").first() ?? label} ${step}"
 
 ## How many times more items the large payload has.
 growth : U64
@@ -87,7 +92,7 @@ bound = 24
 bounded : Star.Stats, Star.Stats, Str, Str -> {}
 bounded = |small, large, step, label|
 	if large.requested_bytes >= small.requested_bytes * bound {
-		crash "wire-encode-scaling: the ${step} of ${growth.to_str()} times ${label} items requested ${large.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.requested_bytes.to_str()} of ${label}"
+		crash "${subject(label, step)}: bytes grew: the ${step} of ${growth.to_str()} times ${label} items requested ${large.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.requested_bytes.to_str()} of ${label}"
 	} else {
 		{}
 	}

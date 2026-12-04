@@ -11,6 +11,10 @@ app [target] {
 	p8: "../view-query-scaling/fuzz-package.roc",
 	p9: "../view-selection-scaling/fuzz-package.roc",
 	p10: "../table-reclaim-scaling/fuzz-package.roc",
+	p11: "../effects-scaling/fuzz-package.roc",
+	p12: "../wire-encode-scaling/fuzz-package.roc",
+	p13: "../port-json-scaling/fuzz-package.roc",
+	p14: "../boot-scaling/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
@@ -26,6 +30,10 @@ import p7.FuzzViewWindowScalingProperty
 import p8.FuzzViewQueryScalingProperty
 import p9.FuzzViewSelectionScalingProperty
 import p10.FuzzTableReclaimScalingProperty
+import p11.FuzzEffectsScalingProperty
+import p12.FuzzWireEncodeScalingProperty
+import p13.FuzzPortJsonScalingProperty
+import p14.FuzzBootScalingProperty
 
 target = Star.suite([
 	FuzzRowMountScalingProperty.target,
@@ -39,4 +47,8 @@ target = Star.suite([
 	FuzzViewQueryScalingProperty.target,
 	FuzzViewSelectionScalingProperty.target,
 	FuzzTableReclaimScalingProperty.target,
+	FuzzEffectsScalingProperty.target,
+	FuzzWireEncodeScalingProperty.target,
+	FuzzPortJsonScalingProperty.target,
+	FuzzBootScalingProperty.target,
 ])

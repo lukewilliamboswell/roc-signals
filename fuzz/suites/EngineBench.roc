@@ -12,6 +12,8 @@ app [target] {
 	p5: "../view-query-scaling/fuzz-package.roc",
 	p6: "../view-selection-scaling/fuzz-package.roc",
 	p7: "../table-reclaim-scaling/fuzz-package.roc",
+	p8: "../effects-scaling/fuzz-package.roc",
+	p9: "../boot-scaling/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
@@ -24,6 +26,8 @@ import p4.FuzzViewWindowScalingProperty
 import p5.FuzzViewQueryScalingProperty
 import p6.FuzzViewSelectionScalingProperty
 import p7.FuzzTableReclaimScalingProperty
+import p8.FuzzEffectsScalingProperty
+import p9.FuzzBootScalingProperty
 
 target = Star.suite(
 	[
@@ -35,6 +39,8 @@ target = Star.suite(
 		FuzzViewQueryScalingProperty.target,
 		FuzzViewSelectionScalingProperty.target,
 		FuzzTableReclaimScalingProperty.target,
+		FuzzEffectsScalingProperty.target,
+		FuzzBootScalingProperty.target,
 	]
 		.concat(FuzzKeyedTurnScalingProperty.workloads)
 		.concat(FuzzOrderedWriteScalingProperty.workloads)
@@ -43,5 +49,7 @@ target = Star.suite(
 		.concat(FuzzViewWindowScalingProperty.workloads)
 		.concat(FuzzViewQueryScalingProperty.workloads)
 		.concat(FuzzViewSelectionScalingProperty.workloads)
-		.concat(FuzzTableReclaimScalingProperty.workloads),
+		.concat(FuzzTableReclaimScalingProperty.workloads)
+		.concat(FuzzEffectsScalingProperty.workloads)
+		.concat(FuzzBootScalingProperty.workloads),
 )
