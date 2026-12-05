@@ -356,7 +356,7 @@ Targets := [].{
 	## from covered build_fuzz_all!; it never supplies a campaign.
 	smoke_build_job : SpecSuite.Options, Fuzz -> Proc.Job
 	smoke_build_job = |o, t| {
-		args = ["build", "--opt=${Targets.fuzz_opt(o)}", "--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"]
+		args = ["build", "--opt=${Targets.fuzz_opt(o)}"].concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"])
 		{ program: o.compiler, args, cwd: o.root }
 	}
 
@@ -498,8 +498,12 @@ Targets := [].{
 			if fuzzes.any(|member| member.suite == entry.suite) {
 				suite_dir = "${o.build_dir}/fuzz-lowered/${entry.suite.drop_suffix(".roc")}"
 				for build in entry.builds {
-					SpecSuite.fresh_dir!("${suite_dir}/${build.label}")?
-					$builds = $builds.append({ suite: entry.suite, label: build.label, exe: "${suite_dir}/${build.label}/target", job: { program: o.compiler, args: ["build"].concat(build.flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", entry.suite, "--output=${suite_dir}/${build.label}/target"]), cwd: o.root } })
+					if build.label == "speed" and Targets.fuzz_opt(o) != "speed" {
+						Proc.note!("SKIP ${entry.suite} (speed) on ${o.nightly}: native-fuzz profile substitutes --opt=${Targets.fuzz_opt(o)}")
+					} else {
+						SpecSuite.fresh_dir!("${suite_dir}/${build.label}")?
+						$builds = $builds.append({ suite: entry.suite, label: build.label, exe: "${suite_dir}/${build.label}/target", job: { program: o.compiler, args: ["build"].concat(build.flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", entry.suite, "--output=${suite_dir}/${build.label}/target"]), cwd: o.root } })
+					}
 				}
 			}
 		}

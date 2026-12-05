@@ -240,19 +240,15 @@ exercise = |bytes, keep| {
 
 test! : List(U8) => Fuzz.Outcome
 test! = |bytes| {
-	cycle = Star.measure!(
-		"service scopes and their handles",
-		|| {
-			exercise(bytes, True)
-			exercise(bytes, False)
-			# Keep the invocation input alive across the measurement boundary.
-			# Otherwise its own release could hide one leaked engine allocation.
-			bytes
-		},
-	)
-	stats = cycle.stats
+	measurement = Star.start_measure!("service scopes and their handles")
+	exercise(bytes, True)
+	exercise(bytes, False)
+	stats = measurement.finish!()
+	# Keep the invocation input alive across the measurement boundary by reading
+	# it in the check afterwards, so its own release cannot hide a leaked
+	# allocation or make exit_live drop below entry_live.
 	if stats.entry_live_allocs != stats.exit_live_allocs or stats.entry_live_bytes != stats.exit_live_bytes {
-		crash "a balanced sequence retained an engine allocation"
+		crash "a balanced sequence retained an engine allocation for ${Str.inspect(bytes)}"
 	}
 	Fuzz.keep
 }
