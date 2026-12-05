@@ -356,7 +356,7 @@ Targets := [].{
 	## from covered build_fuzz_all!; it never supplies a campaign.
 	smoke_build_job : SpecSuite.Options, Fuzz -> Proc.Job
 	smoke_build_job = |o, t| {
-		args = ["build", "--opt=${Targets.fuzz_opt(o)}", "--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"]
+		args = ["build", "--opt=${Targets.fuzz_opt(o)}"].concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"])
 		{ program: o.compiler, args, cwd: o.root }
 	}
 

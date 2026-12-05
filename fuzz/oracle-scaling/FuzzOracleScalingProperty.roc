@@ -90,7 +90,7 @@ test! = |input| {
 		crash "oracle-scaling: ${Str.inspect(input.work)} of ${(input.count * 4).to_str()} parts gave ${large.len.to_str()}, which does not grow by the same amount per part as ${small.len.to_str()} for ${input.count.to_str()}"
 	}
 	if large.stats.requested_bytes >= small.stats.requested_bytes * bound {
-		crash "oracle-scaling: ${Str.inspect(input.work)} of ${(input.count * 4).to_str()} parts requested ${large.stats.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.stats.requested_bytes.to_str()} of ${input.count.to_str()}"
+		crash "oracle-scaling ${Str.inspect(input.work)}: bytes grew: ${(input.count * 4).to_str()} parts requested ${large.stats.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.stats.requested_bytes.to_str()} of ${input.count.to_str()}"
 	}
 	Fuzz.keep
 }

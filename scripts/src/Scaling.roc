@@ -122,6 +122,13 @@ Scaling := [].{
 		{
 			compiler: "nightly-2026-12-04-d94aa74",
 			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "speed-specialize-no"],
+			subjects: ["oracle-scaling Picture"],
+			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13725: pre-ARC ScopedGvn causes MarkupHtml.parse_source to copy quadratically under --opt=size and --opt=speed --specialize=no",
+		},
+		{
+			compiler: "nightly-2026-12-04-d94aa74",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ["wire-encode-scaling Records encode"],
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",

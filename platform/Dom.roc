@@ -668,23 +668,29 @@ Dom := [].{
 	## an id since rebound elsewhere is left with its current owner.
 	forget_subtree : Model, U64 -> Model
 	forget_subtree = |dom, i| {
-		owned = Dom.node(dom, i)
-		if owned.observing != 0 or !owned.observed.is_empty() {
+		# TODO(https://github.com/roc-lang/roc/issues/13725): read `owned` once
+		# before the recursive loop once specialized optimized builds stop
+		# keeping `dom` alive across `Dom.forget_subtree` when `owned.ids` is
+		# iterated afterwards.
+		owned0 = Dom.node(dom, i)
+		if owned0.observing != 0 or !owned0.observed.is_empty() {
 			crash "executor: observation detached without RELEASE"
 		}
 		if dom.documents.any(|d| d.index == i) {
 			crash "executor: document key handler detached without RELEASE"
 		}
-		var $d = dom
-		for child in owned.kids.concat(
-			match owned.content {
+		children = owned0.kids.concat(
+			match owned0.content {
 				None => []
 				Some(fragment) => [fragment]
 			},
-		) {
+		)
+		var $d = dom
+		for child in children {
 			$d = Dom.forget_subtree($d, child)
 		}
-		for id in owned.ids {
+		ids = Dom.node($d, i).ids
+		for id in ids {
 			if ($d.statics.get(id.to_u64()) ?? 0).bitwise_and(1099511627775) == i + 1 {
 				$d = Dom.unbind($d, id)
 			}
