@@ -1555,9 +1555,13 @@ Dom := [].{
 				parent = Dom.u32(b, $at + 4)
 				before = Dom.u32(b, $at + 8)
 				site_id = Dom.u32(b, $at + 12).to_u64()
-				tpl = $d.tpls.get(site_id) ?? crash "unknown template"
+				# TODO(https://github.com/roc-lang/roc/issues/13725): bind `tpl` once
+				# before `Dom.build` again once specialized optimized builds stop
+				# keeping `$d` alive across `Dom.build` when `tpl.holes` is iterated.
+				tpl_bytes = ($d.tpls.get(site_id) ?? crash "unknown template").bytes
 				$at = $at + 16
-				(d1, root, _) = Dom.build($d, tpl.bytes, 0)
+				(d1, root, _) = Dom.build($d, tpl_bytes, 0)
+				tpl = d1.tpls.get(site_id) ?? crash "unknown template"
 				r = Dom.node(d1, root)
 				# Hole targets are resolved once, here: content a nested site
 				# inserts into the row later shifts sibling indices.

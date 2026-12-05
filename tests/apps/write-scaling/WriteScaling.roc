@@ -8,7 +8,7 @@ WriteScaling := [Rows].{
 
 	## Heap strings make a copied table's per-row ownership cost observable.
 	Row : { name : Str, detail : Str }
-	store = Engine.store(Rows, { rows: Engine.table(Engine.Table.empty({})), count: Engine.cell(0.U64), values: Engine.cell([]) }.Engine.Cells)
+	store = Engine.store(WriteScaling.Rows, { rows: Engine.table(Engine.Table.empty({})), count: Engine.cell(0.U64), values: Engine.cell([]) }.Engine.Cells)
 	cells = store.cells()
 
 	## Construct a whole replacement only when the explicit fill button asks.
