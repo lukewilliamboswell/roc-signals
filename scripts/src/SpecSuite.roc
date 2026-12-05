@@ -745,12 +745,12 @@ expect SpecSuite.listing_problems({ examples: ["a"], tests: ["c"], found: [{ dir
 ## A selection of no spec is a problem; any spec at all is not.
 expect SpecSuite.selection_problems("nothing*", 0).len() == 1 and SpecSuite.selection_problems("*", 1) == []
 
-## The allocation guard names the lowering the profile table gives the
-## write-scaling fixture: specialized where a compiler crashes lowering it
-## with Boxy, Boxy on any other compiler.
+## The allocation guard names the lowering the profile table gives an app:
+## specialized where a compiler crashes lowering it with Boxy, Boxy on any
+## other compiler.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-11-30-67e986d", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
-	main = "tests/apps/write-scaling/main.roc"
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-12-04-d94aa74", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	main = "examples/log-explorer/main.roc"
 	[
 		SpecSuite.lowering_of(o, main, "dev"),
 		SpecSuite.lowering_of(o, main, "size"),

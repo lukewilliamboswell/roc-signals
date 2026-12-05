@@ -63,7 +63,7 @@ function cli(test, overrides = {}) {
     "--binary", options.binary, "--check-exit", String(options.exitCode), "--build-exit", String(overrides.buildExit ?? 0),
     "--build-log", path.join(test.directory, "build.log"), "--check-log", path.join(test.directory, "check.log"),
     "--member-entry", "entry.roc", "--compiler-version", overrides.compilerVersion ?? "unit-test", "--build-cwd", test.directory, "--build-batch-ns", "42", "--check-batch-ns", "7",
-    "--build-command", "roc", "build", ...(overrides.covered ? ["--fuzz"] : []), `--opt=${overrides.optimizer ?? "speed"}`, "--timings", entry, `--output=${test.binary}`, ...(overrides.compilerFlags ?? []),
+    "--build-command", "roc", "build", ...(overrides.covered ? ["--fuzz"] : []), `--opt=${overrides.optimizer ?? "speed"}`, ...(overrides.cacheFlags ?? []), "--timings", entry, `--output=${test.binary}`, ...(overrides.compilerFlags ?? []),
   ], { encoding: "utf8" });
 }
 try {
@@ -171,11 +171,13 @@ try {
   // Compatibility selects a compiler profile, never fewer replay cases: a
   // compiler with no native-fuzz row in cli/compiler-profiles.tsv must build
   // at speed, so a size build recorded for it fails.
-  for (const [compilerVersion, optimizer, expected] of [
-    ["nightly-next", "size", 1],
+  for (const [compilerVersion, optimizer, cacheFlags, expected] of [
+    ["nightly-next", "size", [], 1],
+    ["nightly-2026-12-04-d94aa74", "size", ["--no-cache"], 0],
+    ["nightly-2026-12-04-d94aa74", "size", [], 1],
   ]) {
     const test = fixture({ profile: "fixed-examples-plain-size" });
-    const result = cli(test, { compilerVersion, optimizer });
+    const result = cli(test, { compilerVersion, optimizer, cacheFlags });
     assert.equal(result.status, expected, result.stderr);
     const validation = JSON.parse(fs.readFileSync(path.join(test.directory, "validation.json")));
     assert.equal(validation.passed, expected === 0);

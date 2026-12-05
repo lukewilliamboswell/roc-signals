@@ -6,7 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { effectiveProfile } from "../compiler-profile.mjs";
+import { buildCache, effectiveProfile } from "../compiler-profile.mjs";
 
 const JSON_LIMIT = 32 * 1024 * 1024;
 const INPUT_LIMIT = 1024 * 1024;
@@ -168,9 +168,10 @@ async function main(argv) {
     need(options.profile === profile, "the smoke facade requires the actual plain fixed profile");
     need(options["build-exit"] === "0", `compiler/linker exited ${options["build-exit"]}`);
     const binary = path.resolve(options.binary), cwd = path.resolve(options["build-cwd"]);
-    const entry = options.buildCommand[4];
-    const output = options.buildCommand[5];
-    const expected = ["build", `--opt=${optimizer}`, "--timings", entry, output];
+    const cacheFlags = buildCache(options["compiler-version"]).flags;
+    const entry = options.buildCommand[4 + cacheFlags.length];
+    const output = options.buildCommand[5 + cacheFlags.length];
+    const expected = ["build", `--opt=${optimizer}`, ...cacheFlags, "--timings", entry, output];
     need(options.buildCommand.length === expected.length + 1 && isDeepStrictEqual(options.buildCommand.slice(1), expected), "unexpected smoke compiler flags");
     need(typeof output === "string" && output.startsWith("--output=") && path.resolve(cwd, output.slice(9)) === binary, "smoke output path mismatch");
     need(typeof entry === "string" && entry.endsWith(".roc") && !path.isAbsolute(entry) && path.resolve(cwd, entry).startsWith(cwd + path.sep), "missing relative target entry");
