@@ -380,21 +380,127 @@ const counters = (page) => page.evaluate(() => {
 });
 const sumOf = (cs, ks) => ks.reduce((n, k) => n + BigInt(cs[k] ?? "0"), 0n);
 
-// The input types `fill` can type into, as Playwright's `fill` allows.
+// The input types `fill` types into (`insertText`), committing on blur.
 const FILLABLE = ["text", "password", "email", "search", "tel", "url", "number"];
+// The input types `fill` assigns directly, firing `input` then `change`
+// with no user activation and no later blur `change`.
+const ASSIGNABLE = ["date", "time", "datetime-local", "month", "week", "color", "range"];
+const READONLY_ASSIGNABLE = ["date", "time", "datetime-local", "month", "week"];
 
-// `fill` as Playwright defines it: the control must be an enabled text
-// input or textarea that can hold the value (an <input type=number> holds
-// only a valid floating-point number or ""); focus it, select its contents
-// and replace them with one real input event (`insertText`; a delete when
-// the value is empty and the control is not), so the app sees one `input`
-// with the whole value, exactly as the native runner delivers it. A value
-// Chrome's typing would not leave as given is refused first, with the
-// native runner's message (`SpecRunner.fill_refusal`): a read-only
-// control, text longer than `maxlength`, a line break in a single-line
-// control, CR in a textarea, white space around an email address.
+// Validate an assignment control without mutating it, matching
+// `SpecRunner.assign_fill_refusal` (disabled, read-only for the date/time
+// types, exact retained value, and the documented integer domain for range).
+const checkAssignableIn = (page) => page.evaluateHandle(() => (e, v, assignable, readonlyAssignable) => {
+  const html = e.namespaceURI === "http://www.w3.org/1999/xhtml";
+  const type = html && e.localName === "input" ? e.type : "";
+  if (!(html && e.localName === "input" && assignable.includes(type))) return "cannot be filled";
+  if (e.matches(":disabled")) return "is disabled";
+  if (readonlyAssignable.includes(type) && e.readOnly) return "is read-only";
+  if (type === "range") {
+    const canonInt = (text) => (/^-?(0|[1-9]\d{0,17})$/.test(text) ? BigInt(text) : null);
+    const isFloat = (text) => /^-?(\d+(\.\d+)?|\.\d+)([eE][-+]?\d+)?$/.test(text);
+    const x = canonInt(v);
+    const low = e.hasAttribute("min") ? canonInt(e.getAttribute("min")) : 0n;
+    const high = e.hasAttribute("max") ? canonInt(e.getAttribute("max")) : 100n;
+    let base = 0n;
+    if (e.hasAttribute("min")) base = low;
+    else if (e.hasAttribute("value")) {
+      const raw = e.getAttribute("value");
+      const parsed = canonInt(raw);
+      if (parsed !== null) base = parsed;
+      else if (isFloat(raw)) base = null;
+    }
+    const stepAttr = e.hasAttribute("step") ? e.getAttribute("step") : null;
+    const stepAny = stepAttr !== null && /^any$/i.test(stepAttr);
+    const step = stepAttr === null ? 1n : stepAny ? 0n : canonInt(stepAttr);
+    const ok = x !== null && low !== null && high !== null && base !== null && low <= high && x >= low && x <= high &&
+      (stepAny || (step !== null && step > 0n && (x - base) % step === 0n));
+    if (!ok) return `cannot hold ${JSON.stringify(v)}: the native runner models a range control's value only as an integer within its integer min and max on its integer step, which this is not`;
+  }
+  const probe = e.cloneNode(false);
+  probe.value = v;
+  if (probe.value !== v) return `cannot hold ${JSON.stringify(v)}: Chrome's value setter makes it ${JSON.stringify(probe.value)}`;
+  return null;
+});
+
+// Assignment-control `fill`: validate exact retained value, focus, re-check
+// live state after focus settles, assign, dispatch `input`, then dispatch
+// `change` from live state (even for same-value or empty-to-empty fills).
+async function assignFill(page, loc, v) {
+  const handle = await page.evaluateHandle((loc) => window.__loc(loc), loc);
+  const check = await checkAssignableIn(page);
+  const pre = await page.evaluate(
+    (e, v, assignable, readonlyAssignable, validate) => {
+      const error = validate(e, v, assignable, readonlyAssignable);
+      if (error) return { error };
+      e.focus();
+      return { connected: e.isConnected };
+    },
+    handle,
+    v,
+    ASSIGNABLE,
+    READONLY_ASSIGNABLE,
+    check,
+  );
+  if (pre.error) throw new Error(`${showLoc(loc)} ${pre.error}`);
+  await settle(page);
+  if (!pre.connected) return;
+  const assigned = await page.evaluate(
+    (e, v, assignable, readonlyAssignable, validate) => {
+      if (!e.isConnected) return { disconnected: true };
+      const error = validate(e, v, assignable, readonlyAssignable);
+      if (error) return { error };
+      // Assigning .value on a focused date/time input in Chrome rebuilds its
+      // UA-shadow spinbutton fields and raises an internal focusin without
+      // changing document.activeElement; suppress only that shadow bounce.
+      const stopShadowFocus = (event) => {
+        if (event.target === e) event.stopImmediatePropagation();
+      };
+      window.addEventListener("focusin", stopShadowFocus, true);
+      try { e.value = v; } finally { window.removeEventListener("focusin", stopShadowFocus, true); }
+      if (e.value !== v) return { error: `holds ${JSON.stringify(e.value)} after filling ${JSON.stringify(v)}` };
+      e.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      return { connected: e.isConnected };
+    },
+    handle,
+    v,
+    ASSIGNABLE,
+    READONLY_ASSIGNABLE,
+    check,
+  );
+  if (assigned.error) throw new Error(`${showLoc(loc)} ${assigned.error}`);
+  if (assigned.disconnected) return;
+  await settle(page);
+  if (!assigned.connected) return;
+  await page.evaluate((e) => {
+    if (e.isConnected) e.dispatchEvent(new Event("change", { bubbles: true }));
+  }, handle);
+  return settle(page);
+}
+
+// `fill`: for typing controls (`FILLABLE` and `<textarea>`), focus, select and
+// deliver one `insertText` (or `delete`) input event, committing on blur and
+// refusing anything Chrome's typing would alter (`SpecRunner.fill_refusal`).
+// For assignment controls (`ASSIGNABLE`), run `assignFill`: exact-value
+// validation, focus, assign, `input` then `change`, with no user activation
+// and no duplicate blur `change`.
 async function fill(page, loc, v) {
   await reachable(page, loc);
+  const mode = await onEl(
+    page,
+    loc,
+    (e, fillable, assignable) => {
+      const html = e.namespaceURI === "http://www.w3.org/1999/xhtml";
+      const type = html && e.localName === "input" ? e.type : "";
+      if (html && (e.localName === "textarea" || (e.localName === "input" && fillable.includes(type)))) return "type";
+      if (html && e.localName === "input" && assignable.includes(type)) return "assign";
+      return "none";
+    },
+    FILLABLE,
+    ASSIGNABLE,
+  );
+  if (mode === "none") throw new Error(`${showLoc(loc)} cannot be filled`);
+  if (mode === "assign") return assignFill(page, loc, v);
   const r = await onEl(
     page,
     loc,
@@ -1539,7 +1645,12 @@ async function fileActivation(page, step, state) {
   const grant = state.activationTable.find(row => row.op === step.op).grant;
   switch (grant) {
     case "always": return true;
-    case "typed": return step.text !== "";
+    case "typed":
+      return step.text !== "" && await onEl(page, step.loc, (element, fillable) => {
+        if (!element) return false;
+        const html = element.namespaceURI === "http://www.w3.org/1999/xhtml";
+        return html && (element.localName === "textarea" || (element.localName === "input" && fillable.includes(element.type)));
+      }, FILLABLE);
     case "keyboard": return step.key !== "Escape";
     case "pointer-down": return step.pointer !== "touch";
     case "pointer-up": return state.pointers.get(step.id)?.kind === "touch";
