@@ -237,8 +237,8 @@ number.
 | `(click LOC)` | A real mouse click: `pointermove`, `mousemove`, `pointerdown`, `mousedown`, focus moves to the nearest focusable element (or away), `pointerup`, `mouseup`, `click`, then the default action unless the click handler prevented it — a checkbox toggles and a radio checks (each with `input` and `change`), a submit button submits its form if the form's controls are valid, a link navigates. A prevented `pointerdown` suppresses `mousedown`, `mouseup` and the focus change; `click` still fires. A disabled control gets no click |
 | `(real-click LOC)` | The same click, but a disabled control fails the step |
 | `(context-menu LOC)` | One `contextmenu` event at the element, as a right-click or the menu key raises it, and nothing else: no pointer, mouse or focus events, and never the browser's own menu, whatever the handler's `prevent` policy. A disabled control fails the step. For the press around it, see [Pointer gestures](#pointer-gestures) |
-| `(fill LOC "text")` | Playwright's `fill`: focus an enabled text input or textarea and deliver the whole value as one `input` event. The control must be a textarea or an `<input>` of type `text`, `password`, `email`, `search`, `tel`, `url` or `number`, and not disabled (by itself or by a field set). A value the control cannot hold fails the step in both runners: anything but a floating-point number or `""` in an `<input type=number>`, any text in a read-only control, text longer than `maxlength`, a line break in a single-line control, CR in a textarea, white space around an email address (or around one of a `multiple` control's addresses) |
-| `(change LOC "value")` | Set the value and fire `change`; on a radio or checkbox the value must equal the control's `value`, and it becomes checked. A value the control's value setter would rewrite fails the step: a line break in a text, search, tel or password control, a line break or surrounding white space in an email or URL control, a malformed number, date, month or time, a color other than lowercase `#rrggbb`, CR in a textarea, and any value but `""` in a file input. Natively, so does a range value that is not a canonical integer within the control's integer `min` and `max` on its integer `step`, and any week or local date and time value, whose rewriting is not modelled |
+| `(fill LOC "text")` | Fill an enabled `<textarea>` or `<input>` with an exact retained value. **Typing controls** (`<textarea>` and `<input>` of type `text`, `password`, `email`, `search`, `tel`, `url` or `number`) focus and deliver the whole value as one `input` event (empty-to-empty sends none), committing `change` on blur; both runners refuse a disabled or read-only control, text longer than `maxlength`, a non-number in `number`, a line break in a single-line control, CR in a textarea, or white space around an email address. **Assignment controls** (`date`, `time`, `datetime-local`, `month`, `week`, `color` and `range`) validate exact retained values (refusing malformed, clamped or Chrome-rewritten values, unlike unrestricted browser sanitization), focus, assign, and dispatch `input` then `change` as separate turns reading live state — even for same-value or empty-to-empty fills — with no later blur `change` and no user activation. `maxlength` does not apply to assignment controls; `readonly` is refused on the five date/time types; `date`/`month`/`week` honour leap years, ISO week 53 and multi-digit years up to Chrome's upper bound (`275760-09-13` / `275760-09` / `275760-W37`); `time` preserves `:00` and trailing fractional zeros while `datetime-local` requires canonical uppercase `T`, stripped zero seconds and no trailing fractional zeros (up to `275760-09-13T00:00`); `color` requires lowercase `#rrggbb` (default `#000000`); and `range` uses the documented canonical-integer domain within integer `min`/`max` (default 0–100, default value `50`) on integer `step` (or `step="any"`) from the step base (`min`, else numeric `value` attribute, else 0) |
+| `(change LOC "value")` | Set the value and fire `change`; on a radio or checkbox the value must equal the control's `value`, and it becomes checked. A value the control's value setter would rewrite fails the step: a line break in a text, search, tel or password control, a line break or surrounding white space in an email or URL control, a malformed number, date, month, ISO week or time, a non-canonical local date and time, a color other than lowercase `#rrggbb`, CR in a textarea, and any value but `""` in a file input. Natively, so does a range value outside the documented canonical-integer domain on its integer `min`, `max`, `step` (or `step="any"`) and step base |
 | `(select-option LOC "value")` | Choose an option of a `<select>`, firing `input` and `change`; the option must exist |
 | `(check LOC)` / `(uncheck LOC)` | Click a checkbox or radio that is not in that state; it must then be in it. A radio cannot be unchecked |
 | `(submit LOC)` | Submit a `<form>` as `requestSubmit` does: nothing is submitted while a control is invalid. The native runner judges `required`, email addresses and integer numbers within `min` and `max`, and knows that a range control's `min`, `max` and `step`, `pattern` and `minlength` on an empty control, `pattern` on a textarea and `step="any"` never block a submission. Natively the step fails for a form whose enabled controls carry any other constraint: `pattern` or `minlength` on a control holding a value; `step` other than `any` on an input that is not a range; `min` or `max` on an input that is neither a number nor a range; a number control whose value, `min` or `value` attribute is not an integer; a URL control, or a `multiple` email control, holding a value; a `required` radio button; or a time, week or local date and time control holding a value. A submit through a click or Enter is judged the same way |
@@ -467,15 +467,25 @@ other indefinitely.
 
 The parser emits one activation table for both runners. An actual click,
 including a check/uncheck that clicks, grants user activation; a disabled
-click or already-satisfied check does not. Nonempty `fill` grants it,
-while empty `fill` does not. Every supported `press` except Escape grants
-it. Mouse/pen pointer down and touch pointer up grant it; move, cancel,
-mouse/pen up, scripted changes, selects, submits and focus do not. A new
-document resets the CloseWatcher cancellation allowance; preventing one
-`cancel` can consume that allowance until the next interaction. Sticky
-activation for a leave warning is separate and survives the supported
-same-origin document navigation and reload. Existing same-document history
-traversal preserves it; cross-document history traversal is still unsupported.
+click or already-satisfied check does not. Nonempty `fill` on a typing control
+grants it, while empty `fill` and assignment-control `fill` do not. Every
+supported `press` except Escape grants it. Mouse/pen pointer down and touch
+pointer up grant it; move, cancel, mouse/pen up, scripted changes, selects,
+submits and focus do not. Both runners follow the HTML Standard's close
+watcher manager for modal dialogs: a new document starts with one allowed
+group, the next interaction armed to raise that allowance, and no
+history-action activation; showing a modal dialog establishes a close watcher
+and re-arms the next interaction; each activating step raises the allowed
+group count by one only if armed (then disarms it) and grants history-action
+activation; Escape honors a prevented `cancel` only while active groups are
+fewer than allowed groups and history-action activation is present, consuming
+history-action activation on a held close and decrementing allowed groups
+(to a minimum of 1). Waiting does not re-arm it, a second activation without
+a newly established modal dialog does not re-arm it, and the allowance carries
+across dialogs within one document. Sticky activation for a leave warning is
+separate and survives the supported same-origin document navigation and
+reload. Existing same-document history traversal preserves it; cross-document
+history traversal is still unsupported.
 
 ### View transitions
 

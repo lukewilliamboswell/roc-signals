@@ -87,6 +87,15 @@
     (fill (label "Prevented text") "")
     (dismiss)
     (expect-shown (label "Prevented") hidden)
+    ; fill on an assignment control (date): does not grant it
+    (navigate "/?round=9b#top-layer")
+    (click (role button :name "Open prevented"))
+    (dismiss)
+    (expect-shown (label "Prevented") modal)
+    (fill (label "Prevented date") "2026-01-02")
+    (expect-value (label "Prevented date") "2026-01-02")
+    (dismiss)
+    (expect-shown (label "Prevented") hidden)
     ; press: grants it
     (navigate "/?round=10#top-layer")
     (click (role button :name "Open prevented"))
