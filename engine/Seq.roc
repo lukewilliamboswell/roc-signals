@@ -62,7 +62,7 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 			at_chunk = chunk_for(chunks, place, compare)
 			{ list, prev } = match chunks.replace(at_chunk, []) {
 				Ok(taken) => taken
-				Err(_) => crash "Seq.insert: chunk index"
+				Err(_) => crash "internal: Seq.insert: chunk index"
 			}
 			at = lower_bound(prev, place, compare)
 			match prev.get(at) {
@@ -84,14 +84,14 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 						Ok(placed) =>
 							match placed.insert(at_chunk + 1, right) {
 								Ok(split) => split
-								Err(_) => crash "Seq.insert: split index"
+								Err(_) => crash "internal: Seq.insert: split index"
 							}
-						Err(_) => crash "Seq.insert: chunk index"
+						Err(_) => crash "internal: Seq.insert: chunk index"
 					}
 				} else {
 					match list.set(at_chunk, grown) {
 						Ok(placed) => placed
-						Err(_) => crash "Seq.insert: chunk index"
+						Err(_) => crash "internal: Seq.insert: chunk index"
 					}
 				}
 			{ chunks: next_chunks, count: count + 1, limit }
@@ -108,7 +108,7 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		at_chunk = chunk_for(chunks, place, compare)
 		{ list, prev } = match chunks.replace(at_chunk, []) {
 			Ok(taken) => taken
-			Err(_) => crash "Seq.remove: the sequence is empty"
+			Err(_) => crash "internal: Seq.remove: the sequence is empty"
 		}
 		at = lower_bound(prev, place, compare)
 		found = match prev.get(at) {
@@ -132,7 +132,7 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 			} else {
 				match list.set(at_chunk, shrunk) {
 					Ok(placed) => placed
-					Err(_) => crash "Seq.remove: chunk index"
+					Err(_) => crash "internal: Seq.remove: chunk index"
 				}
 			}
 		{ chunks: next_chunks, count: count - 1, limit }
@@ -152,7 +152,7 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		while $chunk < chunks.len() and $out.len() < want {
 			current = match chunks.get($chunk) {
 				Ok(c) => c
-				Err(_) => crash "Seq.slice: chunk index"
+				Err(_) => crash "internal: Seq.slice: chunk index"
 			}
 			size = current.len()
 			if $skipped + size <= start {
@@ -162,7 +162,7 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 				end = from + (want - $out.len()).min(size - from)
 				var $i = from
 				while $i < end {
-					entry = current.get($i) ?? crash "Seq.slice: entry index"
+					entry = current.get($i) ?? crash "internal: Seq.slice: entry index"
 					$out = $out.append(entry)
 					$i = $i + 1
 				}
@@ -181,26 +181,26 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		at_chunk = chunk_for(chunks, place, compare)
 		chunk = match chunks.get(at_chunk) {
 			Ok(c) => c
-			Err(_) => crash "Seq.neighbours: the sequence is empty"
+			Err(_) => crash "internal: Seq.neighbours: the sequence is empty"
 		}
 		at = lower_bound(chunk, place, compare)
 		before =
 			if at > 0 {
-				Ok(chunk.get(at - 1) ?? crash "Seq.neighbours: index")
+				Ok(chunk.get(at - 1) ?? crash "internal: Seq.neighbours: index")
 			} else if at_chunk > 0 {
 				match chunks.get(at_chunk - 1) {
-					Ok(previous) => Ok(previous.last() ?? crash "Seq.neighbours: an empty chunk")
-					Err(_) => crash "Seq.neighbours: chunk index"
+					Ok(previous) => Ok(previous.last() ?? crash "internal: Seq.neighbours: an empty chunk")
+					Err(_) => crash "internal: Seq.neighbours: chunk index"
 				}
 			} else {
 				Err(First)
 			}
 		after =
 			if at + 1 < chunk.len() {
-				Ok(chunk.get(at + 1) ?? crash "Seq.neighbours: index")
+				Ok(chunk.get(at + 1) ?? crash "internal: Seq.neighbours: index")
 			} else {
 				match chunks.get(at_chunk + 1) {
-					Ok(next) => Ok(next.first() ?? crash "Seq.neighbours: an empty chunk")
+					Ok(next) => Ok(next.first() ?? crash "internal: Seq.neighbours: an empty chunk")
 					Err(_) => Err(Last)
 				}
 			}
@@ -238,9 +238,9 @@ chunk_for = |chunks, place, compare| {
 			Ok(chunk) =>
 				match chunk.last() {
 					Ok(last) => compare_place({ sort: last.sort, serial: last.serial }, place, compare) == Before
-					Err(_) => crash "Seq.chunk_for: an empty chunk"
+					Err(_) => crash "internal: Seq.chunk_for: an empty chunk"
 				}
-			Err(_) => crash "Seq.chunk_for: chunk index"
+			Err(_) => crash "internal: Seq.chunk_for: chunk index"
 		}
 		if before {
 			$lo = mid + 1
@@ -260,7 +260,7 @@ lower_bound = |chunk, place, compare| {
 		mid = $lo + ($hi - $lo) // 2
 		before = match chunk.get(mid) {
 			Ok(there) => compare_place({ sort: there.sort, serial: there.serial }, place, compare) == Before
-			Err(_) => crash "Seq.lower_bound: index"
+			Err(_) => crash "internal: Seq.lower_bound: index"
 		}
 		if before {
 			$lo = mid + 1
@@ -281,7 +281,7 @@ insert_at = |list, at, item| {
 	while $i > at {
 		$out = match $out.swap($i - 1, $i) {
 			Ok(swapped) => swapped
-			Err(_) => crash "Seq.insert_at: index"
+			Err(_) => crash "internal: Seq.insert_at: index"
 		}
 		$i = $i - 1
 	}
@@ -292,22 +292,22 @@ merge_into_next : List(List(a)), U64, List(a), U64 -> List(List(a))
 merge_into_next = |chunks, at_chunk, small, limit| {
 	{ list, prev: next } = match chunks.replace(at_chunk + 1, []) {
 		Ok(taken) => taken
-		Err(_) => crash "Seq.merge_into_next: chunk index"
+		Err(_) => crash "internal: Seq.merge_into_next: chunk index"
 	}
 	if small.len() + next.len() <= limit {
 		merged = small.concat(next)
 		match list.set(at_chunk + 1, merged) {
 			Ok(placed) => placed.drop_at(at_chunk)
-			Err(_) => crash "Seq.merge_into_next: chunk index"
+			Err(_) => crash "internal: Seq.merge_into_next: chunk index"
 		}
 	} else {
 		restored = match list.set(at_chunk + 1, next) {
 			Ok(placed) => placed
-			Err(_) => crash "Seq.merge_into_next: chunk index"
+			Err(_) => crash "internal: Seq.merge_into_next: chunk index"
 		}
 		match restored.set(at_chunk, small) {
 			Ok(placed) => placed
-			Err(_) => crash "Seq.merge_into_next: chunk index"
+			Err(_) => crash "internal: Seq.merge_into_next: chunk index"
 		}
 	}
 }
@@ -316,22 +316,22 @@ merge_into_previous : List(List(a)), U64, List(a), U64 -> List(List(a))
 merge_into_previous = |chunks, at_chunk, small, limit| {
 	{ list, prev: previous } = match chunks.replace(at_chunk - 1, []) {
 		Ok(taken) => taken
-		Err(_) => crash "Seq.merge_into_previous: chunk index"
+		Err(_) => crash "internal: Seq.merge_into_previous: chunk index"
 	}
 	if small.len() + previous.len() <= limit {
 		merged = previous.concat(small)
 		match list.set(at_chunk - 1, merged) {
 			Ok(placed) => placed.drop_at(at_chunk)
-			Err(_) => crash "Seq.merge_into_previous: chunk index"
+			Err(_) => crash "internal: Seq.merge_into_previous: chunk index"
 		}
 	} else {
 		restored = match list.set(at_chunk - 1, previous) {
 			Ok(placed) => placed
-			Err(_) => crash "Seq.merge_into_previous: chunk index"
+			Err(_) => crash "internal: Seq.merge_into_previous: chunk index"
 		}
 		match restored.set(at_chunk, small) {
 			Ok(placed) => placed
-			Err(_) => crash "Seq.merge_into_previous: chunk index"
+			Err(_) => crash "internal: Seq.merge_into_previous: chunk index"
 		}
 	}
 }

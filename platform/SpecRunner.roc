@@ -122,7 +122,7 @@ SpecRunner := [].{
 
 	## What `run-effect` does for a pending request.
 	PendingKind : [
-		HttpRequest,
+		HttpRequest(U64),
 		TimerRequest,
 		ServiceRequest(Dom.ServiceAsk),
 		FileOperation({ request : SpecFiles.Pending, active : Bool }),
@@ -137,7 +137,7 @@ SpecRunner := [].{
 
 		## An HTTP request whose body is a file's range; `run-effect` answers
 		## it with the staged stub, as an HTTP request.
-		UploadRequest({ token : U64, start : U64, len : U64 }),
+		UploadRequest({ file : { token : U64, start : U64, len : U64 }, max_bytes : U64 }),
 
 		## A SHA-256 digest of a file's range, which the host computes.
 		DigestRequest({ token : U64, start : U64, len : U64 }),
@@ -392,8 +392,8 @@ SpecRunner := [].{
 	## truncated one is the host's bug.
 	get_u64 : List(U8), U64 -> U64
 	get_u64 = |b, at| {
-		lo = SpecRunner.get_u32(b, at) ?? crash "SpecRunner.get_u64: a host record is truncated"
-		hi = SpecRunner.get_u32(b, at + 4) ?? crash "SpecRunner.get_u64: a host record is truncated"
+		lo = SpecRunner.get_u32(b, at) ?? crash "internal: SpecRunner.get_u64: a host record is truncated"
+		hi = SpecRunner.get_u32(b, at + 4) ?? crash "internal: SpecRunner.get_u64: a host record is truncated"
 		lo.to_u64() + hi.to_u64().shl_wrap(32)
 	}
 
@@ -401,8 +401,8 @@ SpecRunner := [].{
 	## wrote, and where it ends.
 	get_str : List(U8), U64 -> (Str, U64)
 	get_str = |b, at| {
-		len = (SpecRunner.get_u32(b, at) ?? crash "SpecRunner.get_str: a host record is truncated").to_u64()
-		text = Str.from_utf8(b.sublist({ start: at + 4, len })) ?? crash "SpecRunner.get_str: a host record's text is not UTF-8"
+		len = (SpecRunner.get_u32(b, at) ?? crash "internal: SpecRunner.get_str: a host record is truncated").to_u64()
+		text = Str.from_utf8(b.sublist({ start: at + 4, len })) ?? crash "internal: SpecRunner.get_str: a host record's text is not UTF-8"
 		(text, at + 4 + len)
 	}
 
@@ -497,7 +497,7 @@ SpecRunner := [].{
 				1 => Command
 				2 => Call
 				3 => Subscription
-				_ => crash "SpecRunner.decode_declarations: validated port kind is missing"
+				_ => crash "internal: SpecRunner.decode_declarations: validated port kind is missing"
 			}
 			$declared_ports = $declared_ports.append({ name, kind: port_kind })
 			if kind == 3 and delivery == 2 {
@@ -917,6 +917,7 @@ SpecRunner := [].{
 				ExpectFailed => 5
 				Unavailable => 6
 				Executor => 7
+				Internal => 8
 			},
 		]
 
@@ -938,7 +939,7 @@ SpecRunner := [].{
 		match p.kind {
 			WorkRequest({ timeout_ms, .. }) => Ok({ id, timeout_ms })
 			FetchRequest => Err("effect occurrence ${n.to_str()} is a fetch, not a worker job")
-			HttpRequest => Err("effect occurrence ${n.to_str()} is an HTTP request, not a worker job")
+			HttpRequest(_) => Err("effect occurrence ${n.to_str()} is an HTTP request, not a worker job")
 			TimerRequest => Err("effect occurrence ${n.to_str()} is a timer, not a worker job")
 			ReadRequest(_) => Err("effect occurrence ${n.to_str()} is a file read, not a worker job")
 			UploadRequest(_) => Err("effect occurrence ${n.to_str()} is an upload, not a worker job")
@@ -1200,7 +1201,7 @@ SpecRunner := [].{
 				}
 				ServiceCommand(unknown) => { ..b, deferred_error: "no native executor for Web service command ${unknown.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
-				Http(id, method, url, headers, body, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
+				Http(id, method, url, headers, body, _, options, max_bytes) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest(max_bytes) }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
 				SessionGet(id, key) => { ..b, gets: b.gets.append(Read({ id, key, session: True })) }
 				StorageSub(id, key) => { ..b, subs: b.subs.append({ id, sub: StorageSub(key) }), report_sources: b.report_sources.insert(id, {}) }
@@ -1260,7 +1261,7 @@ SpecRunner := [].{
 				Title(t) => { ..b, title: t, title_writes: b.title_writes + 1 }
 				Ref(_) | Shown(_) => b
 				FileRead(id, mode, file, max_bytes) => { ..b, pending: b.pending.append({ id, url: "read", body: "", kind: ReadRequest({ mode, file, max_bytes }) }), issued: b.issued.append(id) }
-				Upload(id, method, url, headers, file, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
+				Upload(id, method, url, headers, file, _, options, max_bytes) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest({ file, max_bytes }) }), issued: b.issued.append(id) }
 				Crypto(id, request) => {
 					# Reserve when this FX performs, before later commands or turns can
 					# cancel its predecessors. Capture may wait for a native boundary;
@@ -1745,7 +1746,7 @@ SpecRunner := [].{
 				$s = { ..$s, browser: { ..b, reports: { ..b.reports, epoch: b.reports.epoch + 1 } } }
 			}
 			while $s.fault == Healthy and !$s.after_batch.is_empty() {
-				command = $s.after_batch.first() ?? crash "SpecRunner.drain_focus: not empty"
+				command = $s.after_batch.first() ?? crash "internal: SpecRunner.drain_focus: not empty"
 				s = { ..$s, applying_focus: Bool.True, after_batch: $s.after_batch.drop_first(1) }
 				applied = match command {
 					Effect(StartupAck) => SpecRunner.send_now_in_loop(program, { state: s, node: SpecRunner.fx_node, handler: 0, payload: [254], raised: Bool.True })
@@ -1795,7 +1796,7 @@ SpecRunner := [].{
 	## names it. A later report from a pinned source has its own slot.
 	pop_input : S(state) -> { input : Input, rest : S(state) }
 	pop_input = |s| {
-		input = s.event_queue.first() ?? crash "SpecRunner.pop_input: queue is not empty"
+		input = s.event_queue.first() ?? crash "internal: SpecRunner.pop_input: queue is not empty"
 		b = s.browser
 		reports0 = b.reports
 		reports = if (SpecRunner.is_raised(s, input)) { ..reports0, raised: reports0.raised - 1 } else reports0
@@ -1875,8 +1876,8 @@ SpecRunner := [].{
 		match reports.index.get(source) {
 			Ok(position) if position.epoch == reports.epoch => {
 				at = position.slot - reports.head
-				prior = s.event_queue.get(at) ?? crash "SpecRunner.report: index names a queued report"
-				{ list, .. } = s.event_queue.replace(at, { ..prior, payload }) ?? crash "SpecRunner.report: queued slot exists"
+				prior = s.event_queue.get(at) ?? crash "internal: SpecRunner.report: index names a queued report"
+				{ list, .. } = s.event_queue.replace(at, { ..prior, payload }) ?? crash "internal: SpecRunner.report: queued slot exists"
 				return { ..s, event_queue: list, browser: { ..b, reports: { ..reports, replaced: reports.replaced + 1 } } }
 			}
 			_ => {}
@@ -1994,7 +1995,7 @@ SpecRunner := [].{
 					}
 				}
 			} else {
-				task = b.gets.first() ?? crash "SpecRunner.answer_gets: a callback is pending"
+				task = b.gets.first() ?? crash "internal: SpecRunner.answer_gets: a callback is pending"
 				next = { ..$s, browser: { ..b, gets: b.gets.drop_first(1) } }
 				$s = match task {
 					EnvironmentRead(id) => {
@@ -2150,19 +2151,19 @@ SpecRunner := [].{
 		id = b.issued.get(n - 1) ? |_| "effect occurrence ${n.to_str()} was never issued (${b.issued.len().to_str()} issued)"
 		p = b.pending.find_first(|q| q.id == id) ? |_| "effect occurrence ${n.to_str()} is not pending (cancelled or done)"
 		rest = b.pending.keep_if(|q| q.id != id)
-		match p.kind {
+		max_bytes = match p.kind {
 			FileOperation(_) => return Err("run-effect needs the native file executor")
 			ServiceRequest(service) => return Err("run-effect needs the native executor for Web service ${service.kind.to_str()}")
 			TimerRequest => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.put_u64([5], b.env.now_ms.to_u64_wrap())))
 			WorkRequest(_) => return Err("run-effect ${n.to_str()} runs a worker job, which needs the spec command's host for its effects")
-			ReadRequest({ mode, file, max_bytes }) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.read_result(b, mode, file, max_bytes)))
+			ReadRequest({ mode, file, max_bytes: read_max }) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.read_result(b, mode, file, read_max)))
 			UrlRequest(file) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.url_result(file)))
 			CryptoRequest(_) => return Err("run-effect needs the native crypto host")
 			DigestRequest(_) => return Err("run-effect ${n.to_str()} answers a digest, which the spec command's host computes")
 			PortRequest({ port, .. }) => return Err("effect occurrence ${n.to_str()} is a call on port ${JsonOut.quote(port)}; answer it with answer-port")
 			FetchRequest => return Err("run-effect ${n.to_str()} answers a fetch, whose body the spec command's host holds as a file")
-			HttpRequest => {}
-			UploadRequest(_) => {}
+			HttpRequest(limit) => limit
+			UploadRequest({ max_bytes: limit, .. }) => limit
 		}
 		stub = match b.stub {
 			Staged(st) => st
@@ -2173,7 +2174,11 @@ SpecRunner := [].{
 				if url != p.url {
 					return Err("no spec stub for ${p.url} (stub is for ${url})")
 				}
-				SpecRunner.encode_http(status, if (headers.is_empty()) [{ name: "content-type", value: "application/json" }] else headers, body)
+				if body.count_utf8_bytes() > max_bytes or body.count_utf8_bytes() > SpecRunner.max_fetch_bytes {
+					[13, 2]
+				} else {
+					SpecRunner.encode_http(status, if (headers.is_empty()) [{ name: "content-type", value: "application/json" }] else headers, body)
+				}
 			}
 			Reject({ kind, detail }) => SpecRunner.encode_reject(kind, detail)
 		}
@@ -2984,7 +2989,7 @@ SpecRunner := [].{
 			return { ..s, browser: { ..b, ui_exhausted: True } }
 		}
 		slot = b.ui_head + b.ui_tasks.len()
-		tasks = if (n.pending_toggle) b.ui_tasks.set(n.toggle_slot - b.ui_head, Cancelled) ?? crash "native toggle task slot" else b.ui_tasks
+		tasks = if (n.pending_toggle) b.ui_tasks.set(n.toggle_slot - b.ui_head, Cancelled) ?? crash "internal: SpecRunner.queue_toggle: native toggle task slot" else b.ui_tasks
 		marked = { ..s, dom: Dom.modify(s.dom, i, |element| { ..element, pending_toggle: True, toggle_slot: slot }), browser: { ..b, ui_tasks: tasks } }
 		SpecRunner.queue_ui(marked, Toggle(i))
 	}
@@ -3053,7 +3058,7 @@ SpecRunner := [].{
 	## UI tasks read live state at delivery, then enter the ordinary event path.
 	deliver_ui : Program(state), S(state) -> S(state)
 	deliver_ui = |program, s| {
-		task = s.browser.ui_tasks.first() ?? crash "SpecRunner.deliver_ui: pending task"
+		task = s.browser.ui_tasks.first() ?? crash "internal: SpecRunner.deliver_ui: pending task"
 		b = s.browser
 		rest = b.ui_tasks.drop_first(1)
 		next = { ..s, browser: { ..b, ui_tasks: rest, ui_head: if (rest.is_empty()) 0 else b.ui_head + 1 } }
@@ -3063,12 +3068,12 @@ SpecRunner := [].{
 		(index, event) = match task {
 			Toggle(i) => (i, "toggle")
 			Close(i) => (i, "close")
-			Cancelled => crash "native UI task was already skipped"
+			Cancelled => crash "internal: SpecRunner.next: native UI task was already skipped"
 		}
 		cleared = match task {
 			Toggle(_) => { ..next, dom: Dom.modify(next.dom, index, |n| { ..n, pending_toggle: False }) }
 			Close(_) => next
-			Cancelled => crash "native UI task was already skipped"
+			Cancelled => crash "internal: SpecRunner.next: native UI task was already skipped"
 		}
 		if !SpecRunner.attached(cleared.dom, index) {
 			return cleared
@@ -3131,7 +3136,7 @@ SpecRunner := [].{
 			var $k = group.len()
 			while $k > 0 {
 				$k = $k - 1
-				target_node = group.get($k) ?? crash "SpecRunner.dismiss_ui: close watcher index"
+				target_node = group.get($k) ?? crash "internal: SpecRunner.dismiss_ui: close watcher index"
 				if SpecRunner.attached($s.dom, target_node) and Dom.node($s.dom, target_node).shown == Modal {
 					prevent = can_prevent and (Dom.target($s.dom, target_node, "cancel", False).map_ok(|target| target.policies.bitwise_and(1) != 0) ?? False)
 					$s = match Dom.target($s.dom, target_node, "cancel", False) {
@@ -3218,7 +3223,7 @@ SpecRunner := [].{
 					Keep => prior_offset
 					Start => 0
 					Px(pixels) => pixels
-					End => crash "SpecRunner.perform_scroll: End refused"
+					End => crash "internal: SpecRunner.perform_scroll: End refused"
 				}
 				SpecRunner.set_scroll_in_loop(program, recorded, { target: i, top: edge(top, prior.top), left: edge(left, prior.left) })
 			}
@@ -3232,7 +3237,7 @@ SpecRunner := [].{
 				}
 				recorded
 			}
-			Focus(_) => crash "SpecRunner.perform_scroll: focus is not scrolling"
+			Focus(_) => crash "internal: SpecRunner.perform_scroll: focus is not scrolling"
 		}
 	}
 
@@ -3274,7 +3279,7 @@ SpecRunner := [].{
 	accessible_name = |dom, n| {
 		l = Dom.attr_of(n, "aria-label")
 		if (l != "") l else if Dom.is_opaque(n) {
-			crash "unsupported observation: unsafe HTML accessible name requires an explicit aria-label"
+			crash "internal: SpecRunner.accessible_name: unsupported observation: unsafe HTML accessible name requires an explicit aria-label"
 		} else Str.join_with(n.kids.map(|k| Dom.text_of(dom, k)), "")
 	}
 
@@ -3478,7 +3483,7 @@ SpecRunner := [].{
 						was = if (el < s.dom.nodes.len()) SpecRunner.render_diagnostic(s.dom, el) else "(new)"
 						"; first write: ${was} -> ${SpecRunner.render_diagnostic(r.dom, el)}${SpecRunner.landmark(r.dom, el)}"
 					}
-					Err(_) => if (r.fx.is_empty()) "" else "; first effect: ${Str.inspect(r.fx.first() ?? crash "not empty")}"
+					Err(_) => if (r.fx.is_empty()) "" else "; first effect: ${Str.inspect(r.fx.first() ?? crash "internal: SpecRunner.check_settled: not empty")}"
 				}
 				effects = if (note.is_empty()) "" else "; effect channel: ${note}"
 				Err("a reader was left stale: a settle pass over every layer emitted ${Dom.describe(r.ops)}${first}${effects}")
@@ -3537,23 +3542,23 @@ SpecRunner := [].{
 				Click(loc) => SpecRunner.find(s.dom, loc).map_ok(|i| !SpecRunner.actually_disabled(s.dom, i)) ?? False
 				Check(loc) => SpecRunner.find(s.dom, loc).map_ok(|i| Dom.live_value(Dom.node(s.dom, i), "checked") != "true") ?? False
 				Uncheck(loc) => SpecRunner.find(s.dom, loc).map_ok(|i| Dom.live_value(Dom.node(s.dom, i), "checked") == "true") ?? False
-				_ => crash "activation table: clicked policy requires check or uncheck"
+				_ => crash "internal: SpecRunner.activate_step: activation table: clicked policy requires check or uncheck"
 			}
 			WhenTyped => match op {
 				Fill(loc, value) => value != "" and (SpecRunner.find(s.dom, loc).map_ok(|i| SpecRunner.text_control(Dom.node(s.dom, i))) ?? False)
-				_ => crash "activation table: typed policy requires fill"
+				_ => crash "internal: SpecRunner.activate_step: activation table: typed policy requires fill"
 			}
 			KeyboardPress => match op {
 				Press(press) => press.key.key != "Escape"
-				_ => crash "activation table: keyboard policy requires press"
+				_ => crash "internal: SpecRunner.activate_step: activation table: keyboard policy requires press"
 			}
 			PointerPress => match op {
 				PointerDown(press) => press.kind != Touch
-				_ => crash "activation table: pointer-down policy requires pointer-down"
+				_ => crash "internal: SpecRunner.activate_step: activation table: pointer-down policy requires pointer-down"
 			}
 			PointerRelease => match op {
 				PointerUp(place) => s.browser.pointers.get(place.id).map_ok(|pointer| pointer.kind == Touch) ?? False
-				_ => crash "activation table: pointer-up policy requires pointer-up"
+				_ => crash "internal: SpecRunner.activate_step: activation table: pointer-up policy requires pointer-up"
 			}
 		}
 		if grant {
@@ -3576,7 +3581,7 @@ SpecRunner := [].{
 			Staged(Reject({ kind: Timeout, .. })) if n > 0 => match s.browser.issued.get(n - 1) {
 				Ok(id) => match s.browser.pending.find_first(|request| request.id == id) {
 					Ok(request) => match request.kind {
-						HttpRequest | UploadRequest(_) | FetchRequest => False
+						HttpRequest(_) | UploadRequest(_) | FetchRequest => False
 						_ => True
 					}
 					Err(_) => True
@@ -3706,7 +3711,7 @@ SpecRunner := [].{
 				actual = match record.action {
 					IntoView(_) => IntoView
 					To(_) => To
-					Focus(_) => crash "scroll history contains focus"
+					Focus(_) => crash "internal: SpecRunner.dom: scroll history contains focus"
 				}
 				check(record.target == i and actual == kind, "scroll ordinal ${ordinal.to_str()} does not name ${Scm.show_loc(target)} with ${Str.inspect(kind)}")
 			}
@@ -3901,7 +3906,7 @@ SpecRunner := [].{
 						"cache" => network.options.cache
 						"credentials" => network.options.credentials
 						"body" => SpecRunner.sent_body({ n, method: network.method, kind: request.kind, body: request.body })?
-						_ => crash "SpecRunner: parser supplied unknown request field"
+						_ => crash "internal: SpecRunner: parser supplied unknown request field"
 					}
 					if actual != field.value {
 						return Err("request ${n.to_str()} ${field.key}: expected ${JsonOut.quote(field.value)}, got ${JsonOut.quote(actual)}")
@@ -3939,7 +3944,7 @@ SpecRunner := [].{
 				entry = active.get(n - 1) ? |_| "active subscription ${n.to_str()} does not exist for ${port}"
 				actual = match entry.sub {
 					PortSub(_, value) => value
-					_ => crash "SpecRunner: selected port subscription changed kind"
+					_ => crash "internal: SpecRunner: selected port subscription changed kind"
 				}
 				check(actual == json, "active subscription ${n.to_str()} argument differs: ${JsonOut.quote(actual)}")
 			}
@@ -4071,7 +4076,7 @@ SpecRunner := [].{
 				id = b.issued.get(occurrence - 1) ? |_| "effect occurrence ${occurrence.to_str()} was never issued (${b.issued.len().to_str()} issued)"
 				p = b.pending.find_first(|q| q.id == id) ? |_| "effect occurrence ${occurrence.to_str()} is not pending (cancelled or done)"
 				body = match p.kind {
-					UploadRequest(r) => r
+					UploadRequest({ file: r, .. }) => r
 					_ => return Err("effect occurrence ${occurrence.to_str()} is not an upload")
 				}
 				name = (b.given.find_first(|g| g.token == body.token) ?? { token: body.token, name: "" }).name
@@ -4160,8 +4165,8 @@ SpecRunner := [].{
 	## so the step fails on each rather than compare text no request sends. `replay.mjs` refuses the same requests with the same messages.
 	sent_body : { n : U64, method : Str, kind : PendingKind, body : Str } -> Try(Str, Str)
 	sent_body = |{ n, method, kind, body }| match kind {
-		HttpRequest if method == "GET" or method == "HEAD" => Err("request ${n.to_str()} is a ${method}, which sends no body")
-		HttpRequest => Ok(body)
+		HttpRequest(_) if method == "GET" or method == "HEAD" => Err("request ${n.to_str()} is a ${method}, which sends no body")
+		HttpRequest(_) => Ok(body)
 		UploadRequest(_) => Err("request ${n.to_str()} is an upload, whose body is a file; check it with expect-upload")
 		FetchRequest => Err("request ${n.to_str()} is a fetch, which sends no body")
 		_ => Err("pending request ${n.to_str()} is not HTTP, upload or fetch")
@@ -4331,10 +4336,10 @@ SpecRunner := [].{
 							key.key.to_utf8().len() == 1 and !key.ctrl and !key.meta
 						}
 						else if rule.starts_with("modified:") {
-							(key.ctrl or key.alt or key.shift or key.meta) and key.key == (Str.from_utf8(rule.to_utf8().drop_first(9)) ?? crash "SpecRunner.key_unmodelled: ASCII rule")
+							(key.ctrl or key.alt or key.shift or key.meta) and key.key == (Str.from_utf8(rule.to_utf8().drop_first(9)) ?? crash "internal: SpecRunner.key_unmodelled: ASCII rule")
 						}
 						else if rule.starts_with("primary:") {
-							(key.ctrl or key.meta) and Dom.key_label(key.key) == Dom.key_label(Str.from_utf8(rule.to_utf8().drop_first(8)) ?? crash "SpecRunner.key_unmodelled: ASCII rule")
+							(key.ctrl or key.meta) and Dom.key_label(key.key) == Dom.key_label(Str.from_utf8(rule.to_utf8().drop_first(8)) ?? crash "internal: SpecRunner.key_unmodelled: ASCII rule")
 						}
 						else rule == key.key
 					},
@@ -5048,13 +5053,13 @@ SpecRunner := [].{
 					Fragment => ['"', '<', '>', '`'].contains(byte)
 				}
 				if encoded {
-					$bytes = $bytes.append('%').append(hex.get((byte / 16).to_u64()) ?? crash "URL high nibble").append(hex.get((byte % 16).to_u64()) ?? crash "URL low nibble")
+					$bytes = $bytes.append('%').append(hex.get((byte / 16).to_u64()) ?? crash "internal: SpecRunner.serialize_reference: URL high nibble").append(hex.get((byte % 16).to_u64()) ?? crash "internal: SpecRunner.serialize_reference: URL low nibble")
 				} else {
 					$bytes = $bytes.append(byte)
 				}
 			}
 		}
-		Str.from_utf8($bytes) ?? crash "URL serialization produces ASCII"
+		Str.from_utf8($bytes) ?? crash "internal: SpecRunner.serialize_reference: URL serialization produces ASCII"
 	}
 
 	## `url` resolved against `base`, both path-absolute: a fragment, a query or
@@ -5247,7 +5252,7 @@ SpecRunner := [].{
 		var $given = s.browser.given
 		var $k = 0
 		for handle in handles {
-			f = $files.get($k) ?? crash "SpecRunner.give_files: more handles than files"
+			f = $files.get($k) ?? crash "internal: SpecRunner.give_files: more handles than files"
 			$record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($record, f.bytes.len()), f.name), f.mime)
 			$given = $given.append({ token: Box.unbox(handle), name: f.name })
 			$k = $k + 1
@@ -5355,7 +5360,7 @@ SpecRunner := [].{
 				var $given = rest.browser.given
 				var $k = 0
 				for meta in $metas {
-					handle = handles.get($k) ?? crash "SpecRunner.deliver_work!: minted"
+					handle = handles.get($k) ?? crash "internal: SpecRunner.deliver_work!: minted"
 					bytes = record.sublist({ start: $at, len: meta.size })
 					$at = $at + meta.size
 					key = "#${(rest.browser.files.len() + $k).to_str()}"
@@ -5534,16 +5539,16 @@ SpecRunner := [].{
 	drive! = |program, host, spec, { begin, after }| {
 		var $s = match SpecRunner.start(program, spec) {
 			Ok(s) => s
-			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })
+			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message })
 		}
 		if !spec.steps.any(|step| step.op == RunHandoffStart) and $s.browser.initial_handoff != Delivered {
-			$s = SpecRunner.initial_handoff!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
+			$s = SpecRunner.initial_handoff!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message })?
 		}
 		$s = SpecRunner.capture_crypto!(program, host, $s)
-		$s = SpecRunner.pump_ui!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
+		$s = SpecRunner.pump_ui!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message })?
 		match SpecRunner.check_settled!(program, { host, inst: $s }) {
 			Ok(_) => {}
-			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message: "after mount, ${message}" })
+			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message: "after mount, ${message}" })
 		}
 		$s = begin($s)
 		var $i = 0.U64
@@ -5564,7 +5569,7 @@ SpecRunner := [].{
 			$i = $i + 1
 		}
 		if $s.browser.reports.held {
-			return Err({ step: spec.steps.len() - 1, at: spec.steps.last() ?? crash "a parsed spec has steps", message: "spec ended while reports were held" })
+			return Err({ step: spec.steps.len() - 1, at: spec.steps.last() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message: "spec ended while reports were held" })
 		}
 		Ok($s)
 	}
@@ -5985,7 +5990,7 @@ SpecRunner := [].{
 		var $stack = [dom.root]
 		var $out = []
 		while !$stack.is_empty() {
-			i = $stack.last() ?? crash "SpecRunner.pointer_places: stack has a node"
+			i = $stack.last() ?? crash "internal: SpecRunner.pointer_places: stack has a node"
 			$stack = $stack.drop_last(1)
 			n = Dom.node(dom, i)
 			has_zone = !Dom.live_value(n, "pointer_zone").is_empty()
@@ -6020,7 +6025,7 @@ SpecRunner := [].{
 			if places.is_empty() {
 				break
 			}
-			place = places.get((choice + $count) % places.len()) ?? crash "SpecRunner.walk_pointer: place index is bounded"
+			place = places.get((choice + $count) % places.len()) ?? crash "internal: SpecRunner.walk_pointer: place index is bounded"
 			$last = { target: place.target, at: Percent({ x: if ($count % 2 == 0) 25 else 75, y: 50 }), id }
 			$s = SpecRunner.one(program, $s, PointerMove($last))?
 			SpecRunner.check_settled!(program, { host, inst: $s })?
@@ -6043,7 +6048,7 @@ SpecRunner := [].{
 	## The fault classes a walk loses a worker job to, in the order a byte
 	## picks them.
 	faults : List(Scm.WorkFault)
-	faults = [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
+	faults = [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor, Internal]
 
 	## What the browser around the app can do next, besides the user: answer
 	## a pending request, tick a live interval, change visibility or
@@ -6058,7 +6063,7 @@ SpecRunner := [].{
 		var $stack = [dom.root]
 		var $out = []
 		while !$stack.is_empty() {
-			i = $stack.last() ?? crash "SpecRunner.layout_reports: nonempty stack"
+			i = $stack.last() ?? crash "internal: SpecRunner.layout_reports: nonempty stack"
 			$stack = $stack.drop_last(1)
 			n = Dom.node(dom, i)
 			test_id = Dom.attr_of(n, "data-testid")
@@ -6163,7 +6168,7 @@ SpecRunner := [].{
 					6 => Scroll({ target, top: ((v % 20) * 20).to_u32_wrap(), left: 0 })
 					7 => ReportSize({ target, width: (160 * (1 + v % 4)).to_u32_wrap(), height: (80 * (1 + v % 6)).to_u32_wrap() })
 					8 => ReportSeen({ target, intersecting: v % 2 == 0, ratio_permille: if (v % 2 == 0) 500 else 0 })
-					_ => crash "SpecRunner.serve!: layout service kind"
+					_ => crash "internal: SpecRunner.serve!: layout service kind"
 				}
 				Ok((SpecRunner.one(program, s, op)?, { what: Scm.op_name(op), kind: Service }))
 			}
@@ -6185,7 +6190,7 @@ SpecRunner := [].{
 							message = messages.get((v + $count) % messages.len().max(1)) ?? { port, json: "null", blobs: [] }
 							EmitPort(message)
 						}
-						_ => crash "SpecRunner.serve!: a burst service"
+						_ => crash "internal: SpecRunner.serve!: a burst service"
 					}
 					$s = SpecRunner.one(program, $s, op)?
 					$count = $count + 1
@@ -6206,7 +6211,7 @@ SpecRunner := [].{
 						} else {
 							(RunEffect(n), s)
 						}
-					HttpRequest | UploadRequest(_) | FetchRequest => (RunEffect(n), staged(SpecRunner.http_answer(bk, p.url, v)))
+					HttpRequest(_) | UploadRequest(_) | FetchRequest => (RunEffect(n), staged(SpecRunner.http_answer(bk, p.url, v)))
 					PortRequest({ port, timeout_ms, .. }) => (AnswerPort({ occurrence: n, answer: SpecRunner.port_answer(bk, port, timeout_ms, v) }), s)
 					FileOperation({ request: Open(_), .. }) => (AnswerOpen({ occurrence: n, selection: Canceled }), s)
 					FileOperation({ request: SaveAs(_), .. }) => (AnswerSaveAs({ occurrence: n, selection: if (s.browser.settings.save_in_place) Canceled else Downloaded }), s)
@@ -6255,12 +6260,12 @@ SpecRunner := [].{
 		cs = SpecRunner.walk_candidates(s)
 		if pick >= 0xC0 and !offered.is_empty() {
 			x = b.to_u64()
-			service = offered.get(x % offered.len()) ?? crash "SpecRunner.walk_step!: a service"
+			service = offered.get(x % offered.len()) ?? crash "internal: SpecRunner.walk_step!: a service"
 			SpecRunner.serve!(program, host, bk, s, service, x / offered.len())
 		} else if cs.is_empty() {
 			Ok((s, { what: "nothing to do", kind: Idle }))
 		} else {
-			(i, ev) = cs.get(pick.to_u64() % cs.len()) ?? crash "SpecRunner.walk_step!: a candidate"
+			(i, ev) = cs.get(pick.to_u64() % cs.len()) ?? crash "internal: SpecRunner.walk_step!: a candidate"
 			payload = SpecRunner.payload_for(bk, s.dom, i, ev, b)
 			s1 = if ev == "input" or ev == "change" {
 				name = if (Dom.input_type(Dom.node(s.dom, i)) == "checkbox") "checked" else "value"
@@ -6443,7 +6448,7 @@ SpecRunner := [].{
 				(inst, cmds, w) = (program.handles)(recorded.inst, buf, wbuf, node, handler, payload, handles)
 				after = SpecRunner.round_trip_work(w)
 				staged = if payload.get(2) == Ok(27) and !handles.is_empty() {
-					ServiceKey(recorded.crypto_recipes.get(handler) ?? crash "SpecRunner.recording: service key result has no derivation recipe")
+					ServiceKey(recorded.crypto_recipes.get(handler) ?? crash "internal: SpecRunner.recording: service key result has no derivation recipe")
 				} else ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap()))
 				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: staged, work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: recorded.crypto_recipes.remove(handler) }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
@@ -6541,7 +6546,7 @@ SpecRunner := [].{
 		}
 		var $stack = [if (node == 0) dom.root else bound - 1]
 		while !$stack.is_empty() {
-			at = $stack.last() ?? crash "SpecRunner.listener_place: a nonempty stack has a last node"
+			at = $stack.last() ?? crash "internal: SpecRunner.listener_place: a nonempty stack has a last node"
 			$stack = $stack.drop_last(1)
 			n = dom.nodes.get(at) ? |_| Unplaced
 			for listener in n.hs {
@@ -6743,7 +6748,7 @@ SpecRunner := [].{
 					},
 			},
 		)?
-		last = spec.steps.last() ?? crash "a parsed spec has steps"
+		last = spec.steps.last() ?? crash "internal: SpecRunner.last: a parsed spec has steps"
 		failed = |message| { step: spec.steps.len() - 1, at: last, message: "soak: ${message}" }
 		if ran.inst.calls.is_empty() {
 			return Err(failed("the steps after the last mark-metrics call nothing in the engine, so there is no round trip to repeat"))
@@ -7138,7 +7143,7 @@ SpecRunner := [].{
 		var $valid_index = 0.U64
 		var $failed = Bool.False
 		for (path, index) in files.map_with_index(|path, index| (path, index)) {
-			answer = parsed.get(index) ?? crash "suite parse count"
+			answer = parsed.get(index) ?? crash "internal: SpecRunner.check_suite!: suite parse count"
 			(name, problem) = match answer {
 				Err(error) => ("", Err(error))
 				Ok(spec) => {
@@ -7441,7 +7446,39 @@ expect {
 }
 
 ## A lost job carries its fault class as the runtime numbers it.
-expect [AppCrash, Unavailable, Executor].map(SpecRunner.encode_lost) == [[11, 4], [11, 6], [11, 7]]
+expect [AppCrash, Unavailable, Executor, Internal].map(SpecRunner.encode_lost) == [[11, 4], [11, 6], [11, 7], [11, 8]]
+
+## Stubbed HTTP and Upload responses exceeding max_bytes deliver FileFailed(TooLarge) ([13, 2]).
+expect {
+	program : SpecRunner.Program(List(U8))
+	program = {
+		version: Dom.protocol_version,
+		keys: || [],
+		init: |_| ([], [], []),
+		event: |_, _, _, _, _, _| ([], [], []),
+		handles: |_, _, _, _, _, record, _| (record, [], []),
+		ingress: |_, _, _, _, _, _| ([], [], []),
+		settled: |_| Ok({}),
+		live: |_| [],
+	}
+	answer_for = |kind, body| {
+		b0 = SpecRunner.fresh_browser({})
+		stub = Reply({ url: "/api", status: 200, headers: [], body })
+		b1 = { ..b0, stub: Staged(stub), issued: [1], pending: [{ id: 1, url: "/api", body: "", kind }] }
+		s0 = SpecRunner.fresh([], b1)
+		match SpecRunner.run_effect(program, s0, 1) {
+			Ok(s1) => s1.state
+			Err(_) => []
+		}
+	}
+	# Service envelope header is 12 bytes: [32, terminal=1, tag_lo, tag_hi, nhandles:u32, len:u32], followed by body.
+	too_large = [32, 1, 13, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2]
+	upload_kind = UploadRequest({ file: { token: 1, start: 0, len: 2 }, max_bytes: 4 })
+	answer_for(HttpRequest(4), "12345") == too_large
+		and answer_for(HttpRequest(4), "1234").get(2) == Ok(1)
+		and answer_for(upload_kind, "12345") == too_large
+		and answer_for(upload_kind, "1234").get(2) == Ok(1)
+}
 
 ## An answer with no files is result tag 10, a zero file count, then the
 ## answer's bytes.
@@ -7461,8 +7498,8 @@ expect {
 			(next, cmds, List.repeat(0, 8))
 		},
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	base = Dom.new({})
@@ -7485,8 +7522,8 @@ expect {
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, node, _handler, _payload| (seen.append(node), if (node == 1) SpecRunner.put_u32([0, 18, 1], 3) else [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7509,8 +7546,8 @@ expect {
 		init: |_| (0, [], []),
 		event: |count, _buf, _work, node, _handler, _payload| (count + 1, SpecRunner.put_u32([0, 18, 1], if (node == 1) 2 else 1), List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7538,8 +7575,8 @@ expect {
 			(seen.append(id), [0].concat(cmds), List.repeat(0, 8))
 		},
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7566,8 +7603,8 @@ expect {
 		init: |_| (0, [], []),
 		event: |seen, _buf, _work, _node, _handler, _payload| (seen + 1, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7897,10 +7934,10 @@ expect {
 		version: Dom.protocol_version,
 		keys: || [],
 		init: |_| ([], [], []),
-		event: |seen, _buf, _work, _node, _handler, payload| (seen.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8"), [], List.repeat(0, 8)),
+		event: |seen, _buf, _work, _node, _handler, payload| (seen.append(Str.from_utf8(payload) ?? crash "internal: SpecRunner.expect: test payload is UTF-8"), [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, checkbox) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "checkbox"), ("aria-label", "Raw checkbox")]), hs: [{ event: "change", handler: 0, kind: 1, policies: 0 }] })
@@ -7928,10 +7965,10 @@ expect {
 		version: Dom.protocol_version,
 		keys: || [],
 		init: |_| ({ events: [], files: 0 }, [], []),
-		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8") }, [], List.repeat(0, 8)),
+		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "internal: SpecRunner.expect: test payload is UTF-8") }, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |seen, _buf, _work, _node, _handler, _payload, _handles| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, input) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "FILE"), ("aria-label", "Choice")]), hs: [{ event: "change", handler: 0, kind: 2, policies: 0 }] })
@@ -7978,8 +8015,8 @@ report_probe = |_| {
 	init: |_| ([], [0].concat(probe_ask(1, 6, [])).concat(probe_ask(2, 7, [])), List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
-	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+	handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.report_probe: the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.report_probe: the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -8207,7 +8244,7 @@ ingress_replay = |script| {
 			"c2" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(2)]) }
 			"c3" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(3)]) }
 			"c4" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(4)]) }
-			_ => crash "ingress_replay: unknown step ${op}"
+			_ => crash "internal: SpecRunner.program: ingress_replay: unknown step ${op}"
 		}
 	}
 	delivered = $s.inst.map(
@@ -8329,8 +8366,8 @@ pointer_probe = |_props| {
 	init: |_| ([], [], List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, handler, payload| (seen.append({ handler, payload }), [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
-	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+	handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.pointer_probe: the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.pointer_probe: the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -8928,7 +8965,7 @@ expect {
 expect {
 	browser = SpecRunner.fresh_browser({})
 	timer = SpecRunner.fresh({}, { ..browser, stub: Staged(Reject({ kind: Timeout, detail: "" })), issued: [1], pending: [{ id: 1, url: "timer", body: "", kind: TimerRequest }] })
-	network = { ..timer, browser: { ..timer.browser, pending: [{ id: 1, url: "/request", body: "", kind: HttpRequest }] } }
+	network = { ..timer, browser: { ..timer.browser, pending: [{ id: 1, url: "/request", body: "", kind: HttpRequest(8388608) }] } }
 	{ timer: SpecRunner.is_occurrence(timer, RunEffect(1)), network: SpecRunner.is_occurrence(network, RunEffect(1)), unissued: SpecRunner.is_occurrence(network, RunEffect(2)) } == { timer: True, network: False, unissued: True }
 }
 
@@ -9185,12 +9222,12 @@ declaration_probe = |_| {
 			{ tag: 17, body: ["task", "owner", "prepared-task", "empty-owner"].fold(SpecRunner.put_u32([], 4), SpecRunner.put_str) },
 		].fold([], SpecRunner.put_section)
 	},
-	init: |_| crash "declaration probe unexpectedly initialized",
-	event: |_, _, _, _, _, _| crash "declaration probe unexpectedly entered an event",
-	settled: |_| crash "declaration probe unexpectedly inspected state",
-	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
-	live: |_| crash "declaration probe unexpectedly inspected requests",
+	init: |_| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly initialized",
+	event: |_, _, _, _, _, _| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly entered an event",
+	settled: |_| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly inspected state",
+	handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.declaration_probe: the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.declaration_probe: the fixture has no root ingress",
+	live: |_| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly inspected requests",
 }
 
 ## All declared port shapes, media, storage and worker catalogue names pass
@@ -9425,11 +9462,11 @@ expect ["counter.scm", "specs/round-trip-search-on-the-timeline.scm", "rép/λ-l
 ## HEAD, an upload's file or a fetch.
 expect {
 	body = |method, kind| SpecRunner.sent_body({ n: 1, method, kind, body: "{}" })
-	body("POST", HttpRequest) == Ok("{}")
-		and body("DELETE", HttpRequest) == Ok("{}")
-		and body("GET", HttpRequest) == Err("request 1 is a GET, which sends no body")
-		and body("HEAD", HttpRequest) == Err("request 1 is a HEAD, which sends no body")
-		and body("POST", UploadRequest({ token: 1, start: 0, len: 2 })) == Err("request 1 is an upload, whose body is a file; check it with expect-upload")
+	body("POST", HttpRequest(8388608)) == Ok("{}")
+		and body("DELETE", HttpRequest(8388608)) == Ok("{}")
+		and body("GET", HttpRequest(8388608)) == Err("request 1 is a GET, which sends no body")
+		and body("HEAD", HttpRequest(8388608)) == Err("request 1 is a HEAD, which sends no body")
+		and body("POST", UploadRequest({ file: { token: 1, start: 0, len: 2 }, max_bytes: 8388608 })) == Err("request 1 is an upload, whose body is a file; check it with expect-upload")
 		and body("GET", FetchRequest) == Err("request 1 is a fetch, which sends no body")
 }
 

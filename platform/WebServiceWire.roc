@@ -10,8 +10,9 @@ WebServiceWire := [].{
 	## Browser credential policy carried by the HTTP and upload requests.
 	Credentials : [SameOrigin, Include]
 
-	## Transport failures before an HTTP response is available.
-	HttpFailure : [Network(Str), Timeout, Refused]
+	## Transport failures before an HTTP response is available, or a response
+	## body larger than the request's `max_bytes` or the mount's `maxFileBytes`.
+	HttpFailure : [Network(Str), Timeout, TooLarge, Refused]
 
 	## An HTTP response retains its actual status and readable headers.
 	Response : { status : U16, headers : List((Str, Str)), body : Str }
@@ -22,6 +23,10 @@ WebServiceWire := [].{
 	## Append a little-endian length or integer operand.
 	put_u32 : List(U8), U32 -> List(U8)
 	put_u32 = |bytes, value| bytes.append(value.to_u8_wrap()).append(value.shr_wrap(8).to_u8_wrap()).append(value.shr_wrap(16).to_u8_wrap()).append(value.shr_wrap(24).to_u8_wrap())
+
+	## Append a little-endian 64-bit natural operand.
+	put_u64 : List(U8), U64 -> List(U8)
+	put_u64 = |bytes, value| WebServiceWire.put_u32(WebServiceWire.put_u32(bytes, value.to_u32_wrap()), value.shr_zf_wrap(32).to_u32_wrap())
 
 	## Prefix a UTF-8 string with its byte length.
 	put_str : List(U8), Str -> List(U8)
@@ -96,6 +101,7 @@ WebServiceWire := [].{
 		}
 		Answered({ tag: 2, payload, handles: [] }) => Err(Network(Str.from_utf8(payload) ?? crash "contract: HTTP network error is not UTF-8"))
 		Answered({ tag: 7, payload: [], handles: [] }) => Err(Timeout)
+		Answered({ tag: 13, payload: [2], handles: [] }) => Err(TooLarge)
 		Refused => Err(Refused)
 		_ => crash "contract: invalid HTTP service result"
 	}
@@ -189,4 +195,13 @@ expect {
 		WebServiceWire.transfer_update(Update({ tag: 26, payload: bad_unknown, handles: [] })).is_err(),
 		WebServiceWire.transfer_update(Update({ tag: 26, payload: sending_known, handles: [handle] })).is_err(),
 	] == [True, True, True, True, True, True]
+}
+
+## An oversized HTTP or upload response arrives as FileFailed(TooLarge) (tag 13, reason 2).
+expect {
+	[
+		WebServiceWire.http_answer(Answered({ tag: 13, payload: [2], handles: [] })),
+		WebServiceWire.http_answer(Answered({ tag: 7, payload: [], handles: [] })),
+		WebServiceWire.http_answer(Refused),
+	] == [Err(TooLarge), Err(Timeout), Err(Refused)]
 }

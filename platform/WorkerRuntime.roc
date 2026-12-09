@@ -14,7 +14,7 @@ WorkerRuntime := [].{
 	JobEffects : FileInternal.JobEffects
 
 	## Worker faults are platform results, apart from a task's own answer.
-	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
+	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor, Internal]
 
 	## A worker task as the catalogue holds it (design.md, "Workers"): a
 	## namespaced name (`"example.org/search/filter"`) and its effectful
@@ -302,6 +302,7 @@ work_fault = |class| match class {
 	5 => ExpectFailed
 	6 => Unavailable
 	7 => Executor
+	8 => Internal
 	_ => crash "contract: effect result tag 11 carries unknown fault class ${class.to_str()}"
 }
 

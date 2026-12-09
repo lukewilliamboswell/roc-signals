@@ -962,9 +962,10 @@ Engine := [].{
 	FileError : FileInternal.FileError
 
 	## Why a `Work` request produced no answer: the worker's instance faulted
-	## running the job (`Contract`, `ResourceLimit`, `OutOfMemory`, `AppCrash`
-	## and `ExpectFailed`, the fault classes of an instance; `ResourceLimit`
-	## also when the page has no room for the files of an answer), the
+	## running the job (`Contract`, `ResourceLimit`, `OutOfMemory`, `AppCrash`,
+	## `ExpectFailed` and `Internal`, the fault classes of an instance;
+	## `ResourceLimit` also when the answer exceeded `maxOutputBytes` or the
+	## page has no room for the files of an answer), the
 	## browser has no workers or a job running on the page's thread reached a
 	## worker-only effect (`Unavailable`), or the worker itself failed
 	## (`Executor`). The diagnostic goes to the page's console, never into the
@@ -974,9 +975,10 @@ Engine := [].{
 	## Why an HTTP request did not produce a successful response, as `http_body`
 	## reports it: the browser could not reach the server (`Network`, with the
 	## browser's message), the request's `timeout_ms` expired (`Timeout`), the
-	## server answered outside 2xx (`Status`), or the in-flight bound refused the
-	## request (`Refused`).
-	HttpError : [Network(Str), Timeout, Status(U16), Refused]
+	## server answered outside 2xx (`Status`), the response body exceeded the
+	## request's `max_bytes` or the mount's `maxFileBytes` (`TooLarge`), or the
+	## in-flight bound refused the request (`Refused`).
+	HttpError : [Network(Str), Timeout, Status(U16), TooLarge, Refused]
 
 	## A file a task's job is writing: make one with `Files.build!`, append
 	## to it with `append!` and `append_file!`, and `finish!` it into a

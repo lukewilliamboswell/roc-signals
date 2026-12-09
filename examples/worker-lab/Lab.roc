@@ -894,6 +894,7 @@ Lab := [].{
 			ExpectFailed => "expect failed"
 			Unavailable => "no workers"
 			Executor => "worker failed"
+			Internal => "internal error"
 		}
 
 	phase_text : Phase -> Str

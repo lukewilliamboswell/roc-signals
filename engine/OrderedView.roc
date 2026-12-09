@@ -94,7 +94,7 @@ OrderedView(k, v) :: {
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	draw = |view, table, { query, window, wrote }|
 		if view.version != OrderedTableCore.version(table) {
-			crash "OrderedView.draw: follow the table before drawing the view"
+			crash "internal: OrderedView.draw: follow the table before drawing the view"
 		} else {
 			{ site, filter, shown, version: at_version, .. } = view
 			{ held, placed } = match query {

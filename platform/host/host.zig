@@ -211,7 +211,8 @@ export fn roc_realloc(ptr: *anyopaque, size: usize, align_arg: usize) callconv(.
 // instance (JavaScript side).
 
 /// Error classes (closed set): 0 healthy, 1 contract, 2 resource_limit,
-/// 3 out_of_memory, 4 app_crash (any other Roc crash), 5 expect_failed.
+/// 3 out_of_memory, 4 app_crash (any other Roc crash), 5 expect_failed,
+/// 8 internal (platform/engine invariant bug).
 var fault_class: u32 = 0;
 
 var last_error: [512]u8 = undefined;
@@ -251,7 +252,7 @@ fn nothing(_: anytype) void {}
 fn corruptHandle() noreturn {
     const msg = "internal: a resource handle was released twice or resized";
     keepError(msg.ptr, msg.len);
-    poison(4);
+    poison(8);
 }
 
 fn outOfMemory(size: usize) noreturn {
@@ -303,7 +304,7 @@ export fn roc_expect_failed(bytes: [*]const u8, len: usize) callconv(.c) void {
 
 export fn roc_crashed(bytes: [*]const u8, len: usize) callconv(.c) void {
     keepError(bytes, len);
-    const class: u32 = if (startsWith(bytes, len, "contract:")) 1 else if (startsWith(bytes, len, "resource_limit:")) 2 else 4;
+    const class: u32 = if (startsWith(bytes, len, "contract:")) 1 else if (startsWith(bytes, len, "resource_limit:")) 2 else if (startsWith(bytes, len, "internal:")) 8 else 4;
     poison(class);
 }
 

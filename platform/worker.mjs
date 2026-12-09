@@ -277,12 +277,18 @@ function runJob(x, m) {
     if (entry === undefined || entry.blob === undefined) throw new Error("a job's answer names a handle that is not a file");
     out.push({ blob: entry.blob, name: entry.name, type: entry.type });
   }
+  const outputLen = answer.byteLength - (4 + 8 * count);
+  if (outputLen > outputLeft) {
+    drainReleased(x);
+    throw { code: 2, message: `resource_limit: a job's answer (${outputLen} bytes) exceeded maxOutputBytes (${m.maxOutputBytes ?? 0})` };
+  }
+  outputLeft -= outputLen;
   const output = answer.slice(4 + 8 * count);
   drainReleased(x);
   return { output, objects: out, call, ret, prepareMs, dbg: jobDbg };
 }
 
-const PROTOCOL_VERSION = 25;
+const PROTOCOL_VERSION = 26;
 
 async function start(module, version) {
   if (version !== PROTOCOL_VERSION) throw new Error(`page runtime protocol ${version} is not the protocol ${PROTOCOL_VERSION} this worker implements`);

@@ -122,7 +122,7 @@ offer = |model, slot| {
 			next: id + 1,
 			issued: model.issued + 1,
 			live: model.live.append({ id, question: model.question, slot, step: model.step, orphan: False, standing: True }),
-			fx: model.fx.append(Http(id, "GET", "/keep/${model.question.to_str()}/${slot.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 16 })),
+			fx: model.fx.append(Http(id, "GET", "/keep/${model.question.to_str()}/${slot.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 16 }, 8388608)),
 		}
 	}
 }

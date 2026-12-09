@@ -258,7 +258,7 @@ HostTestAsker := [Live].{
 		Ok(Answered({ tag: 1, payload, handles: [] })) => Ok(Str.from_utf8(payload) ?? "bad")
 		Ok(Answered({ tag: 2, payload, handles: [] })) => Err(Str.from_utf8(payload) ?? "bad")
 		Ok(Refused) => Err("refused")
-		_ => crash "host test asker received unexpected outcome"
+		_ => crash "internal: EngineHost.result: host test asker received unexpected outcome"
 	}
 }
 

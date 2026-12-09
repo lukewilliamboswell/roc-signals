@@ -5384,7 +5384,8 @@ File.read_utf8 : File, ReadProps -> Ask(Str, FileError)
 ReadProps := { max_bytes : U64 ?? 8388608 }    # under the page's maxFileBytes
 File.upload : File, UploadProps -> Ask(Response, HttpFailure)        # the file as an HTTP body
 UploadProps := { url : Str, method : UploadMethod ?? "POST", headers : List((Str, Str)) ?? [],
-                 timeout : [Unlimited, Ms(U32)] ?? Unlimited, credentials : Credentials ?? SameOrigin }
+                 timeout : [Unlimited, Ms(Milliseconds)] ?? Unlimited, credentials : Credentials ?? SameOrigin,
+                 max_bytes : U64 ?? 8388608 }
 File.sha256 : File -> Ask(List(U8), FileError)      # 32 digest bytes
 File.object_url : File -> Ask(Str, FileError)       # URL valid while the handle lives
 File.download : File, { name : [Same, Named(Str)] ?? Same } -> Command
@@ -5421,7 +5422,8 @@ on_files : [Change, Drop, Paste], FilesHandler(ctx) -> Attr(ctx)
 Cache : [Default, NoStore, Reload, NoCache, ForceCache]
 Credentials : [SameOrigin, Include]
 HttpProps := { url : Str, method : Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "",
-               timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
+               timeout : [Unlimited, Ms(Milliseconds)] ?? Unlimited, cache : Cache ?? Default,
+               credentials : Credentials ?? SameOrigin, max_bytes : U64 ?? 8388608 }
 Ask(output, error)                             # opaque: request and retained reader
 Ask.map_ok : Ask(a, e), (a -> b) -> Ask(b, e)
 Ask.map_err : Ask(o, a), (a -> b) -> Ask(o, b)
@@ -5431,7 +5433,7 @@ ask_of : asker, input -> Ask(output, error)     # request/result protocol, adapt
 raw : Request -> Ask(Result, [])
 command : Command -> Ask(output, error)
 Response : { status : U16, headers : List((Str, Str)), body : Str }
-HttpFailure : [Network(Str), Timeout, Refused]
+HttpFailure : [Network(Str), Timeout, TooLarge, Refused]
 http : HttpProps -> Ask(Response, HttpFailure)
 http_body : HttpProps -> Ask(Str, HttpError)
 timer, interval : U32 -> Ask(I64, [Refused])
@@ -5477,8 +5479,8 @@ FileError : [Unreadable, TooLarge, InvalidUtf8, Unavailable, Refused, OutsideFil
 PortMessage : { json : Str, blobs : List(List(U8)), files : List(File) }
 PortFailure : [Threw(Str), TooLarge, Closed]
 PortDelivery : [Latest, Every(U32)]
-WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
-HttpError : [Network(Str), Timeout, Status(U16), Refused]
+WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor, Internal]
+HttpError : [Network(Str), Timeout, Status(U16), TooLarge, Refused]
 ```
 
 `Clipboard` builds one clipboard item with its plain-text representation:
@@ -5683,7 +5685,7 @@ a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **25**. The engine declares it
+This appendix is protocol version **26**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5710,7 +5712,7 @@ roc-lang/roc#12953 workaround (see [Compiler Limitations](#compiler-limitations)
 
 | Symbol | Signature | Meaning |
 |---|---|---|
-| `roc_engine_version` | `() -> u32` | The protocol version (23) |
+| `roc_engine_version` | `() -> u32` | The protocol version (26) |
 | `roc_engine_keys` | `() -> List(U8)` | The program's declaration sections, described under Boot below. An invalid port catalogue is a `contract` crash |
 | `roc_engine_init` | `List(U8) -> { cmds, state, work }` | Mount with the boot bytes |
 | `roc_engine_event` | `Handle, List(U8), List(U8), u32, u32, List(U8) -> { cmds, state, work }` | One turn: state, recycled command buffer, recycled work buffer, node, handler, payload |
@@ -5774,7 +5776,7 @@ warm-up neither allocates.
 | `cmd_ptr()`, `cmd_len()` | The current command batch (in a worker instance, the last job's answer), valid until the next call of `boot_keys`, `init`, `event`, `event_handles`, `event_service`, `ingress`, `work`, `prepare`, `ask`, `forget` or `drop` |
 | `work_ptr()`, `work_len()` | The work record returned with the last call, valid until the next `event`, `event_handles`, `event_service`, `ingress` or `drop` |
 | `drop()` | Teardown; no-op when poisoned or already dropped |
-| `fault() -> u32` | `0` healthy, `1` contract, `2` resource_limit, `3` out_of_memory, `4` app_crash, `5` expect_failed |
+| `fault() -> u32` | `0` healthy, `1` contract, `2` resource_limit, `3` out_of_memory, `4` app_crash, `5` expect_failed, `8` internal |
 | `err_ptr()`, `err_len()` | Diagnostic text (≤ 512 bytes), independent of debug output |
 | `dbg_ptr()`, `dbg_len()` | The last call’s debug buffer: `dropped:u32 (len:u32 kept:u32 text:kept)*`; 0 bytes when no entry. Entries occupy at most 4096 bytes, each text at most 1024; `len` retains its full byte length. Valid until the next call or payload/handle staging, including after a trap; answers when poisoned |
 | `metric(i) -> u64` | Allocator counters: `0` allocations, `1` deallocations, `2` requested bytes, `3` reallocations, `4` live allocations, `5` live bytes; `6` live file handles and `7` live key handles (retired ones included until drained); `8` whether a prepared state is kept (`1` or `0`), and `9` live save targets. `16 + k`: counter `k` of the work record (0 past its end) |
@@ -6118,9 +6120,9 @@ An event is `event(node, handler)` with the payload staged first:
 | 8 | `online:u8` | `Online(Bool)` (connectivity change) |
 | 9 | `visible:u8` | `Visible(Bool)` (visibility change) |
 | 10 | `n:u32 (size:u64 name:str type:str)*n output:rest` | A worker answer. One Blob box per attachment follows record order. The task's Wire body ends in byte `0` for success or `1` for the task's error. A lone byte `2`, `3` or `4` reports TooDeep, TooManyFiles or NanKeys |
-| 11 | `class:u8` | `WorkLost(fault)`: `1` contract, `2` resource_limit (the worker instance's, or the page had no slots for an answer's files), `3` out_of_memory, `4` app_crash, `5` expect_failed (the worker instance's fault class), `6` unavailable (no `Worker`, or an inline job reached a worker effect), `7` executor (the worker script failed) |
+| 11 | `class:u8` | `WorkLost(fault)`: `1` contract, `2` resource_limit (the worker instance's, a job's answer bytes past `maxOutputBytes`, or the page had no slots for an answer's files), `3` out_of_memory, `4` app_crash, `5` expect_failed (the worker instance's fault class), `6` unavailable (no `Worker`, or an inline job reached a worker effect), `7` executor (the worker script failed), `8` internal (a platform or engine invariant crash in the worker instance) |
 | 12 | — | Reserved |
-| 13 | `reason:u8` | `FileFailed(reason)`, for an operation on a file on the page (never a job): `1` unreadable (a file the request named could not be read), `2` too_large (more bytes than the operation reads, or a 17th range given a URL), `3` unavailable (the browser cannot perform the operation) |
+| 13 | `reason:u8` | `FileFailed(reason)`, for an operation on a file on the page (never a job) or an oversized HTTP/upload/fetch response body: `1` unreadable (a file the request named could not be read), `2` too_large (more bytes than the operation's `max_bytes` or `maxFileBytes`, or a 17th range given a URL), `3` unavailable (the browser cannot perform the operation) |
 | 14 | `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32 (size:u64 name:str type:str)*` | A port answer or message. Its Blob boxes follow record order |
 | 15 | `class:u8 [detail:rest]` | `PortFailed(failure)`: `1` threw (`detail` is the message), `2` too_large, `3` closed |
 | 16 | `bytes` (the rest, raw) | `FileBytes(List(U8))`: a file's range read into the page |
@@ -6141,7 +6143,7 @@ An event is `event(node, handler)` with the payload staged first:
 | 31 | Environment sections 1–4 and 6–11, in ordinary boot framing | `Environment(Boot)` from FX kind 22; no mount-root or startup section |
 
 A result payload that does not follow this table (unknown tag, bytes after a
-bare tag, a flag other than `0`/`1`, a fault class outside `1`–`7`, a file
+bare tag, a flag other than `0`/`1`, a fault class outside `1`–`8`, a file
 failure other than `1`–`3`, a digest that is not 32 bytes, a port failure other
 than `1`–`3`, a port answer, job answer or fetched body whose file count is not
 the handles staged with it, a truncated HTTP record, text that is not UTF-8) is
@@ -6283,7 +6285,7 @@ The service envelope carries progress frequency, with zero or at least 16 ms.
 
 | Kind | Payload | Request |
 |---|---|---|
-| 1 | HTTP with `body:str`; a nonempty body on a `GET` or `HEAD` (any ASCII case) is a contract fault | HTTP text response |
+| 1 | HTTP with `body:str` followed by `max_bytes:u64`; a nonempty body on a `GET` or `HEAD` (any ASCII case) is a contract fault | HTTP text response |
 | 2 | `key:str` | Local storage read |
 | 3 | `ms:u32` | Timer, 0 to 2,147,483,647 ms |
 | 4 | `ms:u32` | Interval subscription, 1 to 2,147,483,647 ms |
@@ -6292,7 +6294,7 @@ The service envelope carries progress frequency, with zero or at least 16 ms.
 | 9 | `port:str message timeout_ms:u32` | Port call |
 | 10 | `port:str message` | Port subscription |
 | 11 | `mode:u8 start:u64 len:u64 max_bytes:u64` | Read a file range into the page as bytes (1) or text (2) |
-| 12 | HTTP with a Blob range for its body | File upload |
+| 12 | HTTP with a Blob range for its body followed by `max_bytes:u64` | File upload |
 | 13 | `algorithm:u8 start:u64 len:u64` | File digest. Algorithm 1 is SHA-256 |
 | 14 | `start:u64 len:u64` | Object URL for a file range |
 | 15 | HTTP with no request body | HTTP response body as a file |

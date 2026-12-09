@@ -178,6 +178,7 @@ status = |results|
 		Failed(Network(message)) => "Offline: ${message}"
 		Failed(Timeout) => "The search timed out."
 		Failed(Status(code)) => "The server answered ${code.to_str()}."
+		Failed(TooLarge) => "The response was too large."
 		Failed(Refused) => "Too many searches at once."
 	}
 

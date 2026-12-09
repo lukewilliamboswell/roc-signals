@@ -477,7 +477,7 @@ expect {
 		events: Port.subscription({ name: "test/events", delivery: Every(4) }),
 	}
 	declarations = PortRegistry.collect(ports, Port.Registering.Records)?
-	encoded = |entries| (PortRegistry.registry(entries) ?? crash "fixture port catalogue").bytes
+	encoded = |entries| (PortRegistry.registry(entries) ?? crash "internal: Port.expect: fixture port catalogue").bytes
 	{
 		declarations: encoded(declarations),
 		names: [ports.load.name(), ports.commands.put.name(), ports.events.name()],

@@ -936,7 +936,7 @@ form_decode : Str -> Str
 form_decode = |input|
 	match Str.from_utf8(form_decode_help(Str.to_utf8(input), 0, [])) {
 		Ok(text) => text
-		Err(_) => crash "Url invariant: query is not UTF-8"
+		Err(_) => crash "internal: Url.form_decode: Url invariant: query is not UTF-8"
 	}
 
 percent_decode : Str -> Str

@@ -5,7 +5,7 @@ Protocol := [].{
 
 	## A consumer's supported framing version, checked independently of Core.
 	version : U32
-	version = 25
+	version = 26
 
 	## One named byte value; the name carries no executable protocol behavior.
 	Code : { code : U8, name : Str }
@@ -154,10 +154,11 @@ Protocol := [].{
 	text_entry_excluded : List(Str)
 	text_entry_excluded = ["button", "submit", "reset", "checkbox", "radio", "file", "hidden", "range", "color", "image"]
 
-	## Host faults 0–5 and worker-only unavailable/executor labels. The host keeps
-	## its own classification code; sharing these names does not share verdicts.
+	## Host faults 0–5, worker-only unavailable/executor labels, and host
+	## internal fault 8. The host keeps its own classification code; sharing
+	## these names does not share verdicts.
 	fault_classes : List(Str)
-	fault_classes = ["none", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed", "unavailable", "executor"]
+	fault_classes = ["none", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed", "unavailable", "executor", "internal"]
 
 	## One bounded metadata item appended to the module's declarations. It holds
 	## no app values and supplies no command layout or execution policy.

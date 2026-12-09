@@ -691,6 +691,22 @@ Checks := [].{
 		if (code == 0) Ok([]) else Ok(["choose-files: a chosen file is not read from disk (see above)"])
 	}
 
+	## Every `crash "..."` literal in `engine/*.roc` and `platform/*.roc` must
+	## start with `contract:`, `resource_limit:`, or `internal:` (and `executor:`
+	## in the native command oracle `platform/Dom.roc`). Unprefixed crashes are
+	## misclassified by the host as `app_crash` instead of platform bugs.
+	crash_prefixes! : SpecSuite.Options => Try(List(Str), _)
+	crash_prefixes! = |o| {
+		var $files = []
+		for dir in ["engine", "platform"] {
+			for path in SpecSuite.roc_files!("${o.root}/${dir}")? {
+				rel = path.drop_prefix("${o.root}/")
+				$files = $files.append({ path: rel, text: Path.read_utf8!(Path.utf8(path))? })
+			}
+		}
+		Ok(crash_prefix_problems($files))
+	}
+
 	## Add a stage's problems to those a gate has collected. A stage that
 	## cannot run (a tool that will not start, a build that will not link)
 	## aborts the gate with its error instead; the problems collected before
@@ -832,4 +848,148 @@ declaration_failure = |{ bytes, id, expected }| {
 		return Err("the fixture initialized before refusing its declaration")
 	}
 	Ok(record.failure.message)
+}
+
+## Scan `engine/*.roc` and `platform/*.roc` source texts and refuse any
+## `crash "..."` literal lacking a host fault prefix (`contract:`,
+## `resource_limit:`, `internal:`, or `executor:` in `platform/Dom.roc`).
+crash_prefix_problems : List({ path : Str, text : Str }) -> List(Str)
+crash_prefix_problems = |files| {
+	var $problems = []
+	for { path, text } in files {
+		allow_executor = path == "platform/Dom.roc"
+		lines = text.split_on("\n")
+		var $line_no = 1.U64
+		for line in lines {
+			for message in line_crash_literals(line) {
+				valid =
+					message.starts_with("contract:")
+						or message.starts_with("resource_limit:")
+						or message.starts_with("internal:")
+						or (allow_executor and message.starts_with("executor:"))
+				if !valid {
+					$problems = $problems.append("${path}:${$line_no.to_str()}: unprefixed crash literal ${Str.inspect(message)}; prefix with contract:, resource_limit:, or internal:")
+				}
+			}
+			$line_no = $line_no + 1
+		}
+	}
+	$problems
+}
+
+## Extract the string body of every `crash "..."` expression on one source line,
+## ignoring `#` comments and plain string contents while still scanning `${...}`
+## interpolations.
+line_crash_literals : Str -> List(Str)
+line_crash_literals = |line| {
+	bytes = line.to_utf8()
+	n = bytes.len()
+	is_ident = |b| (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
+	var $out = []
+	var $i = 0.U64
+	# Stack of open interpolation brace depths; empty means top-level code.
+	var $interp = []
+	var $in_str = Bool.False
+	while $i < n {
+		b = bytes.get($i) ?? 0
+		if $in_str {
+			if b == '\\' {
+				$i = $i + 2
+			} else if b == '$' and (bytes.get($i + 1) ?? 0) == '{' {
+				$interp = $interp.append(1.U64)
+				$in_str = Bool.False
+				$i = $i + 2
+			} else if b == '"' {
+				$in_str = Bool.False
+				$i = $i + 1
+			} else {
+				$i = $i + 1
+			}
+		} else if b == '#' {
+			break
+		} else if b == '"' {
+			$in_str = Bool.True
+			$i = $i + 1
+		} else if b == '{' and !$interp.is_empty() {
+			top = $interp.last() ?? 1
+			$interp = $interp.drop_last(1).append(top + 1)
+			$i = $i + 1
+		} else if b == '}' and !$interp.is_empty() {
+			top = $interp.last() ?? 1
+			if top <= 1 {
+				$interp = $interp.drop_last(1)
+				$in_str = Bool.True
+			} else {
+				$interp = $interp.drop_last(1).append(top - 1)
+			}
+			$i = $i + 1
+		} else if b == 'c'
+			and ($i == 0 or !is_ident(bytes.get($i - 1) ?? 0))
+			and $i + 6 < n
+			and (bytes.get($i + 1) ?? 0) == 'r'
+			and (bytes.get($i + 2) ?? 0) == 'a'
+			and (bytes.get($i + 3) ?? 0) == 's'
+			and (bytes.get($i + 4) ?? 0) == 'h'
+			and ((bytes.get($i + 5) ?? 0) == ' ' or (bytes.get($i + 5) ?? 0) == '\t')
+		{
+			var $k = $i + 5
+			while $k < n and ((bytes.get($k) ?? 0) == ' ' or (bytes.get($k) ?? 0) == '\t') {
+				$k = $k + 1
+			}
+			if (bytes.get($k) ?? 0) == '"' {
+				start = $k + 1
+				var $j = start
+				var $inner_depth = 0.U64
+				while $j < n {
+					c = bytes.get($j) ?? 0
+					if $inner_depth > 0 {
+						if c == '{' {
+							$inner_depth = $inner_depth + 1
+							$j = $j + 1
+						} else if c == '}' {
+							$inner_depth = $inner_depth - 1
+							$j = $j + 1
+						} else if c == '\\' {
+							$j = $j + 2
+						} else {
+							$j = $j + 1
+						}
+					} else if c == '\\' {
+						$j = $j + 2
+					} else if c == '$' and (bytes.get($j + 1) ?? 0) == '{' {
+						$inner_depth = 1
+						$j = $j + 2
+					} else if c == '"' {
+						break
+					} else {
+						$j = $j + 1
+					}
+				}
+				literal = Str.from_utf8_lossy(bytes.sublist({ start, len: $j - start }))
+				$out = $out.append(literal)
+				$i = if ($j < n) $j + 1 else n
+			} else {
+				$i = $i + 5
+			}
+		} else {
+			$i = $i + 1
+		}
+	}
+	$out
+}
+
+## Every crash literal in engine/ and platform/ requires a host fault prefix;
+## comments and plain strings are ignored, interpolations are scanned, and
+## platform/Dom.roc alone may also use executor:.
+expect {
+	good = { path: "engine/Core.roc", text: "# crash \"comment\"\nx = \"crash \\\"in string\\\"\"\na = crash \"contract: bad\"\nb = crash \"resource_limit: cap\"\nc = crash \"internal: Core.f: inv\"\n" }
+	bad = { path: "platform/Foo.roc", text: "a = crash \"bare\"\nb = \"x${y ?? crash \"interp\"}\"\nc = crash \"executor: not dom\"\n" }
+	dom = { path: "platform/Dom.roc", text: "a = crash \"executor: wire\"\nb = crash \"bare dom\"\n" }
+	crash_prefix_problems([good, bad, dom])
+		== [
+			"platform/Foo.roc:1: unprefixed crash literal \"bare\"; prefix with contract:, resource_limit:, or internal:",
+			"platform/Foo.roc:2: unprefixed crash literal \"interp\"; prefix with contract:, resource_limit:, or internal:",
+			"platform/Foo.roc:3: unprefixed crash literal \"executor: not dom\"; prefix with contract:, resource_limit:, or internal:",
+			"platform/Dom.roc:2: unprefixed crash literal \"bare dom\"; prefix with contract:, resource_limit:, or internal:",
+		]
 }

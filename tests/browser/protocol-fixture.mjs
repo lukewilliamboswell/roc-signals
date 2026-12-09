@@ -38,7 +38,7 @@ export const protocolFixtureFacts = {
   http_cache: codes(["default", "no-store", "reload", "no-cache", "force-cache"]), http_credentials: codes(["same-origin", "include"]),
   namespaces: codes(["HTML", "SVG", "MATHML", "NONE", "URI"], 0),
   text_entry_excluded: ["button", "submit", "reset", "checkbox", "radio", "file", "hidden", "range", "color", "image"],
-  fault_classes: ["none", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed", "unavailable", "executor"],
+  fault_classes: ["none", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed", "unavailable", "executor", "internal"],
   template_nodes: codes(["ELEMENT", "TEXT", "COMMENT"]), child_containers: codes(["CHILDREN", "TEMPLATE_CONTENT"], 0),
 };
 export const protocolFixtureSection = protocolFixtureSectionOf(protocolFixtureFacts);
@@ -60,7 +60,7 @@ export async function installProtocolFixture(page) {
       const memory = new WebAssembly.Memory({ initial: 2 });
       let length = 0;
       const x = {
-        memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 25,
+        memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 26,
         boot_keys() { new Uint8Array(memory.buffer).set(declarations); length = declarations.length; },
         cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 65536,
         init() { new Uint8Array(memory.buffer)[0] = 0; length = 1; return 0; },

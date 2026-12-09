@@ -152,8 +152,8 @@ Reconcile :: [].{
 					}
 				}
 				before = if ($lo > 0) ($tails.get($lo - 1) ?? 0) + 1 else 0
-				$previous = $previous.set($i, before) ?? crash "Reconcile.longest_run: index"
-				$tails = if ($lo == $tails.len()) $tails.append($i) else ($tails.set($lo, $i) ?? crash "Reconcile.longest_run: tail")
+				$previous = $previous.set($i, before) ?? crash "internal: Reconcile.longest_run: index"
+				$tails = if ($lo == $tails.len()) $tails.append($i) else ($tails.set($lo, $i) ?? crash "internal: Reconcile.longest_run: tail")
 			}
 			$i = $i + 1
 		}
@@ -163,7 +163,7 @@ Reconcile :: [].{
 			Err(_) => 0
 		}
 		while $at != 0 {
-			$marks = $marks.set($at - 1, Bool.True) ?? crash "Reconcile.longest_run: index"
+			$marks = $marks.set($at - 1, Bool.True) ?? crash "internal: Reconcile.longest_run: index"
 			$at = $previous.get($at - 1) ?? 0
 		}
 		$marks
@@ -190,7 +190,7 @@ general = |find, sink, step, { start, old_end, new_end, after }| {
 				if o < start or o >= old_end or ($held.get(o - start) ?? Bool.False) {
 					return Err(DuplicateKey($k))
 				}
-				$held = $held.set(o - start, Bool.True) ?? crash "Reconcile.plan: old position"
+				$held = $held.set(o - start, Bool.True) ?? crash "internal: Reconcile.plan: old position"
 				$found = $found.append(o + 1)
 			}
 			Fresh => {

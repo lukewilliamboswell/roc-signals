@@ -10,7 +10,7 @@ ProtocolFacts := [].{
 	encode : Protocol.Facts -> List(U8)
 	encode = |facts| match Cbor.encode_with(facts, { key_order: Sorted }) {
 		Ok(bytes) => bytes
-		Err(problem) => crash "ProtocolFacts.encode: derived facts encoder failed: ${Str.inspect(problem)}"
+		Err(problem) => crash "internal: ProtocolFacts.encode: derived facts encoder failed: ${Str.inspect(problem)}"
 	}
 
 	## Malformed metadata is refused before a module initializes. CBOR failures
@@ -137,7 +137,7 @@ expect ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, ops: [{ cod
 expect ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, policies: [{ bit: 3, name: "PREVENT" }] })) == Err(Malformed) and ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, policies: [{ bit: 0, name: "PREVENT" }] })) == Err(Malformed)
 
 ## Names retain their byte bound and refuse embedded NUL before acceptance.
-expect ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, namespaces: [{ code: 0, name: "" }] })) == Err(Malformed) and ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, namespaces: [{ code: 0, name: Str.repeat("x", 129) }] })) == Err(Malformed) and ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, namespaces: [{ code: 0, name: Str.from_utf8([72, 0, 84, 77, 76]) ?? crash "fixed UTF-8 name" }] })) == Err(Malformed)
+expect ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, namespaces: [{ code: 0, name: "" }] })) == Err(Malformed) and ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, namespaces: [{ code: 0, name: Str.repeat("x", 129) }] })) == Err(Malformed) and ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, namespaces: [{ code: 0, name: Str.from_utf8([72, 0, 84, 77, 76]) ?? crash "internal: ProtocolFacts.expect: fixed UTF-8 name" }] })) == Err(Malformed)
 
 ## Namespace codes begin at zero and template node kinds independently at one.
 expect ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, namespaces: [{ code: 1, name: "HTML" }] })) == Err(Malformed) and ProtocolFacts.decode(ProtocolFacts.encode({ ..Protocol.facts, template_nodes: [{ code: 0, name: "ELEMENT" }] })) == Err(Malformed)
