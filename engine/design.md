@@ -374,8 +374,12 @@ names the rows it touches.
   `from_list` and crashes on `Err` is evaluated by the compiler, so a
   repeated key is a compile error naming it. `get`,
   `contains` and `len` read, and so do `fold` and `to_list`, which visit
-  every row in no particular order. A table has no order of its own: an
-  order the user chooses is a field of the row that a view sorts by.
+  every row in no particular order. A table has no display order of its own;
+  it remembers only the order keys entered it (a monotonic `U64` entry serial
+  assigned when a key enters, preserved by `put`/`replace`/`update`/`update_all`,
+  assigned anew if removed and re-inserted, and assigned in list order by
+  `from_list`), which breaks a view's ties. An order the user chooses is a
+  field of the row that a view sorts by (or an `OrderedTable`).
 - **The last writing turn's changes.** Beside its rows a table keeps, for
   every key its last writing turn wrote, the row as it was before that turn's
   first write of the key, or the fact that it was absent. A key written twice keeps its first entry, so the
@@ -426,32 +430,28 @@ keeps, in the query's order, and of those only the rows inside a window.
 
 - **The query is data.** `query` is a value the site can compare: the filter and
   order the user chose, the kind of thing a URL or a saved filter holds. `plan`
-  turns it into a `QueryPlan(k, v, s)`, the three functions a view needs: `keep`
-  (is this row in the view), `sort` (the value it is ordered by) and `compare`
-  (the order of two sort values). A record of functions cannot be compared, so
-  with the functions as the query the site could not tell a changed query from
-  the same one.
-- **The order is total.** `Engine.sort_by({ keep, sort })` builds a plan by
-  the sort value's own `order_relative_to`, then the key's own order. A table
-  has no insertion order for ties to keep. The key's order must agree with its
-  equality: `Same` exactly when equal. Lookup still uses its equality and hash.
-  `Order` supplies paired priorities, ascending or descending values in one
-  type, and explicit UTF-8 text order; application types can provide their own
-  order without importing the platform. `Order.utf8` is not locale collation
-  or normalization and allocates no encoded key. The plan stores `(sort, key)`,
-  so it retains the key both there and in the ordered entry.
-  `QueryPlan` with its own `compare` is the primitive, like `List.sort_with`
-  beside `List.sort_by`. With that form, `Same` must identify only one row's
-  sort value. Two different rows comparing `Same` are a contract error at
-  mount, after a write and between keyed writes of one event. The site absorbs
-  changes one key at a time, so two rows trading places can tie between the
-  writes. That form's sort value includes the key wherever its field can tie.
+  turns it into a `QueryPlan(k, v, s)`, the two functions a view needs: `keep`
+  (is this row in the view) and `sort` (the ordered value it is placed by). A
+  record of functions cannot be compared, so with the functions as the query
+  the site could not tell a changed query from the same one.
+- **The order is total.** A view orders rows by the sort value's own
+  `order_relative_to`, breaking ties where two sort values compare `Same` by
+  the table's monotonic entry serial (the order keys entered the table). View
+  entries carry that serial, so a view rebuilt from scratch gives the exact
+  same tie-broken order and `Core.settled` keeps its meaning; two rows with
+  equal sort values never poison. Lookup still uses the key's equality and
+  hash, so keys need no order of their own. `Order` supplies paired
+  priorities, ascending or descending values in one type, and explicit UTF-8
+  text order; application types can provide their own `order_relative_to`
+  without importing the platform. `Order.utf8` is not locale collation or
+  normalization and allocates no encoded key. An `order_relative_to` that is
+  not a consistent order stays a contract error naming the site.
 - **The view's storage.** The site owns the ordered keys of every row the
-  query keeps, each with the sort value it was placed by, the window, and the
-  keys the window shows. The ordered keys are held in chunks, so placing a
-  row moves at most one chunk's entries and finding the chunk is a binary
-  search; because an entry carries its sort value, a search never reads a
-  row.
+  query keeps, each with the sort value and entry serial it was placed by, the
+  window, and the keys the window shows. The ordered keys are held in chunks,
+  so placing a row moves at most one chunk's entries and finding the chunk is
+  a binary search; because an entry carries its sort value and serial, a
+  search never reads a row.
 - **The window.** `window` is `{ start, count }`. The site keeps the place of
   every row the query keeps but creates nodes only for the `count` rows from
   position `start`. Scrolling is a write of the window. A window that
@@ -529,20 +529,25 @@ keeps, in the query's order, and of those only the rows inside a window.
   table's cell. A component drawn over a `State` therefore draws a table's row
   unchanged, and a write through the row's `State` can reach no other row and no
   other table. Any other write (remove, insert, a write of several rows) goes
-  through the table's cell. A row read after its key left the table in the same
-  event is a `contract` error naming the site.
+  through the table's cell. Reading a drawn row after a keyed removal in the
+  same turn (for example in an `also` handler chain after removing the row, or
+  in an `on_cleanup` over the row's signal) falls back to the earlier row
+  already recorded in the turn's changes (`Was(row)`). A whole rewrite
+  (`cell.set(table)`) that drops the key leaves no earlier row, so reading the
+  row afterwards stays a `contract` error naming the site.
 - **A drawn row's orphans read the table.** The row's context holds its key,
   not its row, so a request admitted below a drawn row that reparents to the
-  table view site reads the row as the table holds it when its result or a
-  progress report arrives: a row that only left the window reads its current
-  row, and a key removed and inserted again reads the new row. When the
-  table no longer holds the key, the orphan's reaction or progress decision
+  table view site captures the key's table lifetime stamp (rewrite epoch and
+  entry serial) when its row is disposed. When its result or a progress report
+  arrives, the orphan runs only if the table still holds the key at that exact
+  stamp, reading the row as the table holds it then: a row that only left the
+  window and was updated in place keeps its stamp and runs. When the key has
+  left the table, or was removed and inserted again with a new entry serial
+  (or the table was replaced whole), the orphan's reaction or progress decision
   does not run: the result counts as delivered and the run counts once as
-  `skipped`. Its writes to store cells are skipped with it, because the
-  decision that would make them cannot take its reading of the row. This is
-  one lookup of the key per result. No earlier row is kept for it: a whole
-  rewrite leaves none to keep, and a copy held by the site would be a second
-  holder of every drawn row.
+  `skipped`. Its writes to store cells are skipped with it, and it never
+  overwrites a newly inserted row of the same key. This costs one lookup of
+  the key per result, and retains no earlier row.
 - **Up to date before anything else.** On every `Changed`, whatever it names,
   a view site first brings its view up to date with its table, which is a
   comparison of two counts when nothing was written. The root's pass

@@ -55,15 +55,15 @@ Scores := [League].{
 	program = Engine.program_store({ storage_keys: [], max_inflight: 32 }, |_boot| Scores.store, |_boot| Scores.view({}))
 
 	# region plan
-	## Order by points in the chosen direction, with keys breaking ties.
-	plan : Listing -> Engine.QueryPlan(U64, Player, (Order.Direction(I64), U64))
-	plan = |{ show, order }| Engine.sort_by({
+	## Order by points in the chosen direction, with entry order breaking ties.
+	plan : Listing -> Engine.QueryPlan(U64, Player, Order.Direction(I64))
+	plan = |{ show, order }| {
 		keep: |_, player| match show {
 			Everyone => True
 			Team(team) => player.team == team
 		},
 		sort: |_, player| Order.directed(player.points, order == Highest),
-	})
+	}
 	# endregion plan
 
 	# region board

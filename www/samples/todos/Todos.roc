@@ -71,15 +71,15 @@ Todos := [TodoList].{
 	## How a choice of `Showing` selects and orders rows: the rows it
 	## keeps, in the order they were added, which is the order of their
 	## keys.
-	plan : Showing -> Engine.QueryPlan(U64, Todo, (U64, U64))
-	plan = |showing| Engine.sort_by({
+	plan : Showing -> Engine.QueryPlan(U64, Todo, U64)
+	plan = |showing| {
 		keep: |_, todo| match showing {
 			All => True
 			Open => todo.status == Open
 			Done => todo.status == Done
 		},
 		sort: |key, _| key,
-	})
+	}
 	# endregion plan
 
 	# region list

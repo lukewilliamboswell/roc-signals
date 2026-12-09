@@ -179,7 +179,7 @@ page = |{}| {
 					[
 						Engine.table_view(
 							cells.items,
-							{ query: Engine.const({}), plan: |_| Engine.sort_by({ keep: |_, _| True, sort: |key, _| key }), window: cells.window.signal() },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| True, sort: |key, _| key }, window: cells.window.signal() },
 							|key, _row| Engine.element("li", [Engine.test_id_s(key.map(|k| k.to_str())), Engine.class_s(picked.select()), Engine.attr_s("data-focus", focused.select())], []),
 						),
 					],

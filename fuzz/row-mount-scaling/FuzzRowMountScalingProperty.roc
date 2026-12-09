@@ -37,7 +37,7 @@ cells = store.cells()
 rows : U64 -> Engine.Table(U64, U64)
 rows = |n| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, key| acc.append({ key, row: 0 }))) ?? crash "row-mount-scaling: distinct keys refused"
 
-plain = |_query| Engine.sort_by({ keep: |_, _| Bool.True, sort: |key, _| key })
+plain = |_query| { keep: |_, _| Bool.True, sort: |key, _| key }
 
 table_view_program = |table, hole| Engine.program_store(
 	{},

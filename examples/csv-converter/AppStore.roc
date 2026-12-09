@@ -33,7 +33,7 @@ AppStore := [Converter].{
 		AppStore.Converter,
 		{
 			source: Engine.cell(AppStore.no_source),
-			format: Engine.cell(Tsv),
+			format: Engine.cell(Csv.Format.Tsv),
 		}.Engine.Cells,
 	)
 
@@ -92,7 +92,7 @@ AppStore := [Converter].{
 }
 
 ## The page starts with nothing to convert, to TSV.
-expect (AppStore.store.read(AppStore.cells.source), AppStore.store.read(AppStore.cells.format)) == (AppStore.no_source, Tsv)
+expect (AppStore.store.read(AppStore.cells.source), AppStore.store.read(AppStore.cells.format)) == (AppStore.no_source, Csv.Format.Tsv)
 
 ## Asking for the sample starts its download, and a download that fails
 ## ends it with a note and no file.
@@ -104,8 +104,8 @@ expect {
 
 ## Both offered formats are selected directly; an unknown choice preserves JSON lines.
 expect {
-	picked = AppStore.store.after(AppStore.format_picked(Chose(JsonLines)))
-	(picked.read(AppStore.cells.format), picked.after(AppStore.format_picked(NotOffered)).read(AppStore.cells.format), picked.after(AppStore.format_picked(Chose(Tsv))).read(AppStore.cells.format)) == (JsonLines, JsonLines, Tsv)
+	picked = AppStore.store.after(AppStore.format_picked(Chose(Csv.Format.JsonLines)))
+	(picked.read(AppStore.cells.format), picked.after(AppStore.format_picked(NotOffered)).read(AppStore.cells.format), picked.after(AppStore.format_picked(Chose(Csv.Format.Tsv))).read(AppStore.cells.format)) == (Csv.Format.JsonLines, Csv.Format.JsonLines, Csv.Format.Tsv)
 }
 
 ## An event that carries no file writes nothing, so the source stays as it was.

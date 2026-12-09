@@ -96,7 +96,7 @@ program = |{ op, size }| {
 						# the end of tables of 1,536 k rows read alike.
 						Engine.table_view(
 							cells.items,
-							{ query: cells.query.signal(), plan: |_| Engine.sort_by({ keep: |_, _| Bool.True, sort: |_, row| row }), window: cells.window.signal() },
+							{ query: cells.query.signal(), plan: |_| { keep: |_, _| Bool.True, sort: |_, row| row }, window: cells.window.signal() },
 							|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(|r| (r % 3072).to_str()))]),
 						),
 					],

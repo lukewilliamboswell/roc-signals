@@ -4,7 +4,11 @@
 Csv := [].{
 
 	## What a CSV file is converted to.
-	Format : [Tsv, JsonLines]
+	Format := [Tsv, JsonLines].{
+		is_eq : _
+		parser_for : _
+		encoder_for : _
+	}
 
 	## The fields of one CSV line. A field may be quoted, and a quoted field
 	## may hold commas and doubled quotes (`""`). A line break inside quotes
@@ -58,7 +62,7 @@ Csv := [].{
 	## for JSON lines, whose objects carry the names.
 	header_line : Format, List(Str) -> Str
 	header_line = |format, header| match format {
-		Tsv => Csv.record(Tsv, header, header)
+		Tsv => Csv.record(Csv.Format.Tsv, header, header)
 		JsonLines => ""
 	}
 
@@ -105,13 +109,13 @@ expect Csv.fields("\"x, y\",\"say \"\"hi\"\"\",z") == ["x, y", "say \"hi\"", "z"
 expect Csv.fields(",,") == ["", "", ""]
 
 ## A TSV record turns a tab inside a field into a space.
-expect Csv.record(Tsv, ["a", "b"], ["1", "x\ty"]) == "1\tx y\n"
+expect Csv.record(Csv.Format.Tsv, ["a", "b"], ["1", "x\ty"]) == "1\tx y\n"
 
 ## A JSON record is an object keyed by the header, its text escaped.
-expect Csv.record(JsonLines, ["name", "note"], ["Ada", "said \"hi\""]) == "{\"name\":\"Ada\",\"note\":\"said \\\"hi\\\"\"}\n"
+expect Csv.record(Csv.Format.JsonLines, ["name", "note"], ["Ada", "said \"hi\""]) == "{\"name\":\"Ada\",\"note\":\"said \\\"hi\\\"\"}\n"
 
 ## A short record's missing fields are empty strings.
-expect Csv.record(JsonLines, ["a", "b"], ["1"]) == "{\"a\":\"1\",\"b\":\"\"}\n"
+expect Csv.record(Csv.Format.JsonLines, ["a", "b"], ["1"]) == "{\"a\":\"1\",\"b\":\"\"}\n"
 
 ## A chunk splits into its complete lines and the rest the next chunk
 ## continues; a line's `\r` goes with its break.

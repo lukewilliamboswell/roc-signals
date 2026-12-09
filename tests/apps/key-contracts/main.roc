@@ -45,7 +45,7 @@ case = |path| match path {
 			store.cells(),
 			{
 				query: Engine.const({}),
-				plan: |_| { keep: |_, _| Bool.True, sort: |_, row| row, compare: |_, _| Same },
+				plan: |_| { keep: |_, _| Bool.True, sort: |_, _| 0.U64 },
 				window: Engine.const(Engine.every_row),
 			},
 			|_, row| Html.li([], [Engine.text_s(row.signal().map(U64.to_str))]),

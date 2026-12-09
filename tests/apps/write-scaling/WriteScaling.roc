@@ -72,13 +72,6 @@ WriteScaling := [Rows].{
 					plan: |_| {
 						keep: |_, _| True,
 						sort: |key, _| key,
-						compare: |a, b| if a < b {
-							Before
-						} else if a == b {
-							Same
-						} else {
-							After
-						},
 					},
 					window: Engine.const({ start: 0, count: 10 }),
 				},

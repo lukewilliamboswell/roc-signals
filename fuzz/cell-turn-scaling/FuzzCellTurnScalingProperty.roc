@@ -121,7 +121,7 @@ unrelated = |n| [
 		[
 			Engine.table_view(
 				cells.items,
-				{ query: cells.query.signal(), plan: |_| Engine.sort_by({ keep: |_, _| Bool.True, sort: |key, _| key }), window: Engine.const(Engine.every_row) },
+				{ query: cells.query.signal(), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(Engine.every_row) },
 				|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(U64.to_str))]),
 			),
 		],

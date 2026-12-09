@@ -61,7 +61,7 @@ Schema := [].{
 		fields,
 		{
 			query: Engine.const({}),
-			plan: |query| Engine.sort_by(Form.plan(query)),
+			plan: Form.plan,
 			window: Engine.const(Engine.every_row),
 		},
 		template,

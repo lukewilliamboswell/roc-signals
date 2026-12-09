@@ -1046,7 +1046,7 @@ warmed with the exact release.
 `Order.roc` supplies pure sort values used by table-view plans and ordinary
 Roc sorting. An example's platform-free fuzz modules keep their own ordered
 types and import no platform package; the module mounting their table view
-applies `Engine.sort_by` to the pure plan.
+hands the pure plan directly to `Engine.table_view`.
 
 `fuzz/url` checks strict canonical parsing, decoded builders and readers, and
 an independent fragment encoder. Conduit's platform-free `fuzz-routes` checks

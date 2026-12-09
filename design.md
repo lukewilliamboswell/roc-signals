@@ -5301,7 +5301,7 @@ Selection.lift : Selection(ctx, k, v) -> Selection(In(ctx, s), k, v)
 Selection.lift_row : Selection(ctx, k, v) -> Selection(row, k, v) where [row.row_key : () -> KeyReach(row, ctx, j)]
 TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
 table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),
-            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq
+            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq, s has order_relative_to
 table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName,
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) },
@@ -5310,9 +5310,7 @@ ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Wind
 ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) },
             (template as above) -> Elem(ctx)                                                        # q has is_eq
 ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query, keep, window } as above, AttrName, (template as above) -> Elem(ctx)
-QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] }
-sort_by : { keep : k, v -> Bool, sort : k, v -> s } -> QueryPlan(k, v, (s, k))
-    where [s.order_relative_to : s, s -> [Before, Same, After], k.order_relative_to : k, k -> [Before, Same, After]]
+QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s }        # ties broken by table entry serial
 Order.Pair(a, b), Order.Direction(a), Order.Utf8
 Order.pair : a, b -> Pair(a, b)
 Order.asc, Order.desc : a -> Direction(a)
