@@ -1056,6 +1056,10 @@ fn hostedWork(payload: RocList, files: RocList, prepare: RocList, prepare_files:
     const ended = os.runJob(job_flag, in.bytes(), job_bound_ms, &out) orelse fail("cannot run a worker job in a child process", "");
     const class: u8 = switch (ended) {
         .timed_out => return .{ .elements = null, .length = 0, .capacity_or_alloc_ptr = 0 },
+        .stack_overflow => {
+            writeErr("roc worker fault [resource_limit]: call stack exhausted\n");
+            return bytesList(&[_]u8{ 11, 2 });
+        },
         .exited => |code| if (code == 0)
             return bytesList(out.bytes())
         else if (code > job_fault_base and code <= job_fault_base + 5)
@@ -1083,6 +1087,7 @@ fn hostedWork(payload: RocList, files: RocList, prepare: RocList, prepare_files:
 /// with its class (`jobFault`).
 fn jobMain() noreturn {
     in_job = true;
+    os.installStackGuard(job_fault_base + 2);
     var input: Growing = .{};
     if (!os.readJobInput(&input)) jobLost("cannot read the job from the runner");
     var job: JobInput = .{ .rest = input.bytes() };

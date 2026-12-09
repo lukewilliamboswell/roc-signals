@@ -323,6 +323,22 @@ function measure(task, start, end) {
   measures += 1;
 }
 
+const STACK_EXHAUSTED_MESSAGE = "resource_limit: call stack exhausted";
+const STACK_EXHAUSTED_RE = /maximum call stack|call stack size exceeded|too much recursion|stack overflow/i;
+
+function isStackExhausted(error, x) {
+  if ((error instanceof RangeError || error?.name === "RangeError") && typeof error.message === "string" && STACK_EXHAUSTED_RE.test(error.message)) {
+    return true;
+  }
+  if (error instanceof WebAssembly.RuntimeError && x && typeof x.__stack_pointer?.value === "number") {
+    const sp = x.__stack_pointer.value;
+    const low = typeof x.__stack_low?.value === "number" ? x.__stack_low.value : 0;
+    const high = typeof x.__stack_high?.value === "number" ? x.__stack_high.value : undefined;
+    if (sp < low || (high !== undefined && sp > high)) return true;
+  }
+  return false;
+}
+
 function faultOf(x, error) {
   const classified = error && typeof error.code === "number" && typeof error.message === "string";
   let code = classified ? error.code : 0;
@@ -332,6 +348,10 @@ function faultOf(x, error) {
       code = x ? x.fault() : 0;
       if (code !== 0) message = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.err_ptr(), x.err_len()));
     } catch (_) { code = 0; }
+    if (code === 0 && isStackExhausted(error, x)) {
+      code = 2;
+      message = STACK_EXHAUSTED_MESSAGE;
+    }
   }
   // A resource refusal while staging a task still retains its preparation's
   // output. Observation cannot alter the independently classified fault.
