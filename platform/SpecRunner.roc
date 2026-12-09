@@ -7454,10 +7454,10 @@ expect {
 	program = {
 		version: Dom.protocol_version,
 		keys: || [],
-		init: |_| ([], [], []),
-		event: |_, _, _, _, _, _| ([], [], []),
-		handles: |_, _, _, _, _, record, _| (record, [], []),
-		ingress: |_, _, _, _, _, _| ([], [], []),
+		init: |_| ([], [0], List.repeat(0.U8, 8)),
+		event: |_, _, _, _, _, payload| (payload, [0], List.repeat(0.U8, 8)),
+		handles: |_, _, _, _, _, record, _| (record, [0], List.repeat(0.U8, 8)),
+		ingress: |_, _, _, _, _, _| ([], [0], List.repeat(0.U8, 8)),
 		settled: |_| Ok({}),
 		live: |_| [],
 	}
@@ -7467,17 +7467,16 @@ expect {
 		b1 = { ..b0, stub: Staged(stub), issued: [1], pending: [{ id: 1, url: "/api", body: "", kind }] }
 		s0 = SpecRunner.fresh([], b1)
 		match SpecRunner.run_effect(program, s0, 1) {
-			Ok(s1) => s1.state
+			Ok(s1) => s1.inst
 			Err(_) => []
 		}
 	}
-	# Service envelope header is 12 bytes: [32, terminal=1, tag_lo, tag_hi, nhandles:u32, len:u32], followed by body.
-	too_large = [32, 1, 13, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2]
+	too_large = [13, 2]
 	upload_kind = UploadRequest({ file: { token: 1, start: 0, len: 2 }, max_bytes: 4 })
 	answer_for(HttpRequest(4), "12345") == too_large
-		and answer_for(HttpRequest(4), "1234").get(2) == Ok(1)
+		and answer_for(HttpRequest(4), "1234").first() == Ok(1)
 		and answer_for(upload_kind, "12345") == too_large
-		and answer_for(upload_kind, "1234").get(2) == Ok(1)
+		and answer_for(upload_kind, "1234").first() == Ok(1)
 }
 
 ## An answer with no files is result tag 10, a zero file count, then the

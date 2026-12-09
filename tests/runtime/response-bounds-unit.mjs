@@ -32,7 +32,7 @@ function makeStream(chunks, onCancel) {
     cancel() {
       if (onCancel) onCancel(index);
     },
-  });
+  }, { highWaterMark: 0 });
 }
 
 let checks = 0;

@@ -931,47 +931,47 @@ line_crash_literals = |line| {
 			and (bytes.get($i + 3) ?? 0) == 's'
 			and (bytes.get($i + 4) ?? 0) == 'h'
 			and ((bytes.get($i + 5) ?? 0) == ' ' or (bytes.get($i + 5) ?? 0) == '\t')
-		{
-			var $k = $i + 5
-			while $k < n and ((bytes.get($k) ?? 0) == ' ' or (bytes.get($k) ?? 0) == '\t') {
-				$k = $k + 1
-			}
-			if (bytes.get($k) ?? 0) == '"' {
-				start = $k + 1
-				var $j = start
-				var $inner_depth = 0.U64
-				while $j < n {
-					c = bytes.get($j) ?? 0
-					if $inner_depth > 0 {
-						if c == '{' {
-							$inner_depth = $inner_depth + 1
-							$j = $j + 1
-						} else if c == '}' {
-							$inner_depth = $inner_depth - 1
-							$j = $j + 1
+			{
+				var $k = $i + 5
+				while $k < n and ((bytes.get($k) ?? 0) == ' ' or (bytes.get($k) ?? 0) == '\t') {
+					$k = $k + 1
+				}
+				if (bytes.get($k) ?? 0) == '"' {
+					start = $k + 1
+					var $j = start
+					var $inner_depth = 0.U64
+					while $j < n {
+						c = bytes.get($j) ?? 0
+						if $inner_depth > 0 {
+							if c == '{' {
+								$inner_depth = $inner_depth + 1
+								$j = $j + 1
+							} else if c == '}' {
+								$inner_depth = $inner_depth - 1
+								$j = $j + 1
+							} else if c == '\\' {
+								$j = $j + 2
+							} else {
+								$j = $j + 1
+							}
 						} else if c == '\\' {
 							$j = $j + 2
+						} else if c == '$' and (bytes.get($j + 1) ?? 0) == '{' {
+							$inner_depth = 1
+							$j = $j + 2
+						} else if c == '"' {
+							break
 						} else {
 							$j = $j + 1
 						}
-					} else if c == '\\' {
-						$j = $j + 2
-					} else if c == '$' and (bytes.get($j + 1) ?? 0) == '{' {
-						$inner_depth = 1
-						$j = $j + 2
-					} else if c == '"' {
-						break
-					} else {
-						$j = $j + 1
 					}
+					literal = Str.from_utf8_lossy(bytes.sublist({ start, len: $j - start }))
+					$out = $out.append(literal)
+					$i = if ($j < n) $j + 1 else n
+				} else {
+					$i = $i + 5
 				}
-				literal = Str.from_utf8_lossy(bytes.sublist({ start, len: $j - start }))
-				$out = $out.append(literal)
-				$i = if ($j < n) $j + 1 else n
 			} else {
-				$i = $i + 5
-			}
-		} else {
 			$i = $i + 1
 		}
 	}
@@ -983,7 +983,7 @@ line_crash_literals = |line| {
 ## platform/Dom.roc alone may also use executor:.
 expect {
 	good = { path: "engine/Core.roc", text: "# crash \"comment\"\nx = \"crash \\\"in string\\\"\"\na = crash \"contract: bad\"\nb = crash \"resource_limit: cap\"\nc = crash \"internal: Core.f: inv\"\n" }
-	bad = { path: "platform/Foo.roc", text: "a = crash \"bare\"\nb = \"x${y ?? crash \"interp\"}\"\nc = crash \"executor: not dom\"\n" }
+	bad = { path: "platform/Foo.roc", text: "a = crash \"bare\"\nb = \"x\${y ?? crash \"interp\"}\"\nc = crash \"executor: not dom\"\n" }
 	dom = { path: "platform/Dom.roc", text: "a = crash \"executor: wire\"\nb = crash \"bare dom\"\n" }
 	crash_prefix_problems([good, bad, dom])
 		== [

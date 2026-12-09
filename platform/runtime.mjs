@@ -2504,7 +2504,7 @@ class WorkPool {
   // that a cancelled running job completes (its answer dropped) instead of
   // ending its worker; `timeout` (ms from now, 0 for none) still bounds it
   // then; `maxOutput` bounds what it appends to builders.
-  submit(payload, done, { id, task, objects = [], prepared = null, finish = false, timeout = 0, maxOutput = 0 }) {
+  submit(payload, done, { id, task, objects = [], prepared = null, finish = false, timeout = 0, maxOutput = 256 * 1024 * 1024 }) {
     const limit = timeout > 0 ? Math.min(timeout, MAX_TIMEOUT_MS) : MAX_TIMEOUT_MS;
     const job = { payload, done, slot: null, settled: false, timer: null, id, task, objects, prepared, finish, finishing: false, endBy: Date.now() + limit, maxOutput };
     if (!this.module || (!this.inline && typeof this.W !== "function")) {

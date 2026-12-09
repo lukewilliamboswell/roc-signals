@@ -3714,7 +3714,7 @@ bound and a declared behaviour at the bound:
 | Live observations | One registration per observed element and kind; follows live nodes | Node resource bound; no fixed data-sized cap |
 | Leave guards | Live sites contribute a count; one runtime flag and at most one listener | No in-flight slot or refusal; unmount/recovery clear the flag, poisoning retains it |
 | Storage-change reports | One replaceable waiting entry per live subscription | New event value replaces the old entry in place |
-| Deferred storage-write failures | Pending recipient occurrences plus ingress entries at most 4096; one FIFO and scheduled task | `resource_limit` on overflow; cancel drops its pending identities, poison/unmount clear the queue |
+| Deferred storage-write failures | One replaceable waiting entry per `(subscription, store, key)` per task epoch; one scheduled task | Newer failure replaces the waiting entry in place without poisoning past 4,096 refused writes; cancel drops its pending identities, poison/unmount clear the queue |
 | Manual clipboard observation | Last successful text and HTML plus a U64 count per document | Remount resets observation; count exhaustion fails observation only, never the write |
 | Paste text | `maxPasteBytes`, 4 MiB by default | `TooLarge`, without staging the string into Wasm |
 | Manual scroll history | Newest 4096 performed records per document, weak target identities, cumulative U64 ordinal | Older assertions fail retained-history diagnostics; ordinal exhaustion disables observation, never scrolling |
@@ -3914,21 +3914,27 @@ oracle and never defines a meaning of its own. In particular:
   the batch and raise the same focus events as programmatic focus in
   Chrome, each as a turn. `expect-focused LOC` checks the active element,
   and `expect-no-focus` checks that focus is on the document body;
-- `fill` is Playwright's: it refuses a control that cannot hold the value.
-  Both runners refuse, with one message, what Chrome's typing would not
-  leave as given: a disabled control (its own `disabled`, or a disabled
-  field set's outside its first legend, which the oracle models as HTML
-  does), a read-only one, text longer than `maxlength` in UTF-16 code
-  units, a line break in a single-line control (Chrome types a space), CR
-  in a textarea (Chrome types LF) and white space around an email address.
-  A scripted `change` fails when the control's value setter would rewrite
-  the value (a line break in a text control, white space in an email or URL
-  control, a malformed number, date, month or time, a color that is not
-  lowercase `#rrggbb`, CR in a textarea): Chrome compares what the control
-  holds, and the native runner refuses the values it knows the setter
-  changes and those it does not model (a range value that is not an
-  integer Chrome keeps on its integer step and bounds, and any week or local
-  date and time value). A form submits after the oracle's constraint validation,
+- `fill` distinguishes typing controls (`text`, `password`, `email`, `search`,
+  `tel`, `url`, `number`, `<textarea>`) from assignment controls (`date`,
+  `time`, `datetime-local`, `month`, `week`, `color`, `range`). Both runners
+  refuse, with one message, a control that cannot hold the exact value:
+  a disabled control (its own `disabled`, or a disabled field set's outside its
+  first legend, which the oracle models as HTML does), a read-only control
+  (typing controls and the five date/time assignment types), and any value the
+  browser would reject, rewrite or clamp (not Playwright's browser
+  sanitization). On typing controls this rejects text longer than `maxlength`
+  in UTF-16 code units, a line break in a single-line control (Chrome types a
+  space), CR in a textarea (Chrome types LF) and white space around an email
+  address; edits commit `change` on blur. On assignment controls `fill` ignores
+  `maxlength`, focuses, assigns, and dispatches `input` then `change` in
+  separate turns reading live state (even for same-value or empty-to-empty
+  fills), with no duplicate `change` on blur and no user activation; exact
+  validators cover calendar/leap-year/ISO-week-53 rules, multi-digit years up
+  to `275760-09-13`, `datetime-local` canonicalization, lowercase `#rrggbb`
+  (default `#000000`), and `range` canonical integers on the `min`/`value`/`0`
+  step base (default `50`). A scripted `change` fails when the control's value
+  setter would rewrite the value, using the same exact validators including
+  `week` and `datetime-local`. A form submits after the oracle's constraint validation,
   which models `required`, an email control's address and a number
   control's integer value within `min` and `max`, and bars disabled,
   read-only, hidden and button controls as HTML does; natively, a submit
@@ -4066,11 +4072,18 @@ precision. No geometry, final offset or animation completion is asserted.
 
 `Scm` supplies one explicit activation classification for every step, shared
 by both runners. Actual clicks (including check/uncheck only when clicking),
-nonempty fill, press except Escape, mouse/pen down and touch up grant
-activation. Disabled/no-op clicks, empty fill, pointer move/cancel,
-mouse/pen up and scripted change/select/submit/focus do not. A new document
-starts without the CloseWatcher cancellation allowance; a prevented cancel
-consumes that opportunity until the next actual activation. Sticky activation
+nonempty fill on typing controls, press except Escape, mouse/pen down and touch
+up grant activation. Disabled/no-op clicks, empty fill, assignment-control fill,
+pointer move/cancel, mouse/pen up and scripted change/select/submit/focus do
+not. Close cancellation follows HTML's close watcher manager: a new document
+starts with `allowed_groups = 1`, `next_interaction_allows_new_group = False`
+and `history_action_activation = False`; opening a modal dialog establishes a
+close watcher and arms `next_interaction_allows_new_group`; an activating step
+increments `allowed_groups` only while armed (disarming it) and grants
+`history_action_activation`; Escape honors a prevented `cancel` only while
+`groups.len() < allowed_groups` and `history_action_activation` holds,
+decrementing `allowed_groups` (down to 1) and consuming
+`history_action_activation`. Sticky activation
 for a leave guard is separate: it starts false in a fresh tab and is retained
 across the supported same-origin document navigations and reloads. Existing
 same-document history traversal preserves it too; cross-document history

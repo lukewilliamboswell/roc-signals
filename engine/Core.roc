@@ -8986,15 +8986,13 @@ take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 			captured = orphan_stamp(now_env, row_key)
 			for lowered in lower_view_row(d.orphans, row_key, depth) {
 				run = lowered.run
-				$o = $o.append(
-					{
-						id: lowered.id,
-						run: |e, r| match captured {
-							Ok(expected) => if (live_stamp(e, row_key) == Ok(expected)) run(e, r) else (e, Sig.none, 1)
-							Err(Missing) => (e, Sig.none, 1)
-						},
+				$o = $o.append({
+					id: lowered.id,
+					run: |e, r| match captured {
+						Ok(expected) => if (live_stamp(e, row_key) == Ok(expected)) run(e, r) else (e, Sig.none, 1)
+						Err(Missing) => (e, Sig.none, 1)
 					},
-				)
+				})
 			}
 		}
 		({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
