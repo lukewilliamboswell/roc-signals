@@ -58,7 +58,7 @@ LabApp := [].{
 	## Counts the primes in a range. The lab's timeout is a parameter of
 	## each run, so each task is made with the timeout its jobs ask for;
 	## the name and function, and so the registration, are the same for all.
-	primes : [Unlimited, Ms(U32)] -> Worker.Task(Lab.Span, U64, Worker.Never)
+	primes : [Unlimited, Ms(Engine.Milliseconds)] -> Worker.Task(Lab.Span, U64, Worker.Never)
 	primes = |timeout| Worker.task({
 		name: "roc-signals.example/worker-lab/primes",
 		run!: |span| Ok(Lab.count_primes(span)),
@@ -66,7 +66,7 @@ LabApp := [].{
 	})
 
 	## Draws one tile; its pixels come back as one block of bytes.
-	tiles : [Unlimited, Ms(U32)] -> Worker.Task(Lab.TileSpec, Wire.Bytes, Worker.Never)
+	tiles : [Unlimited, Ms(Engine.Milliseconds)] -> Worker.Task(Lab.TileSpec, Wire.Bytes, Worker.Never)
 	tiles = |timeout| Worker.task({
 		name: "roc-signals.example/worker-lab/tile",
 		run!: |spec| Ok(Wire.Bytes.from_list(Lab.tile(spec))),
@@ -75,7 +75,7 @@ LabApp := [].{
 
 	## A task that always crashes, for the faulty workload; its message
 	## names the range it was given.
-	crasher : [Unlimited, Ms(U32)] -> Worker.Task(Lab.Span, U64, Worker.Never)
+	crasher : [Unlimited, Ms(Engine.Milliseconds)] -> Worker.Task(Lab.Span, U64, Worker.Never)
 	crasher = |timeout| Worker.task({
 		name: "roc-signals.example/worker-lab/crash",
 		run!: |{ lo, hi }| crash "the worker lab's crash task crashed on [${lo.to_str()}, ${hi.to_str()}), as it always does",
@@ -88,11 +88,11 @@ LabApp := [].{
 		Engine.program_startup_store({ storage_keys: [], max_inflight: Lab.max_inflight }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| LabStore.store, |_| LabApp.page({}))
 			.with_workers([LabApp.primes(Unlimited).registration(), LabApp.tiles(Unlimited).registration(), LabApp.crasher(Unlimited).registration(), Picture.strip(Unlimited).registration(), Picture.compose.registration()])
 
-	heartbeat_ms : U32
+	heartbeat_ms : Engine.Milliseconds
 	heartbeat_ms = 200
 
 	## The page's clock while strips are drawn.
-	clock_ms : U32
+	clock_ms : Engine.Milliseconds
 	clock_ms = 100
 
 	## The requests for what a row wants.
@@ -209,7 +209,7 @@ LabApp := [].{
 									Html.select(
 										Engine.const("Workload"),
 										typed.map(|f| f.workload),
-										Engine.const(Lab.workloads),
+										Engine.const(Engine.Rows.distinct(Lab.workloads, Lab.workload_key)),
 										{ key: Lab.workload_key, label: Lab.workload_label },
 										[Engine.class("input")],
 										form.set_value(Lab.workload_picked).also(restart({})),
@@ -444,7 +444,7 @@ LabApp := [].{
 						)
 					},
 				),
-				LabApp.metric("draw-ticks", "Page clock ticks while drawing, one per ${LabApp.clock_ms.to_str()} ms", jobs.map2(cells.work.ticks.signal(), Lab.ticks_text)),
+				LabApp.metric("draw-ticks", "Page clock ticks while drawing, one per ${LabApp.clock_ms.to_u32().to_str()} ms", jobs.map2(cells.work.ticks.signal(), Lab.ticks_text)),
 				Html.p(
 					"Each strip is drawn by a worker and shown as soon as it arrives, so the picture fills in in the order the workers finish. The pool panel's links mount the page again with another pool size, which starts any drawing over. With the page's own thread (inline) no strip can be drawn: building a file needs a worker.",
 					"hint",

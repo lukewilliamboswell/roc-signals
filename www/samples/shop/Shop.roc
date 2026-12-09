@@ -117,7 +117,7 @@ Shop := [CornerShop].{
 			[
 				Html.p_s(Shop.cells.notice.signal(), [Engine.test_id("notice")]),
 				Html.p_s(Shop.cells.orders.signal().map(|count| "Orders placed: ${count.to_str()}"), [Engine.test_id("orders")]),
-				Html.ul([], [Engine.each(Engine.const(Shop.shelf), |item| item.name, |row| Shop.product_row(row))]),
+				Html.ul([], [Engine.each(Engine.const(Engine.Rows.distinct(Shop.shelf, |item| item.name)), |row| Shop.product_row(row))]),
 				Cart.view(basket),
 				check_out,
 				Shop.ordering({}),

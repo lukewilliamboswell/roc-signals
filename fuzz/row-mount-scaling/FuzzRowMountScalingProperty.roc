@@ -133,7 +133,7 @@ measured_turn! = |input, label| {
 key_text : U64 -> Str
 key_text = |k| (1000000 + k).to_str()
 
-each_program = |n| Engine.program(|| Engine.element("ul", [], [Engine.each(Engine.const((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(key_text(k)))), |s| s, |row| Engine.element("li", [], [Engine.text_s(row.key())]))]))
+each_program = |n| Engine.program(|| Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.distinct((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(key_text(k))), |s| s)), |row| Engine.element("li", [], [Engine.text_s(row.key())]))]))
 
 children_program = |n, handler| Engine.program(
 	|| Engine.element(

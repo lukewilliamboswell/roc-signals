@@ -103,7 +103,7 @@ Worker := [].{
 	##   milliseconds after it was requested and answers `Timeout`; the time a
 	##   request waits for a free worker counts, and the platform caps it at
 	##   ten minutes. `Unlimited`, the default, lets a job run until it
-	##   answers or its site stops it. `Ms(0)` is a contract error; use
+	##   answers or its site stops it. `Ms(0)` does not compile; use
 	##   `Unlimited` explicitly for no timeout.
 	## - `on_dispose`: what disposing the site that asked for a job does to
 	##   it: `Stop` it (the default), or `Keep` it running and deliver its
@@ -119,7 +119,7 @@ Worker := [].{
 	TaskProps(input, output, error) := {
 		name : Str,
 		run! : input => Try(output, error),
-		timeout : [Unlimited, Ms(U32)] ?? Unlimited,
+		timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited,
 		on_dispose : [Stop, Keep] ?? Stop,
 		on_cancel : [Stop, Finish] ?? Stop,
 	}
@@ -148,7 +148,7 @@ Worker := [].{
 
 		## Ask for a job and carry this task's output reader with its input.
 		ask : Task(input, output, error), input -> Engine.Ask(output, Error(error))
-		ask = |t, input| Engine.ask_of(t, input)
+		ask = |t, input| EngineHost.make_ask(t.request(input), |raw| t.result(raw))
 
 		## The task's name, as the props record gave it: what a request
 		## carries, what the monitor and a spec's `expect-pending-work` name
@@ -235,7 +235,7 @@ Worker := [].{
 	## pool queues the jobs beyond `maxWorkers` by itself.
 	gather : work, Signal(ctx, List(input)), (Signal(In(ctx, Engine.Gathered(output, Error(error))), Engine.Gathered(output, Error(error))) -> Elem(In(ctx, Engine.Gathered(output, Error(error))))) -> Elem(ctx)
 		where [work.request : work, input -> Engine.Request, work.result : work, Engine.Result -> Try(output, Error(error)), input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
-	gather = |work, inputs, body| Engine.gather(work, inputs, body)
+	gather = |work, inputs, body| Engine.gather(|input| EngineHost.make_ask(work.request(input), |raw| work.result(raw)), inputs, body)
 
 	## How a resource that follows a task stands, in one match: no job asked
 	## for yet (`Unasked`), a job `Working`, its answer, or why there is
@@ -315,7 +315,7 @@ Worker := [].{
 	PreparedTaskProps(state, input, output, error) := {
 		name : Str,
 		run! : (state, input => Try(output, error)),
-		timeout : [Unlimited, Ms(U32)] ?? Unlimited,
+		timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited,
 		on_dispose : [Stop, Keep] ?? Stop,
 		on_cancel : [Stop, Finish] ?? Stop,
 	}
@@ -355,7 +355,7 @@ Worker := [].{
 
 		## Ask over a preparation with this task's own result reader retained.
 		ask : PreparedTask(init, state, input, output, error), Question(init, input) -> Engine.Ask(output, Error(error))
-		ask = |t, input| Engine.ask_of(t, input)
+		ask = |t, input| EngineHost.make_ask(t.request(input), |raw| t.result(raw))
 
 		## The raw request to run the task on `input` over the preparation's
 		## `init`, for the asker protocol and pure tests. Both are snapshots,
@@ -550,12 +550,11 @@ refusal_of = |why| match why {
 	NanKeys => NanKeys
 }
 
-## Use the shared timeout conversion so Ms(0) cannot become no deadline.
-timeout_ms_of : [Unlimited, Ms(U32)] -> U32
+## Use the shared timeout conversion so Ms(ms) stays positive.
+timeout_ms_of : [Unlimited, Ms(Engine.Milliseconds)] -> U32
 timeout_ms_of = |timeout| match timeout {
 	Unlimited => 0
-	Ms(0) => crash "contract: a timeout of Ms(0) would be read as no timeout; write Unlimited for none"
-	Ms(ms) => ms
+	Ms(ms) => ms.to_u32()
 }
 
 ## The two request forms expose the same engine request through ask and request.

@@ -117,7 +117,7 @@ StatusApp := [].{
 					],
 				),
 				Html.p_s(row.field(|i| i.latest), [Engine.class("muted"), Engine.test_id_s(key.map(|k| "incident-${k}-latest"))]),
-				Engine.each(row.field(|i| i.updates), |u| u.key, StatusApp.render_update),
+				Engine.each(row.field(|i| Engine.Rows.distinct(i.updates, |u| u.key)), StatusApp.render_update),
 			],
 		)
 	}
@@ -139,7 +139,7 @@ StatusApp := [].{
 				Html.div("stat-grid", [Parts.metric("open-incident-count", "Open incidents", items.map(|l| l.len().to_str()))]),
 				Engine.when(
 					items.map(|l| !l.is_empty()),
-					|| Html.section("Incident timeline", "grid gap-3", [Engine.each(items, |i| i.id, StatusApp.render_incident)]),
+					|| Html.section("Incident timeline", "grid gap-3", [Engine.each(items.map(|list| Engine.Rows.distinct(list, |i| i.id)), StatusApp.render_incident)]),
 					|| Html.section("Incident timeline", "grid gap-3", [Html.p("No incidents reported in the last 90 days.", "empty-state")]),
 				),
 			],

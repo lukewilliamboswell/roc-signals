@@ -42,10 +42,10 @@ case = |path| match path {
         Engine.text(Dom.live_value(Dom.node(applied, input), "value"))
     }
     "/construction-later-branch" => later(|changed| Core.element("p", [], [Core.when(changed.signal(), || Core.element("div", [], []), || Core.text(""))]))
-    "/construction-later-row" => later(|changed| Core.element("p", [], [Core.each(changed.signal().map(|value| if value [1.U64] else []), |value| value.to_str(), |_row| Core.element("span", [], [Core.when(Core.const(Bool.True), || Core.element("div", [], []), || Core.text(""))]))]))
+    "/construction-later-row" => later(|changed| Core.element("p", [], [Core.each(changed.signal().map(|value| Core.Rows.by_position(if value [1.U64] else [])), |_row| Core.element("span", [], [Core.when(Core.const(Bool.True), || Core.element("div", [], []), || Core.text(""))]))]))
     "/construction-later-state" => later(|changed| Core.element("p", [], [Core.when(changed.signal(), || Core.state(0.U64, |_local| Core.element("div", [], [])), || Core.text(""))]))
     "/construction-later-text" => later(|changed| Core.element("table", [], [Core.text_s(changed.signal().map(|value| if value "bad text" else ""))]))
-    "/construction-later-row-text" => later(|changed| Core.each(changed.signal().map(|value| [if value "bad text" else " "]), |_| "one", |row| Core.element("table", [], [Core.text_s(row.item())])))
+    "/construction-later-row-text" => later(|changed| Core.each(changed.signal().map(|value| Core.Rows.by_position([if value "bad text" else " "])), |row| Core.element("table", [], [Core.text_s(row.item())])))
     _ => Engine.text("oracle contracts: boot at a case's path")
 }
 

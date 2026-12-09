@@ -418,7 +418,15 @@ ExplorerApp := [].{
 						Html.select(
 							Engine.const("Level"),
 							query.map(|typed| typed.filter),
-							Engine.const([Everything].concat(Log.levels.map(|level| Only(level)))),
+							Engine.const(
+								Engine.Rows.distinct(
+									[Everything].concat(Log.levels.map(|level| Only(level))),
+									|filter| match filter {
+										Everything => "any"
+										Only(level) => Log.level_name(level)
+									},
+								),
+							),
 							{
 								key: |filter| match filter {
 									Everything => "any"
@@ -444,7 +452,7 @@ ExplorerApp := [].{
 								cells.place.page.signal().map2(r, |page, remote| ExplorerApp.status(remote, "Searching…", |found| ExplorerApp.found_text(found, page))),
 								[Engine.test_id("search-status")],
 							),
-							Engine.element("ol", [Engine.class("grid gap-1"), Html.aria_label("Search results")], [Engine.each(r.map(|remote| remote.answered().map_ok(|found| found.lines) ?? []), |line| line.number.to_str(), |row| ExplorerApp.line_row(row, Jump))]),
+							Engine.element("ol", [Engine.class("grid gap-1"), Html.aria_label("Search results")], [Engine.each(r.map(|remote| Engine.Rows.distinct(remote.answered().map_ok(|found| found.lines) ?? [], |line| line.number.to_str())), |row| ExplorerApp.line_row(row, Jump))]),
 							Html.div(
 								"toolbar",
 								[
@@ -569,7 +577,7 @@ ExplorerApp := [].{
 											),
 										),
 									],
-									[Engine.element("ol", [Engine.class("m-0 p-0"), Engine.attr("style", "position:sticky;top:0;width:max-content;min-width:100%;margin:0;padding:0"), Html.aria_label("Lines")], [Engine.each(r.map(|remote| remote.answered().map_ok(|w| w.lines) ?? []), |line| line.number.to_str(), |row| ExplorerApp.line_row(row, Stay))])],
+									[Engine.element("ol", [Engine.class("m-0 p-0"), Engine.attr("style", "position:sticky;top:0;width:max-content;min-width:100%;margin:0;padding:0"), Html.aria_label("Lines")], [Engine.each(r.map(|remote| Engine.Rows.distinct(remote.answered().map_ok(|w| w.lines) ?? [], |line| line.number.to_str())), |row| ExplorerApp.line_row(row, Stay))])],
 								),
 							],
 						),

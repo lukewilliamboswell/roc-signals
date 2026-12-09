@@ -1078,17 +1078,80 @@ Core := [].{
 		},
 	)
 
-	## `each(rows, key, template)` renders one row per item of `rows`, identified by
-	## `key(item)`. Rows are matched by key across updates: a surviving row is kept
+	## A list of items whose text keys are unique by construction, for `each`
+	## and `Html.select`. Build one from outside data with `from_list` (which
+	## answers `DuplicateKey(key)` rather than poisoning), keep the first item
+	## of each key with `distinct`, or key by 0-based position with `by_position`.
+	Rows(item) :: { items : List(item), keys : List(Str) }.{
+
+		## Key every item with `key_of`, refusing the first key two items share.
+		from_list : List(item), (item -> Str) -> Try(Rows(item), [DuplicateKey(Str)])
+		from_list = |items, key_of| {
+			var $seen = Dict.with_capacity(items.len())
+			var $keys = List.with_capacity(items.len())
+			for item in items {
+				key = key_of(item)
+				if $seen.contains(key) {
+					return Err(DuplicateKey(key))
+				}
+				$seen = $seen.insert(key, {})
+				$keys = $keys.append(key)
+			}
+			Ok({ items, keys: $keys })
+		}
+
+		## Key every item with `key_of`, keeping the first item of each key.
+		distinct : List(item), (item -> Str) -> Rows(item)
+		distinct = |items, key_of| {
+			var $seen = Dict.with_capacity(items.len())
+			var $kept = List.with_capacity(items.len())
+			var $keys = List.with_capacity(items.len())
+			for item in items {
+				key = key_of(item)
+				if !$seen.contains(key) {
+					$seen = $seen.insert(key, {})
+					$kept = $kept.append(item)
+					$keys = $keys.append(key)
+				}
+			}
+			{ items: $kept, keys: $keys }
+		}
+
+		## Key every item by its 0-based position in decimal (`"0"`, `"1"`, ...).
+		by_position : List(item) -> Rows(item)
+		by_position = |items| {
+			var $keys = List.with_capacity(items.len())
+			var $index = 0.U64
+			while $index < items.len() {
+				$keys = $keys.append($index.to_str())
+				$index = $index + 1
+			}
+			{ items, keys: $keys }
+		}
+
+		## The items in order, without their keys.
+		to_list : Rows(item) -> List(item)
+		to_list = |{ items, keys: _ }| items
+
+		## The number of rows.
+		len : Rows(item) -> U64
+		len = |{ items, keys: _ }| items.len()
+
+		## Structural equality on items and keys.
+		is_eq : _
+	}
+
+	## `each(rows, template)` renders one row per keyed item of `rows`.
+	## Rows are matched by key across updates: a surviving row is kept
 	## (and moved if needed) rather than rebuilt, a row whose item is unchanged does
 	## no work, and a changed item re-evaluates only that row's holes that read it.
 	##
 	## `template` runs once per site against a [RowRef] and must return a single
-	## element. A duplicate key is a contract error. References in a template
+	## element. Keys are unique by construction (`Rows`). References in a template
 	## are evaluated for each drawn row and must have distinct live names.
-	each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
+	each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 		where [item.is_eq : item, item -> Bool]
-	each = |rows, key, template| Site(
+	each = |rows, template| Site(
 		Mount(
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
@@ -1119,7 +1182,7 @@ Core := [].{
 				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
 				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key, plan, dynamic, outer_mask, sel_mask: smask_all }
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
 				ncols = plan.ncols
 				list = (rows.read)(env)
 				(cols, tx4) = append_rows(cfg, cols_empty(ncols, plan_selectors(plan)), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
@@ -1891,9 +1954,8 @@ Core := [].{
 	## every job `Working` and `all` `Pending`, keeping its answer; each
 	## result settles the job at its position, and once none is working
 	## `all` settles too. An empty list is answered at once with `[]`.
-	gather : asker -> { init : Gathered(output, error), pending : (Gathered(output, error), List(input) -> Gathered(output, error)), plan : (List(input) -> List(Ask(output, error))), resolve : (Gathered(output, error), List(input), U64, Try(output, error) -> Gathered(output, error)) }
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
-	gather = |asker| {
+	gather : (input -> Ask(output, error)) -> { init : Gathered(output, error), pending : (Gathered(output, error), List(input) -> Gathered(output, error)), plan : (List(input) -> List(Ask(output, error))), resolve : (Gathered(output, error), List(input), U64, Try(output, error) -> Gathered(output, error)) }
+	gather = |ask| {
 		init: { all: { request: Idle, answer: Unanswered }, jobs: [] },
 		pending: |gathered, inputs|
 			if inputs.is_empty() {
@@ -1901,7 +1963,7 @@ Core := [].{
 			} else {
 				{ all: { ..gathered.all, request: Pending }, jobs: inputs.map(|_| Working) }
 			},
-		plan: |inputs| inputs.map(|input| Core.ask_of(asker, input)),
+		plan: |inputs| inputs.map(ask),
 		resolve: |gathered, _inputs, at, res| {
 			job = match res {
 				Ok(output) => Answered(output)
@@ -3482,7 +3544,7 @@ walk_stops = |payload, fresh| fresh and !fires(payload)
 ## sites as if it held the inner state's site.
 expect {
 	button = |outer, inner| Core.state(0.U64, |_| Core.state(0.U64, |_| Core.element("button", [Core.on("click", outer.update(|n| n + 1).lift().lift().lift().also(inner.update(|n| n + 1).lift().lift()))], [])))
-	view = Core.state(0.U64, |outer| Core.element("main", [], [Core.when(outer.signal().map(|n| n > 0), || Core.each(Core.const(["a"]), |key| key, |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(outer, inner)))]))
+	view = Core.state(0.U64, |outer| Core.element("main", [], [Core.when(outer.signal().map(|n| n > 0), || Core.each(Core.const(Core.Rows.by_position(["a"])), |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(outer, inner)))]))
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
 	clicked = Core.event(clean, 3, 0, "")
 	(after, commands) = Core.take_cmds(clicked, [])
@@ -3496,7 +3558,7 @@ expect {
 ## branch; the walk then stops at the `when` it has just built.
 expect {
 	button = |top, middle, inner| Core.state(0.U64, |_| Core.state(0.U64, |_| Core.element("button", [Core.on("click", top.update(|n| n + 1).lift().lift().lift().lift().also(middle.update(|n| n + 1).lift().lift().lift()).also(inner.update(|n| n + 1).lift().lift()))], [])))
-	view = Core.state(0.U64, |top| Core.element("main", [], [Core.state(0.U64, |middle| Core.when(middle.signal().map(|n| n > 0), || Core.each(Core.const(["a"]), |key| key, |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(top, middle, inner))))]))
+	view = Core.state(0.U64, |top| Core.element("main", [], [Core.state(0.U64, |middle| Core.when(middle.signal().map(|n| n > 0), || Core.each(Core.const(Core.Rows.by_position(["a"])), |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(top, middle, inner))))]))
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
 	clicked = Core.event(clean, 3, 0, "")
 	(after, commands) = Core.take_cmds(clicked, [])
@@ -3506,7 +3568,7 @@ expect {
 ## The same through a `switch` whose case the outer write changes.
 expect {
 	button = |outer, inner| Core.state(0.U64, |_| Core.state(0.U64, |_| Core.element("button", [Core.on("click", outer.update(|n| n + 1).lift().lift().lift().also(inner.update(|n| n + 1).lift().lift()))], [])))
-	view = Core.state(0.U64, |outer| Core.element("main", [], [Core.switch(outer.signal().map(|n| n % 3), [0, 1, 2], |k| if (k == 0) Core.state(0.U64, |inner| button(outer, inner)) else Core.each(Core.const(["a"]), |key| key, |_| Core.element("p", [], [])))]))
+	view = Core.state(0.U64, |outer| Core.element("main", [], [Core.switch(outer.signal().map(|n| n % 3), [0, 1, 2], |k| if (k == 0) Core.state(0.U64, |inner| button(outer, inner)) else Core.each(Core.const(Core.Rows.by_position(["a"])), |_| Core.element("p", [], [])))]))
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
 	clicked = Core.event(clean, 3, 0, "")
 	(after, commands) = Core.take_cmds(clicked, [])
@@ -3518,7 +3580,7 @@ expect {
 ## disposed body held, and the walk stops at the `remount_on`.
 expect {
 	button = |outer, inner| Core.state(0.U64, |_| Core.state(0.U64, |_| Core.element("button", [Core.on("click", outer.update(|n| n + 1).lift().lift().lift().also(inner.update(|n| n + 1).lift().lift()))], [])))
-	view = Core.state(0.U64, |outer| Core.element("main", [], [Core.remount_on(outer.signal(), || Core.when(outer.signal().map(|n| n > 0), || Core.each(Core.const(["a"]), |key| key, |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(outer, inner))))]))
+	view = Core.state(0.U64, |outer| Core.element("main", [], [Core.remount_on(outer.signal(), || Core.when(outer.signal().map(|n| n > 0), || Core.each(Core.const(Core.Rows.by_position(["a"])), |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(outer, inner))))]))
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
 	clicked = Core.event(clean, 4, 0, "")
 	(after, commands) = Core.take_cmds(clicked, [])
@@ -3540,9 +3602,8 @@ expect {
 			[],
 			[
 				Core.each(
-					outer.signal().map(|n| if (n == 0) ["a"] else ["b"]),
-					|key| key,
-					|row| Core.element("div", [], [Core.when(row.field(|key| key == "b"), || Core.each(Core.const(["x"]), |key| key, |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(outer, inner)))]),
+					outer.signal().map(|n| Core.Rows.distinct(if (n == 0) ["a"] else ["b"], |key| key)),
+					|row| Core.element("div", [], [Core.when(row.field(|key| key == "b"), || Core.each(Core.const(Core.Rows.by_position(["x"])), |_| Core.element("p", [], [])), || Core.state(0.U64, |inner| button(outer, inner)))]),
 				),
 			],
 		),
@@ -3903,7 +3964,7 @@ expect {
 							Core.switch(d, [0, 1], |_| Core.text("s")),
 							Core.remount_on(d, || Core.text("r")),
 							Core.placeholder(Core.const(False), Core.text("p"), || Core.text("q")),
-							Core.each(Core.const(["a"]), |k| k, |_| Core.element("p", [], [])),
+							Core.each(Core.const(Core.Rows.distinct(["a"], |k| k)), |_| Core.element("p", [], [])),
 							Core.resource(d, { init: 0.U64, pending: |_, a| a, plan: |_| [], resolve: |s, _, _| s }, |r| Core.text_s(r.map(|x| x.to_str()))),
 							Core.watch(d, |_| [test_ask(OneShot)], Core.ignore({})),
 							Core.watch_latest(d, |_| [test_ask(OneShot)], Core.ignore({})),
@@ -6443,15 +6504,14 @@ put_at = |list, i, v| if (i == list.len()) list.append(v) else (list.set(i, v) ?
 
 ## Create one row of an `each` site before `before`: index its key, then
 ## place it. Returns the slot.
-create_row : EachCfg(r, (item -> Str)), Cols(r, item), (Str, item -> r), item, U32, Tx -> (Cols(r, item), U32, Tx)
+create_row : EachCfg(r, {}), Cols(r, item), (Str, item -> r), item, Str, U32, Tx -> (Cols(r, item), U32, Tx)
 	where [item.is_eq : item, item -> Bool]
-create_row = |cfg, cols, env, item, before, tx| create_row_h(cfg, cols, env, item, before, Err(Unhashed), tx)
+create_row = |cfg, cols, env, item, key, before, tx| create_row_h(cfg, cols, env, item, key, before, Err(Unhashed), tx)
 
 ## `create_row` given the key's hash when a lookup already computed it.
-create_row_h : EachCfg(r, (item -> Str)), Cols(r, item), (Str, item -> r), item, U32, Try(U64, [Unhashed]), Tx -> (Cols(r, item), U32, Tx)
+create_row_h : EachCfg(r, {}), Cols(r, item), (Str, item -> r), item, Str, U32, Try(U64, [Unhashed]), Tx -> (Cols(r, item), U32, Tx)
 	where [item.is_eq : item, item -> Bool]
-create_row_h = |cfg, cols, env, item, before, known_hash, tx| {
-	key = (cfg.key)(item)
+create_row_h = |cfg, cols, env, item, key, before, known_hash, tx| {
 	(h, hashes) = match known_hash {
 		Ok(kh) => (kh, 0)
 		Err(Unhashed) => (hash_str(key), 1)
@@ -6704,15 +6764,6 @@ end_ref = |cfg| if (cfg.sole) 0 else cfg.anchor
 key_of_slot : Cols(r, item), U32 -> Str
 key_of_slot = |cols, slot| cols.keys.get(slot.to_u64()) ?? crash "key"
 
-same_row : EachCfg(r, (item -> Str)), Cols(r, item), U32, item -> Bool
-	where [item.is_eq : item, item -> Bool]
-same_row = |cfg, cols, slot, item| {
-	match cols.items.get(slot.to_u64()) {
-		Ok(old) => if (old == item) True else key_of_slot(cols, slot) == (cfg.key)(item)
-		Err(_) => crash "item"
-	}
-}
-
 ## Release every live row's node id (the DOM goes with its parent).
 free_rows : Cols(r, item), Tx -> Tx
 free_rows = |cols, tx| {
@@ -6781,17 +6832,19 @@ clear_rows = |cfg, cols, env, dom, tx| {
 	({ items: [], keys: [], order: [], free: [], index: index_empty, lasts: List.repeat([], ncols), kids: [], binds: [], pend: [], dirty: [], sels, known, kid_mask, dropped, shown: [], pending_echo: NoEcho, rnodes: [] }, $tx)
 }
 
-## Append rows new_list[from..] at the end of the site.
-append_rows : EachCfg(r, (item -> Str)), Cols(r, item), (Str, item -> r), List(item), U64, Tx -> (Cols(r, item), Tx)
+## Append rows new_rows[from..] at the end of the site.
+append_rows : EachCfg(r, {}), Cols(r, item), (Str, item -> r), Core.Rows(item), U64, Tx -> (Cols(r, item), Tx)
 	where [item.is_eq : item, item -> Bool]
-append_rows = |cfg, cols, env, list, from, tx| {
+append_rows = |cfg, cols, env, rows, from, tx| {
+	{ items, keys } = rows
 	var $cols = cols
 	var $tx = tx
 	var $i = from
 	before = end_ref(cfg)
-	while $i < list.len() {
-		item = list.get($i) ?? crash "row"
-		(c2, slot, t2) = create_row(cfg, $cols, env, item, before, $tx)
+	while $i < items.len() {
+		item = items.get($i) ?? crash "row"
+		key = keys.get($i) ?? crash "key"
+		(c2, slot, t2) = create_row(cfg, $cols, env, item, key, before, $tx)
 		(c3, order) = take_order(c2)
 		$cols = set_order(c3, order.append(slot))
 		$tx = t2
@@ -6800,19 +6853,19 @@ append_rows = |cfg, cols, env, list, from, tx| {
 	($cols, $tx)
 }
 
-## Keyed reconciliation of the site's rows against `list`. Fast paths:
+## Keyed reconciliation of the site's rows against `rows`. Fast paths:
 ## common prefix and suffix, swapped ends, pure insertion and pure
 ## removal; anything else falls back to a keyed move with an LIS.
 ## Reconcile and count the rows kept (`rows_reused`): the old rows that
 ## were not removed. Every reconciliation counts, including one whose new
 ## list is equal to the old: the engine keeps no previous list to prune
 ## by (design.md, "In-place ownership").
-reconcile : EachCfg(r, (item -> Str)), Cols(r, item), (Str, item -> r), List(item), Tx -> (Cols(r, item), Tx)
+reconcile : EachCfg(r, {}), Cols(r, item), (Str, item -> r), Core.Rows(item), Tx -> (Cols(r, item), Tx)
 	where [item.is_eq : item, item -> Bool]
-reconcile = |cfg, cols, env, list, tx| {
+reconcile = |cfg, cols, env, rows, tx| {
 	n_old = cols.order.len()
 	w0 = change_marks(tx)
-	(c2, t2) = reconcile_rows(cfg, cols, env, list, tx)
+	(c2, t2) = reconcile_rows(cfg, cols, env, rows, tx)
 	w2 = change_marks(t2)
 	# An equal new list (nothing created, moved, removed or changed)
 	# reconciled nothing and reuses nothing. The accumulator is rebuilt
@@ -6829,14 +6882,15 @@ change_marks = |tx| {
 	{ created: w.c01, moved: w.c04, removed: work_get(w, w_rows_removed), updated: work_get(w, w_rows_updated) }
 }
 
-## Reconcile the site's rows with `list` by the plan `Reconcile.plan`
+## Reconcile the site's rows with `rows` by the plan `Reconcile.plan`
 ## makes from their keys, applying each step to the columns as it comes
 ## (`place_step`). Emptying the list is not planned: `clear_rows` releases
 ## every row at once, with one `CLEAR` when the site is its parent's only
 ## child.
-reconcile_rows : EachCfg(r, (item -> Str)), Cols(r, item), (Str, item -> r), List(item), Tx -> (Cols(r, item), Tx)
+reconcile_rows : EachCfg(r, {}), Cols(r, item), (Str, item -> r), Core.Rows(item), Tx -> (Cols(r, item), Tx)
 	where [item.is_eq : item, item -> Bool]
-reconcile_rows = |cfg, cols, env, list, tx| {
+reconcile_rows = |cfg, cols, env, rows, tx| {
+	{ items: list, keys } = rows
 	n_old = cols.order.len()
 	n_new = list.len()
 	if n_new == 0 {
@@ -6846,7 +6900,7 @@ reconcile_rows = |cfg, cols, env, list, tx| {
 		# What the steps read rides in the sink, so the three functions
 		# capture nothing: a capture of the site's configuration costs an
 		# allocation on every reconciliation.
-		at = { cfg, env, list, n_old, row_bit: Sig.bit(cfg.depth) }
+		at = { cfg, env, list, keys, n_old, row_bit: Sig.bit(cfg.depth) }
 		start = { at, cols: c0, order, tx, updated: 0, tail: 0, placed: [], created: { at: 0, slot: 0 }, hashes: [], hashed_from: 0, positions: [] }
 		lists = {
 			old: n_old,
@@ -6856,7 +6910,7 @@ reconcile_rows = |cfg, cols, env, list, tx| {
 		}
 		match Reconcile.plan(lists, start, place_step) {
 			Ok(placing) => placed_order(placing, n_old, n_new)
-			Err(DuplicateKey(n)) => crash dup_key(cfg.path, (cfg.key)(list.get(n) ?? crash "row"))
+			Err(DuplicateKey(n)) => crash dup_key(cfg.path, keys.get(n) ?? crash "key")
 		}
 	}
 }
@@ -6874,7 +6928,7 @@ reconcile_rows = |cfg, cols, env, list, tx| {
 ## suffix kept and a swap of two rows write nothing or a few slots, as
 ## `order` is held once and changed in place.
 Placing(r, item) : {
-	at : { cfg : EachCfg(r, (item -> Str)), env : (Str, item -> r), list : List(item), n_old : U64, row_bit : Sig.Mask },
+	at : { cfg : EachCfg(r, {}), env : (Str, item -> r), list : List(item), keys : List(Str), n_old : U64, row_bit : Sig.Mask },
 	cols : Cols(r, item),
 	order : List(U32),
 	tx : Tx,
@@ -6888,20 +6942,20 @@ Placing(r, item) : {
 }
 
 ## `Reconcile.plan`'s comparison: whether the old row at `o` holds the key
-## of `list[n]` (an equal item answers at once).
+## of `keys[n]`.
 same_step : Placing(r, item), U64, U64 -> Bool
 	where [item.is_eq : item, item -> Bool]
-same_step = |p, o, n| same_row(p.at.cfg, p.cols, slot_at(p.order, o), p.at.list.get(n) ?? crash "row")
+same_step = |p, o, n| key_of_slot(p.cols, slot_at(p.order, o)) == (p.at.keys.get(n) ?? crash "key")
 
-## `Reconcile.plan`'s lookup: the old position of the row holding the key
-## of `list[n]`, found in the key index and counted as a reconciliation's
-## hash and comparisons. The hash is kept for the row's creation, so a key
+## `Reconcile.plan`'s lookup: the old position of the row holding `keys[n]`,
+## found in the key index and counted as a reconciliation's hash and
+## comparisons. The hash is kept for the row's creation, so a key
 ## looked up is not hashed again. The first lookup maps every live slot to
 ## its old position, once per reconciliation.
 find_step : Placing(r, item), U64 -> (Placing(r, item), Reconcile.Found)
 find_step = |placing, n| {
 	{ at, cols, order, tx, updated, tail, placed, created, hashes, hashed_from: from0, positions: pos0 } = placing
-	key = (at.cfg.key)(at.list.get(n) ?? crash "row")
+	key = at.keys.get(n) ?? crash "key"
 	h = hash_str(key)
 	probe = index_probe(cols.index, cols.keys, key, h)
 	(positions, hashed_from) =
@@ -6931,7 +6985,7 @@ place_step : Placing(r, item), Reconcile.Step -> Placing(r, item)
 	where [item.is_eq : item, item -> Bool]
 place_step = |placing, step| {
 	{ at, cols, order, tx, updated, tail, placed, created, hashes, hashed_from, positions } = placing
-	{ cfg, env, list, n_old, row_bit } = at
+	{ cfg, env, list, keys, n_old, row_bit } = at
 	match step {
 		Keep(o, n) => {
 			slot = slot_at(order, o)
@@ -6948,7 +7002,7 @@ place_step = |placing, step| {
 		Create(n, before) => {
 			hash = if (!hashes.is_empty() and n >= hashed_from) hashes.get(n - hashed_from).map_err(|_| Unhashed) else Err(Unhashed)
 			node = node_before(cfg, cols, order, created, before)
-			(c2, slot, t2) = create_row_h(cfg, cols, env, list.get(n) ?? crash "row", node, hash, tx)
+			(c2, slot, t2) = create_row_h(cfg, cols, env, list.get(n) ?? crash "row", keys.get(n) ?? crash "key", node, hash, tx)
 			if n == order.len() and tail == 0 {
 				{ at, cols: c2, order: order.append(slot), tx: t2, updated, tail, placed, created: { at: n, slot }, hashes, hashed_from, positions }
 			} else {
@@ -7268,7 +7322,7 @@ each_find : Cols(Row(ctx, item), item), Row(ctx, item) -> Try(U32, [Missing])
 each_find = |cols, row| index_find(cols.index, cols.keys, row.key, hash_str(row.key))
 
 ## `adopted`: orphans reparented here from removed rows.
-each_inst : EachCfg(Row(ctx, item), (item -> Str)), Signal(ctx, List(item)), List(Orphan(ctx)), Cols(Row(ctx, item), item) -> Inst(ctx)
+each_inst : EachCfg(Row(ctx, item), {}), Signal(ctx, Core.Rows(item)), List(Orphan(ctx)), Cols(Row(ctx, item), item) -> Inst(ctx)
 	where [item.is_eq : item, item -> Bool]
 each_inst = |cfg0, rows0, adopted0, cols0| {
 	held = { cfg: cfg0, rows: rows0, adopted: adopted0, cols: cols0 }
@@ -10117,7 +10171,7 @@ expect {
 			"div",
 			[Core.on("click", state.update(|_| [{ key: "b", name: "first" }, { key: "c", name: "third" }]))],
 			[
-				Core.each(state.signal(), |item| item.key, |row| Core.element("button", [Core.ref_s(row.field(|item| item.name))], [])),
+				Core.each(state.signal().map(|items| Core.Rows.distinct(items, |item| item.key)), |row| Core.element("button", [Core.ref_s(row.field(|item| item.name))], [])),
 			],
 		),
 	)
@@ -10344,7 +10398,7 @@ expect {
 				{ query: Core.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Core.const({ start: 0, count: 10 }) },
 				|_key, _row| Core.element("p", [Core.class_s(focused.select())], []),
 			),
-			Core.element("ul", [], [Core.each(Core.const(["1", "2", "3"]), |key| key, |row| Core.element("li", [Core.class_s(row.select(named))], []))]),
+			Core.element("ul", [], [Core.each(Core.const(Core.Rows.distinct(["1", "2", "3"], |key| key)), |row| Core.element("li", [Core.class_s(row.select(named))], []))]),
 		],
 	)
 	mounted = Core.mount_store(32, store.initial(), view)
@@ -10640,7 +10694,7 @@ expect {
 ## settlement even though their declared read signature is empty.
 expect {
 	handler = { run: |env, _, _| (env, Sig.none) }
-	mounted = Core.mount(Core.element("main", [], [Core.each(Core.const(["a"]), |key| key, |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] }))]))
+	mounted = Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] }))]))
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
 	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "UTF8")
@@ -10653,7 +10707,7 @@ expect {
 ## the removal takes the mark with the row, so REMOVE is the only command
 ## and nothing addresses the released node.
 expect {
-	view = Core.state(["a", "b"], |rows| Core.element("main", [], [Core.each(rows.signal(), |key| key, |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: rows.update(|list| list.drop_first(1)).lift_row(), dismiss: Auto, attrs: [], children: [] }))]))
+	view = Core.state(["a", "b"], |rows| Core.element("main", [], [Core.each(rows.signal().map(|items| Core.Rows.distinct(items, |key| key)), |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: rows.update(|list| list.drop_first(1)).lift_row(), dismiss: Auto, attrs: [], children: [] }))]))
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
 	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
@@ -10942,7 +10996,7 @@ expect {
 ## their HPROP addresses, immediately after each MOVE in stream order.
 expect {
 	handler = { run: |env, _, _| (env, Sig.none) }
-	view = Core.state(["a", "b", "c"], |rows| Core.element("main", [Core.on("click", rows.update(|_| ["c", "b", "a"]))], [Core.each(rows.signal(), |key| key, |_| Core.element("article", [Core.attr_presence("title", Core.const(Absent))], [Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] })]))]))
+	view = Core.state(["a", "b", "c"], |rows| Core.element("main", [Core.on("click", rows.update(|_| ["c", "b", "a"]))], [Core.each(rows.signal().map(|items| Core.Rows.distinct(items, |key| key)), |_| Core.element("article", [Core.attr_presence("title", Core.const(Absent))], [Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] })]))]))
 	mounted = Core.mount(view)
 	(clean, _) = Core.take_cmds(mounted, [])
 	moved = Core.event(clean, 1, 0, "")
@@ -10999,8 +11053,7 @@ expect {
 			],
 			[
 				Core.each(
-					st.signal().map(|s| s.rows),
-					|key| key,
+					st.signal().map(|s| Core.Rows.distinct(s.rows, |key| key)),
 					|_| Core.element(
 						"article",
 						[],
@@ -11045,8 +11098,7 @@ expect {
 			],
 			[
 				Core.each(
-					st.signal().map(|s| s.rows),
-					|key| key,
+					st.signal().map(|s| Core.Rows.distinct(s.rows, |key| key)),
 					|row| Core.element(
 						"article",
 						[],
@@ -12711,3 +12763,65 @@ expect {
 }
 
 ## A timer result preserves the exact signed timestamp carried by its adapter.
+
+## Rows.from_list rejects the first duplicate key, distinct keeps the first
+## item per key, and by_position keys items by 0-based decimal index.
+expect {
+	items = [{ id: "a", n: 1.U64 }, { id: "b", n: 2 }, { id: "a", n: 3 }, { id: "c", n: 4 }, { id: "b", n: 5 }]
+	built = Core.Rows.from_list([{ id: "a", n: 1.U64 }, { id: "b", n: 2 }], |x| x.id)
+	dup = Core.Rows.from_list(items, |x| x.id)
+	kept = Core.Rows.distinct(items, |x| x.id)
+	pos = Core.Rows.by_position(["x", "x", "y"])
+	same_items_diff_keys = Core.Rows.by_position(["a", "b"]) == Core.Rows.distinct(["a", "b"], |s| s)
+	{
+		built_list: built.map_ok(Core.Rows.to_list),
+		built_len: built.map_ok(Core.Rows.len),
+		dup,
+		kept_list: kept.to_list(),
+		kept_len: kept.len(),
+		pos_list: pos.to_list(),
+		pos_len: pos.len(),
+		same_items_diff_keys,
+		self_eq: kept == Core.Rows.distinct(items, |x| x.id),
+	} == {
+		built_list: Ok([{ id: "a", n: 1 }, { id: "b", n: 2 }]),
+		built_len: Ok(2),
+		dup: Err(DuplicateKey("a")),
+		kept_list: [{ id: "a", n: 1 }, { id: "b", n: 2 }, { id: "c", n: 4 }],
+		kept_len: 3,
+		pos_list: ["x", "x", "y"],
+		pos_len: 3,
+		same_items_diff_keys: False,
+		self_eq: True,
+	}
+}
+
+## Core.each reconciles keyed Rows by key, including equal items whose keys change.
+expect {
+	first = Core.Rows.from_list(["same"], |_| "a") ?? Core.Rows.by_position([])
+	second = Core.Rows.from_list(["same"], |_| "b") ?? Core.Rows.by_position([])
+	view = Core.state(
+		first,
+		|rows| Core.element(
+			"ul",
+			[Core.on("click", rows.update(|_| second))],
+			[Core.each(rows.signal(), |row| Core.element("li", [Core.attr_s("data-key", row.key())], [Core.text_s(row.item())]))],
+		),
+	)
+	mounted = Core.mount(view)
+	(clean, _) = Core.take_cmds(mounted, [])
+	updated = Core.event(clean, 1, 0, "")
+	(after, cmds) = Core.take_cmds(updated, [])
+	# Replacing key "a" with key "b" removes row "a" and creates row "b", even though both items equal "same".
+	{
+		created: Core.work_counters(after).get(1) ?? 0,
+		removed: Core.work_counters(after).get(w_rows_removed) ?? 0,
+		cmds_nonempty: !cmds.drop_first(1).is_empty(),
+		settled: Core.settled(after).is_ok(),
+	} == {
+		created: 2,
+		removed: 1,
+		cmds_nonempty: True,
+		settled: True,
+	}
+}

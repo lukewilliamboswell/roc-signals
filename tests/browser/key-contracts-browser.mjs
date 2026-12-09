@@ -38,11 +38,9 @@ const fixtures = [
   ["picker-current", ["forbids keep_current", "site /0"]],
   ["picker-resource", ["forbids supersession", "site /0"]],
   ["save-name", ["File.save_as name must be a nonempty leaf name", "site /0"]],
-  ["interval-zero", ["Interval(0) has no period"]],
-  ["timer-overflow", ["Timer(3000000000)", "2147483647 ms"]],
-  ["interval-overflow", ["Interval(2147483648)", "2147483647 ms"]],
-  ["timer-overflow-boundary", ["Timer(2147483648)", "2147483647 ms"]],
-  ["timeout-zero", ["a timeout of Ms(0)", "write Unlimited"]],
+  ["timer-overflow", [], false],
+  ["interval-overflow", [], false],
+  ["timer-overflow-boundary", [], false],
   ["raw-controlled-attributes", [], false],
 ];
 const runtime = runtimeFiles(options.runtime);

@@ -486,7 +486,7 @@ FileInternal := [].{
 		url : Str,
 		method : Web.UploadMethod ?? "POST",
 		headers : List((Str, Str)) ?? [],
-		timeout : [Unlimited, Ms(U32)] ?? Unlimited,
+		timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited,
 		credentials : WebServiceWire.Credentials ?? SameOrigin,
 	}
 
@@ -496,7 +496,7 @@ FileInternal := [].{
 		url : Str,
 		method : Web.Method ?? "GET",
 		headers : List((Str, Str)) ?? [],
-		timeout : [Unlimited, Ms(U32)] ?? Unlimited,
+		timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited,
 		cache : WebServiceWire.Cache ?? Default,
 		credentials : WebServiceWire.Credentials ?? SameOrigin,
 	}

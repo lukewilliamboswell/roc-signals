@@ -8,7 +8,7 @@ import Markdown
 MarkdownView := [].{
 
 	inline_view : Signal(ctx, Str) -> Elem(ctx)
-	inline_view = |src| Engine.element("span", [], [Engine.each(src.map(Markdown.inline_segments), |s| s.key, |seg| MarkdownView.md_segment(seg))])
+	inline_view = |src| Engine.element("span", [], [Engine.each(src.map(|text| Engine.Rows.distinct(Markdown.inline_segments(text), |s| s.key)), |seg| MarkdownView.md_segment(seg))])
 
 	md_segment : RowRef(ctx, Markdown.Segment) -> Elem(Row(ctx, Markdown.Segment))
 	md_segment = |seg| {
@@ -46,17 +46,6 @@ MarkdownView := [].{
 		)
 	}
 
-	keyed_children : List(Str) -> List({ key : Str, text : Str })
-	keyed_children = |texts| {
-		var $out = []
-		var $i = 0.U64
-		for t in texts {
-			$out = $out.append({ key: "c:${$i.to_str()}", text: t })
-			$i = $i + 1
-		}
-		$out
-	}
-
 	md_item : RowRef(ctx, Markdown.ListItem) -> Elem(Row(ctx, Markdown.ListItem))
 	md_item = |item| Engine.element(
 		"li",
@@ -65,7 +54,7 @@ MarkdownView := [].{
 			MarkdownView.inline_view(item.field(|i| i.text)),
 			Engine.when(
 				item.field(|i| !i.children.is_empty()),
-				|| Engine.element("ul", [], [Engine.each(item.field(|i| MarkdownView.keyed_children(i.children)), |c| c.key, |child| Engine.element("li", [], [MarkdownView.inline_view(child.field(|c| c.text))]))]),
+				|| Engine.element("ul", [], [Engine.each(item.field(|i| Engine.Rows.by_position(i.children)), |child| Engine.element("li", [], [MarkdownView.inline_view(child.item())]))]),
 				|| Engine.text(""),
 			),
 		],
@@ -85,7 +74,7 @@ MarkdownView := [].{
 						Heading => Engine.element("h3", [], [Engine.text_s(text)])
 						Quote => Engine.element("blockquote", [], [MarkdownView.inline_view(text)])
 						CodeBlock => Engine.element("pre", [Engine.class("overflow-x-auto bg-zinc-900 p-4 font-mono text-sm text-zinc-100")], [Engine.element("code", [], [Engine.text_s(text)])])
-						ListBlock => Engine.element("ul", [], [Engine.each(row.field(|b| b.items), |i| i.key, |item| MarkdownView.md_item(item))])
+						ListBlock => Engine.element("ul", [], [Engine.each(row.field(|b| Engine.Rows.distinct(b.items, |i| i.key)), |item| MarkdownView.md_item(item))])
 						Paragraph => Engine.element("p", [], [MarkdownView.inline_view(text)])
 					},
 				),
@@ -94,5 +83,5 @@ MarkdownView := [].{
 	}
 
 	markdown : Signal(ctx, Str) -> Elem(ctx)
-	markdown = |src| Engine.element("div", [Engine.attr("data-conduit", "markdown"), Engine.class("conduit-prose my-10")], [Engine.each(src.map(Markdown.parse), |b| b.key, |row| MarkdownView.md_block(row))])
+	markdown = |src| Engine.element("div", [Engine.attr("data-conduit", "markdown"), Engine.class("conduit-prose my-10")], [Engine.each(src.map(|text| Engine.Rows.distinct(Markdown.parse(text), |b| b.key)), |row| MarkdownView.md_block(row))])
 }

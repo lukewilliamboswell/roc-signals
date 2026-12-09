@@ -4996,7 +4996,7 @@ export class RocEngineRuntime {
         case 2: effect = request("get", { key: text() }); break;
         case 3: case 4: {
           const ms = word();
-          if (ms > 0x7fffffff || kind === 4 && ms === 0) throw new ContractFault("contract: invalid timer or interval delay");
+          if (kind === 4 && ms === 0) throw new ContractFault("contract: invalid timer or interval delay");
           effect = request(kind === 3 ? "timer" : "interval", { ms });
           break;
         }
@@ -6140,8 +6140,12 @@ export class RocEngineRuntime {
           this.live.set(fx.id, { kind: "sub", req: fx, cancel: () => {} });
           return;
         }
-        const h = setInterval(() => this.guard(() => this.result(fx.id, this.firedPayload())), fx.ms);
-        this.live.set(fx.id, { kind: "sub", req: fx, cancel: () => clearInterval(h) });
+        if (fx.ms <= 0x7fffffff) {
+          const h = setInterval(() => this.guard(() => this.result(fx.id, this.firedPayload())), fx.ms);
+          this.live.set(fx.id, { kind: "sub", req: fx, cancel: () => clearInterval(h) });
+          return;
+        }
+        this.armLongTimer(fx.id, "sub", fx.ms, fx, true, () => this.result(fx.id, this.firedPayload()));
         return;
       }
       case "storagechanges": {
@@ -6280,12 +6284,20 @@ export class RocEngineRuntime {
           return;
         }
         if (fx.op === "timer") {
-          const h = setTimeout(() => this.guard(() => {
+          if (fx.ms <= 0x7fffffff) {
+            const h = setTimeout(() => this.guard(() => {
+              const payload = this.firedPayload();
+              this.live.delete(fx.id);
+              this.result(fx.id, payload);
+            }), fx.ms);
+            this.live.set(fx.id, { kind: "timer", cancel: () => clearTimeout(h) });
+            return;
+          }
+          this.armLongTimer(fx.id, "timer", fx.ms, undefined, false, () => {
             const payload = this.firedPayload();
             this.live.delete(fx.id);
             this.result(fx.id, payload);
-          }), fx.ms);
-          this.live.set(fx.id, { kind: "timer", cancel: () => clearTimeout(h) });
+          });
           return;
         }
         this.startTransfer(fx);
@@ -6363,6 +6375,24 @@ export class RocEngineRuntime {
     payload.before = () => this.live.delete(id);
     this.result(id, payload);
     return true;
+  }
+
+  // Schedule a timer or interval longer than the browser's signed 32-bit
+  // timer limit (2^31 - 1 ms) in bounded chunks instead of overflowing.
+  armLongTimer(id, kind, ms, req, repeat, onFire) {
+    let handle = null, deadline = performance.now() + ms;
+    const entry = { kind, req, cancel: () => { if (handle !== null) { clearTimeout(handle); handle = null; } } };
+    const arm = () => {
+      handle = setTimeout(() => {
+        handle = null;
+        if (this.live.get(id) !== entry) return;
+        if (performance.now() < deadline) { arm(); return; }
+        this.guard(onFire);
+        if (repeat && this.live.get(id) === entry) { deadline = performance.now() + ms; arm(); }
+      }, Math.min(0x7fffffff, Math.max(0, Math.ceil(deadline - performance.now()))));
+    };
+    this.live.set(id, entry);
+    arm();
   }
 
   // Exactly one timer samples each request's latest counts. Split long U32

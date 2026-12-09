@@ -15,7 +15,7 @@ main = Engine.program(
 				Html.select(
 					Engine.const("Works"),
 					state.signal().map(|s| s.selected),
-					Engine.const(["", "a"]),
+					Engine.const(Engine.Rows.distinct(["", "a"], |value| value)),
 					{ key: |value| value, label: |value| if (value == "") "All works" else "Work A" },
 					[],
 					state.set_value(

@@ -231,8 +231,7 @@ SupersedeApp := [].{
 						[],
 						[
 							Engine.each(
-								keys.signal().lift(),
-								|k| k,
+								keys.signal().lift().map(|list| Engine.Rows.distinct(list, |k| k)),
 								|row| Html.li(
 									[],
 									[
@@ -279,7 +278,10 @@ SupersedeApp := [].{
 				Html.button("Pause", [], st.update(|s| { ..s, rate: 0 })),
 				Engine.watch_latest(
 					v.map(|s| s.rate),
-					|r| if (r == 0) [] else [Engine.interval(r)],
+					|r| match Engine.Milliseconds.from_u32(r) {
+						Ok(ms) => [Engine.interval(ms)]
+						Err(Zero) => []
+					},
 					st.on_result(|s, _, _| { ..s, ticks: s.ticks + 1 }),
 				),
 				Html.p_s(v.map(|s| s.ticks.to_str()), [Engine.test_id("ticks")]),
@@ -295,8 +297,7 @@ SupersedeApp := [].{
 					[],
 					[
 						Engine.each(
-							v.map(|s| s.rows),
-							|k| k,
+							v.map(|s| Engine.Rows.distinct(s.rows, |k| k)),
 							|row| Html.li([], [Engine.state(0.U64, |ver| SupersedeApp.row_view(row.key().lift(), ver))]),
 						),
 					],
@@ -317,8 +318,7 @@ SupersedeApp := [].{
 					[],
 					[
 						Engine.each(
-							v.map(|s| s.flood),
-							|k| k,
+							v.map(|s| Engine.Rows.distinct(s.flood, |k| k)),
 							|row| Html.li(
 								[],
 								[

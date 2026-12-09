@@ -353,8 +353,7 @@ flat = |n, g, inner| match n {
 			pure = g.pure
 			valued = g.valued
 			Core.each(
-				rows,
-				|each_row| each_row.key.to_str(),
+				rows.map(|list| Core.Rows.distinct(list, |each_row| each_row.key.to_str())),
 				|r| {
 					item = r.field(|each_row| each_row.item)
 					label = r.field(|each_row| "${each_row.key.to_str()}:${each_row.item.to_str()}")
@@ -1254,8 +1253,7 @@ observation_release_case = |_props| {
 							[Core.on_size(visible.update(|value| value))],
 							[
 								Core.each(
-									Core.const([1.U64, 2]),
-									|key| key.to_str(),
+									Core.const(Core.Rows.distinct([1.U64, 2], |key| key.to_str())),
 									|_row| Core.element(
 										"article",
 										[Core.on_size(visible.lift_row().update(|value| value)), Core.on_seen({ ahead: True }, visible.lift_row().update(|value| value))],
@@ -1425,7 +1423,7 @@ history_view = |initial| Core.state(
 		[
 			Core.element("button", [Core.on("click", state.set_value(|before, payload| history_after(before, U8.from_str(payload) ?? crash "generated operation")))], [Core.text("advance")]),
 			Core.when(state.signal().map(|value| value.visible), || Core.unsafe_html("section", [], Core.attr_s("title", state.signal().map(|value| history_html(value.content)))), || Core.text("")),
-			Core.each(state.signal().map(|value| if (value.reversed) ["b", "a"] else ["a", "b"]), |key| key, |row| Core.unsafe_html("article", [], Core.attr_s("title", row.key().map2(state.signal().lift_row(), |key, value| "${key}:${history_html(value.content)}")))),
+			Core.each(state.signal().map(|value| Core.Rows.distinct(if (value.reversed) ["b", "a"] else ["a", "b"], |key| key)), |row| Core.unsafe_html("article", [], Core.attr_s("title", row.key().map2(state.signal().lift_row(), |key, value| "${key}:${history_html(value.content)}")))),
 		],
 	),
 )

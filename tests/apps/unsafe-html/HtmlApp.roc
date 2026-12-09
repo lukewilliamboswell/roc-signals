@@ -49,7 +49,7 @@ HtmlApp := [].{
 					Html.button("No link", [], clicked),
 					Engine.element("output", [Engine.test_id("clicks")], [Engine.text_s(reading.map(|before| before.clicks))]),
 					Engine.when(reading.map(|before| before.visible), || Html.unsafe_html("section", [Engine.test_id("opaque"), Html.aria_label("Imported"), Html.on_pointer_move_paced(state.update(|before| { ..before, moves: before.moves + 1 })), Engine.on_click_with({ prevent: True }, clicked)], reading.map(|before| before.html)), || Engine.text("")),
-					Engine.each(reading.map(|before| before.rows), |key| key, |row| Html.unsafe_html("article", [Engine.test_id_s(row.key())], row.field(|key| "<b>${key}</b>"))),
+					Engine.each(reading.map(|before| Engine.Rows.distinct(before.rows, |key| key)), |row| Html.unsafe_html("article", [Engine.test_id_s(row.key())], row.field(|key| "<b>${key}</b>"))),
 				],
 			)
 		},

@@ -105,8 +105,7 @@ StoreApp := [Hundred].{
 			[],
 			[
 				Engine.each(
-					Engine.const(["r1", "r2", "r3", "r4", "r5"]),
-					|k| k,
+					Engine.const(Engine.Rows.distinct(["r1", "r2", "r3", "r4", "r5"], |k| k)),
 					|r| Engine.element("li", [], [StoreApp.reader_row(r.key().map2(StoreApp.at(50).signal(), |k, n| "${k}:${n.to_str()}"))]),
 				),
 			],

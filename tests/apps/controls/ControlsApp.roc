@@ -36,8 +36,7 @@ ControlsApp := [].{
 				Html.button("Restore attribute rows", [], attribute_state.update(|s| { ..s, rows: ["a", "b"] })),
 				Engine.element("img", [Engine.test_id("attribute-plain"), Engine.attr("alt", ""), Engine.attr_presence("title", attribute_state.signal().map(|s| s.presence))], []),
 				Engine.each(
-					attribute_state.signal().map(|s| s.rows),
-					|key| key,
+					attribute_state.signal().map(|s| Engine.Rows.distinct(s.rows, |key| key)),
 					|row| Engine.element(
 						"div",
 						[
@@ -74,8 +73,7 @@ ControlsApp := [].{
 				Html.button("Select row b", [], reference_state.update(|s| { ..s, selected: "b" })),
 				Html.button("Clear reference names", [], reference_state.update(|s| { ..s, names: Unnamed })),
 				Engine.each(
-					reference_state.signal().map(|s| s.rows),
-					|key| key,
+					reference_state.signal().map(|s| Engine.Rows.distinct(s.rows, |key| key)),
 					|row| Engine.element(
 						"button",
 						[
@@ -171,11 +169,10 @@ ControlsApp := [].{
 				Engine.ignore({}),
 			),
 
-			## Containment: "Duplicate row" appends an existing key (a contract
-			## error: duplicate keys are errors, not aliases).
+			## Rows are keyed by construction (`Rows.distinct` drops repeated keys).
 			Html.button("Add row", [], st.update(|s| { ..s, rows: s.rows.append("r${s.rows.len().to_str()}") })),
 			Html.button("Duplicate row", [], st.update(|s| { ..s, rows: s.rows.append("r0") })),
-			Engine.element("ul", [Engine.test_id("rows")], [Engine.each(st.signal().map(|s| s.rows), |r| r, |row| Engine.element("li", [], [Engine.text_s(row.key())]))]),
+			Engine.element("ul", [Engine.test_id("rows")], [Engine.each(st.signal().map(|s| Engine.Rows.distinct(s.rows, |r| r)), |row| Engine.element("li", [], [Engine.text_s(row.key())]))]),
 
 			## A list item has no text value (the browser's `value` of an `li` is
 			## a number): its focus and blur handlers run with an empty value.
@@ -209,8 +206,7 @@ ControlsApp := [].{
 			Engine.when(
 				st.signal().map(|s| s.twice == InRow),
 				|| Engine.each(
-					Engine.const(["r"]),
-					|r| r,
+					Engine.const(Engine.Rows.distinct(["r"], |r| r)),
 					|_| Engine.element("button", [Engine.on_click(st.lift_row().update(|s| ControlsApp.log(s, "one"))), Engine.on_click(st.lift_row().update(|s| ControlsApp.log(s, "two")))], [Engine.text("Twice in a row")]),
 				),
 				|| Engine.text(""),
@@ -248,8 +244,7 @@ ControlsApp := [].{
 				Html.button("Set row checks", [], property_state.update(|s| { ..s, rows: s.rows.map(|row| { ..row, checked: True }) })),
 				Html.button("Touch row metadata", [], property_state.update(|s| { ..s, rows: s.rows.map(|row| { ..row, stamp: row.stamp.plus_wrap(1) }) })),
 				Engine.each(
-					property_state.signal().map(|s| s.rows),
-					|row| row.key,
+					property_state.signal().map(|s| Engine.Rows.distinct(s.rows, |row| row.key)),
 					|row| Engine.element(
 						"div",
 						[],

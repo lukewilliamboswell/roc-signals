@@ -113,8 +113,7 @@ program = |{ op, rows: n }| Engine.program_store(
 				[],
 				[
 					Engine.each(
-						cells.items.signal(),
-						key,
+						cells.items.signal().map(|list| Engine.Rows.distinct(list, key)),
 						|row| Engine.element("li", [], [Engine.text_s(row.field(|item| (1000000 + item.value).to_str()))]),
 					),
 				],
@@ -160,7 +159,7 @@ test! = |{ op, rows: n }| EngineTurn.gate_work!({
 	name: "each-turn-scaling ${name_of(op)}",
 	n,
 	setup: mounted(op),
-	bytes: if (op == Reverse) Below(5) else Flat(64),
+	bytes: Below(5),
 	retains: Flat(64),
 	commands: if (op == Reverse) Any else Same,
 	work: work(op),

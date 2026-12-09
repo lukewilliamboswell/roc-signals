@@ -11,7 +11,7 @@ LiteralApp := [].{
 	controls = |name, state| Html.div(
 		"",
 		[
-			Html.select("${name} select", "two", Engine.const(["one", "two"]), { key: |choice| choice, label: |choice| if (choice == "one") "One" else "Two" }, [Engine.test_id_s("${name}-select")], state.update(|held| held)),
+			Html.select("${name} select", "two", Engine.const(Engine.Rows.distinct(["one", "two"], |choice| choice)), { key: |choice| choice, label: |choice| if (choice == "one") "One" else "Two" }, [Engine.test_id_s("${name}-select")], state.update(|held| held)),
 			Html.checkbox("${name} checked", Engine.const(True), [Engine.test_id_s("${name}-checked")], state.update(|held| held)),
 			Html.text_input("${name} input", "text", "draft", [Engine.ref_s("${name}-input")], state.update(|held| held)),
 			Html.p_s("fixed text", [Engine.attr_s("title", "fixed title"), Engine.class_s("fixed-class"), Engine.test_id_s("${name}-constant"), Engine.attr_presence("data-empty", Engine.const(Present("")))]),
@@ -26,15 +26,14 @@ LiteralApp := [].{
 			[
 				LiteralApp.controls("block", state),
 				Engine.element("select", [Engine.attr("aria-label", "static property"), Engine.prop(Engine.Prop.value, "two")], [Engine.element("option", [Engine.prop(Engine.Prop.value, "one")], [Engine.text("One")]), Engine.element("option", [Engine.prop(Engine.Prop.value, "two")], [Engine.text("Two")])]),
-				Engine.each(Engine.const(["left", "right"]), |key| key, |row| LiteralApp.controls(row.key(), state.lift_row())),
+				Engine.each(Engine.const(Engine.Rows.distinct(["left", "right"], |key| key)), |row| LiteralApp.controls(row.key(), state.lift_row())),
 				Html.button("Focus left", [], state.update(|s| { ..s, focus: s.focus.post("left-input") })),
 				Engine.on_post(state.signal().map(|s| s.focus), |name| [Engine.command(Focus(name))], Engine.ignore({})),
 				Html.button("Choose row-0", [], state.update(|s| { ..s, selected: "row-0" })),
 				Html.button("Choose row-1", [], state.update(|s| { ..s, selected: "row-1" })),
 				Html.button("Choose row-2", [], state.update(|s| { ..s, selected: "row-2" })),
 				Engine.each(
-					Engine.const(["row-0", "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7"]),
-					|key| key,
+					Engine.const(Engine.Rows.distinct(["row-0", "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7"], |key| key)),
 					|row| {
 						key = row.key()
 						selected = row.select(selection)

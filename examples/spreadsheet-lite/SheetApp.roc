@@ -132,7 +132,7 @@ SheetApp := [].{
 			[Engine.attr("role", "row"), Engine.attr_s("aria-label", label.map(|n| "Row ${n}")), Engine.class(SheetApp.row_class)],
 			[
 				Engine.element("div", [Engine.attr("role", "rowheader"), Engine.class(SheetApp.gutter_class)], [Engine.text_s(label)]),
-				Engine.each(held.signal(), |cell| Cells.ref_of(cell.index), SheetApp.cell_input),
+				Engine.each(held.signal().map(|list| Engine.Rows.distinct(list, |cell| Cells.ref_of(cell.index))), SheetApp.cell_input),
 			],
 		)
 	}

@@ -186,7 +186,7 @@ page = |{}| {
 				),
 				|| Engine.text(""),
 			),
-			Engine.element("ol", [Engine.test_id("names")], [Engine.each(Engine.const(name_keys), |key| key, |row| Engine.element("li", [Engine.test_id_s(row.key()), Engine.attr_s("data-focus", row.select(named))], []))]),
+			Engine.element("ol", [Engine.test_id("names")], [Engine.each(Engine.const(Engine.Rows.distinct(name_keys, |key| key)), |row| Engine.element("li", [Engine.test_id_s(row.key()), Engine.attr_s("data-focus", row.select(named))], []))]),
 		],
 	)
 }

@@ -451,17 +451,6 @@ ConduitApp := [].{
 	article_url : Str -> Str
 	article_url = |slug| Locations.to_url(Locations.article_location(slug))
 
-	keyed_lines : List(Str) -> List({ key : Str, text : Str })
-	keyed_lines = |lines| {
-		var $out = []
-		var $i = 0.U64
-		for line in lines {
-			$out = $out.append({ key: "e:${$i.to_str()}", text: line })
-			$i = $i + 1
-		}
-		$out
-	}
-
 	auth_errors : Api.AuthResult -> List(Str)
 	auth_errors = |result| match result {
 		AuthRejected(lines) => lines
@@ -519,7 +508,7 @@ ConduitApp := [].{
 		[
 			Engine.when(
 				errors.map(|l| !l.is_empty()),
-				|| Engine.element("ul", [Engine.class(Styles.error_list)], [Engine.each(errors.map(ConduitApp.keyed_lines), |i| i.key, |row| Engine.element("li", [], [Engine.text_s(row.field(|i| i.text))]))]),
+				|| Engine.element("ul", [Engine.class(Styles.error_list)], [Engine.each(errors.map(Engine.Rows.by_position), |row| Engine.element("li", [], [Engine.text_s(row.item())]))]),
 				|| Engine.text(""),
 			),
 		],
@@ -597,7 +586,7 @@ ConduitApp := [].{
 							),
 							|| Engine.text_s("${shown.map(|a| a.favorites_count)} favorites"),
 						),
-						Engine.element("div", [Engine.attr("aria-label", "Tags"), Engine.class("flex flex-wrap gap-1")], [Engine.each(art.map(|a| a.tag_list), |t| t, |row| ConduitApp.tag_pill(row))]),
+						Engine.element("div", [Engine.attr("aria-label", "Tags"), Engine.class("flex flex-wrap gap-1")], [Engine.each(art.map(|a| Engine.Rows.distinct(a.tag_list, |t| t)), |row| ConduitApp.tag_pill(row))]),
 					],
 				),
 				Html.p_s(
@@ -667,7 +656,7 @@ ConduitApp := [].{
 					|| Html.p("No articles are here... yet.", "border border-dashed border-zinc-400 bg-white p-8 text-center text-zinc-500"),
 					|| Engine.text(""),
 				),
-				Engine.element("div", [Engine.class("grid gap-4")], [Engine.each(articles, |a| a.slug, |row| ConduitApp.preview_row(row))]),
+				Engine.element("div", [Engine.class("grid gap-4")], [Engine.each(articles.map(|list| Engine.Rows.distinct(list, |a| a.slug)), |row| ConduitApp.preview_row(row))]),
 			],
 		)
 	}
@@ -680,8 +669,7 @@ ConduitApp := [].{
 			[Engine.attr("aria-label", "Pagination"), Engine.class("flex flex-wrap gap-2 py-6")],
 			[
 				Engine.each(
-					items,
-					|i| i.key,
+					items.map(|list| Engine.Rows.distinct(list, |i| i.key)),
 					|row| {
 						key = row.key()
 						cls = row.field(|i| if (i.active) "bg-emerald-600 px-3 py-2 text-sm font-medium text-white no-underline" else "border border-zinc-950 bg-white px-3 py-2 text-sm text-zinc-700 no-underline")
@@ -782,12 +770,14 @@ ConduitApp := [].{
 											[
 												Engine.each(
 													tags.map(
-														|t| match t {
-															Ready(l) => l
-															_ => []
-														},
+														|t| Engine.Rows.distinct(
+															match t {
+																Ready(l) => l
+																_ => []
+															},
+															|tag| tag,
+														),
 													),
-													|t| t,
 													|row| ConduitApp.tag_pill(row),
 												),
 											],

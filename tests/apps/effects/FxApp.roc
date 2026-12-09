@@ -96,15 +96,23 @@ FxApp := [].{
 		if c == 0 {
 			[]
 		} else {
-			get = FxApp.http({ url: FxApp.url_of(k, c), headers: [("accept", "text/plain")], timeout: Ms(FxApp.timeout_of(c)) })
+			get = FxApp.http({ url: FxApp.url_of(k, c), headers: [("accept", "text/plain")], timeout: FxApp.timeout_of(c) })
 			if (c % 6 == 0) [get, Self, Self] else if (c % 3 == 0) [get, Self] else [get]
 		}
 	}
 
 	## G's per-request timeout: 300 ms for odd counts, else c * 250 s (above
 	## the host cap from 4).
-	timeout_of : U64 -> U32
-	timeout_of = |c| if (c % 2 == 1) 300 else c.to_u32_wrap() * 250000
+	timeout_of : U64 -> [Unlimited, Ms(Engine.Milliseconds)]
+	timeout_of = |c|
+		if c % 2 == 1 {
+			Ms(300)
+		} else {
+			match Engine.Milliseconds.from_u32(c.to_u32_wrap() * 250000) {
+				Ok(ms) => Ms(ms)
+				Err(Zero) => Unlimited
+			}
+		}
 
 	describe : U64, U64, Result -> Str
 	describe = |k, c, r| {
@@ -148,13 +156,8 @@ FxApp := [].{
 	## How X asks for an input and reads an answer: any result is an
 	## answer or a failure, so an arbitrary result for one of its ids
 	## settles a job.
-	Asker := [Asker].{
-		request : Asker, U64 -> Engine.Request
-		request = |_, x| FxApp.http({ url: "/x/${x.to_str()}" })
-
-		result : Asker, Engine.Result -> Try(Str, Str)
-		result = |_, res| FxApp.gather_answer(read_result(res))
-	}
+	ask_x : U64 -> Engine.Ask(Str, Str)
+	ask_x = |x| EngineHost.make_ask(FxApp.http({ url: "/x/${x.to_str()}" }), |res| FxApp.gather_answer(read_result(res)))
 
 	gather_answer : Result -> Try(Str, Str)
 	gather_answer = |res| match res {
@@ -164,9 +167,6 @@ FxApp := [].{
 		Refused => Err("refused")
 		_ => Err("other")
 	}
-
-	asker : Asker
-	asker = Asker
 
 	## X's layer as text: each job (`w`, `a:answer`, `f:error`), then the
 	## whole answer, `P` or `I` for pending or idle.
@@ -416,7 +416,7 @@ FxApp := [].{
 				Html.button("toggle g", [], st.update(|s| { ..s, gshown: !s.gshown })),
 				Engine.when(
 					st.signal().map(|s| s.gshown),
-					|| Engine.gather(FxApp.asker, st.signal().map(|s| FxApp.inputs_x(s.g)), |x| Html.p_s(x.map(FxApp.show_x), [Engine.test_id("gather")])),
+					|| Engine.gather(FxApp.ask_x, st.signal().map(|s| FxApp.inputs_x(s.g)), |x| Html.p_s(x.map(FxApp.show_x), [Engine.test_id("gather")])),
 					|| Engine.text(""),
 				),
 				Html.button("post", [], st.update(|s| { ..s, posts: s.posts + 1, out: s.out.post((s.posts + 1) // 2) })),

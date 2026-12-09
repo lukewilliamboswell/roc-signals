@@ -12,8 +12,7 @@ RenderingApp := [].{
 			Engine.element("linearGradient", [Engine.test_id("${prefix}-static-gradient"), Engine.attr("gradientUnits", "userSpaceOnUse")], []),
 			Engine.element("path", [Engine.test_id("${prefix}-static-path"), Engine.attr("pathLength", "10"), Engine.attr("d", "M0 0L10 10")], []),
 			Engine.each(
-				rows,
-				|key| key,
+				rows.map(|list| Engine.Rows.distinct(list, |key| key)),
 				|row| Engine.element(
 					"g",
 					[Engine.test_id_s(row.key().map(|key| "${prefix}-row-${key}"))],
@@ -65,7 +64,7 @@ RenderingApp := [].{
 					],
 				),
 				Engine.element("div", [Engine.test_id("boolean-static"), Engine.attr("readonly", "named"), Engine.attr("required", "named"), Engine.attr("multiple", "named"), Engine.attr("selected", "named"), Engine.attr("open", "named")], []),
-				Engine.each(Engine.const(["only"]), |key| key, |_row| Engine.element("div", [Engine.test_id("boolean-row"), Engine.attr("readonly", "named"), Engine.attr("required", "named"), Engine.attr("multiple", "named"), Engine.attr("selected", "named"), Engine.attr("open", "named")], [])),
+				Engine.each(Engine.const(Engine.Rows.distinct(["only"], |key| key)), |_row| Engine.element("div", [Engine.test_id("boolean-row"), Engine.attr("readonly", "named"), Engine.attr("required", "named"), Engine.attr("multiple", "named"), Engine.attr("selected", "named"), Engine.attr("open", "named")], [])),
 			],
 		),
 	)

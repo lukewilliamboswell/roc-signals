@@ -99,7 +99,7 @@ Cart :: { lines : List(Line) }.{
 		Html.div(
 			"lines",
 			[
-				Html.ul([], [Engine.each(held.map(|cart| cart.lines), |line| line.product.name, |row| Cart.line_row(props, row))]),
+				Html.ul([], [Engine.each(held.map(|cart| Engine.Rows.distinct(cart.lines, |line| line.product.name)), |row| Cart.line_row(props, row))]),
 				Html.p_s(held.map(|cart| "Total ${cart.total().to_str()}"), [Engine.test_id("total")]),
 				note_box("Note for the courier", props.note.state()),
 				Html.button("Empty cart", [], emptied),

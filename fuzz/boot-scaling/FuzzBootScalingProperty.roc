@@ -78,7 +78,7 @@ rows_program = EngineHost.program_raw_store(
 				[],
 				[
 					Engine.text_s(cells.count.signal().map(U64.to_str)),
-					Engine.each(Engine.const(keys.map(U64.to_str)), |s| s, |row| Engine.element("li", [], [Engine.text_s(row.key())])),
+					Engine.each(Engine.const(Engine.Rows.distinct(keys.map(U64.to_str), |s| s)), |row| Engine.element("li", [], [Engine.text_s(row.key())])),
 				],
 			),
 		}
