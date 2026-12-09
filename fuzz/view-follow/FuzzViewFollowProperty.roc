@@ -105,9 +105,20 @@ first_window = { start: 1, count: 4 }
 
 # ---------------------------------------------------------------- queries
 
-## The four queries a session moves between. Each order is total: its sort
-## value ends in the key.
-Plan : { keep : U64, U64 -> Bool, sort : U64, U64 -> (U64, U64), compare : (U64, U64), (U64, U64) -> [Before, Same, After] }
+## The four queries a session moves between.
+Rank := [Asc(U64, U64), Desc(U64, U64)].{
+	is_eq : _
+
+	order_relative_to : Rank, Rank -> [Before, Same, After]
+	order_relative_to = |left, right| match (left, right) {
+		(Asc(a1, a2), Asc(b1, b2)) => ascending((a1, a2), (b1, b2))
+		(Desc(a1, a2), Desc(b1, b2)) => descending((a1, a2), (b1, b2))
+		(Asc(_, _), Desc(_, _)) => Before
+		(Desc(_, _), Asc(_, _)) => After
+	}
+}
+
+Plan : { keep : U64, U64 -> Bool, sort : U64, U64 -> Rank }
 
 ascending : (U64, U64), (U64, U64) -> [Before, Same, After]
 ascending = |(a1, a2), (b1, b2)| if (a1 < b1) Before else if (a1 > b1) After else if (a2 < b2) Before else if (a2 > b2) After else Same
@@ -117,10 +128,10 @@ descending = |a, b| ascending(b, a)
 
 plan : U64 -> Plan
 plan = |q| match q % 4 {
-	0 => { keep: |_, _| Bool.True, sort: |key, _| (0, key), compare: ascending }
-	1 => { keep: |_, row| row % 2 == 0, sort: |key, row| (row, key), compare: ascending }
-	2 => { keep: |_, _| Bool.True, sort: |key, row| (row, key), compare: descending }
-	_ => { keep: |_, row| row >= 2, sort: |key, _| (0, key), compare: descending }
+	0 => { keep: |_, _| Bool.True, sort: |key, _| Rank.Asc(0, key) }
+	1 => { keep: |_, row| row % 2 == 0, sort: |key, row| Rank.Asc(row, key) }
+	2 => { keep: |_, _| Bool.True, sort: |key, row| Rank.Desc(row, key) }
+	_ => { keep: |_, row| row >= 2, sort: |key, _| Rank.Desc(0, key) }
 }
 
 # ------------------------------------------------------------- the codec
@@ -293,8 +304,8 @@ spec_keys = |q, rows| plan_keys(plan(q), rows)
 
 ## The keys a plan keeps, in its order.
 plan_keys : Plan, List((U64, U64)) -> List(U64)
-plan_keys = |{ keep, sort, compare }, rows| {
-	rows.keep_if(|(k, r)| keep(k, r)).map(|(k, r)| (sort(k, r), k)).sort_with(|(a, _), (b, _)| compare(a, b)).map(|(_, k)| k)
+plan_keys = |{ keep, sort }, rows| {
+	rows.keep_if(|(k, r)| keep(k, r)).map(|(k, r)| (sort(k, r), k)).sort_with(|(a, _), (b, _)| a.order_relative_to(b)).map(|(_, k)| k)
 }
 
 spec_window : List(U64), Window -> List(U64)
@@ -338,7 +349,7 @@ apply_changes = |start, changes| {
 # ------------------------------------------------------------- the session
 
 ## What a site holds between turns, beside the model.
-Site : { view : View(U64, U64, (U64, U64)), q : U64, drawn : List(U64) }
+Site : { view : View(U64, U64, Rank), q : U64, drawn : List(U64) }
 
 ## How a session's `follow` calls went: the tally the seeded series is
 ## held to.

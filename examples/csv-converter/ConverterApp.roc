@@ -174,8 +174,8 @@ ConverterApp := [].{
 								Html.select(
 									Engine.const("Format"),
 									AppStore.cells.format.signal(),
-									Engine.const([Tsv, JsonLines]),
-									{ key: AppStore.option_of, label: |format| if (format == Tsv) "TSV" else "JSON lines" },
+									Engine.const([Csv.Format.Tsv, Csv.Format.JsonLines]),
+									{ key: AppStore.option_of, label: |format| if (format == Csv.Format.Tsv) "TSV" else "JSON lines" },
 									[Engine.class("input"), Engine.attr("id", "converter-format")],
 									Engine.handle(AppStore.format_picked),
 								),

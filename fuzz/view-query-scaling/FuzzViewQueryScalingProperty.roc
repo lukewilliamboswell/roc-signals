@@ -114,7 +114,7 @@ program = |{ op, rows: n }| Engine.program_store(
 				[
 					Engine.table_view(
 						cells.items,
-						{ query: cells.query.signal(), plan: |{ hide }| Engine.sort_by({ keep: |key, _| key != hide, sort: |_, row| row.rank }), window: cells.window.signal() },
+						{ query: cells.query.signal(), plan: |{ hide }| { keep: |key, _| key != hide, sort: |_, row| row.rank }, window: cells.window.signal() },
 						|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(|r| r.label.to_str()))]),
 					),
 				],

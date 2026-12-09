@@ -72,7 +72,7 @@ program = |{ op, rows: n }| {
 					[
 						Engine.table_view(
 							cells.items,
-							{ query: Engine.const({}), plan: |_| Engine.sort_by({ keep: |_, _| Bool.True, sort: |key, _| key }), window: Engine.const(Engine.every_row) },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(Engine.every_row) },
 							|_key, _row| Engine.element("li", [Engine.class_s(selected.select()), Engine.attr_s("data-focus", focused.select()), Engine.attr_s("data-picked", picked.select())], []),
 						),
 					],

@@ -105,7 +105,7 @@ program = |{ case, size: n }| Engine.program_store(
 				cells.rows.update(toggle_row),
 				Engine.table_view(
 					cells.rows,
-					{ query: cells.query.signal(), plan: |_| Engine.sort_by({ keep: |_, _| Bool.True, sort: |k, _| k }), window: Engine.const(if (case == ViewRow) Engine.every_row else { start: 0, count: 20 }) },
+					{ query: cells.query.signal(), plan: |_| { keep: |_, _| Bool.True, sort: |k, _| k }, window: Engine.const(if (case == ViewRow) Engine.every_row else { start: 0, count: 20 }) },
 					|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(U64.to_str))]),
 				),
 			)

@@ -576,27 +576,12 @@ Engine := [].{
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	ordered_table = |{ t }| { d: Core.ordered_table_of(t, ordered_outer, ordered_inner).map(wrap_cell) }
 
-	## The primitive form of a table-view plan: keep selects rows, sort gives
-	## their placement values, and compare orders those values. Prefer sort_by
-	## when the sort value and key have their own order. With an explicit
-	## comparator, Same must identify only one row, so include the key wherever
-	## a sorted field can tie, including between writes of one event.
+	## A table-view plan: `keep` selects rows, and `sort` gives the ordered
+	## value (`s.order_relative_to`) they are placed by. Ties where two rows
+	## have equal sort values keep the order their keys entered the table, so
+	## the view's order is total by construction and equal sort values never
+	## poison.
 	QueryPlan(k, v, s) : Core.QueryPlan(k, v, s)
-
-	## Build a plan from the sort value's own order, breaking ties by the key's
-	## own order. A table has no insertion order for ties to keep. The key's
-	## order must agree with its equality: Same exactly when the keys are equal.
-	## Use QueryPlan with an explicit compare for keys without an order.
-	sort_by : { keep : k, v -> Bool, sort : k, v -> s } -> QueryPlan(k, v, (s, k))
-		where [s.order_relative_to : s, s -> [Before, Same, After], k.order_relative_to : k, k -> [Before, Same, After]]
-	sort_by = |{ keep, sort }| {
-		keep,
-		sort: |key, row| (sort(key, row), key),
-		compare: |(left, left_key), (right, right_key)| match left.order_relative_to(right) {
-			Same => left_key.order_relative_to(right_key)
-			other => other
-		},
-	}
 
 	## The part of a view that is drawn: `count` rows from position
 	## `start` of the view's order. A window that reaches past the last row
@@ -658,11 +643,12 @@ Engine := [].{
 	##
 	## A change of `query` to an unequal value, or a whole rewrite of the
 	## table, rebuilds the view in the size of the table; a change of
-	## `window` costs the two windows. A row removed from the table must
-	## not be read again by the handler that removed it: that is a
+	## `window` costs the two windows. Reading a drawn row after a keyed
+	## removal in the same turn falls back to the earlier row recorded in the
+	## turn's changes; a whole rewrite leaves no earlier row and stays a
 	## contract error.
 	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view = |{ c }, { query, plan, window }, template| Core.table_view(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
 
 	## `table_view_counted(table, props, name, template)` is a `table_view`
@@ -690,7 +676,7 @@ Engine := [].{
 	## attribute belongs to the view: do not also set it on the element,
 	## or the two overwrite each other.
 	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view_counted = |{ c }, { query, plan, window }, name, template| Core.table_view_counted(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
 
 	## `ordered_view(table, { window }, template)` renders one row for each
@@ -1784,12 +1770,11 @@ inner_cell = |c| {
 	modify: |st, change| (c.modify)(st, |held| outer(change(inner(held)))),
 }
 
-## A table plan breaks equal scores by key, independently of input order.
+## A table plan selects rows with `keep` and orders them with `sort`.
 expect {
-	plan = Engine.sort_by({ keep: |_key, score| score >= 0.I64, sort: |_key, score| score })
-	rows = [{ key: 9.U64, score: 2.I64 }, { key: 3, score: 2 }, { key: 7, score: 1 }]
-	ordered = rows.sort_with(|left, right| (plan.compare)((plan.sort)(left.key, left.score), (plan.sort)(right.key, right.score))).map(|row| row.key)
-	{ keys: ordered, same: (plan.compare)((plan.sort)(3, 2), (plan.sort)(3, 2)), excluded: (plan.keep)(1, -1) } == { keys: [7, 3, 9], same: Same, excluded: False }
+	plan : Engine.QueryPlan(U64, I64, I64)
+	plan = { keep: |_key, score| score >= 0.I64, sort: |_key, score| score }
+	{ kept: (plan.keep)(1, 2), excluded: (plan.keep)(1, -1), placed: (plan.sort)(9, 2) } == { kept: True, excluded: False, placed: 2 }
 }
 
 ## Convert the public representation only at an engine boundary. Constants

@@ -151,22 +151,22 @@ table_of = |rows| match Table.from_list(rows) {
 }
 
 ## How a listing selects and orders rows: the `plan` of every view.
-query_plan : Listing -> Engine.QueryPlan(U64, Item, (Order.Direction(U64), U64))
-query_plan = |{ show, order }| Engine.sort_by({
+query_plan : Listing -> Engine.QueryPlan(U64, Item, Order.Pair(Order.Direction(U64), U64))
+query_plan = |{ show, order }| {
 	keep: |_, item| match show {
 		All => True
 		Only(shade) => item.shade == shade
 		Except(shade) => item.shade != shade
 	},
 	sort: |key, item| match order {
-		ByKey => Order.asc(key)
-		ByKeyDown => Order.desc(key)
-		ByRank => Order.asc(item.rank)
-		ByRankDown => Order.desc(item.rank)
-		ByBand => Order.asc(item.rank // 8)
-		ByBandDown => Order.desc(item.rank // 8)
+		ByKey => Order.pair(Order.asc(key), key)
+		ByKeyDown => Order.pair(Order.desc(key), key)
+		ByRank => Order.pair(Order.asc(item.rank), key)
+		ByRankDown => Order.pair(Order.desc(item.rank), key)
+		ByBand => Order.pair(Order.asc(item.rank // 8), key)
+		ByBandDown => Order.pair(Order.desc(item.rank // 8), key)
 	},
-})
+}
 
 ## The listing a number names: 5 filters by 6 orders.
 listing_of : U64 -> Listing

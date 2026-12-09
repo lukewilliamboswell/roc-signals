@@ -131,7 +131,7 @@ SelectionApp := [Selection].{
 					[
 						Engine.table_view(
 							SelectionApp.cells.items,
-							{ query: Engine.const({}), plan: |_| Engine.sort_by({ keep: |_, _| True, sort: |key, _| key }), window: SelectionApp.cells.window.signal() },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| True, sort: |key, _| key }, window: SelectionApp.cells.window.signal() },
 							|key, text| SelectionApp.row(key, text.signal(), picked.select(), focused.select(), noted.select()),
 						),
 					],

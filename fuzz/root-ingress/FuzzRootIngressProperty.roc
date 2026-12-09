@@ -206,7 +206,7 @@ run = |{ entry, events }| {
 				Core.element(
 					"div",
 					[Core.attr("data-test", "rows")],
-					[Core.table_view(cells.rows, { query: Core.const({}), window: Core.const({ start: 0, count: 5 }), plan: |_| { keep: |_, _| True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same } }, |_, row| Core.element("span", [], [Core.text_s(row.signal().map(U64.to_str))]))],
+					[Core.table_view(cells.rows, { query: Core.const({}), window: Core.const({ start: 0, count: 5 }), plan: |_| { keep: |_, _| True, sort: |key, _| key } }, |_, row| Core.element("span", [], [Core.text_s(row.signal().map(U64.to_str))]))],
 				),
 				posts,
 				initial_job,

@@ -1138,13 +1138,11 @@ Core := [].{
 	)
 
 	## Which rows of a table a view shows and in what order: `keep`
-	## says whether a row is in the view, `sort` gives the value it is
-	## ordered by, and `compare` orders two sort values. Engine.sort_by builds
-	## this record using the sort value's and key's own orders. An explicit
-	## comparator must be total: `compare` answers `Same` only for one row's own sort value,
-	## so a sort value includes the key wherever the sorted field can tie.
-	## Two rows that compare `Same` are a contract error.
-	QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] }
+	## says whether a row is in the view, and `sort` gives the value it is
+	## ordered by (`s.order_relative_to`). Ties where two sort values compare
+	## `Same` keep the order their keys entered the table, so the order is
+	## total by construction and equal sort values never poison.
+	QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s }
 
 	## The part of a view that is drawn: `count` rows from position
 	## `start` of the view's order.
@@ -1182,7 +1180,7 @@ Core := [].{
 	## it keeps through the key's `is_eq` and `to_hash`, never by a text of
 	## the key.
 	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view = |source, props, template| Core.table_view_site(source, props, Uncounted, template)
 
 	## `table_view_counted(table, props, name, template)` is a `table_view`
@@ -1195,7 +1193,7 @@ Core := [].{
 	## row, knows only an anchor, and a counted view there is a contract
 	## error at mount, as is a reserved transport name.
 	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view_counted = |source, props, name, template| {
 		if Core.attribute_reserved(name) {
 			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
@@ -1207,18 +1205,19 @@ Core := [].{
 	## (see [Core.table_view_counted]). An uncounted site emits exactly what
 	## a view without a count emits.
 	table_view_site : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view_site = |source, props, counted, template| {
 		plan = props.plan
 		view_site(
-			{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| held.get(key), write: |held, key, f| held.update(key, f), kind: "table_view" }) },
+			{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| TableCore.read_or_was(held, key), write: |held, key, f| held.update(key, f), kind: "table_view" }) },
 			{
 				query: props.query,
 				window: props.window,
 				counted,
 				kind: "held view",
 				name: "table_view",
-				contains: |held, key| held.contains(key),
+				orphan_stamp: |held, key| TableCore.orphan_stamp(held, key),
+				live_stamp: |held, key| TableCore.stamp_of(held, key),
 				build: |held, q, window, site| {
 					built = View.build(held, { query: plan(q), window, limit: view_chunk, site })
 					{ view: built, placed: held.len() }
@@ -1313,14 +1312,15 @@ Core := [].{
 	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	ordered_view_site = |source, { query, filter, window }, counted, template| view_site(
-		{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| held.get(key), write: |held, key, f| held.update(key, f), kind: "ordered_view" }) },
+		{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| OrderedTableCore.read_or_was(held, key), write: |held, key, f| held.update(key, f), kind: "ordered_view" }) },
 		{
 			query,
 			window,
 			counted,
 			kind: "ordered view",
 			name: "ordered_view",
-			contains: |held, key| held.contains(key),
+			orphan_stamp: |held, key| OrderedTableCore.orphan_stamp(held, key),
+			live_stamp: |held, key| OrderedTableCore.stamp_of(held, key),
 			build: |held, q, shown_window, site| OrderedView.build(held, { filter: filter(q), window: shown_window, limit: ordered_chunk, site }),
 			follow: |view, held, drawn| {
 				{ view: followed, placed, reached, touched, wrote, .. } = view.follow(held, drawn)
@@ -3209,7 +3209,7 @@ table_tracker = |get, held| Tracker({
 				} else if seen != TableCore.changes_start(table) {
 					All
 				} else {
-					match table.changes() {
+					match TableCore.entry_changes(table) {
 						Rewritten => All
 						Keyed(record) =>
 							if record.len() >= drawn.count {
@@ -3728,7 +3728,7 @@ expect {
 	store = Core.store_of({}, { todos: Core.table(Table.from_list([{ key: 1.U64, row: "a" }])?), steps: Core.ordered_table_of(start, |t| t, |t| t) }.Cells)
 	todos = store.cells().todos
 	steps = store.cells().steps
-	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k, compare: |a, b| if (a < b) Before else if (a > b) After else Same }
+	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k }
 	view = Core.element(
 		"main",
 		[],
@@ -7226,10 +7226,11 @@ ViewParts(ctx, q, k, v, tb, vw) : {
 	counted : ViewCount,
 	kind : Str,
 	name : Str,
-	contains : (tb, k -> Bool),
+	orphan_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
+	live_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
 	build : (tb, q, Core.Window, Str -> { view : vw, placed : U64 }),
-	follow : (vw, tb, (k -> Bool) -> { view : vw, placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] }),
-	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
+	follow : (vw, tb, (k -> Bool) -> { view : vw, placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
+	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
 	kept : (vw -> U64),
 	window_of : (vw -> Core.Window),
 	shown : (vw -> List(k)),
@@ -7578,7 +7579,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					# their number changed, after the rows drawn.
 					t4c = if ((parts.kept)(v2) == kept) t4 else view_count(shows, cfg.parent, (parts.kept)(v2), t4)
 					(c5, t5) = settle(cfg, c4, mk, pass, t4c)
-					(c6, orph) = take_dropped_view(c5, cfg.depth, |e, key| (shows.parts.contains)((shows.get)(e), key))
+					(c6, orph) = take_dropped_view(c5, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
 					(view_inst(cfg, shows, q2, v2, adopted.concat(orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
@@ -7624,7 +7625,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: eff_mask(shows.parts.query).bitwise_or(eff_mask(shows.parts.window)), cap: 0 })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
 				Dispose(remove) => {
 					(c1, t1) = if (remove or cfg.dynamic) clear_rows(cfg, cols, mk, remove, tx) else (cols, free_rows(cols, tx))
-					(_, orph) = take_dropped_view(c1, cfg.depth, |e, key| (shows.parts.contains)((shows.get)(e), key))
+					(_, orph) = take_dropped_view(c1, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
@@ -8683,16 +8684,18 @@ take_dropped = |cols, depth| {
 
 ## Take a view site's dropped rows and lower their orphans to the site.
 ## A view row's row is not part of its context (which holds the table's
-## key): a read of it reads the table. So an orphan of a drawn row runs
-## only while the table holds the row's key, and reads the row as the
-## table has it then. When the key has left the table, nothing of the row
-## remains to read or write: the orphan's reaction (or progress decision)
-## does not run, its result still counts as delivered and the run counts
-## once as `skipped`. This costs one lookup of the key per result, and
-## nothing for a row that leaves without orphans.
-take_dropped_view : Cols(ViewRow(ctx, k), k), U64, (ctx, k -> Bool) -> (Cols(ViewRow(ctx, k), k), List(Orphan(ctx)))
+## key): a read of it reads the table. Each dropped row captures the
+## table lifetime stamp (epoch and entry serial) it belonged to when
+## disposed: an orphan runs only while the table still holds the key with
+## that exact stamp, and reads the row as the table holds it then. When the
+## key has left the table, or was removed and re-inserted with a new entry
+## serial (or the table was replaced whole), the orphan's reaction (or
+## progress decision) does not run, its result still counts as delivered
+## and the run counts once as `skipped`. This costs one lookup of the key
+## per result, and nothing for a row that leaves without orphans.
+take_dropped_view : Cols(ViewRow(ctx, k), k), U64, ctx, (ctx, k -> Try(TableCore.Stamp, [Missing])), (ctx, k -> Try(TableCore.Stamp, [Missing])) -> (Cols(ViewRow(ctx, k), k), List(Orphan(ctx)))
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-take_dropped_view = |cols, depth, holds| {
+take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 	if cols.dropped.is_empty() {
 		(cols, [])
 	} else {
@@ -8700,9 +8703,18 @@ take_dropped_view = |cols, depth, holds| {
 		var $o = []
 		for d in dropped {
 			row_key = d.item
+			captured = orphan_stamp(now_env, row_key)
 			for lowered in lower_view_row(d.orphans, row_key, depth) {
 				run = lowered.run
-				$o = $o.append({ id: lowered.id, run: |e, r| if (holds(e, row_key)) run(e, r) else (e, Sig.none, 1) })
+				$o = $o.append(
+					{
+						id: lowered.id,
+						run: |e, r| match captured {
+							Ok(expected) => if (live_stamp(e, row_key) == Ok(expected)) run(e, r) else (e, Sig.none, 1)
+							Err(Missing) => (e, Sig.none, 1)
+						},
+					},
+				)
 			}
 		}
 		({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
@@ -9904,7 +9916,7 @@ expect {
 				cells.items,
 				{
 					query: Core.const({}),
-					plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same },
+					plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key },
 					window: cells.window.signal(),
 				},
 				|_key, _row| Core.element("p", [Core.class_s(picked.select())], []),
@@ -10031,7 +10043,7 @@ expect {
 		[
 			Core.table_view(
 				cells.items,
-				{ query: Core.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same }, window: Core.const({ start: 0, count: 10 }) },
+				{ query: Core.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Core.const({ start: 0, count: 10 }) },
 				|_key, _row| Core.element("p", [Core.class_s(focused.select())], []),
 			),
 			Core.element("ul", [], [Core.each(Core.const(["1", "2", "3"]), |key| key, |row| Core.element("li", [Core.class_s(row.select(named))], []))]),
@@ -10070,7 +10082,7 @@ expect {
 				cell,
 				{
 					query: Core.const({}),
-					plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same },
+					plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key },
 					window: Core.const({ start: 0, count: 18446744073709551615 }),
 				},
 				|key, _row| Core.element("button", [Core.ref_s(key.map(|value| "key-${value.to_str()}"))], []),
@@ -10101,7 +10113,7 @@ expect {
 				cell,
 				{
 					query: Core.const({}),
-					plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same },
+					plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key },
 					window: Core.const({ start: 0, count: 18446744073709551615 }),
 				},
 				|key, _row| Core.element("button", [Core.ref_s(key.map(|value| "key-${value.to_str()}"))], []),
@@ -10355,7 +10367,7 @@ expect {
 expect {
 	store = Core.store_of({}, Core.table(Table.from_list([{ key: 1.U64, row: "a" }, { key: 2, row: "b" }])?).map(|c| { todos: c }))
 	todos = store.cells().todos
-	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k, compare: |a, b| if (a < b) Before else if (a > b) After else Same }
+	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k }
 	view = Core.element("main", [], [Core.table_view(todos, { query: Core.const({}), plan, window: Core.const({ start: 0, count: 10 }) }, |key, _| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: Core.store_handler_by(key, |k, _| [todos.update(|t| t.remove(k))]), dismiss: Auto, attrs: [], children: [] }))])
 	(clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
 	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "UTF8")
@@ -10374,7 +10386,7 @@ expect {
 	todos = store.cells().todos
 	seen = store.cells().seen
 	win = store.cells().win
-	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k, compare: |a, b| if (a < b) Before else if (a > b) After else Same }
+	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k }
 	counted = Core.store_reaction(|_, _| [seen.update(|n| n + 1)])
 	page = |row_part| Core.element(
 		"main",
@@ -10400,6 +10412,208 @@ expect {
 		and answered(reading, 2, False) == { seen: 0, delivered: 1, skipped: 1, reparented: 1, progress: 0, settled: True }
 		and answered(current, 3, True) == { seen: 11, delivered: 1, skipped: 0, reparented: 1, progress: 1, settled: True }
 		and answered(reading, 3, False) == { seen: 2, delivered: 1, skipped: 0, reparented: 1, progress: 0, settled: True }
+}
+
+## A table view whose rows have equal sort values orders ties by table entry
+## serial without poisoning: `put`/`update` preserves order, remove+reinsert
+## (across turns or in one turn) assigns a fresh serial and moves the row to
+## the end of its tie group, and `Core.settled` passes at every step.
+expect {
+	store = Core.store_of({}, Core.table(Table.from_list([{ key: "c", row: 1.U64 }, { key: "a", row: 1 }, { key: "b", row: 1 }])?).map(|c| { items: c }))
+	items = store.cells().items
+	plan = |_| { keep: |_, _| Bool.True, sort: |_, score| score }
+	view = Core.element(
+		"main",
+		[
+			Core.on(
+				"input",
+				Core.store_handler(
+					|payload| match payload {
+						"edit" => [items.update(|t| t.put("a", 1).update("c", |n| n))]
+						"add" => [items.update(|t| t.insert("d", 1))]
+						"cycle" => [items.update(|t| t.remove("c").insert("c", 1))]
+						"drop-a" => [items.update(|t| t.remove("a"))]
+						"add-a" => [items.update(|t| t.insert("a", 1))]
+						_ => []
+					},
+				),
+			),
+		],
+		[
+			Core.table_view(
+				items,
+				{ query: Core.const({}), plan, window: Core.const({ start: 0, count: 10 }) },
+				|key, row| Core.element("li", [], [Core.text_s(key.map2(row.signal(), |k, v| "${k}:${v.to_str()}"))]),
+			),
+		],
+	)
+	m0 = Core.mount_store(32, store.initial(), view)
+	m1 = Core.event(m0, 1, 0, "edit")
+	m2 = Core.event(m1, 1, 0, "add")
+	m3 = Core.event(m2, 1, 0, "cycle")
+	m4 = Core.event(m3, 1, 0, "drop-a")
+	m5 = Core.event(m4, 1, 0, "add-a")
+	Core.settled(m0).is_ok()
+		and Core.settled(m1).is_ok()
+		and Core.settled(m2).is_ok()
+		and Core.settled(m3).is_ok()
+		and Core.settled(m4).is_ok()
+		and Core.settled(m5).is_ok()
+}
+
+## Reading a drawn row after a keyed removal in the same turn falls back to the
+## earlier row recorded in the turn's changes (`Was(row)`), so both an `also`
+## handler chain that removes its own row and then reads it, and an `on_cleanup`
+## over the removed row's signal, succeed without poisoning (in both
+## `table_view` and `ordered_view`).
+expect {
+	ordered0 = OrderedTable.from_list([{ key: 1.U64, row: "alpha" }, { key: 2, row: "beta" }])?
+	store = Core.store_of(
+		{},
+		{
+			todos: Core.table(Table.from_list([{ key: 1.U64, row: "first" }, { key: 2, row: "second" }])?),
+			steps: Core.ordered_table_of(ordered0, |t| t, |t| t),
+			toast: Core.cell(""),
+		}.Core.Cells,
+	)
+	todos = store.cells().todos
+	steps = store.cells().steps
+	toast = store.cells().toast
+	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k }
+	cleanup_cmd = |label| [ServiceCommand(Services.command({ kind: 100, handles: [], payload: label.to_utf8() }))]
+	table_page = Core.element(
+		"main",
+		[],
+		[
+			Core.table_view(
+				todos,
+				{ query: Core.const({}), plan, window: Core.const({ start: 0, count: 10 }) },
+				|key, row| Core.element(
+					"button",
+					[
+						Core.on(
+							"click",
+							Core.store_handler_by(key, |k, _| [todos.update(|t| t.remove(k))])
+								.also(Core.store_handler_by(row.signal(), |r, _| [toast.set("deleted:${r}")])),
+						),
+					],
+					[Core.on_cleanup("row-gone", row.signal(), cleanup_cmd)],
+				),
+			),
+		],
+	)
+	ordered_page = Core.element(
+		"main",
+		[],
+		[
+			Core.ordered_view(
+				steps,
+				{ window: Core.const({ start: 0, count: 10 }) },
+				|key, row| Core.element(
+					"button",
+					[
+						Core.on(
+							"click",
+							Core.store_handler_by(key, |k, _| [steps.update(|t| t.remove(k))])
+								.also(Core.store_handler_by(row.signal(), |r, _| [toast.set("ordered:${r}")])),
+						),
+					],
+					[Core.on_cleanup("ordered-gone", row.signal(), cleanup_cmd)],
+				),
+			),
+		],
+	)
+	(t_clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), table_page), [])
+	t_after = Core.event(t_clean, 2, 0, "")
+	(t_st, _) = Core.split(t_after)
+	(_, t_cmds) = Core.take_cmds(t_after, [])
+	(o_clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), ordered_page), [])
+	o_after = Core.event(o_clean, 2, 0, "")
+	(o_st, _) = Core.split(o_after)
+	(_, o_cmds) = Core.take_cmds(o_after, [])
+	(toast.get)(t_st) == "deleted:first"
+		and Core.settled(t_after).is_ok()
+		and (Core.work_counters(t_after).get(w_cleanups) ?? 0) == 1
+		and tx_of(t_after).fx.cleanups == [("row-gone", 1)]
+		and Str.from_utf8_lossy(t_cmds).contains("first")
+		and (toast.get)(o_st) == "ordered:alpha"
+		and Core.settled(o_after).is_ok()
+		and (Core.work_counters(o_after).get(w_cleanups) ?? 0) == 1
+		and tx_of(o_after).fx.cleanups == [("ordered-gone", 1)]
+		and Str.from_utf8_lossy(o_cmds).contains("alpha")
+}
+
+## An orphaned request of a table view row (and an ordered view row) captures
+## the row's lifetime stamp (table epoch and entry serial): if the key is
+## removed and later re-inserted with the same key (a fresh entry serial) —
+## whether deleted directly, scrolled out then deleted and re-inserted, or
+## removed and re-inserted in the same turn while leaving the window — the
+## orphan's `row.on_result` reaction is skipped so it never overwrites the new
+## row. When the key stays at the same entry serial (updated in place after
+## scrolling out), the orphan still runs.
+expect {
+	store = Core.store_of(
+		{},
+		{
+			todos: Core.table(Table.from_list([{ key: 1.U64, row: "v1" }, { key: 2, row: "keep" }])?),
+			win: Core.cell({ start: 0.U64, count: 10.U64 }),
+		}.Core.Cells,
+	)
+	todos = store.cells().todos
+	win = store.cells().win
+	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k }
+	page = Core.element(
+		"main",
+		[
+			Core.on(
+				"input",
+				Core.store_handler(
+					|payload| match payload {
+						"remove" => [todos.update(|t| t.remove(1))]
+						"reinsert" => [todos.update(|t| t.insert(1, "fresh"))]
+						"scroll" => [win.set({ start: 1, count: 10 })]
+						"edit" => [todos.update(|t| t.update(1, |r| "${r}-edited"))]
+						"cycle-out" => [todos.update(|t| t.remove(1).insert(1, "cycled")), win.set({ start: 1, count: 10 })]
+						_ => []
+					},
+				),
+			),
+		],
+		[
+			Core.table_view(
+				todos,
+				{ query: Core.const({}), plan, window: win.signal() },
+				|_, row| Core.element(
+					"p",
+					[],
+					[Core.watch(row.signal(), |_| [test_ask(OneShotWithProgress)], row.on_result(|r, _, _| "${r}-saved"))],
+				),
+			),
+		],
+	)
+	ok = ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))
+	run_case = |steps| {
+		var $inst = Core.mount_store(32, store.initial(), page)
+		for step in steps {
+			$inst = Core.event($inst, 1, 0, step)
+		}
+		done = Core.result($inst, 1, ok)
+		(st, _) = Core.split(done)
+		stats = Core.fx_stats(done)
+		{ row1: (todos.get)(st).get(1), delivered: stats.delivered, skipped: stats.skipped, settled: Core.settled(done).is_ok() }
+	}
+	# 1. Removed then re-inserted with same key: orphan dropped, "fresh" untouched.
+	c1 = run_case(["remove", "reinsert"])
+	# 2. Scrolled out, then removed and re-inserted: orphan dropped, "fresh" untouched.
+	c2 = run_case(["scroll", "remove", "reinsert"])
+	# 3. Same-turn remove+reinsert while leaving window: orphan dropped, "cycled" untouched.
+	c3 = run_case(["cycle-out"])
+	# 4. Scrolled out, updated in place (same serial): orphan runs on the same row.
+	c4 = run_case(["scroll", "edit"])
+	c1 == { row1: Ok("fresh"), delivered: 1, skipped: 1, settled: True }
+		and c2 == { row1: Ok("fresh"), delivered: 1, skipped: 1, settled: True }
+		and c3 == { row1: Ok("cycled"), delivered: 1, skipped: 1, settled: True }
+		and c4 == { row1: Ok("v1-edited-saved"), delivered: 1, skipped: 0, settled: True }
 }
 
 ## A derive equality cutoff cannot strand the echoed hole below it. Its

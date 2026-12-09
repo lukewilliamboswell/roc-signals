@@ -383,7 +383,7 @@ rows_of = |table| table.to_list().map(|{ key, row }| (key, row)).sort_with(by_ke
 
 ## A view of every row, by key, in chunks of four.
 view_of : Table(U64, U64) -> View(U64, U64, U64)
-view_of = |table| View.build(table, { query: { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same }, window: { start: 0, count: 2 }, limit: 4, site: "table-changes" })
+view_of = |table| View.build(table, { query: { keep: |_, _| Bool.True, sort: |key, _| key }, window: { start: 0, count: 2 }, limit: 4, site: "table-changes" })
 
 ## What a table must hold and say, against the model's cell.
 check_cell : Str, Table(U64, U64), Held -> Try({}, Str)
