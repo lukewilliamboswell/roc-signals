@@ -362,7 +362,7 @@ Core := [].{
 		## The context's type, named so its method can be called.
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |e, r, res, site| store_writes(store_over, e, decide(r, res), Reaction(site)), progress: NoProgress }
+		{ run: |e, r, res, site| store_writes(store_over, e, decide(r, res), Reaction(site)), progress: NoUpdates }
 	}
 
 	## As `store_reaction`, where `decide` also receives `v`, read once when
@@ -379,7 +379,7 @@ Core := [].{
 				writes = decide(read(e), r, res)
 				store_writes(store_over, e, writes, Reaction(site))
 			},
-			progress: NoProgress,
+			progress: NoUpdates,
 		}
 	}
 
@@ -822,7 +822,7 @@ Core := [].{
 		## counted (`skipped`).
 		on_result : State(ctx, s), (s, a, result -> s) -> Reaction(ctx, a, result)
 		on_result = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, a, r, _| (modify(e, |s| f(s, a, r)), wrote), progress: NoProgress }
+			{ run: |e, a, r, _| (modify(e, |s| f(s, a, r)), wrote), progress: NoUpdates }
 		}
 
 		## Reduce a sampled transfer count into this state. Reparented writes to
@@ -1607,8 +1607,11 @@ Core := [].{
 	## A progress decision, separate from a request’s final result reaction.
 	ProgressReaction(ctx, a) :: { run : (ctx, a, Transfer, List(U32) -> (ctx, Sig.Wrote)) }
 
-	## Sampling interval requested by an application; intervals below 16 ms use 16 ms.
+	## Sampling interval requested by an application or platform; intervals below 16 ms use 16 ms.
 	ProgressProps := { every_ms : U32 ?? 100 }
+
+	## A platform reaction to non-final service frames, separate from a request's final result.
+	UpdateReaction(ctx, a) :: { run : (ctx, a, Services.Update, List(U32) -> (ctx, Sig.Wrote)) }
 
 	## Apply a pure decision’s writes for a sampled transfer count and the original item.
 	store_progress : (a, Transfer -> List(Write(st))) -> ProgressReaction(ctx, a)
@@ -1619,17 +1622,39 @@ Core := [].{
 		{ run: |env, a, transfer, site| store_writes(store_over, env, decide(a, transfer), Reaction(site)) }
 	}
 
+	## Apply a pure decision's writes for a non-final service frame and the original item.
+	store_update : (a, Services.Update -> List(Write(st))) -> UpdateReaction(ctx, a)
+		where [ctx.store : () -> StoreReach(ctx, st)]
+	store_update = |decide| {
+		Ctx : ctx
+		store_over = Ctx.store().over
+		{ run: |env, a, frame, site| store_writes(store_over, env, decide(a, frame), Reaction(site)) }
+	}
+
+	## Reduce a non-final service frame into local state. Reparented writes to
+	## retired state are skipped in the same way as final-result writes.
+	state_update : State(ctx, s), (s, a, Services.Update -> s) -> UpdateReaction(ctx, a)
+	state_update = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, frame, _| (modify(env, |value| f(value, a, frame)), wrote) }
+
+	## Ask all requests at this site that support non-final frames to deliver them
+	## at the requested sampling interval, using the original issued-for item.
+	with_updates : Reaction(ctx, a, result), ProgressProps, UpdateReaction(ctx, a) -> Reaction(ctx, a, result)
+	with_updates = |reaction, props, update_reaction| { ..reaction, progress: Reporting({ every_ms: clamp_interval(props.every_ms), run: update_reaction.run }) }
+
 	## What an effect site does with a result: what it writes, given the value
 	## the request was issued for and its typed result. Make one with `State.on_result`
 	## or `store_reaction`, or use `ignore`. Like a handler's, its `run` is
 	## also given the path of the site whose reaction it is, and returns the
 	## set it wrote.
-	Reaction(ctx, a, result) :: { run : (ctx, a, result, List(U32) -> (ctx, Sig.Wrote)), progress : ProgressHandler(ctx, a) }.{
+	Reaction(ctx, a, result) :: { run : (ctx, a, result, List(U32) -> (ctx, Sig.Wrote)), progress : UpdateHandler(ctx, a) }.{
 
 		## Ask all requests at this site that support progress to sample it, using
 		## the original issued-for item and ordinary turn settlement.
 		with_progress : Reaction(ctx, a, result), ProgressProps, ProgressReaction(ctx, a) -> Reaction(ctx, a, result)
-		with_progress = |reaction, props, progress_reaction| { ..reaction, progress: Reporting({ every_ms: if (props.every_ms < 16) 16 else props.every_ms, run: progress_reaction.run }) }
+		with_progress = |reaction, props, progress_reaction| {
+			run = progress_reaction.run
+			{ ..reaction, progress: Reporting({ every_ms: clamp_interval(props.every_ms), run: |env, a, frame, site| run(env, a, decode_transfer_frame(frame), site) }) }
+		}
 
 		## One reaction that runs `first` and then `second` on the same
 		## result, as one atomic write: `second` receives the environment
@@ -1646,14 +1671,14 @@ Core := [].{
 					(e2, w2) = run_second(e1, a, r, site)
 					(e2, Sig.union(w1, w2))
 				},
-				progress: combine_progress(first.progress, second.progress),
+				progress: combine_updates(first.progress, second.progress),
 			}
 		}
 	}
 
 	## A reaction that discards every result, for sites that only issue commands.
 	ignore : {} -> Reaction(ctx, a, result)
-	ignore = |_| { run: |e, _, _, _| (e, Sig.none), progress: NoProgress }
+	ignore = |_| { run: |e, _, _, _| (e, Sig.none), progress: NoUpdates }
 
 	## `on_cleanup(name, v, plan)` runs `plan` on `v`, read in the scope's last
 	## environment, when the scope this site is mounted in is disposed, and issues
@@ -1756,28 +1781,69 @@ Core := [].{
 	## layer knows which job answered.
 	resource_at : Signal(ctx, a), { init : s, pending : (s, a -> s), plan : (a -> List(Ask(output, error))), resolve : (s, a, U64, Try(output, error) -> s) }, (Signal(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-	resource_at = |input, cfg, body| {
-		plan = cfg.plan
+	resource_at = |input, cfg, body| resource_site(input, { init: cfg.init, pending: cfg.pending, plan: cfg.plan, resolve: cfg.resolve, update: NoResourceUpdate }, body)
+
+	## Configuration for a resource whose layer is chosen by the platform and
+	## folds non-final service frames. `every_ms` defaults to 100 ms and is
+	## clamped to at least 16 ms.
+	ResourceUpdates(a, s, output, error) := {
+		init : s,
+		pending : (s, a -> s),
+		plan : (a -> List(Ask(output, error))),
+		update : (s, a, Services.Update -> s),
+		every_ms : U32 ?? 100,
+		resolve : (s, a, Try(output, error) -> s),
+	}
+
+	## Configuration for an indexed resource whose layer folds non-final service
+	## frames per request position in `plan(a)`. `every_ms` defaults to 100 ms
+	## and is clamped to at least 16 ms.
+	ResourceAtUpdates(a, s, output, error) := {
+		init : s,
+		pending : (s, a -> s),
+		plan : (a -> List(Ask(output, error))),
+		update : (s, a, U64, Services.Update -> s),
+		every_ms : U32 ?? 100,
+		resolve : (s, a, U64, Try(output, error) -> s),
+	}
+
+	## Like `resource`, folding non-final service frames into a platform-chosen
+	## layer at the configured sampling interval.
+	resource_with_updates : Signal(ctx, a), ResourceUpdates(a, s, output, error), (Signal(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
+		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
+	resource_with_updates = |input, cfg, body| {
+		update = cfg.update
 		resolve = cfg.resolve
-		planned = |value| hold_asks(value, plan(value))
-		Site(
-			Mount(
-				|env, args, tx| {
-					depth = Sig.layer(args.depth)
-					a = (input.read)(env)
-					s = (cfg.pending)(cfg.init, a)
-					(t1, owned) = issue(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), [])
-					elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
-					(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, t1)
-					reads = block.reads.bitwise_or(eff_mask(input))
-					rc = { input, pending: cfg.pending, plan: planned, resolve: |value, held, at, raw_result| resolve(value, held.value, at, (held.read)(raw_result)), path: args.path, depth }
-					(resource_inst(rc, a, s, owned, block), reads, t2)
-				},
-			),
-			|d| {
-				d1 = Sig.layer(d)
-				eff_mask(input).bitwise_or(elem_reads(body({ mask: Sig.bit(d1), read: |e| e.value, sel: NoSel }), d1))
+		Core.resource_at_with_updates(
+			input,
+			{
+				init: cfg.init,
+				pending: cfg.pending,
+				plan: cfg.plan,
+				update: |s, a, _at, frame| update(s, a, frame),
+				every_ms: cfg.every_ms,
+				resolve: |s, a, _at, res| resolve(s, a, res),
 			},
+			body,
+		)
+	}
+
+	## Like `resource_at`, folding non-final service frames per request position
+	## in `plan(a)` into a platform-chosen layer.
+	resource_at_with_updates : Signal(ctx, a), ResourceAtUpdates(a, s, output, error), (Signal(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
+		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
+	resource_at_with_updates = |input, cfg, body| {
+		fold = cfg.update
+		resource_site(
+			input,
+			{
+				init: cfg.init,
+				pending: cfg.pending,
+				plan: cfg.plan,
+				resolve: cfg.resolve,
+				update: FoldUpdate({ every_ms: clamp_interval(cfg.every_ms), fold }),
+			},
+			body,
 		)
 	}
 
@@ -1807,6 +1873,19 @@ Core := [].{
 	## next question is pending.
 	Gathered(output, error) : { all : Remote(List(output), error), jobs : List(JobState(output, error)) }
 
+	## What a platform-typed `gather` holds: `jobs` in input order in the
+	## platform's chosen per-job state, and `all`, a [Remote] of the whole list.
+	GatheredOf(job, output, error) : { all : Remote(List(output), error), jobs : List(job) }
+
+	## Platform-defined per-job folding for `gather_with`.
+	GatherWith(input, job, output, error) := {
+		pending : (input -> job),
+		update : (job, input, Services.Update -> job),
+		every_ms : U32 ?? 100,
+		resolve : (job, input, Try(output, error) -> job),
+		settled : (job -> JobState(output, error)),
+	}
+
 	## The `resource_at` configuration of a layer that asks one request per
 	## input and gathers the answers (`Engine.gather`). A new list marks
 	## every job `Working` and `all` `Pending`, keeping its answer; each
@@ -1834,6 +1913,49 @@ Core := [].{
 			}
 			{ all: gathered_all(gathered.all, jobs), jobs }
 		},
+	}
+
+	## Like `gather`, where each job's state is a platform-chosen type that
+	## folds non-final service frames per job in input order. While a newer
+	## input list has working jobs, `all` retains the previous question's answer.
+	gather_with : asker, GatherWith(input, job, output, error) -> ResourceAtUpdates(List(input), GatheredOf(job, output, error), output, error)
+		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
+	gather_with = |asker, cfg| {
+		pending_job = cfg.pending
+		update_job = cfg.update
+		resolve_job = cfg.resolve
+		job_state = cfg.settled
+		{
+			init: { all: { request: Idle, answer: Unanswered }, jobs: [] },
+			pending: |gathered, inputs|
+				if inputs.is_empty() {
+					{ all: { request: Idle, answer: Answered([]) }, jobs: [] }
+				} else {
+					{ all: { ..gathered.all, request: Pending }, jobs: inputs.map(pending_job) }
+				},
+			plan: |inputs| inputs.map(|input| Core.ask_of(asker, input)),
+			update: |gathered, inputs, at, frame| {
+				current = gathered.jobs.get(at) ?? crash "internal: a gathered update for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
+				item = inputs.get(at) ?? crash "internal: a gathered update for input ${at.to_str()} of ${inputs.len().to_str()}"
+				next_job = update_job(current, item, frame)
+				jobs = match gathered.jobs.set(at, next_job) {
+					Ok(updated) => updated
+					Err(_) => crash "internal: a gathered update for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
+				}
+				{ all: gathered.all, jobs }
+			},
+			every_ms: cfg.every_ms,
+			resolve: |gathered, inputs, at, res| {
+				current = gathered.jobs.get(at) ?? crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
+				item = inputs.get(at) ?? crash "internal: a gathered answer for input ${at.to_str()} of ${inputs.len().to_str()}"
+				next_job = resolve_job(current, item, res)
+				jobs = match gathered.jobs.set(at, next_job) {
+					Ok(updated) => updated
+					Err(_) => crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
+				}
+				{ all: gathered_all_by(gathered.all, jobs, job_state), jobs }
+			},
+		}
 	}
 
 	## An outbox: the latest thing a handler posted, numbered, for
@@ -1908,6 +2030,44 @@ Core := [].{
 			Skip => []
 		},
 		resolve: |_, _, res| settled_remote(res),
+	}
+
+	## Platform-chosen layer transitions for `follow_with` and `follow_when_with`.
+	FollowWith(input, layer, output, error) := {
+		init : layer,
+		pending : (layer, input -> layer),
+		update : (layer, input, Services.Update -> layer),
+		every_ms : U32 ?? 100,
+		resolve : (layer, input, Try(output, error) -> layer),
+	}
+
+	## Like `follow`, with a platform-chosen layer type that folds non-final
+	## service frames into the layer.
+	follow_with : asker, FollowWith(input, layer, output, error) -> ResourceUpdates(input, layer, output, error)
+		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
+	follow_with = |asker, cfg| {
+		init: cfg.init,
+		pending: cfg.pending,
+		plan: |input| [Core.ask_of(asker, input)],
+		update: cfg.update,
+		every_ms: cfg.every_ms,
+		resolve: cfg.resolve,
+	}
+
+	## Like `follow_when`, with a platform-chosen layer type that folds non-final
+	## service frames when `Run(input)` is in flight.
+	follow_when_with : asker, FollowWith([Run(input), Skip], layer, output, error) -> ResourceUpdates([Run(input), Skip], layer, output, error)
+		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
+	follow_when_with = |asker, cfg| {
+		init: cfg.init,
+		pending: cfg.pending,
+		plan: |want| match want {
+			Run(input) => [Core.ask_of(asker, input)]
+			Skip => []
+		},
+		update: cfg.update,
+		every_ms: cfg.every_ms,
+		resolve: cfg.resolve,
 	}
 
 	## For test platforms and harnesses: the instance's effect counters (issued,
@@ -2581,14 +2741,12 @@ Core := [].{
 	## Deliver a sampled transfer through its live request’s owning path without
 	## retiring the request. An unsolicited report is a contract error.
 	progress : App(st), U32, Transfer -> App(st)
-	progress = |App.(AppBody.({ store, root, tx, programs })), id, transfer| {
-		(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Report))
-		match route {
-			Deliver({ path, .. }) => drain(turn(App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(Progress(transfer))))
-			Stale => App.(AppBody.{ store, root, tx: tx1, programs })
-			Unasked(path) => crash "contract: transfer progress was not requested for effect ${id.to_str()} at site ${show_path(path)}"
-		}
-	}
+	progress = |instance, id, transfer| deliver_update(instance, id, { tag: 26, payload: encode_transfer_payload(transfer), handles: [] })
+
+	## Deliver a non-final service frame through its live request's owning path
+	## without retiring the request. An unsolicited frame is a contract error.
+	service_update : App(st), U32, Services.Frame -> App(st)
+	service_update = |instance, id, frame| deliver_update(instance, id, frame)
 
 	## For test platforms and harnesses: take the commands accumulated since the
 	## last call, reusing `buf` (cleared) for the next batch.
@@ -8123,8 +8281,8 @@ held_reaction = |reaction| {
 	{
 		run: |env, held, result, site| run(env, held.value, (held.read)(result), site),
 		progress: match reaction.progress {
-			NoProgress => NoProgress
-			Reporting(report) => Reporting({ every_ms: report.every_ms, run: |env, held, transfer, site| (report.run)(env, held.value, transfer, site) })
+			NoUpdates => NoUpdates
+			Reporting(report) => Reporting({ every_ms: report.every_ms, run: |env, held, frame, site| (report.run)(env, held.value, frame, site) })
 		},
 	}
 }
@@ -8139,28 +8297,65 @@ final_result = |Core.App.(AppBody.({ store, root, tx, programs })), { id, res, e
 	}
 }
 
+## Deliver a non-final service frame without retiring the request.
+deliver_update : App(st), U32, Services.Frame -> App(st)
+deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), id, frame| {
+	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Report))
+	match route {
+		Deliver({ path, .. }) => drain(turn(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(ServiceUpdate(frame))))
+		Stale => Core.App.(AppBody.{ store, root, tx: tx1, programs })
+		Unasked(path) => crash "contract: service update was not requested for effect ${id.to_str()} at site ${show_path(path)}"
+	}
+}
+
 deliver_service : App(st), { id : U32, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
-deliver_service = |inst, { id, record, handles }| {
+deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), { id, record, handles }| {
 	match Services.read_answer(record, handles) {
-		Ok({ ended, answer }) => final_result(inst, { id, res: ServiceResult(Services.result(Answered(answer))), ended })
+		Ok({ ended, answer }) => {
+			is_update = match tx.fx.life.live.get(id) {
+				Ok(entry) => !ended and !entry.sub and entry.progress
+				Err(_) => False
+			}
+			instance = Core.App.(AppBody.{ store, root, tx, programs })
+			if is_update {
+				deliver_update(instance, id, answer)
+			} else {
+				final_result(instance, { id, res: ServiceResult(Services.result(Answered(answer))), ended })
+			}
+		}
 		Err(reason) => crash "contract: malformed service result for request ${id.to_str()}: ${Str.inspect(reason)}"
 	}
 }
 
-## Decode one non-terminal, engine-owned transfer report.
-decode_progress : List(U8) -> Core.Transfer
-decode_progress = |bytes| {
-	if bytes.len() != 19 {
+clamp_interval : U32 -> U32
+clamp_interval = |every_ms| if (every_ms < 16) 16 else every_ms
+
+encode_transfer_payload : Core.Transfer -> List(U8)
+encode_transfer_payload = |{ direction, done, total }| {
+	dir = match direction {
+		Sending => 1.U8
+		Receiving => 2.U8
+	}
+	(flag, total_bytes) = match total {
+		Unknown => (0.U8, 0.U64)
+		Known(value) => (1.U8, value)
+	}
+	put_u64(put_u64([dir], done).append(flag), total_bytes)
+}
+
+decode_transfer_payload : List(U8) -> Core.Transfer
+decode_transfer_payload = |bytes| {
+	if bytes.len() != 18 {
 		crash "contract: transfer progress needs exactly 19 bytes"
 	}
-	direction = match bytes.get(1) {
+	direction = match bytes.get(0) {
 		Ok(1) => Sending
 		Ok(2) => Receiving
 		_ => crash "contract: transfer progress direction must be 1 or 2"
 	}
-	done = get_u64(bytes, 2, "transfer progress")
-	total_bytes = get_u64(bytes, 11, "transfer progress")
-	total = match bytes.get(10) {
+	done = get_u64(bytes, 1, "transfer progress")
+	total_bytes = get_u64(bytes, 10, "transfer progress")
+	total = match bytes.get(9) {
 		Ok(0) if total_bytes == 0 => Unknown
 		Ok(1) => Known(total_bytes)
 		_ => crash "contract: transfer progress total flag must be 0 with zero total, or 1"
@@ -8168,15 +8363,33 @@ decode_progress = |bytes| {
 	{ direction, done, total }
 }
 
-## Internal input for a request’s ordinary turn. A final result carries the
-## liveness decision already made at ingress; progress keeps the id live.
-EffectInput : [Final(Result, Bool), Progress(Core.Transfer)]
+decode_transfer_frame : Services.Update -> Core.Transfer
+decode_transfer_frame = |{ tag, payload, handles }| {
+	if tag != 26 or !handles.is_empty() {
+		crash "contract: transfer progress requires tag 26 with no handles"
+	}
+	decode_transfer_payload(payload)
+}
 
-ProgressHandler(ctx, a) : [NoProgress, Reporting({ every_ms : U32, run : (ctx, a, Core.Transfer, List(U32) -> (ctx, Sig.Wrote)) })]
+## Decode one non-terminal transfer report from the 19-byte legacy tag-26 framing.
+decode_progress : List(U8) -> Core.Transfer
+decode_progress = |bytes| {
+	if bytes.len() != 19 {
+		crash "contract: transfer progress needs exactly 19 bytes"
+	}
+	decode_transfer_payload(bytes.drop_first(1))
+}
+
+## Internal input for a request’s ordinary turn. A final result carries the
+## liveness decision already made at ingress; a non-final service frame keeps
+## the id live.
+EffectInput : [Final(Result, Bool), ServiceUpdate(Services.Frame)]
+
+UpdateHandler(ctx, a) : [NoUpdates, Reporting({ every_ms : U32, run : (ctx, a, Services.Update, List(U32) -> (ctx, Sig.Wrote)) })]
 
 is_progress : EffectInput -> Bool
 is_progress = |input| match input {
-	Progress(_) => True
+	ServiceUpdate(_) => True
 	Final(_, _) => False
 }
 
@@ -8186,12 +8399,12 @@ is_progress = |input| match input {
 keeps_owned : EffectInput -> Bool
 keeps_owned = |input| match input {
 	Final(_, live) => live
-	Progress(_) => True
+	ServiceUpdate(_) => True
 }
 
 progress_interval : Core.Reaction(ctx, a, result) -> U32
 progress_interval = |reaction| match reaction.progress {
-	NoProgress => 0
+	NoUpdates => 0
 	Reporting(report) => report.every_ms
 }
 
@@ -8207,20 +8420,20 @@ count_delivery = |tx, input| if (is_progress(input)) bump(tx, 47, 1) else fx_cou
 run_reaction : Core.Reaction(ctx, a, Result), ctx, a, EffectInput, List(U32) -> (ctx, Sig.Wrote)
 run_reaction = |reaction, env, a, input, site| match input {
 	Final(result, _) => (reaction.run)(env, a, result, site)
-	Progress(transfer) => match reaction.progress {
-		Reporting(report) => (report.run)(env, a, transfer, site)
-		NoProgress => crash "contract: progress requires a reaction with_progress at site ${show_path(site)}"
+	ServiceUpdate(frame) => match reaction.progress {
+		Reporting(report) => (report.run)(env, a, frame, site)
+		NoUpdates => crash "contract: service update requires an update reaction at site ${show_path(site)}"
 	}
 }
 
-combine_progress : ProgressHandler(ctx, a), ProgressHandler(ctx, a) -> ProgressHandler(ctx, a)
-combine_progress = |first, second| match (first, second) {
-	(NoProgress, report) | (report, NoProgress) => report
+combine_updates : UpdateHandler(ctx, a), UpdateHandler(ctx, a) -> UpdateHandler(ctx, a)
+combine_updates = |first, second| match (first, second) {
+	(NoUpdates, report) | (report, NoUpdates) => report
 	(Reporting(left), Reporting(right)) => Reporting({
 		every_ms: left.every_ms.min(right.every_ms),
-		run: |env, a, transfer, site| {
-			(e1, w1) = (left.run)(env, a, transfer, site)
-			(e2, w2) = (right.run)(e1, a, transfer, site)
+		run: |env, a, frame, site| {
+			(e1, w1) = (left.run)(env, a, frame, site)
+			(e2, w2) = (right.run)(e1, a, frame, site)
 			(e2, Sig.union(w1, w2))
 		},
 	})
@@ -8942,11 +9155,14 @@ latest_deliver = |cfg, last, owned, env, id, res, tx| {
 ## output in input order, or the first failure in input order. While any
 ## job works, `all` stays as it is (`Pending`, with the previous answer).
 gathered_all : Core.Remote(List(output), error), List(Core.JobState(output, error)) -> Core.Remote(List(output), error)
-gathered_all = |all, jobs| {
+gathered_all = |all, jobs| gathered_all_by(all, jobs, |job| job)
+
+gathered_all_by : Core.Remote(List(output), error), List(job), (job -> Core.JobState(output, error)) -> Core.Remote(List(output), error)
+gathered_all_by = |all, jobs, settled| {
 	var $outputs = []
 	var $failed = []
 	for job in jobs {
-		match job {
+		match settled(job) {
 			Working => {
 				return all
 			}
@@ -8987,11 +9203,11 @@ posted_reaction = |react| {
 	run = react.run
 	{
 		progress: match react.progress {
-			NoProgress => NoProgress
+			NoUpdates => NoUpdates
 			Reporting(report) => Reporting({
 				every_ms: report.every_ms,
-				run: |env, box, transfer, site| match box.last() {
-					Posted(item) => (report.run)(env, item, transfer, site)
+				run: |env, box, frame, site| match box.last() {
+					Posted(item) => (report.run)(env, item, frame, site)
 					Unposted => (env, Sig.none)
 				},
 			})
@@ -9010,12 +9226,55 @@ settled_remote = |outcome| match outcome {
 	Err(error) => { request: Idle, answer: Failed(error) }
 }
 
+## How a resource site folds non-final service frames, if it opted in.
+ResourceUpdate(s, h) : [NoResourceUpdate, FoldUpdate({ every_ms : U32, fold : (s, h, U64, Services.Update -> s) })]
+
+resource_update_ms : ResourceUpdate(s, h) -> U32
+resource_update_ms = |update| match update {
+	NoResourceUpdate => 0
+	FoldUpdate({ every_ms, .. }) => every_ms
+}
+
+## Shared implementation for `resource_at` and `resource_at_with_updates`.
+resource_site : Core.Signal(ctx, a), { init : s, pending : (s, a -> s), plan : (a -> List(Core.Ask(output, error))), resolve : (s, a, U64, Try(output, error) -> s), update : ResourceUpdate(s, a) }, (Core.Signal(Core.In(ctx, s), s) -> Core.Elem(Core.In(ctx, s))) -> Core.Elem(ctx)
+	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
+resource_site = |input, cfg, body| {
+	plan = cfg.plan
+	resolve = cfg.resolve
+	planned = |value| hold_asks(value, plan(value))
+	held_update = match cfg.update {
+		NoResourceUpdate => NoResourceUpdate
+		FoldUpdate({ every_ms, fold }) => FoldUpdate({ every_ms, fold: |value, held, at, frame| fold(value, held.value, at, frame) })
+	}
+	every_ms = resource_update_ms(held_update)
+	Site(
+		Mount(
+			|env, args, tx| {
+				depth = Sig.layer(args.depth)
+				a = (input.read)(env)
+				s = (cfg.pending)(cfg.init, a)
+				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), [], every_ms)
+				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
+				(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, t1)
+				reads = block.reads.bitwise_or(eff_mask(input))
+				rc = { input, pending: cfg.pending, plan: planned, resolve: |value, held, at, raw_result| resolve(value, held.value, at, (held.read)(raw_result)), update: held_update, path: args.path, depth }
+				(resource_inst(rc, a, s, owned, block), reads, t2)
+			},
+		),
+		|d| {
+			d1 = Sig.layer(d)
+			eff_mask(input).bitwise_or(elem_reads(body({ mask: Sig.bit(d1), read: |e| e.value, sel: NoSel }), d1))
+		},
+	)
+}
+
 ## Fixed per `resource` site.
 ResourceCfg(ctx, a, s, h) : {
 	input : Signal(ctx, a),
 	pending : (s, a -> s),
 	plan : (a -> List(Planned(h))),
 	resolve : (s, h, U64, Result -> s),
+	update : ResourceUpdate(s, h),
 	path : List(U32),
 	depth : U64,
 }
@@ -9023,8 +9282,8 @@ ResourceCfg(ctx, a, s, h) : {
 ## A `resource` site: `last` is the input its requests were issued for, `s`
 ## the layer's value at absolute depth `rc.depth`. The layer keeps its
 ## previous value only while its replacement is compared with it, so
-## `pending` and `resolve` receive it shared: they should build a fresh value
-## rather than update a large one in place.
+## `pending`, `update` and `resolve` receive it shared: they should build a
+## fresh value rather than update a large one in place.
 resource_inst : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)) -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
 resource_inst = |rc0, last0, s0, owned0, block0| {
@@ -9048,7 +9307,7 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 							# all before the block below reads the layer.
 							s2 = (rc.pending)(s, a)
 							next_plan = check_site_plan((rc.plan)(a), { site: Latest, path: rc.path })
-							(t2, owned2) = issue(fx_supersede(t1, owned), rc.path, next_plan, [])
+							(t2, owned2) = issue_progress(fx_supersede(t1, owned), rc.path, next_plan, [], resource_update_ms(rc.update))
 							if s2 == s {
 								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, pass, t2)
 								(resource_inst(rc, a, s2, owned2, b3), Done, t3)
@@ -9061,8 +9320,7 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 				}
 				Fire(path, pos, h, payload) => {
 					match leaf_fx(path, pos, payload) {
-						Ok(Final(res, live)) => resource_deliver(rc, last, s, owned, block, env, h, res, live, tx)
-						Ok(Progress(_)) => crash "contract: progress delivered to a resource without a progress reaction"
+						Ok(fx_input) => resource_deliver(rc, last, s, owned, block, env, h, fx_input, tx)
 						Err(_) => {
 							match fire_target(block, path, pos) {
 								Leaf => {
@@ -9081,16 +9339,26 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: False, own: eff_mask(rc.input), cap: 0 })), ValueHeld(Str.inspect(s))), Owns(owned.map(|o| o.id)))))
 				Dispose(remove) => {
 					# The site's own requests follow the per-kind rules; an admitted
-					# one becomes an orphan whose resolve writes the retired layer, a
-					# snapshot whose write `lower_in` skips and counts.
+					# one becomes an orphan whose resolve or update writes the
+					# retired layer, a snapshot whose write `lower_in` skips and counts.
 					resolve = rc.resolve
 					depth = rc.depth
+					progress = match rc.update {
+						NoResourceUpdate => NoUpdates
+						FoldUpdate({ every_ms, fold }) => Reporting({
+							every_ms,
+							run: |e, (a, at), frame, _| {
+								{ outer, value } = e
+								(In.{ outer, value: fold(value, a, at, frame) }, Sig.one_layer(depth))
+							},
+						})
+					}
 					react = {
 						run: |e, (a, at), r, _| {
 							{ outer, value } = e
 							(In.{ outer, value: resolve(value, a, at, r) }, Sig.one_layer(depth))
 						},
-						progress: NoProgress,
+						progress,
 					}
 					(mine, t1) = fx_dispose(tx, react, owned.map(|o| { id: o.id, sub: o.sub, keep: o.keep, a: (o.a, o.at), at: o.at }), rc.path)
 					(orph, t2) = dispose_block(block, In.{ outer: env, value: s }, remove, t1)
@@ -9101,19 +9369,25 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 	)
 }
 
-## A result for a request the site owns resolves the layer. An equal
-## value changes nothing. Otherwise the site refreshes its own subtree
+## A result or non-final update for a request the site owns updates the layer.
+## An equal value changes nothing. Otherwise the site refreshes its own subtree
 ## now: the answer writes nothing else, so nothing above has a pass to
 ## run first.
-resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), ctx, U32, Result, Bool, Tx -> (Inst(ctx), Out(ctx), Tx)
+resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_deliver = |rc, last, s, owned, block, env, id, res, live, tx| {
+resource_deliver = |rc, last, s, owned, block, env, id, fx_input, tx| {
 	match owned.find_first_index(|o| o.id == id) {
 		Ok(i) => {
 			entry = owned.get(i) ?? crash "owned"
-			kept = if (live) owned else owned.drop_at(i)
-			s2 = (rc.resolve)(s, entry.a, entry.at, res)
-			t1 = fx_count(tx, Delivered)
+			kept = if (keeps_owned(fx_input)) owned else owned.drop_at(i)
+			s2 = match fx_input {
+				Final(res, _) => (rc.resolve)(s, entry.a, entry.at, res)
+				ServiceUpdate(frame) => match rc.update {
+					FoldUpdate({ fold, .. }) => fold(s, entry.a, entry.at, frame)
+					NoResourceUpdate => crash "contract: service update delivered to a resource without an update handler at site ${show_path(rc.path)}"
+				}
+			}
+			t1 = count_delivery(tx, fx_input)
 			if s2 == s {
 				(resource_inst(rc, last, s2, kept, block), Pending(env, Sig.none), t1)
 			} else {
@@ -11730,6 +12004,388 @@ expect {
 	counters = Core.fx_stats(mounted)
 	{ commands, issued: counters.issued, refused: counters.refused, delivered: counters.delivered, settled: Core.settled(mounted).is_ok() } ==
 		{ commands: [], issued: 0, refused: 2, delivered: 2, settled: True }
+}
+
+## Private test asker for non-final service frame `expect` tests.
+TestFrameAsker := [Live].{
+	request : TestFrameAsker, Str -> Core.Request
+	request = |_, input| ServiceRequest(
+		Services.request({
+			kind: 400,
+			payload: input.to_utf8(),
+			handles: [],
+			policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery: OneShotWithProgress, exclusive: 0 },
+			local_refusal: None,
+		}),
+	)
+
+	result : TestFrameAsker, Core.Result -> Try(Str, Str)
+	result = |_, raw| match raw {
+		ServiceResult(answer) => match Services.outcome(answer) {
+			Answered({ tag: 1, payload, handles: [] }) => Ok(Str.from_utf8(payload) ?? "bad-utf8")
+			Answered({ tag: 2, payload, handles: [] }) => Err(Str.from_utf8(payload) ?? "bad-utf8")
+			Refused => Err("refused")
+			_ => crash "test frame asker received unexpected service outcome"
+		}
+		Refused => Err("refused")
+		_ => crash "test frame asker received unrelated result"
+	}
+}
+
+test_envelope : Bool, U16, List(U8), U32 -> List(U8)
+test_envelope = |final, tag, payload, handle_count| {
+	head = [32, if (final) 1 else 0, tag.to_u8_wrap(), tag.shr_wrap(8).to_u8_wrap()]
+	put_u32(put_u32(head, handle_count), payload.len().to_u32_wrap()).concat(payload)
+}
+
+## A resource over a platform-chosen layer folds two non-final service frames
+## and one final frame in order, keeping the request live on non-final frames
+## and retiring it on the final frame.
+expect {
+	show_layer = |layer| {
+		req = match layer.request {
+			Idle => "idle"
+			Waiting(code) => "wait:${code.to_str()}"
+			Running => "run"
+		}
+		ans = match layer.answer {
+			Unanswered => "none"
+			Answered(text) => "ok:${text}"
+			Failed(err) => "err:${err}"
+		}
+		"${req}|${ans}"
+	}
+	fold_update = |layer, _input, frame| match frame {
+		{ tag: 10, payload: [code], handles: [] } => { ..layer, request: Waiting(code) }
+		{ tag: 11, payload: [], handles: [] } => { ..layer, request: Running }
+		_ => crash "unexpected update frame"
+	}
+	settle_answer = |_, _, res| match res {
+		Ok(text) => { request: Idle, answer: Answered(text) }
+		Err(err) => { request: Idle, answer: Failed(err) }
+	}
+	cfg = Core.follow_with(
+		TestFrameAsker.Live,
+		{
+			init: { request: Idle, answer: Unanswered },
+			pending: |layer, _| { ..layer, request: Waiting(0.U8) },
+			update: fold_update,
+			every_ms: 1,
+			resolve: settle_answer,
+		},
+	)
+	view = Core.resource_with_updates(Core.const("job-1"), cfg, |layer| Core.text_s(layer.map(show_layer)))
+	(m0, mount_cmds) = Core.take_cmds(Core.mount(view), [])
+	# Sampling interval below 16 ms is clamped to 16 ms on the emitted FX command.
+	fx_header = put_u32(put_u16(put_u32([32], 1), 400), 16)
+	(s1, c1) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope(False, 10, [2], 0)), [])
+	(s2, c2) = Core.take_cmds(Core.receive_service(s1, 1, test_envelope(False, 11, [], 0)), [])
+	(s3, c3) = Core.take_cmds(Core.receive_service(s2, 1, test_envelope(True, 1, "done".to_utf8(), 0)), [])
+	stats = Core.fx_stats(s3)
+	text_cmd = |text| put_str(put_u32([0, 12], 1), text)
+	{
+		clamped: mount_cmds.sublist({ start: 1, len: fx_header.len() }) == fx_header,
+		live_after_u1: Core.fx_live(s1),
+		live_after_u2: Core.fx_live(s2),
+		live_after_final: Core.fx_live(s3),
+		c1_ok: c1 == text_cmd("wait:2|none"),
+		c2_ok: c2 == text_cmd("run|none"),
+		c3_ok: c3 == text_cmd("idle|ok:done"),
+		progress: Core.work_counters(s3).get(47),
+		delivered: stats.delivered,
+		settled: Core.settled(m0).is_ok() and Core.settled(s1).is_ok() and Core.settled(s2).is_ok() and Core.settled(s3).is_ok(),
+	} == {
+		clamped: True,
+		live_after_u1: [1],
+		live_after_u2: [1],
+		live_after_final: [],
+		c1_ok: True,
+		c2_ok: True,
+		c3_ok: True,
+		progress: Ok(2),
+		delivered: 1,
+		settled: True,
+	}
+}
+
+## While a newer request is Waiting or Running, the layer preserves the previous
+## answer; updates for a superseded request are discarded as stale.
+expect {
+	show_layer = |layer| {
+		req = match layer.request {
+			Idle => "idle"
+			Waiting(code) => "wait:${code.to_str()}"
+			Running => "run"
+		}
+		ans = match layer.answer {
+			Unanswered => "none"
+			Answered(text) => "ok:${text}"
+			Failed(err) => "err:${err}"
+		}
+		"${req}|${ans}"
+	}
+	cfg = Core.follow_with(
+		TestFrameAsker.Live,
+		{
+			init: { request: Idle, answer: Unanswered },
+			pending: |layer, _| { ..layer, request: Waiting(0.U8) },
+			update: |layer, _, frame| match frame {
+				{ tag: 10, payload: [code], handles: [] } => { ..layer, request: Waiting(code) }
+				{ tag: 11, payload: [], handles: [] } => { ..layer, request: Running }
+				_ => layer
+			},
+			resolve: |_, _, res| match res {
+				Ok(text) => { request: Idle, answer: Answered(text) }
+				Err(err) => { request: Idle, answer: Failed(err) }
+			},
+		},
+	)
+	view = Core.state(
+		"a",
+		|input| Core.element(
+			"main",
+			[],
+			[
+				Core.element("button", [Core.on("click", input.set_value(|_, next| next))], []),
+				Core.resource_with_updates(input.signal(), cfg, |layer| Core.text_s(layer.map(show_layer))),
+			],
+		),
+	)
+	(m0, _) = Core.take_cmds(Core.mount(view), [])
+	(a1, _) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope(True, 1, "first".to_utf8(), 0)), [])
+	# Start second request ("b"): previous answer ("first") stays while Waiting and Running.
+	(b0, cb0) = Core.take_cmds(Core.event(a1, 2, 0, "b"), [])
+	(b1, cb1) = Core.take_cmds(Core.receive_service(b0, 2, test_envelope(False, 10, [3], 0)), [])
+	(b2, cb2) = Core.take_cmds(Core.receive_service(b1, 2, test_envelope(False, 11, [], 0)), [])
+	# Supersede request 2 with request 3 ("c").
+	(c0, cc0) = Core.take_cmds(Core.event(b2, 2, 0, "c"), [])
+	# Late update for superseded request 2 is discarded as stale and emits nothing.
+	(stale_u, c_stale) = Core.take_cmds(Core.receive_service(c0, 2, test_envelope(False, 10, [9], 0)), [])
+	# Duplicate equal update on live request 3 prunes with zero commands.
+	(eq_u, c_eq) = Core.take_cmds(Core.receive_service(stale_u, 3, test_envelope(False, 10, [0], 0)), [])
+	(done, c_done) = Core.take_cmds(Core.receive_service(eq_u, 3, test_envelope(True, 1, "third".to_utf8(), 0)), [])
+	text_cmd = |text| put_str(put_u32([0, 12], 3), text)
+	text_in = |cmds, text| {
+		needle = put_str(put_u32([12], 3), text)
+		cmds.drop_first(cmds.len() - needle.len()) == needle
+	}
+	stats = Core.fx_stats(done)
+	{
+		b0_ok: text_in(cb0, "wait:0|ok:first"),
+		b1_ok: cb1 == text_cmd("wait:3|ok:first"),
+		b2_ok: cb2 == text_cmd("run|ok:first"),
+		c0_ok: text_in(cc0, "wait:0|ok:first"),
+		stale_empty: c_stale == [],
+		eq_pruned: c_eq == [],
+		done_ok: c_done == text_cmd("idle|ok:third"),
+		stale: stats.stale,
+		cancelled: stats.cancelled,
+		delivered: stats.delivered,
+		settled: Core.settled(b2).is_ok() and Core.settled(stale_u).is_ok() and Core.settled(done).is_ok(),
+	} == {
+		b0_ok: True,
+		b1_ok: True,
+		b2_ok: True,
+		c0_ok: True,
+		stale_empty: True,
+		eq_pruned: True,
+		done_ok: True,
+		stale: 1,
+		cancelled: 1,
+		delivered: 2,
+		settled: True,
+	}
+}
+
+## gather_with folds non-final frames per job into a platform-chosen per-job
+## state in input order, retains the previous gathered answer during a newer
+## question, and discards updates for superseded jobs.
+expect {
+	show_job = |job| match job {
+		Waiting(code) => "W${code.to_str()}"
+		Running => "R"
+		Answered(text) => "A:${text}"
+		Failed(err) => "F:${err}"
+	}
+	show_gathered = |g| {
+		jobs = Str.join_with(g.jobs.map(show_job), ",")
+		req = if (g.all.request == Idle) "idle" else "pending"
+		ans = match g.all.answer {
+			Unanswered => "none"
+			Answered(items) => "ok:${Str.join_with(items, "+")}"
+			Failed(err) => "err:${err}"
+		}
+		"${req}|${ans}|${jobs}"
+	}
+	cfg = Core.gather_with(
+		TestFrameAsker.Live,
+		{
+			pending: |_| Waiting(0.U8),
+			update: |job, _, frame| match frame {
+				{ tag: 10, payload: [code], handles: [] } => Waiting(code)
+				{ tag: 11, payload: [], handles: [] } => Running
+				_ => job
+			},
+			resolve: |_, _, res| match res {
+				Ok(text) => Answered(text)
+				Err(err) => Failed(err)
+			},
+			settled: |job| match job {
+				Answered(text) => Answered(text)
+				Failed(err) => Failed(err)
+				_ => Working
+			},
+		},
+	)
+	view = Core.state(
+		["a", "b"],
+		|inputs| Core.element(
+			"main",
+			[],
+			[
+				Core.element("button", [Core.on("click", inputs.update(|_| ["x", "y"]))], []),
+				Core.resource_at_with_updates(inputs.signal(), cfg, |g| Core.text_s(g.map(show_gathered))),
+			],
+		),
+	)
+	(m0, _) = Core.take_cmds(Core.mount(view), [])
+	# Job 1 (id 2) starts running; job 0 (id 1) waits with reason 2.
+	(g1, cg1) = Core.take_cmds(Core.receive_service(m0, 2, test_envelope(False, 11, [], 0)), [])
+	(g2, cg2) = Core.take_cmds(Core.receive_service(g1, 1, test_envelope(False, 10, [2], 0)), [])
+	# Job 1 finishes before job 0; `all` stays pending until job 0 answers too.
+	(g3, cg3) = Core.take_cmds(Core.receive_service(g2, 2, test_envelope(True, 1, "B".to_utf8(), 0)), [])
+	(g4, cg4) = Core.take_cmds(Core.receive_service(g3, 1, test_envelope(True, 1, "A".to_utf8(), 0)), [])
+	# Switch inputs to ["x", "y"] (ids 3, 4): previous answer "A+B" is preserved.
+	(n0, _) = Core.take_cmds(Core.event(g4, 2, 0, ""), [])
+	(n1, cn1) = Core.take_cmds(Core.receive_service(n0, 3, test_envelope(False, 11, [], 0)), [])
+	# Stale update for old id 1 is discarded.
+	(n_stale, cn_stale) = Core.take_cmds(Core.receive_service(n1, 1, test_envelope(False, 10, [7], 0)), [])
+	(n2, _) = Core.take_cmds(Core.receive_service(n_stale, 4, test_envelope(True, 2, "boom".to_utf8(), 0)), [])
+	(n3, cn3) = Core.take_cmds(Core.receive_service(n2, 3, test_envelope(True, 1, "X".to_utf8(), 0)), [])
+	text_cmd = |text| put_str(put_u32([0, 12], 3), text)
+	{
+		g1_ok: cg1 == text_cmd("pending|none|W0,R"),
+		g2_ok: cg2 == text_cmd("pending|none|W2,R"),
+		g3_ok: cg3 == text_cmd("pending|none|W2,A:B"),
+		g4_ok: cg4 == text_cmd("idle|ok:A+B|A:A,A:B"),
+		n1_ok: cn1 == text_cmd("pending|ok:A+B|R,W0"),
+		stale_empty: cn_stale == [],
+		n3_ok: cn3 == text_cmd("idle|err:boom|A:X,F:boom"),
+		stale: Core.fx_stats(n3).stale,
+		settled: Core.settled(g4).is_ok() and Core.settled(n1).is_ok() and Core.settled(n3).is_ok(),
+	} == {
+		g1_ok: True,
+		g2_ok: True,
+		g3_ok: True,
+		g4_ok: True,
+		n1_ok: True,
+		stale_empty: True,
+		n3_ok: True,
+		stale: 1,
+		settled: True,
+	}
+}
+
+## Kept requests on resource_with_updates reparent their update handler on
+## disposal (skipping retired layer writes) and non-final frames carry handles
+## intact through handle_ingress.
+expect {
+	cfg = Core.follow_with(
+		TestFrameAsker.Live,
+		{
+			init: 0.U64,
+			pending: |n, _| n,
+			update: |n, _, frame| n + (frame.handles.first().map_ok(Services.HostHandle.token) ?? 1),
+			resolve: |n, _, _| n + 100,
+		},
+	)
+	view = Core.state(
+		True,
+		|shown| Core.element(
+			"main",
+			[],
+			[
+				Core.element("button", [Core.on("click", shown.update(|_| False))], []),
+				Core.when(shown.signal(), || Core.resource_with_updates(Core.const("k"), cfg, |n| Core.text_s(n.map(|x| x.to_str()))), || Core.text("gone")),
+			],
+		),
+	)
+	program = Core.program_raw({}, |_| { start: Core.no_store, view })
+	drv = Core.driver(program)
+	(m0, _, _) = (drv.init)([])
+	# Non-final frame carrying a minted handle arrives via handle_ingress.
+	(m1, cmds1, _) = (drv.handles)(m0, [], [], fx_node, 1, test_envelope(False, 10, [], 1), [Box.box(42.U64)])
+	# Dispose the `when` branch while request 1 is still live; it reparents.
+	(hidden, _, _) = (drv.event)(m1, [], [], 2, 0, [])
+	(orphan_u, _, _) = (drv.handles)(hidden, [], [], fx_node, 1, test_envelope(False, 10, [], 0), [])
+	(orphan_f, _, _) = (drv.event)(orphan_u, [], [], fx_node, 1, test_envelope(True, 1, "ok".to_utf8(), 0))
+	stats = Core.fx_stats(orphan_f)
+	{
+		handle_text: cmds1 == put_str(put_u32([0, 12], 4), "42"),
+		live_after_orphan_u: Core.fx_live(orphan_u),
+		live_after_orphan_f: Core.fx_live(orphan_f),
+		reparented: stats.reparented,
+		skipped: stats.skipped,
+		delivered: stats.delivered,
+		progress: Core.work_counters(orphan_f).get(47),
+		settled: Core.settled(orphan_f).is_ok(),
+	} == {
+		handle_text: True,
+		live_after_orphan_u: [1],
+		live_after_orphan_f: [],
+		reparented: 1,
+		skipped: 2,
+		delivered: 1,
+		progress: Ok(2),
+		settled: True,
+	}
+}
+
+## Non-final service frames on watch_latest and keep_current discard superseded
+## and older-step updates while delivering current-step updates.
+expect {
+	store = Core.store_of({}, { step: Core.cell(0.U64), seen: Core.cell(0.U64) }.Core.Cells)
+	cells = store.cells()
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.step.update(|n| n + 1)]))], []),
+			Core.watch_latest(
+				cells.step.signal(),
+				|step| [Core.ask_of(TestFrameAsker.Live, step.to_str())],
+				Core.with_updates(Core.ignore({}), { every_ms: 50 }, Core.store_update(|step, frame| [cells.seen.update(|n| n + (step + 1) * 10 + (frame.payload.first() ?? 0).to_u64())])),
+			),
+			Core.keep_current(
+				cells.step.signal(),
+				|step| [Core.ask_of(TestFrameAsker.Live, step.to_str())],
+				Core.with_updates(Core.ignore({}), { every_ms: 50 }, Core.store_update(|step, frame| [cells.seen.update(|n| n + (step + 1) * 100 + (frame.payload.first() ?? 0).to_u64())])),
+			),
+		],
+	)
+	m0 = Core.mount_store(32, store.initial(), view)
+	# Step 0 issues id 1 (watch_latest) and id 2 (keep_current).
+	# Advance to step 1: cancels id 1, keeps id 2 as an older step, issues id 3 and id 4.
+	m1 = Core.event(m0, 2, 0, "")
+	# Update for superseded id 1 is stale; update for older-step id 2 is ignored without running;
+	# updates for current ids 3 and 4 run!
+	m2 = Core.receive_service(m1, 1, test_envelope(False, 10, [5], 0))
+	m3 = Core.receive_service(m2, 2, test_envelope(False, 10, [6], 0))
+	m4 = Core.receive_service(m3, 3, test_envelope(False, 10, [7], 0))
+	m5 = Core.receive_service(m4, 4, test_envelope(False, 10, [8], 0))
+	{
+		seen: (cells.seen.get)(Core.split(m5).0),
+		live: Core.fx_live(m5),
+		stale: Core.fx_stats(m5).stale,
+		cancelled: Core.fx_stats(m5).cancelled,
+		settled: Core.settled(m5).is_ok(),
+	} == {
+		seen: (2 * 10 + 7) + (2 * 100 + 8),
+		live: [2, 3, 4],
+		stale: 1,
+		cancelled: 1,
+		settled: True,
+	}
 }
 
 ## A timer result preserves the exact signed timestamp carried by its adapter.

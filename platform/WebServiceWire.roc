@@ -15,6 +15,9 @@ WebServiceWire := [].{
 	## An HTTP response retains its actual status and readable headers.
 	Response : { status : U16, headers : List((Str, Str)), body : Str }
 
+	## A sampled byte count from one HTTP, upload or fetch transfer.
+	Transfer : { direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }
+
 	## Append a little-endian length or integer operand.
 	put_u32 : List(U8), U32 -> List(U8)
 	put_u32 = |bytes, value| bytes.append(value.to_u8_wrap()).append(value.shr_wrap(8).to_u8_wrap()).append(value.shr_wrap(16).to_u8_wrap()).append(value.shr_wrap(24).to_u8_wrap())
@@ -96,12 +99,59 @@ WebServiceWire := [].{
 		Refused => Err(Refused)
 		_ => crash "contract: invalid HTTP service result"
 	}
+
+	## Decode a non-final HTTP/upload/fetch transfer progress frame from a
+	## platform service outcome.
+	transfer_update : EngineHost.ServiceOutcome -> Try(Transfer, [NotTransfer, Malformed(Str)])
+	transfer_update = |outcome| match outcome {
+		Update(frame) => WebServiceWire.decode_transfer_frame(frame)
+		_ => Err(NotTransfer)
+	}
+
+	## Decode a non-final service frame as an HTTP transfer progress report.
+	decode_transfer_frame : EngineHost.ServiceUpdate -> Try(Transfer, [NotTransfer, Malformed(Str)])
+	decode_transfer_frame = |{ tag, payload, handles }| {
+		if tag != 26 {
+			return Err(NotTransfer)
+		}
+		if !handles.is_empty() {
+			return Err(Malformed("transfer progress carries no handles"))
+		}
+		decode_transfer_bytes(payload).map_err(|why| Malformed(why))
+	}
 }
 
 get_u32 : List(U8), U64 -> Try(U32, Str)
 get_u32 = |bytes, at| match bytes.sublist({ start: at, len: 4 }) {
 	[a, b, c, d] => Ok(a.to_u32() + b.to_u32().shl_wrap(8) + c.to_u32().shl_wrap(16) + d.to_u32().shl_wrap(24))
 	_ => Err("short HTTP operand")
+}
+
+get_u64 : List(U8), U64 -> Try(U64, Str)
+get_u64 = |bytes, at| {
+	lo = get_u32(bytes, at)?.to_u64()
+	hi = get_u32(bytes, at + 4)?.to_u64()
+	Ok(lo + hi.shl_wrap(32))
+}
+
+decode_transfer_bytes : List(U8) -> Try(WebServiceWire.Transfer, Str)
+decode_transfer_bytes = |bytes| {
+	if bytes.len() != 18 {
+		return Err("transfer progress payload must be 18 bytes")
+	}
+	direction = match bytes.get(0) {
+		Ok(1) => Sending
+		Ok(2) => Receiving
+		_ => return Err("transfer progress direction must be 1 or 2")
+	}
+	done = get_u64(bytes, 1)?
+	total_bytes = get_u64(bytes, 10)?
+	total = match bytes.get(9) {
+		Ok(0) if total_bytes == 0 => Unknown
+		Ok(1) => Known(total_bytes)
+		_ => return Err("transfer progress total flag must be 0 with zero total, or 1")
+	}
+	Ok({ direction, done, total })
 }
 
 get_str : List(U8), U64 -> Try((Str, U64), Str)
@@ -124,3 +174,19 @@ expect {
 
 ## A length extending past the response fails before the body can be read.
 expect WebServiceWire.response_head([200, 0, 1, 0, 0, 0, 1, 0, 0, 0]).is_err()
+
+## HTTP transfer progress decodes from a non-final service frame (tag 26, no handles).
+expect {
+	sending_known = [1, 5, 0, 0, 0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0, 0]
+	receiving_unknown = [2, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	bad_unknown = [2, 9, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+	handle = EngineHost.handle_from_box(Box.box(1.U64))
+	[
+		WebServiceWire.transfer_update(Update({ tag: 26, payload: sending_known, handles: [] })) == Ok({ direction: Sending, done: 5, total: Known(10) }),
+		WebServiceWire.transfer_update(Update({ tag: 26, payload: receiving_unknown, handles: [] })) == Ok({ direction: Receiving, done: 9, total: Unknown }),
+		WebServiceWire.transfer_update(Update({ tag: 7, payload: [], handles: [] })) == Err(NotTransfer),
+		WebServiceWire.transfer_update(Answered({ tag: 26, payload: sending_known, handles: [] })) == Err(NotTransfer),
+		WebServiceWire.transfer_update(Update({ tag: 26, payload: bad_unknown, handles: [] })).is_err(),
+		WebServiceWire.transfer_update(Update({ tag: 26, payload: sending_known, handles: [handle] })).is_err(),
+	] == [True, True, True, True, True, True]
+}

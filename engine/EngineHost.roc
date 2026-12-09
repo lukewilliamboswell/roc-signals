@@ -1,6 +1,7 @@
 import Core
 import Engine
 import Services
+import SignalCore
 import HandlerCore
 
 ## Turn entry points for a platform that supplies its own host. Pass
@@ -24,8 +25,30 @@ EngineHost := [].{
 	## Lifecycle policy the engine evaluates before a service is admitted.
 	ServicePolicy : Services.Policy
 
-	## One service answer or the reason the engine refused to admit it.
+	## One framed message from a platform service: tag, bytes and owned handles.
+	ServiceFrame : Services.Frame
+
+	## A non-final frame delivered while a service request stays live.
+	ServiceUpdate : Services.Update
+
+	## One service answer, non-final update, or the reason the engine refused to admit it.
 	ServiceOutcome : Services.Outcome
+
+	## Sampling interval requested for non-final service frames (minimum 16 ms).
+	UpdateProps : Core.ProgressProps
+
+	## A platform reaction to non-final service frames, separate from a request's final result.
+	UpdateReaction(ctx, a) : Core.UpdateReaction(ctx, a)
+
+	## Turn a non-final service frame into a pure decision over store cells.
+	react_update : (a, ServiceUpdate -> List(Engine.Write(st))) -> UpdateReaction(ctx, a)
+		where [ctx.store : () -> Engine.Reach(ctx, st)]
+	react_update = Core.store_update
+
+	## Ask all requests at an effect site that support non-final frames to
+	## deliver them at the requested sampling interval.
+	with_updates : Engine.Reaction(ctx, a, result), UpdateProps, UpdateReaction(ctx, a) -> Engine.Reaction(ctx, a, result)
+	with_updates = Core.with_updates
 
 	## Set the platform's deployment limits from its opaque mount bytes.
 	## The result checks requests after their own refusal and before exclusivity
@@ -59,6 +82,53 @@ EngineHost := [].{
 	follow_when : asker -> { init : Engine.Remote(output, error), pending : (Engine.Remote(output, error), [Run(input), Skip] -> Engine.Remote(output, error)), plan : ([Run(input), Skip] -> List(Engine.Ask(output, error))), resolve : (Engine.Remote(output, error), [Run(input), Skip], Try(output, error) -> Engine.Remote(output, error)) }
 		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error)]
 	follow_when = Core.follow_when
+
+	## Configuration for `resource_with_updates`: a resource whose layer is
+	## chosen by the platform and folds non-final service frames.
+	ResourceUpdates(a, s, output, error) : Core.ResourceUpdates(a, s, output, error)
+
+	## Configuration for `resource_at_with_updates`: an indexed resource whose
+	## layer folds non-final service frames per request position in `plan(a)`.
+	ResourceAtUpdates(a, s, output, error) : Core.ResourceAtUpdates(a, s, output, error)
+
+	## Platform-chosen layer transitions for `follow_with` and `follow_when_with`.
+	FollowWith(input, layer, output, error) : Core.FollowWith(input, layer, output, error)
+
+	## What a platform-typed `gather_with` holds: `jobs` in input order in the
+	## platform's chosen per-job state, and `all` as a [Remote] of the whole list.
+	GatheredOf(job, output, error) : Core.GatheredOf(job, output, error)
+
+	## Platform-defined per-job transitions for `gather_with`.
+	GatherWith(input, job, output, error) : Core.GatherWith(input, job, output, error)
+
+	## Build a resource configuration over an asker with a platform-chosen layer
+	## type that folds non-final service frames.
+	follow_with : asker, FollowWith(input, layer, output, error) -> ResourceUpdates(input, layer, output, error)
+		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error)]
+	follow_with = Core.follow_with
+
+	## Like `follow_with`, for an input that is sometimes `Skip`.
+	follow_when_with : asker, FollowWith([Run(input), Skip], layer, output, error) -> ResourceUpdates([Run(input), Skip], layer, output, error)
+		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error)]
+	follow_when_with = Core.follow_when_with
+
+	## A resource that folds non-final service frames into a platform-chosen
+	## layer at the configured sampling interval.
+	resource_with_updates : Engine.Signal(ctx, a), ResourceUpdates(a, s, output, error), (Engine.Signal(Engine.In(ctx, s), s) -> Engine.Elem(Engine.In(ctx, s))) -> Engine.Elem(ctx)
+		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
+	resource_with_updates = |input, cfg, body| Core.resource_with_updates(SignalCore.to_core(input), cfg, |v| body(SignalCore.varying(v)))
+
+	## An indexed resource that folds non-final service frames per request
+	## position in `plan(a)` into a platform-chosen layer.
+	resource_at_with_updates : Engine.Signal(ctx, a), ResourceAtUpdates(a, s, output, error), (Engine.Signal(Engine.In(ctx, s), s) -> Engine.Elem(Engine.In(ctx, s))) -> Engine.Elem(ctx)
+		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
+	resource_at_with_updates = |input, cfg, body| Core.resource_at_with_updates(SignalCore.to_core(input), cfg, |v| body(SignalCore.varying(v)))
+
+	## Like `Engine.gather`, where each job's state is a platform-chosen type
+	## that folds non-final service frames per job in input order.
+	gather_with : asker, GatherWith(input, job, output, error), Engine.Signal(ctx, List(input)), (Engine.Signal(Engine.In(ctx, GatheredOf(job, output, error)), GatheredOf(job, output, error)) -> Engine.Elem(Engine.In(ctx, GatheredOf(job, output, error)))) -> Engine.Elem(ctx)
+		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error), input.is_eq : input, input -> Bool, job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather_with = |asker, cfg, inputs, body| Core.resource_at_with_updates(SignalCore.to_core(inputs), Core.gather_with(asker, cfg), |v| body(SignalCore.varying(v)))
 
 	## Construct a typed request. Its data crosses the host boundary only
 	## after admission, and its reader stays with the request's owning scope.
@@ -171,4 +241,219 @@ EngineHost := [].{
 	## Give an adapter request its typed reader before it enters a plan.
 	make_ask : Engine.Request, (Engine.Result -> Try(output, error)) -> Engine.Ask(output, error)
 	make_ask = Core.make_ask
+}
+
+HostTestAsker := [Live].{
+	request : HostTestAsker, Str -> Engine.Request
+	request = |_, input| EngineHost.service_request({
+		kind: 500,
+		payload: input.to_utf8(),
+		handles: [],
+		policy: { dispose: Cancel, supersede: Cancel, keep_current: Allow, delivery: OneShotWithProgress, exclusive: 0 },
+		local_refusal: None,
+	})
+
+	result : HostTestAsker, Engine.Result -> Try(Str, Str)
+	result = |_, raw| match EngineHost.service_outcome(raw) {
+		Ok(Answered({ tag: 1, payload, handles: [] })) => Ok(Str.from_utf8(payload) ?? "bad")
+		Ok(Answered({ tag: 2, payload, handles: [] })) => Err(Str.from_utf8(payload) ?? "bad")
+		Ok(Refused) => Err("refused")
+		_ => crash "host test asker received unexpected outcome"
+	}
+}
+
+host_envelope : Bool, U16, List(U8) -> List(U8)
+host_envelope = |final, tag, payload| {
+	n = payload.len().to_u32_wrap()
+	[
+		32,
+		if (final) 1 else 0,
+		tag.to_u8_wrap(),
+		tag.shr_wrap(8).to_u8_wrap(),
+		0,
+		0,
+		0,
+		0,
+		n.to_u8_wrap(),
+		n.shr_wrap(8).to_u8_wrap(),
+		n.shr_wrap(16).to_u8_wrap(),
+		n.shr_wrap(24).to_u8_wrap(),
+	].concat(payload)
+}
+
+## EngineHost.service_outcome delivers non-final Update frames beside Answered.
+expect {
+	frame = { tag: 9, payload: [1, 2], handles: [EngineHost.handle_from_box(Box.box(77.U64))] }
+	raw_update = ServiceResult(Services.result(Update(frame)))
+	raw_answer = ServiceResult(Services.result(Answered(frame)))
+	EngineHost.service_outcome(raw_update) == Ok(Update(frame)) and EngineHost.service_outcome(raw_answer) == Ok(Answered(frame))
+}
+
+## EngineHost.follow_with, follow_when_with, resource_with_updates and gather_with
+## fold platform-defined non-final frames through EngineHost.driver.
+expect {
+	fx_node = 4294967295.U32
+	show_layer = |layer| {
+		r = match layer.request {
+			Idle => "idle"
+			Waiting(code) => "wait:${code.to_str()}"
+			Running => "run"
+		}
+		a = match layer.answer {
+			Unanswered => "none"
+			Answered(value) => "ok:${value}"
+			Failed(err) => "err:${err}"
+		}
+		"${r}|${a}"
+	}
+	res_cfg = EngineHost.follow_with(
+		HostTestAsker.Live,
+		{
+			init: { request: Idle, answer: Unanswered },
+			pending: |layer, _| { ..layer, request: Waiting(1.U8) },
+			update: |layer, _, frame| match frame {
+				{ tag: 20, payload: [code], handles: [] } => { ..layer, request: Waiting(code) }
+				{ tag: 21, payload: [], handles: [] } => { ..layer, request: Running }
+				_ => layer
+			},
+			resolve: |_, _, outcome| match outcome {
+				Ok(value) => { request: Idle, answer: Answered(value) }
+				Err(err) => { request: Idle, answer: Failed(err) }
+			},
+		},
+	)
+	view = |_| Engine.element(
+		"main",
+		[],
+		[
+			EngineHost.resource_with_updates(Engine.const("one"), res_cfg, |layer| Engine.text_s(layer.map(show_layer))),
+			EngineHost.gather_with(
+				HostTestAsker.Live,
+				{
+					pending: |_| Waiting(1.U8),
+					update: |job, _, frame| match frame {
+						{ tag: 21, payload: [], handles: [] } => Running
+						_ => job
+					},
+					resolve: |_, _, outcome| match outcome {
+						Ok(value) => Answered(value)
+						Err(err) => Failed(err)
+					},
+					settled: |job| match job {
+						Answered(value) => Answered(value)
+						Failed(err) => Failed(err)
+						_ => Working
+					},
+				},
+				Engine.const(["p", "q"]),
+				|g| Engine.text_s(
+					g.map(
+						|state| {
+							parts = state.jobs.map(
+								|j| match j {
+									Waiting(c) => "W${c.to_str()}"
+									Running => "R"
+									Answered(v) => "A:${v}"
+									Failed(e) => "F:${e}"
+								},
+							)
+							Str.join_with(parts, ",")
+						},
+					),
+				),
+			),
+		],
+	)
+	drv = EngineHost.driver(EngineHost.program_raw({}, view))
+	(s0, _, _) = (drv.init)([])
+	# id 1 belongs to resource_with_updates; ids 2 and 3 belong to gather_with.
+	(s1, _, _) = (drv.event)(s0, [], [], fx_node, 1, host_envelope(False, 20, [4]))
+	(s2, _, _) = (drv.event)(s1, [], [], fx_node, 1, host_envelope(False, 21, []))
+	(s3, _, _) = (drv.event)(s2, [], [], fx_node, 1, host_envelope(True, 1, "done".to_utf8()))
+	(s4, c4, _) = (drv.event)(s3, [], [], fx_node, 3, host_envelope(False, 21, []))
+	(s5, c5, _) = (drv.event)(s4, [], [], fx_node, 2, host_envelope(True, 1, "P".to_utf8()))
+	(s6, c6, _) = (drv.event)(s5, [], [], fx_node, 3, host_envelope(True, 1, "Q".to_utf8()))
+	{
+		live_mid: (drv.live)(s2),
+		live_after_res: (drv.live)(s3),
+		live_end: (drv.live)(s6),
+		c4_nonempty: !c4.is_empty(),
+		c5_nonempty: !c5.is_empty(),
+		c6_nonempty: !c6.is_empty(),
+		settled: (drv.settled)(s2).is_ok() and (drv.settled)(s4).is_ok() and (drv.settled)(s6).is_ok(),
+	} == {
+		live_mid: [1, 2, 3],
+		live_after_res: [2, 3],
+		live_end: [],
+		c4_nonempty: True,
+		c5_nonempty: True,
+		c6_nonempty: True,
+		settled: True,
+	}
+}
+
+## EngineHost.follow_when_with issues nothing on Skip and folds updates on Run.
+expect {
+	fx_node = 4294967295.U32
+	cfg = EngineHost.follow_when_with(
+		HostTestAsker.Live,
+		{
+			init: { request: Idle, answer: Unanswered },
+			pending: |layer, want| match want {
+				Run(_) => { ..layer, request: Waiting(0.U8) }
+				Skip => { request: Idle, answer: Unanswered }
+			},
+			update: |layer, _, frame| match frame {
+				{ tag: 21, payload: [], handles: [] } => { ..layer, request: Running }
+				_ => layer
+			},
+			resolve: |_, _, outcome| match outcome {
+				Ok(value) => { request: Idle, answer: Answered(value) }
+				Err(err) => { request: Idle, answer: Failed(err) }
+			},
+		},
+	)
+	view = |_| Engine.state(
+		Skip,
+		|want| Engine.element(
+			"main",
+			[],
+			[
+				Engine.element("button", [Engine.on("click", want.update(|_| Run("go")))], []),
+				EngineHost.resource_with_updates(
+					want.signal(),
+					cfg,
+					|layer| Engine.text_s(
+						layer.map(
+							|l| match (l.request, l.answer) {
+								(Idle, Unanswered) => "skip"
+								(Waiting(_), _) => "wait"
+								(Running, _) => "run"
+								(Idle, Answered(v)) => "ok:${v}"
+								(Idle, Failed(e)) => "err:${e}"
+							},
+						),
+					),
+				),
+			],
+		),
+	)
+	drv = EngineHost.driver(EngineHost.program_raw({}, view))
+	(s0, _, _) = (drv.init)([])
+	(s1, _, _) = (drv.event)(s0, [], [], 2, 0, [])
+	(s2, _, _) = (drv.event)(s1, [], [], fx_node, 1, host_envelope(False, 21, []))
+	(s3, _, _) = (drv.event)(s2, [], [], fx_node, 1, host_envelope(True, 1, "yes".to_utf8()))
+	{
+		live_skip: (drv.live)(s0),
+		live_run: (drv.live)(s1),
+		live_update: (drv.live)(s2),
+		live_done: (drv.live)(s3),
+		settled: (drv.settled)(s0).is_ok() and (drv.settled)(s2).is_ok() and (drv.settled)(s3).is_ok(),
+	} == {
+		live_skip: [],
+		live_run: [1],
+		live_update: [1],
+		live_done: [],
+		settled: True,
+	}
 }
