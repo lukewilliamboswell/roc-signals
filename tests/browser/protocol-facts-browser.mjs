@@ -67,7 +67,7 @@ try {
     const text = value => { const bytes = [...new TextEncoder().encode(value)]; return [...word(bytes.length), ...bytes]; };
     const section = (tag, body) => [tag, ...word(body.length), ...body];
     const prefix = [section(2, word(0)), section(5, word(0)), section(6, word(0)), section(10, [110, 1]), section(11, word(0))].flat();
-    const make = (declarations, version = 25, complete = true) => {
+    const make = (declarations, version = 26, complete = true) => {
       const memory = new WebAssembly.Memory({ initial: 2 }); let length = 0, initCalls = 0;
       const root = document.createElement("div"); document.body.append(root);
       const x = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => version,

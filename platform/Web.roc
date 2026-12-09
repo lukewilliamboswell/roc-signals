@@ -115,7 +115,7 @@ is_method : Str -> Bool
 is_method = |text| !text.is_empty() and text.to_utf8().all(|byte| (byte >= 'A' and byte <= 'Z') or (byte >= 'a' and byte <= 'z') or (byte >= '0' and byte <= '9') or "!#$%&'*+-.^_`|~".to_utf8().contains(byte))
 
 ascii_upper : Str -> Str
-ascii_upper = |text| Str.from_utf8(text.to_utf8().map(|byte| if (byte >= 'a' and byte <= 'z') byte - 32 else byte)) ?? crash "Web.ascii_upper: ASCII case conversion preserves UTF-8"
+ascii_upper = |text| Str.from_utf8(text.to_utf8().map(|byte| if (byte >= 'a' and byte <= 'z') byte - 32 else byte)) ?? crash "internal: Web.ascii_upper: ASCII case conversion preserves UTF-8"
 
 ## Computed methods preserve spellings that a literal would reject.
 expect Web.Method.from_quote("patch").is_err() and Web.Method.from_str("patch").map_ok(|method| method.text()) == Ok("patch")

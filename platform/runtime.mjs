@@ -185,7 +185,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // text is never interpreted as absence, including empty or false text.
 
 // The wire protocol version this runtime implements (design.md, Appendix B).
-export const PROTOCOL_VERSION = 25;
+export const PROTOCOL_VERSION = 26;
 
 // Each of the ingress queue's two budgets, and its drain budget (see
 // "Ingress" above).
@@ -278,12 +278,13 @@ const LOST_UNAVAILABLE = 6;
 const LOST_EXECUTOR = 7;
 
 // The class of each fault code, by position: `host.zig`'s `fault()` answers
-// 0 (healthy) to 5, and 6 and 7 are the worker-only labels above. The host
-// fixes these codes, so the runtime keeps its own table: it classifies a trap
-// before any declaration is read (a `boot_keys` trap prevents section 12),
-// and section 12's `fault_classes` must equal it exactly or the mount is
-// refused (bindProtocolFacts).
-const FAULT_CLASSES = Object.freeze(["none", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed", "unavailable", "executor"]);
+// 0 (healthy) to 5 and 8 (internal), and 6 and 7 are the worker-only labels
+// above. The host fixes these codes, so the runtime keeps its own table: it
+// classifies a trap before any declaration is read (a `boot_keys` trap
+// prevents section 12), and section 12's `fault_classes` must equal it
+// exactly or the mount is refused (bindProtocolFacts).
+const FAULT_CLASSES = Object.freeze(["none", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed", "unavailable", "executor", "internal"]);
+const isHostFaultCode = code => (code >= 1 && code <= 5) || code === 8;
 
 // The `RequestInit.cache` and `RequestInit.credentials` strings an HTTP
 // request may name. `only-if-cached` is left out: `fetch` refuses it outside
@@ -2749,7 +2750,7 @@ class WorkPool {
     // instance's): the instance is poisoned and is never sent another job.
     if (m.type === "fault" && (slot.forgetting > 0 || slot.job === null)) {
       if (slot.forgetting > 0) this.forgot(slot);
-      this.lose(slot, m.code >= 1 && m.code <= 5 ? m.code : LOST_EXECUTOR, m.message);
+      this.lose(slot, isHostFaultCode(m.code) ? m.code : LOST_EXECUTOR, m.message);
       return;
     }
     const job = slot.job;
@@ -2759,6 +2760,10 @@ class WorkPool {
     }
     const said = this.observeDbg(job.task, m.dbg ?? null);
     if (m.type === "done") {
+      if (!job.finishing && m.output.byteLength > job.maxOutput) {
+        this.lose(slot, LOST_RESOURCE_LIMIT, `resource_limit: a job's answer (${m.output.byteLength} bytes) exceeded maxOutputBytes (${job.maxOutput})`, said);
+        return;
+      }
       slot.job = null;
       job.slot = null;
       if (job.timer !== null) clearTimeout(job.timer);
@@ -2772,7 +2777,7 @@ class WorkPool {
       this.afterJob(slot, m.mem);
       this.pump();
     } else {
-      this.lose(slot, m.code >= 1 && m.code <= 5 ? m.code : LOST_EXECUTOR, m.message, said);
+      this.lose(slot, isHostFaultCode(m.code) ? m.code : LOST_EXECUTOR, m.message, said);
     }
   }
 
@@ -2932,6 +2937,11 @@ class WorkPool {
             if (o === undefined) throw new Error("a job's answer names a handle that is not a file");
             objects.push({ blob: o, name: o.name ?? "", type: o.type ?? "" });
           }
+          const outputLen = answer.byteLength - (4 + 8 * count);
+          if (outputLen > job.maxOutput) {
+            this.drainInline(x);
+            throw { lost: LOST_RESOURCE_LIMIT, message: `resource_limit: a job's answer (${outputLen} bytes) exceeded maxOutputBytes (${job.maxOutput})` };
+          }
           const output = answer.slice(4 + 8 * count);
           this.drainInline(x);
           const sent = mon.now();
@@ -3009,7 +3019,7 @@ function inlineFault(x, e) {
     code = 0;
   }
   if (code === 0 && isStackExhausted(e, x)) return { lost: LOST_RESOURCE_LIMIT, message: STACK_EXHAUSTED_MESSAGE };
-  return { lost: code >= 1 && code <= 5 ? code : LOST_EXECUTOR, message };
+  return { lost: isHostFaultCode(code) ? code : LOST_EXECUTOR, message };
 }
 
 // Whether two prepared-state keys are the same: one preparation, the same
@@ -4965,7 +4975,8 @@ export class RocEngineRuntime {
       const timeout = word(), cacheByte = byte(), credentialsByte = byte();
       const cache = this.protocol.HTTP_CACHE[cacheByte], credentials = this.protocol.HTTP_CREDENTIALS[credentialsByte];
       if (!cache || !credentials || (kind === 12 && cacheByte !== 1)) throw new ContractFault("contract: invalid HTTP cache or credentials");
-      return { method, url, headers, body, timeout, cache, credentials, progressMs, ...file };
+      const maxBytes = kind === 1 || kind === 12 ? natural() : undefined;
+      return { method, url, headers, body, timeout, cache, credentials, progressMs, ...(maxBytes !== undefined ? { maxBytes } : {}), ...file };
     };
     const request = (op, fields = {}) => ({ op, id, serviceKind: kind, ...fields });
     let effect;
@@ -6446,9 +6457,17 @@ export class RocEngineRuntime {
     return true;
   }
 
+  httpBodyLimit(fx) {
+    const cap = BigInt(this.maxFileBytes);
+    if (fx === undefined || fx.op === "fetch" || fx.maxBytes === undefined) return cap;
+    const req = typeof fx.maxBytes === "bigint" ? fx.maxBytes : BigInt(fx.maxBytes);
+    return req < cap ? req : cap;
+  }
+
   startTransfer(fx) {
     const ctl = new AbortController();
     let timeout = null, xhr = null;
+    const bodyLimit = this.httpBodyLimit(fx);
     const entry = { kind: fx.op === "fetch" ? "fetch" : "http", req: fx, running: true, terminal: false };
     this.live.set(fx.id, entry);
     const sampler = this.transferSampler(fx, entry);
@@ -6477,16 +6496,31 @@ export class RocEngineRuntime {
         // the response header's charset. File bytes remain a browser Blob.
         xhr.responseType = fx.op === "fetch" ? "blob" : "arraybuffer";
         for (const [name, value] of fx.headers) xhr.setRequestHeader(name, value);
+        xhr.addEventListener("readystatechange", () => {
+          if (xhr.readyState !== 2 || entry.terminal) return;
+          if (!xhr.getResponseHeader("content-encoding")) {
+            const len = xhr.getResponseHeader("content-length");
+            if (len !== null && /^(0|[1-9][0-9]*)$/.test(len) && BigInt(len) > bodyLimit) {
+              finish(new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE])); xhr.abort();
+            }
+          }
+        });
         const progress = event => this.guard(() => {
-          if (fx.op === "fetch" && event.loaded > this.maxFileBytes) {
+          if (fx.op === "fetch" && BigInt(event.loaded) > bodyLimit) {
             finish(new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE])); xhr.abort(); return;
           }
           const sameOrigin = new URL(xhr.responseURL || fx.url, this.doc.baseURI).origin === this.win.location.origin;
           const known = fx.op === "upload" || (sameOrigin && !xhr.getResponseHeader("content-encoding"));
           sampler.sample(fx.op === "upload" ? "sending" : "receiving", event.loaded, known && event.lengthComputable ? event.total : null);
         });
-        if (fx.op === "upload") xhr.upload.addEventListener("progress", progress);
-        else xhr.addEventListener("progress", progress);
+        if (fx.op === "upload") {
+          xhr.upload.addEventListener("progress", progress);
+          xhr.addEventListener("progress", event => {
+            if (BigInt(event.loaded) > bodyLimit) {
+              finish(new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE])); xhr.abort();
+            }
+          });
+        } else xhr.addEventListener("progress", progress);
         xhr.onload = () => {
           const headers = new Headers();
           for (const line of xhr.getAllResponseHeaders().trim().split(/[\r\n]+/)) {
@@ -6494,6 +6528,9 @@ export class RocEngineRuntime {
             const colon = line.indexOf(":");
             if (colon < 1) { fail("invalid response header"); return; }
             headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+          }
+          if (fx.op !== "fetch" && BigInt(xhr.response.byteLength) > bodyLimit) {
+            finish(new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE])); return;
           }
           finish(fx.op === "fetch" ? this.fetchedPayload(fx.url, xhr.status, [...headers], xhr.response) : httpResult(xhr.status, new TextDecoder().decode(xhr.response), [...headers]));
         };
@@ -6513,31 +6550,44 @@ export class RocEngineRuntime {
       // complete Sending report when its response confirms the send finished.
       if (fx.op === "upload" && fx.progressMs) this.report(fx.id, this.transferPayload("sending", fx.blob.size, fx.blob.size));
       const headers = [...response.headers];
+      const length = response.headers.get("content-length"), encoding = response.headers.get("content-encoding");
+      const exactLength = !encoding && length !== null && /^(0|[1-9][0-9]*)$/.test(length) ? BigInt(length) : null;
+      if (exactLength !== null && exactLength > bodyLimit) {
+        finish(new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE]));
+        await response.body?.cancel?.();
+        ctl.abort();
+        return;
+      }
       let body;
-      if (fx.progressMs && fx.op !== "upload") {
-        const length = response.headers.get("content-length"), encoding = response.headers.get("content-encoding");
-        const total = response.type !== "cors" && !encoding && length !== null && /^(0|[1-9][0-9]*)$/.test(length) && BigInt(length) <= U64_MAX ? BigInt(length) : null;
-        const reader = response.body?.getReader();
-        const chunks = [];
-        let done = 0n;
+      if (fx.op !== "fetch" || fx.progressMs) {
+        const total = response.type !== "cors" && exactLength !== null && exactLength <= U64_MAX ? exactLength : null;
+        const reader = response.body?.getReader?.();
         if (reader) {
+          const chunks = [];
+          let done = 0n;
           try {
             for (;;) {
               const next = await reader.read();
               if (this.live.get(fx.id) !== entry || entry.terminal) { await reader.cancel(); return; }
               if (next.done) break;
               done += BigInt(next.value.byteLength);
-              if (fx.op === "fetch" && done > BigInt(this.maxFileBytes)) {
+              if (done > bodyLimit) {
                 finish(new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE])); await reader.cancel(); return;
               }
               chunks.push(next.value);
-              sampler.sample("receiving", done, total);
+              if (fx.progressMs && fx.op !== "upload") sampler.sample("receiving", done, total);
             }
           } finally { reader.releaseLock(); }
+          body = fx.op === "fetch" ? new Blob(chunks) : new TextDecoder().decode(concat(chunks));
+        } else if (fx.op === "fetch") {
+          body = await response.blob();
+        } else {
+          body = typeof response.text === "function" ? await response.text() : "";
+          if (BigInt(utf8enc.encode(body).byteLength) > bodyLimit) {
+            finish(new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE])); return;
+          }
         }
-        const blob = new Blob(chunks);
-        body = fx.op === "fetch" ? blob : await blob.text();
-      } else body = fx.op === "fetch" ? await response.blob() : await response.text();
+      } else body = await response.blob();
       finish(fx.op === "fetch" ? this.fetchedPayload(fx.url, response.status, headers, body) : httpResult(response.status, body, headers));
     }).catch(fail);
   }
@@ -7111,14 +7161,20 @@ export class RocEngineRuntime {
       this.finishTransfer(id, e, this.fetchedPayload(e.req.url, answer.status, answer.headers ?? [], new Blob([answer.body ?? ""])));
       return true;
     }
+    const boundedHttp = () => {
+      const text = answer.body ?? "";
+      return BigInt(utf8enc.encode(text).byteLength) > this.httpBodyLimit(e.req)
+        ? new Uint8Array([RES_FILE_FAILED, FILE_TOO_LARGE])
+        : httpResult(answer.status, text, answer.headers ?? []);
+    };
     if (e.req?.progressMs) {
-      const payload = answer.timeout ? new Uint8Array([RES_TIMEOUT]) : answer.network !== undefined ? concat([new Uint8Array([RES_NETWORK]), utf8enc.encode(answer.network)]) : httpResult(answer.status, answer.body ?? "", answer.headers ?? []);
+      const payload = answer.timeout ? new Uint8Array([RES_TIMEOUT]) : answer.network !== undefined ? concat([new Uint8Array([RES_NETWORK]), utf8enc.encode(answer.network)]) : boundedHttp();
       this.finishTransfer(id, e, payload, !!answer.timeout);
     } else {
       this.live.delete(id);
       if (answer.timeout) this.result(id, new Uint8Array([RES_TIMEOUT]));
       else if (answer.network !== undefined) this.result(id, concat([new Uint8Array([RES_NETWORK]), utf8enc.encode(answer.network)]));
-      else if (answer.status !== undefined) this.result(id, httpResult(answer.status, answer.body ?? "", answer.headers ?? []));
+      else if (answer.status !== undefined) this.result(id, boundedHttp());
       else this.guard(() => this.result(id, this.firedPayload()));
     }
     return true;

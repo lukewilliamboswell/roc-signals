@@ -488,8 +488,8 @@ expect {
 expect {
 	["strong", "a", "form"].all(
 		|name| {
-			tag = Web.Tag.from_str(name) ?? crash "fixed authored HTML name"
-			plan = MarkupLiteral.compile(["<section><${name}>", "</${name}></section>"], HtmlFragment) ?? crash "fixed authored literal"
+			tag = Web.Tag.from_str(name) ?? crash "internal: MarkupLiteral.expect: fixed authored HTML name"
+			plan = MarkupLiteral.compile(["<section><${name}>", "</${name}></section>"], HtmlFragment) ?? crash "internal: MarkupLiteral.expect: fixed authored literal"
 			actual = MarkupLiteral.render(plan, [Engine.const("<>&")])
 			expected = Engine.element("section", [], [Engine.element(tag, [], [Engine.text_s(Engine.const("<>&"))])])
 			mount(actual).cmds == mount(expected).cmds

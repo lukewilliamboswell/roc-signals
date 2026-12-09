@@ -66,16 +66,16 @@ edit_distance = |left, right| {
 		var $column = 0.U64
 		for b in right {
 			$column = $column + 1
-			above = $previous.get($column) ?? crash "Spelling.distance: previous row has every column"
-			beside = $current.get($column - 1) ?? crash "Spelling.distance: current row has preceding column"
-			diagonal = $previous.get($column - 1) ?? crash "Spelling.distance: previous row has preceding column"
+			above = $previous.get($column) ?? crash "internal: Spelling.distance: previous row has every column"
+			beside = $current.get($column - 1) ?? crash "internal: Spelling.distance: current row has preceding column"
+			diagonal = $previous.get($column - 1) ?? crash "internal: Spelling.distance: previous row has preceding column"
 			replace = diagonal + (if (a == b) 0 else 1)
 			var $distance = minimum(replace, minimum(above + 1, beside + 1))
 			if $row > 1 and $column > 1 {
-				prior_a = left.get($row - 2) ?? crash "Spelling.distance: prior left byte is in range"
-				prior_b = right.get($column - 2) ?? crash "Spelling.distance: prior right byte is in range"
+				prior_a = left.get($row - 2) ?? crash "internal: Spelling.distance: prior left byte is in range"
+				prior_b = right.get($column - 2) ?? crash "internal: Spelling.distance: prior right byte is in range"
 				if a == prior_b and b == prior_a {
-					before = $before_previous.get($column - 2) ?? crash "Spelling.distance: prior diagonal is in range"
+					before = $before_previous.get($column - 2) ?? crash "internal: Spelling.distance: prior diagonal is in range"
 					$distance = minimum($distance, before + 1)
 				}
 			}
@@ -84,7 +84,7 @@ edit_distance = |left, right| {
 		$before_previous = $previous
 		$previous = $current
 	}
-	$previous.last() ?? crash "Spelling.distance: even an empty name has column zero"
+	$previous.last() ?? crash "internal: Spelling.distance: even an empty name has column zero"
 }
 
 minimum : U64, U64 -> U64

@@ -111,7 +111,7 @@ Html := [].{
 			"reset" => Ok(Reset)
 			"button" => Ok(Button)
 			_ => {
-				words = Markup.Name.enumerated_values({ namespace: Uri("http://www.w3.org/1999/xhtml"), prefix: Unprefixed, local: "input" }, { attribute: { namespace: NoNamespace, prefix: Unprefixed, local: "type" } }) ?? crash "Html.InputType: parser must describe input type keywords"
+				words = Markup.Name.enumerated_values({ namespace: Uri("http://www.w3.org/1999/xhtml"), prefix: Unprefixed, local: "input" }, { attribute: { namespace: NoNamespace, prefix: Unprefixed, local: "type" } }) ?? crash "internal: Html.InputType: parser must describe input type keywords"
 				hint = Spelling.suggest(keyword, words)
 				advice = if (hint.is_empty()) " choose a listed HTML input keyword" else hint
 				Err(NotAnInputType("${Str.inspect(keyword)} is not an input type;${advice}"))

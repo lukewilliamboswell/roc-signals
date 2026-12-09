@@ -131,9 +131,9 @@ Dom := [].{
 	key_label = |key| {
 		bs = key.to_utf8()
 		if bs.len() == 1 {
-			c = bs.first() ?? crash "Dom.key_label: one byte"
+			c = bs.first() ?? crash "internal: Dom.key_label: one byte"
 			if c >= 'A' and c <= 'Z' {
-				return Str.from_utf8([c + 32]) ?? crash "Dom.key_label: ASCII"
+				return Str.from_utf8([c + 32]) ?? crash "internal: Dom.key_label: ASCII"
 			}
 		}
 		key
@@ -157,9 +157,9 @@ Dom := [].{
 		if bs.len() != 1 {
 			return ""
 		}
-		c = bs.first() ?? crash "Dom.physical_key: one byte"
+		c = bs.first() ?? crash "internal: Dom.physical_key: one byte"
 		if c >= 'a' and c <= 'z' {
-			return "Key${Str.from_utf8([c - 32]) ?? crash "Dom.physical_key: ASCII"}"
+			return "Key${Str.from_utf8([c - 32]) ?? crash "internal: Dom.physical_key: ASCII"}"
 		}
 		if c >= '0' and c <= '9' {
 			return "Digit${key}"
@@ -267,7 +267,7 @@ Dom := [].{
 		match attribute_keyword(element.tag, "type", Dom.attr_of(element, "type")) {
 			Ok(keyword) => keyword
 			Err(InvalidKeyword) => fallback
-			Err(NotEnumerated) => crash "oracle: the parser must enumerate HTML input and button types"
+			Err(NotEnumerated) => crash "internal: Dom.input_type: oracle: the parser must enumerate HTML input and button types"
 		}
 	}
 
@@ -389,10 +389,10 @@ Dom := [].{
 		var $n = dom.documents.len()
 		while $n > 0 {
 			$n = $n - 1
-			doc = dom.documents.get($n) ?? crash "Dom.key_target: bounded index"
+			doc = dom.documents.get($n) ?? crash "internal: Dom.key_target: bounded index"
 			if doc.event == event {
 				n = Dom.node(dom, doc.index)
-				listener = n.hs.find_first(|h| h.event == event and h.policies.bitwise_and(16) != 0) ?? crash "Dom.key_target: registered listener"
+				listener = n.hs.find_first(|h| h.event == event and h.policies.bitwise_and(16) != 0) ?? crash "internal: Dom.key_target: registered listener"
 				match Dom.key_match(n.keymaps.get(event) ?? Dom.parse_keymap(""), primary, key, in_text) {
 					Ok(matched) => return Ok({ target: { node: n.rn, handler: listener.handler, event, kind: 4, policies: listener.policies, declaring: doc.index }, heard: matched.heard, prevent: matched.prevent })
 					Err(_) => {}
@@ -446,7 +446,7 @@ Dom := [].{
 		var $history = prior
 		while !$history.records.is_empty() and ($history.records.len() >= 4096 or $history.bytes + bytes > 1048576) {
 			h = $history
-			record = h.records.get(h.oldest) ?? crash "transition history ordinal"
+			record = h.records.get(h.oldest) ?? crash "internal: Dom.transition: transition history ordinal"
 			$history = { ..h, records: h.records.remove(h.oldest), oldest: h.oldest + 1, bytes: h.bytes - record.bytes }
 		}
 		h = $history
@@ -496,7 +496,7 @@ Dom := [].{
 		n = Dom.u32(b, at).to_u64()
 		bytes = b.sublist({ start: at + 4, len: n })
 		if bytes.len() != n {
-			crash "short byte string"
+			crash "internal: Dom.raw: short byte string"
 		}
 		(bytes, at + 4 + n)
 	}
@@ -528,7 +528,7 @@ Dom := [].{
 		# statics[id]: node index + 1 in the low 40 bits, row site + 1 above.
 		r = (dom.statics.get(id.to_u64()) ?? 0).bitwise_and(1099511627775)
 		if r == 0 {
-			crash "command names an unknown node ${id.to_str()}"
+			crash "internal: Dom.lookup: command names an unknown node ${id.to_str()}"
 		}
 		r - 1
 	}
@@ -537,13 +537,13 @@ Dom := [].{
 	## stale-work checks. An out-of-range index is an oracle invariant failure;
 	## engine ids must first pass through lookup.
 	node : Model, U64 -> DNode
-	node = |dom, i| dom.nodes.get(i) ?? crash "node index"
+	node = |dom, i| dom.nodes.get(i) ?? crash "internal: Dom.node: node index"
 
 	## Replace one lifetime record while preserving the model's secondary
 	## indexes. Structural and registration changes use their dedicated helpers;
 	## this operation does not infer changes from the replacement record.
 	set_node : Model, U64, DNode -> Model
-	set_node = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, i, n| { nodes: nodes.set(i, n) ?? crash "node index", statics, rows, tpls, root, documents, observed_count, transitions }
+	set_node = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, i, n| { nodes: nodes.set(i, n) ?? crash "internal: Dom.set_node: node index", statics, rows, tpls, root, documents, observed_count, transitions }
 
 	## Record the append-only index before consuming the node list. No read
 	## of the previous list may retain it across append in template decoding.
@@ -562,7 +562,7 @@ Dom := [].{
 		while $s.len() <= id.to_u64() {
 			$s = $s.append(0)
 		}
-		{ nodes, statics: $s.set(id.to_u64(), idx + 1) ?? crash "static", rows, tpls, root, documents, observed_count, transitions }
+		{ nodes, statics: $s.set(id.to_u64(), idx + 1) ?? crash "internal: Dom.set_static: static", rows, tpls, root, documents, observed_count, transitions }
 	}
 
 	## Bind a row element: its node index, its site (recorded with the id and
@@ -577,9 +577,9 @@ Dom := [].{
 		while $r.len() <= site {
 			$r = $r.append(Dict.empty())
 		}
-		{ list, prev } = $r.replace(site, Dict.empty()) ?? crash "row"
+		{ list, prev } = $r.replace(site, Dict.empty()) ?? crash "internal: Dom.set_row: row"
 		packed = (idx + 1).bitwise_or((site + 1).shl_wrap(40))
-		dom = { nodes, statics: $s.set(id.to_u64(), packed) ?? crash "static", rows: list.set(site, prev.insert(id.to_u64(), {})) ?? crash "row", tpls, root, documents, observed_count, transitions }
+		dom = { nodes, statics: $s.set(id.to_u64(), packed) ?? crash "internal: Dom.set_row: static", rows: list.set(site, prev.insert(id.to_u64(), {})) ?? crash "internal: Dom.set_row: row", tpls, root, documents, observed_count, transitions }
 		Dom.modify(dom, idx, |n| { ..n, ids: n.ids.append(id) })
 	}
 
@@ -600,8 +600,8 @@ Dom := [].{
 	## its kid list stays uniquely owned).
 	modify : Model, U64, (DNode -> DNode) -> Model
 	modify = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, i, f| {
-		{ list, prev } = nodes.replace(i, Dom.empty_node) ?? crash "node index"
-		{ nodes: list.set(i, f(prev)) ?? crash "node index", statics, rows, tpls, root, documents, observed_count, transitions }
+		{ list, prev } = nodes.replace(i, Dom.empty_node) ?? crash "internal: Dom.modify: node index"
+		{ nodes: list.set(i, f(prev)) ?? crash "internal: Dom.modify: node index", statics, rows, tpls, root, documents, observed_count, transitions }
 	}
 
 	## Register a static command alias and remember it on the target lifetime
@@ -622,11 +622,11 @@ Dom := [].{
 			{ nodes, statics: statics2, rows, tpls, root, documents, observed_count, transitions }
 		} else {
 			site = site1 - 1
-			{ list, prev } = rows.replace(site, Dict.empty()) ?? crash "row"
+			{ list, prev } = rows.replace(site, Dict.empty()) ?? crash "internal: Dom.unbind: row"
 			# TODO(https://github.com/roc-lang/roc/issues/13087): use remove once
 			# Boxy consumes its bucket data without copying the whole membership.
 			# update with Err(Missing) has the same exact-key removal semantics.
-			{ nodes, statics: statics2, rows: list.set(site, prev.update(id.to_u64(), |_prior| Err(Missing))) ?? crash "row", tpls, root, documents, observed_count, transitions }
+			{ nodes, statics: statics2, rows: list.set(site, prev.update(id.to_u64(), |_prior| Err(Missing))) ?? crash "internal: Dom.unbind: row", tpls, root, documents, observed_count, transitions }
 		}
 	}
 
@@ -735,7 +735,7 @@ Dom := [].{
 				kids2 = match before {
 					Err(End) => kids.append(i)
 					Ok(b) => {
-						pos = kids.find_first_index(|k| k == b) ?? crash "insert before a non-child"
+						pos = kids.find_first_index(|k| k == b) ?? crash "internal: Dom.insert: insert before a non-child"
 						kids.sublist({ start: 0, len: pos }).append(i).concat(kids.sublist({ start: pos, len: kids.len() - pos }))
 					}
 				}
@@ -754,7 +754,7 @@ Dom := [].{
 			b = Dom.lookup(dom, before)
 			bp = Dom.node(dom, b).parent
 			if bp == 0 {
-				crash "insert before a detached node"
+				crash "internal: Dom.place: insert before a detached node"
 			}
 			Dom.insert(dom, bp - 1, i, Ok(b))
 		}
@@ -866,12 +866,12 @@ Dom := [].{
 			} else if kind == 1 or kind == 4 or kind == 5 {
 				$holes = $holes.append({ kind, path, name: "", attribute: Dom.empty_name, handler: 0, payload_kind: 0, policies: 0, property: 0 })
 			} else {
-				crash "unknown template hole kind ${kind.to_str()}"
+				crash "internal: Dom.parse_tpl: unknown template hole kind ${kind.to_str()}"
 			}
 			$k = $k + 1
 		}
 		if $at != b.len() {
-			crash "template length mismatch"
+			crash "internal: Dom.parse_tpl: template length mismatch"
 		}
 		{ bytes: b, root_at: 0, holes: $holes }
 	}
@@ -885,7 +885,7 @@ Dom := [].{
 		var $at = 0.U64
 		while $at < path.len() {
 			parent = Dom.child_target(dom, $n, Dom.byte(path, $at))
-			$n = Dom.node(dom, parent).kids.get(Dom.byte(path, $at + 1).to_u64()) ?? crash "template path"
+			$n = Dom.node(dom, parent).kids.get(Dom.byte(path, $at + 1).to_u64()) ?? crash "internal: Dom.walk: template path"
 			$at = $at + 2
 		}
 		$n
@@ -1106,13 +1106,13 @@ Dom := [].{
 	http_options = |bytes, at, progress_ms, upload| {
 		cache_code = Dom.byte(bytes, at)
 		if upload and cache_code != 1 {
-			crash "invalid HTTP cache policy"
+			crash "internal: Dom.http_options: invalid HTTP cache policy"
 		}
-		cache = (Protocol.http_cache.find_first(|row| row.code == cache_code) ?? crash "invalid HTTP cache policy").name
+		cache = (Protocol.http_cache.find_first(|row| row.code == cache_code) ?? crash "internal: Dom.http_options: invalid HTTP cache policy").name
 		credentials_code = Dom.byte(bytes, at + 1)
-		credentials = (Protocol.http_credentials.find_first(|row| row.code == credentials_code) ?? crash "invalid HTTP credentials policy").name
+		credentials = (Protocol.http_credentials.find_first(|row| row.code == credentials_code) ?? crash "internal: Dom.http_options: invalid HTTP credentials policy").name
 		if progress_ms > 0 and progress_ms < 16 {
-			crash "invalid HTTP progress interval"
+			crash "internal: Dom.http_options: invalid HTTP progress interval"
 		}
 		{ cache, credentials, progress_ms }
 	}
@@ -1134,7 +1134,7 @@ Dom := [].{
 		Environment(U32),
 		ServiceAsk(ServiceAsk),
 		ServiceCommand(ServiceCommand),
-		Http(U32, Str, Str, List((Str, Str)), Str, U32, HttpOptions),
+		Http(U32, Str, Str, List((Str, Str)), Str, U32, HttpOptions, U64),
 		Get(U32, Str),
 		SessionGet(U32, Str),
 		StorageSub(U32, Str),
@@ -1169,8 +1169,8 @@ Dom := [].{
 		FileRead(U32, U8, { token : U64, start : U64, len : U64 }, U64),
 
 		## An HTTP request whose body is a file's range: id, method, URL,
-		## headers, the file and the timeout (ms, 0 none).
-		Upload(U32, Str, Str, List((Str, Str)), { token : U64, start : U64, len : U64 }, U32, HttpOptions),
+		## headers, the file, the timeout (ms, 0 none), options and max_bytes.
+		Upload(U32, Str, Str, List((Str, Str)), { token : U64, start : U64, len : U64 }, U32, HttpOptions, U64),
 
 		## A digest of a file's range: id, algorithm (1 SHA-256) and the file.
 		Digest(U32, U8, { token : U64, start : U64, len : U64 }),
@@ -1232,7 +1232,11 @@ Dom := [].{
 				} else {
 					("", if (kind == 12) start + 16 else start)
 				}
-				Dom.service_end(payload, after_body + 6)
+				if kind == 1 or kind == 12 {
+					Dom.service_end(payload, after_body + 14)
+				} else {
+					Dom.service_end(payload, after_body + 6)
+				}
 				timeout = Dom.u32(payload, after_body)
 				options = Dom.http_options(payload, after_body + 4, progress_ms, kind == 12)
 				# Fetch refuses a body on GET and HEAD, and the platform never
@@ -1242,8 +1246,8 @@ Dom := [].{
 					crash "contract: an HTTP ${Dom.ascii_upper(method)} request carries a body"
 				}
 				match kind {
-					1 => Http(id, method, url, $headers, body, timeout, options)
-					12 => Upload(id, method, url, $headers, file, timeout, options)
+					1 => Http(id, method, url, $headers, body, timeout, options, Dom.u64(payload, after_body + 6))
+					12 => Upload(id, method, url, $headers, file, timeout, options, Dom.u64(payload, after_body + 6))
 					_ => Fetch(id, method, url, $headers, timeout, options)
 				}
 			}
@@ -1564,10 +1568,10 @@ Dom := [].{
 				# TODO(https://github.com/roc-lang/roc/issues/13725): bind `tpl` once
 				# before `Dom.build` again once specialized optimized builds stop
 				# keeping `$d` alive across `Dom.build` when `tpl.holes` is iterated.
-				tpl_bytes = ($d.tpls.get(site_id) ?? crash "unknown template").bytes
+				tpl_bytes = ($d.tpls.get(site_id) ?? crash "internal: Dom.decode_commands: unknown template").bytes
 				$at = $at + 16
 				(d1, root, _) = Dom.build($d, tpl_bytes, 0)
-				tpl = d1.tpls.get(site_id) ?? crash "unknown template"
+				tpl = d1.tpls.get(site_id) ?? crash "internal: Dom.decode_commands: unknown template"
 				r = Dom.node(d1, root)
 				# Hole targets are resolved once, here: content a nested site
 				# inserts into the row later shifts sibling indices.
@@ -1605,7 +1609,7 @@ Dom := [].{
 						$at = $at + 4
 						$dd = Dom.bind($dd, id, target_index)
 					} else {
-						crash "unknown template hole kind ${hole.kind.to_str()}"
+						crash "internal: Dom.decode_commands: unknown template hole kind ${hole.kind.to_str()}"
 					}
 				}
 				$dd = Dom.place($dd, root, parent, before)
@@ -1621,9 +1625,9 @@ Dom := [].{
 				}
 				$at = next
 				row = Dom.lookup($d, nid)
-				tpl = $d.tpls.get(Dom.site_of($d, nid) ?? crash "TEXT/HATTR on a non-row node") ?? crash "unknown template"
-				hole = tpl.holes.get(h) ?? crash "unknown hole"
-				target_index = Dom.node($d, row).ht.get(h) ?? crash "hole target"
+				tpl = $d.tpls.get(Dom.site_of($d, nid) ?? crash "internal: Dom.decode_commands: TEXT/HATTR on a non-row node") ?? crash "internal: Dom.decode_commands: unknown template"
+				hole = tpl.holes.get(h) ?? crash "internal: Dom.decode_commands: unknown hole"
+				target_index = Dom.node($d, row).ht.get(h) ?? crash "internal: Dom.decode_commands: hole target"
 				if op != 22 or hole.property < 3 {
 					$written = $written.append(target_index)
 				}
@@ -1663,7 +1667,7 @@ Dom := [].{
 				$at = $at + 8
 				parent = Dom.node($d, i).parent
 				if parent == 0 {
-					crash "move of a detached node"
+					crash "internal: Dom.decode_commands: move of a detached node"
 				}
 				$d = if (before == 0) Dom.insert($d, parent - 1, i, Err(End)) else Dom.insert($d, parent - 1, i, Ok(Dom.lookup($d, before)))
 			} else if op == 5 {
@@ -1916,7 +1920,7 @@ Dom := [].{
 			$i = $i + 1
 		}
 		if $at != b.len() {
-			crash "work record length mismatch"
+			crash "internal: Dom.decode_work: work record length mismatch"
 		}
 		{ counters: $cs, cleanups: $runs }
 	}
@@ -1992,7 +1996,7 @@ Dom := [].{
 	text_of = |dom, i| {
 		n = Dom.node(dom, i)
 		if Dom.is_opaque(n) {
-			crash "unsupported observation: unsafe HTML text is opaque to specs"
+			crash "internal: Dom.text_of: unsupported observation: unsafe HTML text is opaque to specs"
 		}
 		if (n.kind == 3) "" else if (n.kind == 2) n.text else Str.join_with(n.kids.map(|k| Dom.text_of(dom, k)), "")
 	}
@@ -2002,7 +2006,7 @@ Dom := [].{
 	## non-ASCII spaces remain data. This models the browser's value getter, not
 	## a display label or the label getter's image-alt behavior.
 	option_value : Model, U64 -> Str
-	option_value = |dom, index| collect_option_value(dom, { root: index, max_nodes: dom.nodes.len(), max_bytes: 18_446_744_073_709_551_615 }) ?? crash "Dom.option_value: invalid or oversized model text"
+	option_value = |dom, index| collect_option_value(dom, { root: index, max_nodes: dom.nodes.len(), max_bytes: 18_446_744_073_709_551_615 }) ?? crash "internal: Dom.option_value: invalid or oversized model text"
 
 	## Attribute presence is independent of its text: an empty value is present.
 	has_attr : DNode, Str -> Bool
@@ -2239,7 +2243,7 @@ Dom := [].{
 		if element and prefix.is_empty() and name.local.contains(":") {
 			foreign = [Dom.svg_namespace, "http://www.w3.org/1998/Math/MathML"].contains(name.namespace)
 			bytes = name.local.to_utf8()
-			first = bytes.first() ?? crash "validated nonempty local name"
+			first = bytes.first() ?? crash "internal: Dom.validate_name: validated nonempty local name"
 			if foreign and !((first >= 65 and first <= 90) or (first >= 97 and first <= 122)) {
 				crash "executor: foreign colon factory requires an ASCII letter"
 			}
@@ -2433,7 +2437,7 @@ expect {
 		$i = $i + 1
 	}
 	counted = $dom
-	large = Str.from_utf8(List.repeat(97.U8, 524289)) ?? crash "ASCII"
+	large = Str.from_utf8(List.repeat(97.U8, 524289)) ?? crash "internal: Dom.expect: ASCII"
 	a = Dom.transition(counted, [large])
 	b = Dom.transition(a, [large])
 	oversize = Dom.transition(b, [large, large])
@@ -2648,7 +2652,7 @@ collect_option_value = |dom, { root, max_nodes, max_bytes }| {
 		return Ok(value)
 	}
 	if Dom.find(dom, root, Dom.is_opaque).is_ok() {
-		crash "unsupported observation: unsafe HTML option text is opaque to specs"
+		crash "internal: Dom.collect_option_value: unsupported observation: unsafe HTML option text is opaque to specs"
 	}
 	var $stack = []
 	var $pieces = []
@@ -2660,14 +2664,14 @@ collect_option_value = |dom, { root, max_nodes, max_bytes }| {
 	}
 	while $position > 0 {
 		$position = $position - 1
-		$stack = $stack.append(option.kids.get($position) ?? crash "Dom.option_value: child index")
+		$stack = $stack.append(option.kids.get($position) ?? crash "internal: Dom.option_value: child index")
 	}
 	while !$stack.is_empty() {
 		if $visited == max_nodes {
 			return Err(OptionTextLimit(Nodes))
 		}
 		$visited = $visited + 1
-		child = Dom.node(dom, $stack.last() ?? crash "Dom.option_value: traversal stack")
+		child = Dom.node(dom, $stack.last() ?? crash "internal: Dom.option_value: traversal stack")
 		$stack = $stack.drop_last(1)
 		if child.kind == 2 {
 			count = child.text.count_utf8_bytes()
@@ -2683,7 +2687,7 @@ collect_option_value = |dom, { root, max_nodes, max_bytes }| {
 			}
 			while $position > 0 {
 				$position = $position - 1
-				$stack = $stack.append(child.kids.get($position) ?? crash "Dom.option_value: descendant index")
+				$stack = $stack.append(child.kids.get($position) ?? crash "internal: Dom.option_value: descendant index")
 			}
 		}
 	}
@@ -2805,14 +2809,14 @@ render_children = |dom, { state, models, container, depth, mode, initial_lf }| {
 	var $children = []
 	var $at = 0.U64
 	while $at < models.len() {
-		model = models.get($at) ?? crash "Dom.render: child position"
+		model = models.get($at) ?? crash "internal: Dom.render: child position"
 		node = dom.nodes.get(model).map_err(|_| InvalidModel({ model, rule: "missing child lifetime" }))?
 		if node.kind == 2 {
 			run = $state.text_runs.len()
 			var $parts = []
 			var $texts = []
 			while $at < models.len() {
-				next = models.get($at) ?? crash "Dom.render: text position"
+				next = models.get($at) ?? crash "internal: Dom.render: text position"
 				text_node = dom.nodes.get(next).map_err(|_| InvalidModel({ model: next, rule: "missing text lifetime" }))?
 				if text_node.kind != 2 {
 					break
@@ -2856,8 +2860,8 @@ render_children = |dom, { state, models, container, depth, mode, initial_lf }| {
 			$at = $at + 1
 		}
 	}
-	previous = $state.containers.get(container) ?? crash "Dom.render: container position"
-	Ok({ ..$state, containers: $state.containers.set(container, { ..previous, children: $children }) ?? crash "Dom.render: container completion" })
+	previous = $state.containers.get(container) ?? crash "internal: Dom.render: container position"
+	Ok({ ..$state, containers: $state.containers.set(container, { ..previous, children: $children }) ?? crash "internal: Dom.render: container completion" })
 }
 
 ## The render state has one holder. The element takes what it needs of the
@@ -2956,7 +2960,7 @@ render_element = |dom, { state, model, node, depth }| {
 		}
 	}
 	if is_html and name.local == "textarea" and select_value.is_ok() {
-		(_, value) = select_value ?? crash "Dom.render: textarea value"
+		(_, value) = select_value ?? crash "internal: Dom.render: textarea value"
 		$state = render_control_text(dom, { state: $state, models: node.kids, owner: ordinal, container: children, value, depth: depth + 1, mode: behavior.text_mode, initial_lf: behavior.initial_lf.is_pending() })?
 	} else {
 		$state = render_children(dom, { state: $state, models: node.kids, container: children, depth: depth + 1, mode: behavior.text_mode, initial_lf: behavior.initial_lf.is_pending() })?
@@ -3003,7 +3007,7 @@ render_element = |dom, { state, model, node, depth }| {
 			Err(_) => {}
 		}
 	}
-	$state = { ..$state, physical: $state.physical.set(ordinal, Element({ name, attributes: $attributes, children, content: $content })) ?? crash "Dom.render: element completion" }
+	$state = { ..$state, physical: $state.physical.set(ordinal, Element({ name, attributes: $attributes, children, content: $content })) ?? crash "internal: Dom.render: element completion" }
 	if !behavior.is_void {
 		$state = { ..$state, tokens: $state.tokens.append(Close(ordinal)) }
 	}
@@ -3096,8 +3100,8 @@ render_control_text = |dom, { state, models, owner, container, value, depth, mod
 		Omitted
 	} else {
 		created = render_physical($state, Text(value))?
-		previous = created.state.containers.get(container) ?? crash "Dom.render: textarea container"
-		$state = { ..created.state, containers: created.state.containers.set(container, { ..previous, children: [created.ordinal] }) ?? crash "Dom.render: textarea content", tokens: created.state.tokens.append(Text({ node: created.ordinal, mode, initial_lf })) }
+		previous = created.state.containers.get(container) ?? crash "internal: Dom.render: textarea container"
+		$state = { ..created.state, containers: created.state.containers.set(container, { ..previous, children: [created.ordinal] }) ?? crash "internal: Dom.render: textarea content", tokens: created.state.tokens.append(Text({ node: created.ordinal, mode, initial_lf })) }
 		Node(created.ordinal)
 	}
 	render_scaffold($state, ControlText({ owner, container, physical_text }))
@@ -3117,8 +3121,8 @@ render_no_selection = |state, { owner, container, depth }| {
 	allocated = render_container(created.state, { owner: Element(created.ordinal), role: Children })?
 	element = Element({ name, attributes: Dom.attributes([("hidden", ""), ("selected", ""), ("value", "")]), children: allocated.ordinal, content: NoContent })
 	var $state = allocated.state
-	previous = $state.containers.get(container) ?? crash "Dom.render: select container"
-	$state = { ..$state, physical: $state.physical.set(created.ordinal, element) ?? crash "Dom.render: select scaffold", containers: $state.containers.set(container, { ..previous, children: previous.children.append(created.ordinal) }) ?? crash "Dom.render: select children", tokens: $state.tokens.append(Open(created.ordinal)).append(Close(created.ordinal)) }
+	previous = $state.containers.get(container) ?? crash "internal: Dom.render: select container"
+	$state = { ..$state, physical: $state.physical.set(created.ordinal, element) ?? crash "internal: Dom.render: select scaffold", containers: $state.containers.set(container, { ..previous, children: previous.children.append(created.ordinal) }) ?? crash "internal: Dom.render: select children", tokens: $state.tokens.append(Open(created.ordinal)).append(Close(created.ordinal)) }
 	render_scaffold($state, NoSelectionOption({ owner, physical_option: created.ordinal }))
 }
 
@@ -3132,9 +3136,9 @@ render_emit = |state| {
 	for token in state.tokens {
 		match token {
 			Open(ordinal) => {
-				element = match state.physical.get(ordinal) ?? crash "Dom.render: open record" {
+				element = match state.physical.get(ordinal) ?? crash "internal: Dom.render: open record" {
 					Element(value) => value
-					_ => crash "Dom.render: open kind"
+					_ => crash "internal: Dom.render: open kind"
 				}
 				written = render_open(element.name, { attributes: element.attributes, remaining: state.props.limits.max_bytes - $bytes })?
 				$bytes = $bytes + written.count_utf8_bytes()
@@ -3146,9 +3150,9 @@ render_emit = |state| {
 				$pieces = $pieces.append(written)
 			}
 			Close(ordinal) => {
-				name = match state.physical.get(ordinal) ?? crash "Dom.render: close record" {
+				name = match state.physical.get(ordinal) ?? crash "internal: Dom.render: close record" {
 					Element(value) => value.name
-					_ => crash "Dom.render: close kind"
+					_ => crash "internal: Dom.render: close kind"
 				}
 				length = 3 + Dom.written_name(name).count_utf8_bytes()
 				if length > state.props.limits.max_bytes - $bytes {
@@ -3166,9 +3170,9 @@ render_emit = |state| {
 				$pieces = $pieces.append("</${Dom.written_name(name)}>")
 			}
 			Text({ node, mode, initial_lf }) => {
-				text = match state.physical.get(node) ?? crash "Dom.render: text record" {
+				text = match state.physical.get(node) ?? crash "internal: Dom.render: text record" {
 					Text(value) => value
-					_ => crash "Dom.render: text kind"
+					_ => crash "internal: Dom.render: text kind"
 				}
 				prefix = if (initial_lf and text.starts_with("\n")) "\n" else ""
 				length = render_escaped_length(text, { mode: if (mode == Data or mode == Rcdata) Text else Raw, remaining: state.props.limits.max_bytes - $bytes })?
@@ -3179,9 +3183,9 @@ render_emit = |state| {
 				$pieces = $pieces.append(prefix).append(render_text(text, mode))
 			}
 			Comment(ordinal) => {
-				text = match state.physical.get(ordinal) ?? crash "Dom.render: comment record" {
+				text = match state.physical.get(ordinal) ?? crash "internal: Dom.render: comment record" {
 					Comment(value) => value
-					_ => crash "Dom.render: comment kind"
+					_ => crash "internal: Dom.render: comment kind"
 				}
 				length = text.count_utf8_bytes()
 				if length > state.props.limits.max_bytes - $bytes or 7 > state.props.limits.max_bytes - $bytes - length {
@@ -3280,7 +3284,7 @@ render_parse_back = |rendered, { props, root_attributes }| {
 	var $roots = parsed.tree.roots
 	if document {
 		$roots = $roots.keep_if(
-			|index| match (parsed.tree.nodes.get(index) ?? crash "Dom.render: document projection").kind {
+			|index| match (parsed.tree.nodes.get(index) ?? crash "internal: Dom.render: document projection").kind {
 				Doctype(_) => False
 				_ => True
 			},
@@ -3290,7 +3294,7 @@ render_parse_back = |rendered, { props, root_attributes }| {
 		if $roots.len() != 1 {
 			return Err(ParseMismatch({ physical: 0, rule: "an envelope did not parse as one element" }))
 		}
-		envelope = parsed.tree.nodes.get($roots.first() ?? crash "Dom.render: envelope root") ?? crash "Dom.render: envelope node"
+		envelope = parsed.tree.nodes.get($roots.first() ?? crash "internal: Dom.render: envelope root") ?? crash "internal: Dom.render: envelope node"
 		match envelope.kind {
 			Element(name) if render_parsed_name(name) == root => {}
 			_ => return Err(ParseMismatch({ physical: 0, rule: "the external mount root expanded identity changed" }))
@@ -3337,7 +3341,7 @@ render_project_children = |tree, { projection, roots, container }| {
 	var $projection = projection
 	var $children = []
 	for index in roots {
-		node = tree.nodes.get(index) ?? crash "Dom.render: parser child position"
+		node = tree.nodes.get(index) ?? crash "internal: Dom.render: parser child position"
 		ordinal = $projection.physical.len()
 		if ordinal >= maximum {
 			return Err(RenderLimit({ resource: Nodes, maximum }))
@@ -3377,8 +3381,8 @@ render_project_children = |tree, { projection, roots, container }| {
 		}
 		$children = $children.append(ordinal)
 	}
-	previous = $projection.containers.get(container) ?? crash "Dom.render: parser container"
-	Ok({ ..$projection, containers: $projection.containers.set(container, { ..previous, children: $children }) ?? crash "Dom.render: parser container completion" })
+	previous = $projection.containers.get(container) ?? crash "internal: Dom.render: parser container"
+	Ok({ ..$projection, containers: $projection.containers.set(container, { ..previous, children: $children }) ?? crash "internal: Dom.render: parser container completion" })
 }
 
 ## Empty and adjacent text remain distinct logical lifetimes. Marker-looking
@@ -3407,8 +3411,8 @@ expect {
 	comment = { ..Dom.empty_node, kind: 3, text: "first" }
 	# Reusing one source lifetime twice is forbidden, even if both texts agree.
 	aliased = { ..Dom.new({}), nodes: [root, pre, empty, text, second, comment] }
-	dom = { ..aliased, nodes: aliased.nodes.append(text).set(4, { ..second, kids: [5, 6] }) ?? crash "initial LF fixture" }
-	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 32, max_depth: 8 } }) ?? crash "initial LF render"
+	dom = { ..aliased, nodes: aliased.nodes.append(text).set(4, { ..second, kids: [5, 6] }) ?? crash "internal: Dom.expect: initial LF fixture" }
+	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 32, max_depth: 8 } }) ?? crash "internal: Dom.expect: initial LF render"
 	picture.markup == "<pre>\n\nfirst</pre><pre><!--first-->\nfirst</pre>" and Dom.render(aliased, { root: 0, scope: Contents, limits: { max_bytes: 256, max_nodes: 32, max_depth: 8 } }).is_err()
 }
 
@@ -3421,7 +3425,7 @@ expect {
 	fragment = { ..Dom.empty_node, namespace: "", kind: 4, kids: [3] }
 	comment = { ..Dom.empty_node, kind: 3, text: "roc:row:7" }
 	dom = { ..Dom.new({}), nodes: [root, template, fragment, comment] }
-	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "template render"
+	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "internal: Dom.expect: template render"
 	raw = Dom.set_node(dom, 1, { ..template, container: 0, kids: [3], content: Some(4) })
 	raw_with_fragment = { ..raw, nodes: raw.nodes.append({ ..fragment, kids: [] }) }
 	picture.markup == "<template><!--roc:row:7--></template>" and picture.containers == [{ owner: Mount, role: Children, children: [0] }, { owner: Element(0), role: Children, children: [] }, { owner: Element(0), role: Content, children: [1] }] and Dom.render(raw_with_fragment, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }).is_err() and Dom.render(raw_with_fragment, { root: 0, scope: Contents, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }).is_ok()
@@ -3434,7 +3438,7 @@ expect {
 	root = { ..Dom.empty_node, tag: "div", kids: [1] }
 	leaf = { ..Dom.empty_node, tag: "x-raw", attrs: Dom.attributes([("hidden", "false"), ("data-raw", "")]) }
 	dom = { ..Dom.new({}), nodes: [root, leaf] }
-	good = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "raw render"
+	good = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "internal: Dom.expect: raw render"
 	table = { ..leaf, tag: "table", attrs: [], kids: [2] }
 	bad = { ..dom, nodes: [root, table, { ..leaf, tag: "tr", attrs: [] }] }
 	good.markup == "<x-raw hidden=\"false\" data-raw=\"\"></x-raw>" and Dom.render(bad, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }).is_err()
@@ -3462,7 +3466,7 @@ expect {
 	comment = { ..Dom.empty_node, kind: 3, text: "roc:node:7" }
 	text = { ..Dom.empty_node, kind: 2, text: "old" }
 	dom = { ..Dom.new({}), nodes: [root, area, comment, text] }
-	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "textarea render"
+	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "internal: Dom.expect: textarea render"
 	picture.markup == "<textarea value=\"\nvalue&lt;&amp;\">\n\nvalue&lt;&amp;</textarea>" and picture.scaffolds == [ControlText({ owner: 0, container: 1, physical_text: Node(1) })] and picture.logical.map(|logical| logical.target) == [Node(0), Constructed({ container: 1, logical_child_index: 0, data: Comment("roc:node:7") }), Constructed({ container: 1, logical_child_index: 1, data: Text("old") })]
 }
 
@@ -3474,9 +3478,9 @@ expect {
 	select = { ..Dom.empty_node, tag: "select", attrs: Dom.attributes([("multiple", "")]), props: [("value", "x")], kids: [2, 3] }
 	option = { ..Dom.empty_node, tag: "option", attrs: Dom.attributes([("value", "x"), ("selected", "false")]) }
 	dom = { ..Dom.new({}), nodes: [root, select, option, option] }
-	multiple = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 512, max_nodes: 32, max_depth: 8 } }) ?? crash "multiple select render"
+	multiple = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 512, max_nodes: 32, max_depth: 8 } }) ?? crash "internal: Dom.expect: multiple select render"
 	missing_dom = Dom.set_node(dom, 1, { ..select, attrs: [], props: [("value", "missing")] })
-	missing = Dom.render(missing_dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 512, max_nodes: 32, max_depth: 8 } }) ?? crash "missing select render"
+	missing = Dom.render(missing_dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 512, max_nodes: 32, max_depth: 8 } }) ?? crash "internal: Dom.expect: missing select render"
 	multiple.markup == "<select multiple=\"\"><option value=\"x\" selected=\"false\"></option><option value=\"x\"></option></select>" and multiple.scaffolds == [AttributeOverride({ owner: 2, name: { namespace: "", prefix: "", local: "selected" }, logical: Present("false"), physical: Absent })] and missing.scaffolds.last().map_ok(
 		|scaffold| match scaffold {
 			NoSelectionOption(_) => True
@@ -3490,7 +3494,7 @@ expect {
 expect {
 	root = { ..Dom.empty_node, tag: "section", attrs: Dom.attributes([("data-roc-picture", ""), ("inert", "")]), kids: [1] }
 	dom = { ..Dom.new({}), nodes: [root, { ..Dom.empty_node, tag: "i" }] }
-	picture = Dom.render(dom, { root: 0, scope: MountEnvelope, mode: Picture, enclosing: Element({ namespace: Dom.html_namespace, prefix: "", local: "body" }), limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "mount envelope render"
+	picture = Dom.render(dom, { root: 0, scope: MountEnvelope, mode: Picture, enclosing: Element({ namespace: Dom.html_namespace, prefix: "", local: "body" }), limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }) ?? crash "internal: Dom.expect: mount envelope render"
 	picture.markup == "<section data-roc-picture=\"\" inert=\"\"><i></i></section>" and picture.physical.len() == 1 and picture.logical.map(|logical| logical.model) == [1] and picture.containers.first() == Ok({ owner: Mount, role: Children, children: [0] }) and Dom.render(dom, { root: 0, scope: MountEnvelope, mode: Picture, limits: { max_bytes: 256, max_nodes: 16, max_depth: 8 } }).is_err()
 }
 
@@ -3502,7 +3506,7 @@ expect {
 	dom = { ..Dom.new({}), nodes: [root, { ..Dom.empty_node, kind: 2, text: "\u(0000)" }] }
 	props : Dom.RenderProps
 	props = { root: 0, scope: Contents, mode: Diagnostic, limits: { max_bytes: 64, max_nodes: 8, max_depth: 8 } }
-	picture = Dom.render(dom, props) ?? crash "NUL diagnostic render"
+	picture = Dom.render(dom, props) ?? crash "internal: Dom.expect: NUL diagnostic render"
 	forged = { ..picture, markup: "&#0;" }
 	match render_parse_back(forged, { props, root_attributes: [] }) {
 		Err(ParseMismatch(_)) => True
@@ -3527,7 +3531,7 @@ expect {
 expect {
 	fragment = { ..Dom.empty_node, kind: 4, namespace: "", kids: [1] }
 	dom = { ..Dom.new({}), nodes: [fragment, { ..Dom.empty_node, kind: 3, text: "roc:row:1" }] }
-	picture = Dom.render(dom, { root: 0, limits: { max_bytes: 64, max_nodes: 8, max_depth: 8 } }) ?? crash "fragment diagnostic"
+	picture = Dom.render(dom, { root: 0, limits: { max_bytes: 64, max_nodes: 8, max_depth: 8 } }) ?? crash "internal: Dom.expect: fragment diagnostic"
 	picture.markup == "<!--roc:row:1-->" and picture.root_name == NonElementRoot and picture.logical.map(|logical| logical.model) == [1] and Dom.render(dom, { root: 0, scope: Contents, mode: Picture, limits: { max_bytes: 64, max_nodes: 8, max_depth: 8 } }).is_err()
 }
 
@@ -3590,14 +3594,14 @@ startup_presence = |bytes, presence| match presence {
 startup_node : Dom.Model, StartupIndex, U64, List(U8) -> List(U8)
 startup_node = |dom, index, model, bytes| {
 	node = Dom.node(dom, model)
-	ordinal = index.ordinals.get(model) ?? crash "Dom.startup: missing logical ordinal"
+	ordinal = index.ordinals.get(model) ?? crash "internal: Dom.startup: missing logical ordinal"
 	var $out = startup_u32(startup_u32(bytes, ordinal), node.ids.len())
 	for id in node.ids {
 		$out = startup_u32($out, id.to_u64())
 	}
 	$out = startup_u32($out, node.ht.len())
 	for target in node.ht {
-		$out = startup_u32($out, index.ordinals.get(target) ?? crash "Dom.startup: missing row-hole ordinal")
+		$out = startup_u32($out, index.ordinals.get(target) ?? crash "internal: Dom.startup: missing row-hole ordinal")
 	}
 	$out
 }
@@ -3609,7 +3613,7 @@ startup_children = |dom, index, models, bytes| {
 		node = Dom.node(dom, model)
 		$out = $out.append(node.kind)
 		if node.kind == 1 {
-			$out = startup_u32($out, index.ordinals.get(model) ?? crash "Dom.startup: child ordinal")
+			$out = startup_u32($out, index.ordinals.get(model) ?? crash "internal: Dom.startup: child ordinal")
 		} else {
 			$out = startup_str(startup_node(dom, index, model, $out), node.text)
 		}
@@ -3674,9 +3678,9 @@ startup_attributes = |dom, index, { model, physical, state }| {
 		Ok(ControlText({ physical_text, .. })) => {
 			text = match physical_text {
 				Omitted => ""
-				Node(at) => match state.physical.get(at) ?? crash "Dom.startup: control text" {
+				Node(at) => match state.physical.get(at) ?? crash "internal: Dom.startup: control text" {
 					Text(value) => value
-					_ => crash "Dom.startup: control scaffold kind"
+					_ => crash "internal: Dom.startup: control scaffold kind"
 				}
 			}
 			$children = startup_str($children, text)
@@ -3712,11 +3716,11 @@ startup_attributes = |dom, index, { model, physical, state }| {
 				# The renderer appends this sole scaffold after ordinary children.
 				# Its explicit physical ordinal is converted using the owner's
 				# container, whose children are already final from the same walk.
-				owner = match state.physical.get(value.owner) ?? crash "Dom.startup: option owner" {
+				owner = match state.physical.get(value.owner) ?? crash "internal: Dom.startup: option owner" {
 					Element(element) => element
-					_ => crash "Dom.startup: option owner kind"
+					_ => crash "internal: Dom.startup: option owner kind"
 				}
-				container = state.containers.get(owner.children) ?? crash "Dom.startup: option container"
+				container = state.containers.get(owner.children) ?? crash "internal: Dom.startup: option container"
 				$children = startup_u32($children, container.children.len() - 1)
 			}
 			_ => {}
@@ -3786,7 +3790,7 @@ render_annotations = |dom, state| {
 	while $physical_at < $state.physical.len() {
 		position = $physical_at
 		$physical_at = $physical_at + 1
-		physical = $state.physical.get(position) ?? crash "Dom.startup: physical position"
+		physical = $state.physical.get(position) ?? crash "internal: Dom.startup: physical position"
 		match physical {
 			Element(element) => match $physical_models.get(position) {
 				Err(_) => {}
@@ -3798,7 +3802,7 @@ render_annotations = |dom, state| {
 					if $annotation_bytes > 8388608 {
 						return Err(RenderLimit({ resource: Bytes, maximum: 8388608 }))
 					}
-					$state = { ..$state, physical: $state.physical.set(position, Element({ ..element, attributes: element.attributes.concat(attrs) })) ?? crash "Dom.startup: annotation owner" }
+					$state = { ..$state, physical: $state.physical.set(position, Element({ ..element, attributes: element.attributes.concat(attrs) })) ?? crash "internal: Dom.startup: annotation owner" }
 				}
 			}
 			_ => {}
@@ -3825,12 +3829,12 @@ expect {
 	text = { ..Dom.empty_node, kind: 2, text: "𝄞<&" }
 	anchor = { ..Dom.empty_node, kind: 3, ids: [800], text: "authored" }
 	dom = { ..Dom.new({}), nodes: [root, row, empty, text, anchor] }
-	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, startup: Annotated, limits: { max_bytes: 4096, max_nodes: 32, max_depth: 8 } }) ?? crash "annotated row"
-	element = match picture.physical.first() ?? crash "annotated element" {
+	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, startup: Annotated, limits: { max_bytes: 4096, max_nodes: 32, max_depth: 8 } }) ?? crash "internal: Dom.expect: annotated row"
+	element = match picture.physical.first() ?? crash "internal: Dom.expect: annotated element" {
 		Element(value) => value
-		_ => crash "annotated element kind"
+		_ => crash "internal: Dom.expect: annotated element kind"
 	}
-	node_annotation = element.attributes.find_first(|(name, _)| name.local == "data-roc-node").map_ok(|(_, value)| value) ?? crash "node annotation"
+	node_annotation = element.attributes.find_first(|(name, _)| name.local == "data-roc-node").map_ok(|(_, value)| value) ?? crash "internal: Dom.expect: node annotation"
 	Base64.decode(node_annotation) == Ok([1, 1, 0, 0, 0, 1, 0, 0, 0, 188, 2, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0]) and picture.root_annotations.len() == 2 and picture.text_runs.first().map_ok(|run| run.parts.map(|part| part.utf16_units)) == Ok([0, 4])
 }
 
@@ -3839,7 +3843,7 @@ expect {
 expect {
 	root = { ..Dom.empty_node, tag: "div", kids: [1, 2, 3, 4, 5] }
 	dom = { ..Dom.new({}), nodes: [root, { ..Dom.empty_node, tag: "video" }, { ..Dom.empty_node, tag: "a" }, { ..Dom.empty_node, tag: "label" }, { ..Dom.empty_node, tag: "input", attrs: Dom.attributes([("inert", "authored")]) }, { ..Dom.empty_node, tag: "details", attrs: Dom.attributes([("open", "")]) }] }
-	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, startup: Annotated, limits: { max_bytes: 8192, max_nodes: 32, max_depth: 8 } }) ?? crash "annotated gates"
+	picture = Dom.render(dom, { root: 0, scope: Contents, mode: Picture, startup: Annotated, limits: { max_bytes: 8192, max_nodes: 32, max_depth: 8 } }) ?? crash "internal: Dom.expect: annotated gates"
 	attrs = picture.physical.keep_oks(
 		|item| match item {
 			Element(element) => Ok(element.attributes.find_first(|(name, _)| name.local == "inert").map_ok(|(_, value)| value))

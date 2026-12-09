@@ -234,9 +234,9 @@ FileInternal := [].{
 		## it by handle and streams it without bringing it into the page.
 		## The request survives its site's disposal, like HTTP.
 		upload : File, UploadProps -> Engine.Ask(WebServiceWire.Response, WebServiceWire.HttpFailure)
-		upload = |file, UploadProps.({ method, url, headers, timeout, credentials })| {
+		upload = |file, UploadProps.({ method, url, headers, timeout, credentials, max_bytes })| {
 			head = WebServiceWire.request_head({ method: method.text(), url, headers })
-			payload = WebServiceWire.request_policy(put_range(head, file), { timeout, cache: Default, credentials })
+			payload = put_u64(WebServiceWire.request_policy(put_range(head, file), { timeout, cache: Default, credentials }), max_bytes)
 			EngineHost.service_ask(
 				{
 					kind: 12,
@@ -482,12 +482,15 @@ FileInternal := [].{
 	FileError : [Unreadable, TooLarge, InvalidUtf8, Unavailable, Refused, OutsideFile]
 
 	## Network options for a file upload. The method must permit a body.
+	## `max_bytes` caps the accepted response body (8 MiB by default, further
+	## capped by the mount's `maxFileBytes`).
 	UploadProps := {
 		url : Str,
 		method : Web.UploadMethod ?? "POST",
 		headers : List((Str, Str)) ?? [],
 		timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited,
 		credentials : WebServiceWire.Credentials ?? SameOrigin,
+		max_bytes : U64 ?? 8388608,
 	}
 
 	## Network options for fetching a file. A finite timeout must be
@@ -1191,7 +1194,7 @@ expect {
 expect {
 	file = |len| match FileInternal.placed_file(FileInternal.held_file(Box.box(16842752.U64)), { name: "log", mime: "", size: 10, start: 0, len }) {
 		Ok(placed) => placed
-		Err(Malformed) => crash "spans expect: the file lies within its size"
+		Err(Malformed) => crash "internal: FileInternal.expect: spans expect: the file lies within its size"
 	}
 	actual =
 		\\ten by four: ${Str.inspect(file(10).spans(4))}
@@ -1228,8 +1231,8 @@ expect {
 		finish!: |_, _| 0,
 	}
 	parts = { name: "a.txt", mime: "text/plain", size: 9, start: 2, len: 5 }
-	in_job = FileInternal.placed_file(FileInternal.job_files([Box.box(16842755.U64)], effects).first() ?? crash "one file", parts) ?? crash "in range"
-	on_page = FileInternal.placed_file(FileInternal.held_file(Box.box(16842755.U64)), parts) ?? crash "in range"
+	in_job = FileInternal.placed_file(FileInternal.job_files([Box.box(16842755.U64)], effects).first() ?? crash "internal: FileInternal.expect: one file", parts) ?? crash "internal: FileInternal.expect: in range"
+	on_page = FileInternal.placed_file(FileInternal.held_file(Box.box(16842755.U64)), parts) ?? crash "internal: FileInternal.expect: in range"
 	actual = { equal: in_job == on_page, inspected: Str.inspect(in_job) == Str.inspect(on_page), wire: FileInternal.file_ref(in_job) == FileInternal.file_ref(on_page), parts: FileInternal.file_parts(in_job) == parts }
 	actual == { equal: Bool.True, inspected: Bool.True, wire: Bool.True, parts: Bool.True }
 }

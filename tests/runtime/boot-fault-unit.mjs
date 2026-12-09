@@ -76,7 +76,7 @@ check("a contract trap in boot_keys is contained, classified and reported once",
 
 // Numeric expectations belong to this fixture, independently of the module's
 // metadata and the runtime's own table. Every host class works before metadata.
-for (const [code, label] of [[1, "contract"], [2, "resource_limit"], [3, "out_of_memory"], [4, "app_crash"], [5, "expect_failed"]]) {
+for (const [code, label] of [[1, "contract"], [2, "resource_limit"], [3, "out_of_memory"], [4, "app_crash"], [5, "expect_failed"], [8, "internal"]]) {
   check(`host fault ${code} remains ${label} before section 12`, () => {
     const { x } = fakeHost({ fault: code, message: `${label}: fixture` });
     const runtime = new RocEngineRuntime(x, fakeRoot(), { manualEffects: true });

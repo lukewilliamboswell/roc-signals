@@ -195,7 +195,7 @@ OrderedTableCore := [].{
 					Ok(around) =>
 						match TableCore.pop(table, key) {
 							{ table: popped, row: Ok(row) } => bounded({ table: popped, seq: seq.remove(key), log: logged(log, Removed(key, row, was_before(around))) })
-							{ row: Err(Missing), .. } => crash "OrderedTable.remove: the order holds a key the rows do not"
+							{ row: Err(Missing), .. } => crash "internal: OrderedTable.remove: the order holds a key the rows do not"
 						}
 				}
 		}
@@ -227,7 +227,7 @@ OrderedTableCore := [].{
 						Ok(Inserted(key)) => $undo.append(Remove(key))
 						Ok(Removed(key, row, after)) => $undo.append(Put(key, row, as_place(after)))
 						Ok(Moved(key, after)) => $undo.append(Move(key, as_place(after)))
-						Err(_) => crash "OrderedTable.inverse: step index"
+						Err(_) => crash "internal: OrderedTable.inverse: step index"
 					}
 				}
 				undo_order = $undo
@@ -408,7 +408,7 @@ log_floor = 64
 
 ## The row of a key the order holds.
 row_of : Table(k, v), k -> v where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-row_of = |table, key| table.get(key) ?? crash "OrderedTable: the order holds a key the rows do not"
+row_of = |table, key| table.get(key) ?? crash "internal: OrderedTable: the order holds a key the rows do not"
 
 ## Whether the anchor of `place` is held (`First` and `Last` need none).
 anchored : PosSeq(k), [First, Last, Before(k), After(k)] -> Bool

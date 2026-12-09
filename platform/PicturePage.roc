@@ -104,9 +104,9 @@ PicturePage := [].{
 		parent = parent_of(parsed.tree, selected.index)
 		context = match parent {
 			Document => Document
-			Parent(index) => match (parsed.tree.nodes.get(index) ?? crash "PicturePage.parse: parent index").kind {
+			Parent(index) => match (parsed.tree.nodes.get(index) ?? crash "internal: PicturePage.parse: parent index").kind {
 				Element(value) => Element(expanded(value))
-				_ => crash "PicturePage.parse: a parent with children must be an element"
+				_ => crash "internal: PicturePage.parse: a parent with children must be an element"
 			}
 		}
 		owner = inert_owner(parsed, { root: selected.index, parent, root_span: span })?
@@ -137,8 +137,8 @@ PicturePage := [].{
 			}
 			# Win32 reserves these device names in every directory, also before
 			# extensions: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
-			stem = part.split_on(".").first() ?? crash "PicturePage.route: nonempty path component"
-			folded = Str.from_utf8(stem.to_utf8().map(|byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte)) ?? crash "PicturePage.route: ASCII folding preserves UTF-8"
+			stem = part.split_on(".").first() ?? crash "internal: PicturePage.route: nonempty path component"
+			folded = Str.from_utf8(stem.to_utf8().map(|byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte)) ?? crash "internal: PicturePage.route: ASCII folding preserves UTF-8"
 			if ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9", "com¹", "com²", "com³", "lpt¹", "lpt²", "lpt³"].contains(folded) {
 				return Err(InvalidRoute("${input}: path names a reserved filesystem device"))
 			}
@@ -311,7 +311,7 @@ expect {
 ## Source slices use public parser ranges. No tag, quote or attribute scanner
 ## is introduced by the producer's two-edit publication plan.
 source_text : Markup.Source, Markup.Span -> Str
-source_text = |source, span| Str.from_utf8(source.slice(span)) ?? crash "PicturePage: parser source boundary is not UTF-8"
+source_text = |source, span| Str.from_utf8(source.slice(span)) ?? crash "internal: PicturePage: parser source boundary is not UTF-8"
 
 authored_span : Markup.Node, Str -> Try(Markup.Span, [InvalidTemplate(Str)])
 authored_span = |node, label| match node.origin {
@@ -350,10 +350,10 @@ json_descriptor = |node| match node.kind {
 ## an ancestor or wraps the app. Element siblings match the browser contract.
 inert_owner : Markup.Parsed, { root : U64, parent : [Document, Parent(U64)], root_span : Markup.Span } -> Try([RootOwner, ParentOwner([AuthoredInert, AddInert(U64)])], [InvalidTemplate(Str)])
 inert_owner = |parsed, { root, parent, root_span }| {
-	root_node = parsed.tree.nodes.get(root) ?? crash "PicturePage: root index"
+	root_node = parsed.tree.nodes.get(root) ?? crash "internal: PicturePage: root index"
 	root_name = match root_node.kind {
 		Element(name) => name
-		_ => crash "PicturePage: selected root kind"
+		_ => crash "internal: PicturePage: selected root kind"
 	}
 	if root_name.namespace == Uri(Markup.html_namespace) {
 		if plain_attribute(root_node, "data-roc-picture-inert").is_ok() {
@@ -365,7 +365,7 @@ inert_owner = |parsed, { root, parent, root_span }| {
 		Parent(parent_index) => parent_index
 		Document => return Err(InvalidTemplate("a non-HTML picture root requires its explicitly marked immediate HTML parent"))
 	}
-	owner = parsed.tree.nodes.get(index) ?? crash "PicturePage: owner index"
+	owner = parsed.tree.nodes.get(index) ?? crash "internal: PicturePage: owner index"
 	valid_parent = match owner.kind {
 		Element(name) => name.namespace == Uri(Markup.html_namespace) and name.local != "template"
 		_ => False
@@ -374,14 +374,14 @@ inert_owner = |parsed, { root, parent, root_span }| {
 		return Err(InvalidTemplate("a non-HTML picture root requires its explicitly marked immediate ordinary HTML parent"))
 	}
 	children = owner.children.keep_if(
-		|child| match (parsed.tree.nodes.get(child) ?? crash "PicturePage: sibling index").kind {
+		|child| match (parsed.tree.nodes.get(child) ?? crash "internal: PicturePage: sibling index").kind {
 			Element(_) => True
 			_ => False
 		},
 	)
 	valid_children = match children {
 		[one] => one == root
-		[one, descriptor] => one == root and json_descriptor(parsed.tree.nodes.get(descriptor) ?? crash "PicturePage: descriptor index")
+		[one, descriptor] => one == root and json_descriptor(parsed.tree.nodes.get(descriptor) ?? crash "internal: PicturePage: descriptor index")
 		_ => False
 	}
 	if !valid_children {

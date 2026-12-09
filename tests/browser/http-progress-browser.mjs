@@ -101,7 +101,7 @@ try {
     const str = s => { const b = [...new TextEncoder().encode(s)]; return [...u32(b.length), ...b]; };
     const fileToken = 0x10001n;
     const bytes = (kind, cache = 1, credentials = 1, progress = 16) => {
-      const body = [...str("GET"), ...str("/data"), ...u32(0), ...(kind === 1 ? str("") : kind === 12 ? Array(16).fill(0) : []), ...u32(0), cache, credentials];
+      const body = [...str("GET"), ...str("/data"), ...u32(0), ...(kind === 1 ? str("") : kind === 12 ? Array(16).fill(0) : []), ...u32(0), cache, credentials, ...(kind === 1 || kind === 12 ? [...u32(8388608), ...u32(0)] : [])];
       const handles = kind === 12 ? [...u32(1), ...u32(Number(fileToken)), ...u32(0)] : u32(0);
       return new Uint8Array([0, 32, ...u32(1), kind, 0, ...u32(progress), ...handles, ...u32(body.length), ...body]);
     };

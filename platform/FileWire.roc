@@ -91,7 +91,7 @@ filed = |levels, file| {
 expect {
 	file = |token, parts| match FileInternal.placed_file(FileInternal.held_file(Box.box(0x1010000.U64 + token)), parts) {
 		Ok(f) => f
-		Err(_) => crash "a range outside its file"
+		Err(_) => crash "internal: FileWire.expect: a range outside its file"
 	}
 	a = file(1, { name: "a.bin", mime: "", size: 10, start: 4, len: 3 })
 	b = file(2, { name: "b.txt", mime: "text/plain", size: 0, start: 0, len: 0 })
@@ -114,7 +114,7 @@ expect {
 expect {
 	file = |token| match FileInternal.placed_file(FileInternal.held_file(Box.box(0x1010000.U64 + token)), { name: "f${token.to_str()}", mime: "", size: 8, start: 0, len: 8 }) {
 		Ok(f) => f
-		Err(_) => crash "a range outside its file"
+		Err(_) => crash "internal: FileWire.expect: a range outside its file"
 	}
 	docs = |count| {
 		var $docs = []
@@ -141,7 +141,7 @@ expect {
 expect {
 	file = match FileInternal.placed_file(FileInternal.held_file(Box.box(0x1010001.U64)), { name: "a.bin", mime: "", size: 2, start: 0, len: 2 }) {
 		Ok(f) => f
-		Err(_) => crash "a range outside its file"
+		Err(_) => crash "internal: FileWire.expect: a range outside its file"
 	}
 	filed_at = held(filed(126, file))
 	filed_back : Try(Filed, WireCodec.Error)

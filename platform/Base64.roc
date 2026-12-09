@@ -27,7 +27,7 @@ Base64 := [].{
 				[] => {}
 			}
 		}
-		Str.from_utf8($out) ?? crash "Base64.encode: alphabet must be ASCII"
+		Str.from_utf8($out) ?? crash "internal: Base64.encode: alphabet must be ASCII"
 	}
 
 	## Decode canonical padded base64, or answer `NotBase64` without repairing it.

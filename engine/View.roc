@@ -106,7 +106,7 @@ View(k, v, s) :: {
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 	draw = |view, table, { query: asked, window, wrote }|
 		if view.version != TableCore.version(table) {
-			crash "View.draw: follow the table before drawing the view"
+			crash "internal: View.draw: follow the table before drawing the view"
 		} else {
 			{ site, query: held, seq: old_seq, shown, version: held_version, .. } = view
 			(query, seq) = match asked {
@@ -132,10 +132,10 @@ View(k, v, s) :: {
 		{ keep, sort } = view.query
 		{ row, serial } = match TableCore.entry_get(table, key) {
 			Ok(entry) => entry
-			Err(Missing) => crash "View.neighbours: the key has no row"
+			Err(Missing) => crash "internal: View.neighbours: the key has no row"
 		}
 		if view.version != TableCore.version(table) or !keep(key, row) {
-			crash "View.neighbours: the view is behind the table, or the row is not in it"
+			crash "internal: View.neighbours: the view is behind the table, or the row is not in it"
 		} else {
 			view.seq.neighbours({ sort: sort(key, row), serial }, |a, b| a.order_relative_to(b))
 		}
@@ -206,9 +206,9 @@ place = |keys, key, before| match before {
 			Ok(at) =>
 				match keys.insert(at, key) {
 					Ok(placed) => placed
-					Err(_) => crash "View.place: index"
+					Err(_) => crash "internal: View.place: index"
 				}
-			Err(_) => crash "View.place: the anchor row is not in the window"
+			Err(_) => crash "internal: View.place: the anchor row is not in the window"
 		}
 }
 
@@ -345,7 +345,7 @@ window_changes = |old, new, is_changed| {
 	lefts = old.keep_if(|key| !new_at.contains(key)).map(|key| Left(key))
 	retained = old.keep_if(|key| new_at.contains(key))
 	# Each retained row's new position plus one: the run is of nonzero values.
-	marks = Reconcile.longest_run(retained.map(|key| (new_at.get(key) ?? crash "View.window_changes: a retained key has no position") + 1))
+	marks = Reconcile.longest_run(retained.map(|key| (new_at.get(key) ?? crash "internal: View.window_changes: a retained key has no position") + 1))
 	var $staying = Dict.with_capacity(retained.len())
 	var $r = 0
 	for key in retained {
@@ -363,7 +363,7 @@ window_changes = |old, new, is_changed| {
 	var $i = new.len()
 	while $i > 0 {
 		$i = $i - 1
-		key = new.get($i) ?? crash "View.window_changes: index"
+		key = new.get($i) ?? crash "internal: View.window_changes: index"
 		$anchors = $anchors.append($anchor)
 		if staying.contains(key) {
 			$anchor = Row(key)
@@ -372,8 +372,8 @@ window_changes = |old, new, is_changed| {
 	var $placed = List.with_capacity(if (new.len() > staying.len()) new.len() - staying.len() else 0)
 	var $j = 0
 	while $j < new.len() {
-		key = new.get($j) ?? crash "View.window_changes: index"
-		before = $anchors.get(new.len() - 1 - $j) ?? crash "View.window_changes: anchor"
+		key = new.get($j) ?? crash "internal: View.window_changes: index"
+		before = $anchors.get(new.len() - 1 - $j) ?? crash "internal: View.window_changes: anchor"
 		if !old_set.contains(key) {
 			$placed = $placed.append(Entered({ key, before }))
 		} else if !staying.contains(key) {

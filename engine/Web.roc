@@ -24,10 +24,10 @@ Web := [].{
 			bytes = authored.to_utf8()
 			var $start = 0.U64
 			var $end = bytes.len()
-			while $start < $end and (bytes.get($start) ?? crash "Web.Link: start") <= 32 {
+			while $start < $end and (bytes.get($start) ?? crash "internal: Web.Link: start") <= 32 {
 				$start = $start + 1
 			}
-			while $end > $start and (bytes.get($end - 1) ?? crash "Web.Link: end") <= 32 {
+			while $end > $start and (bytes.get($end - 1) ?? crash "internal: Web.Link: end") <= 32 {
 				$end = $end - 1
 			}
 			cleaned = bytes.sublist({ start: $start, len: $end - $start }).keep_if(|byte| byte != 9 and byte != 10 and byte != 13)
@@ -36,7 +36,7 @@ Web := [].{
 					var $scheme = []
 					for byte in cleaned {
 						if byte == ':' {
-							name = Str.from_utf8($scheme) ?? crash "Web.Link: ASCII scheme"
+							name = Str.from_utf8($scheme) ?? crash "internal: Web.Link: ASCII scheme"
 							return if (["http", "https", "mailto", "tel"].contains(name)) Ok(Link.(authored)) else Err(UnsupportedScheme(name))
 						}
 						if !(is_ascii_alpha(byte) or (byte >= '0' and byte <= '9') or byte == '+' or byte == '-' or byte == '.') {
@@ -451,7 +451,7 @@ check_qualified = |local, namespace, prefix, element| {
 			if element and (namespace == Html or namespace == Svg or namespace == MathML) and local.contains(":") and local.to_utf8().any(|unit| unit >= 'A' and unit <= 'Z') {
 				return Err("an unprefixed HTML, SVG or MathML colon local name cannot preserve uppercase through its empty-node factory")
 			}
-			if element and (namespace == Svg or namespace == MathML) and local.contains(":") and !is_ascii_alpha(local.to_utf8().first() ?? crash "checked nonempty local name") {
+			if element and (namespace == Svg or namespace == MathML) and local.contains(":") and !is_ascii_alpha(local.to_utf8().first() ?? crash "internal: Web.check_qualified: checked nonempty local name") {
 				return Err("an unprefixed SVG or MathML colon local name must begin with an ASCII letter for its empty-node factory")
 			}
 			# Direct or verified empty-node factories retain local colon text;
@@ -475,7 +475,7 @@ check_qualified = |local, namespace, prefix, element| {
 			Svg => "http://www.w3.org/2000/svg"
 			MathML => "http://www.w3.org/1998/Math/MathML"
 			Uri(value) => value
-			_ => crash "nonordinary xmlns namespace"
+			_ => crash "internal: Web.check_qualified: nonordinary xmlns namespace"
 		}
 		if uri == "http://www.w3.org/XML/1998/namespace" or !xml_factory_uri(uri) {
 			return Err("this unprefixed xmlns element cannot preserve its namespace through the empty-node factory")

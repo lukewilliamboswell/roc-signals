@@ -3012,7 +3012,7 @@ Core := [].{
 	## host exports it, and the runtime refuses an instance whose version it does
 	## not implement.
 	protocol_version : U32
-	protocol_version = 25
+	protocol_version = 26
 
 	## What the host drives: the protocol version, the declaration sections (read
 	## before mount), mount once with the boot bytes, then one turn per
@@ -4050,7 +4050,7 @@ describe_block = |{ holes, handlers: _, children, child_reads, child_top: _, nod
 	var $ks = children
 	var $j = 0.U64
 	while $j < $ks.len() {
-		{ list, prev } = $ks.replace($j, noop({})) ?? crash "child"
+		{ list, prev } = $ks.replace($j, noop({})) ?? crash "internal: Core.describe_block: child"
 		(_, _, t1) = call(prev, env, Describe, probe_note($tx, ChildAt({ index: $j, reads: child_reads.get($j) ?? Sig.empty })))
 		$tx = probe_note(t1, Close)
 		$ks = list
@@ -4489,7 +4489,7 @@ set_row_route = |{ cmds, next, free, routes, work, paths, site_free, observation
 alloc_site : Tx, List(U32) -> (U32, Tx)
 alloc_site = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, path| {
 	match site_free.last() {
-		Ok(s) => (s, { cmds, next, free, routes, work, paths: paths.set(s.to_u64(), path) ?? crash "site", site_free: site_free.drop_last(1), observations, fx, probe })
+		Ok(s) => (s, { cmds, next, free, routes, work, paths: paths.set(s.to_u64(), path) ?? crash "internal: Core.alloc_site: site", site_free: site_free.drop_last(1), observations, fx, probe })
 		Err(_) => {
 			s = paths.len().to_u32_wrap()
 			(s, { cmds, next, free, routes, work, paths: paths.append(path), site_free, observations, fx, probe })
@@ -5041,12 +5041,12 @@ refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, rea
 	while $i < $holes.len() {
 		hm = $holes.get($i).map_ok(|h| h.mask) ?? Sig.empty
 		if all or Sig.intersects(hm, mask) or ($holes.get($i).map_ok(|hole| hole.dirty) ?? False) {
-			{ list, prev } = $holes.replace($i, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "hole"
+			{ list, prev } = $holes.replace($i, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: Core.refresh: hole"
 			{ node, mask: m, attr, reference, property, read, last, dirty: _ } = prev
 			v = read(env)
 			t1 = probe_note(count_evals($tx, 1), Evaluated({ node, hole: $i, carried: mask, kept: v == last }))
 			if v == last {
-				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last, dirty: False }) ?? crash "hole"
+				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last, dirty: False }) ?? crash "internal: Core.refresh: hole"
 				$tx = t1
 			} else {
 				$tx = if property != 0 {
@@ -5058,7 +5058,7 @@ refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, rea
 						Attribute(name) => emit_op(t1, 9, |c| put_presence(put_attribute_name(put_u32(c, node), name), v))
 					}
 				}
-				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last: v, dirty: False }) ?? crash "hole"
+				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
 			}
 		}
 		$i = $i + 1
@@ -5068,9 +5068,9 @@ refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, rea
 	while $j < $kids.len() {
 		r = child_reads.get($j) ?? Sig.empty
 		if all or Sig.intersects(r, mask) {
-			{ list, prev } = $kids.replace($j, noop({})) ?? crash "child"
+			{ list, prev } = $kids.replace($j, noop({})) ?? crash "internal: Core.refresh: child"
 			(next, _, t2) = call(prev, env, Changed(pass), probe_note($tx, Entered($j)))
-			$kids = list.set($j, next) ?? crash "child"
+			$kids = list.set($j, next) ?? crash "internal: Core.refresh: child"
 			$tx = probe_note(t2, Left)
 		}
 		$j = $j + 1
@@ -5160,9 +5160,9 @@ fire_kid : Block(ctx), ctx, List(U32), U64, U32, Payload, Tx -> (Block(ctx), Out
 fire_kid = |block, env, path, pos, h, payload, tx| {
 	k = (path.get(pos) ?? 0).to_u64()
 	{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } = block
-	{ list, prev } = children.replace(k, noop({})) ?? crash "child"
+	{ list, prev } = children.replace(k, noop({})) ?? crash "internal: Core.fire_kid: child"
 	(next, out, tx1) = call(prev, env, Fire(path, pos + 1, h, payload), probe_note(tx, Entered(k)))
-	({ holes, handlers, children: list.set(k, next) ?? crash "child", child_reads, child_top, nodes, tops, reads }, out, probe_note(tx1, Left))
+	({ holes, handlers, children: list.set(k, next) ?? crash "internal: Core.fire_kid: child", child_reads, child_top, nodes, tops, reads }, out, probe_note(tx1, Left))
 }
 
 ## Dispose a block's children (and its nodes); returns the orphans its
@@ -5178,7 +5178,7 @@ dispose_block = |block, env, remove, tx| match block {
 			kid_top = child_top.get($j) ?? False
 			(list, prev) = match $ks.replace($j, noop({})) {
 				Ok(r) => (r.list, r.prev)
-				Err(_) => crash "child"
+				Err(_) => crash "internal: Core.dispose_block: child"
 			}
 			(_, out, t1) = call(prev, env, Dispose(remove and kid_top), $tx)
 			kid_orphans = orphans_of(out)
@@ -5942,7 +5942,7 @@ raw_insert = |hs, vals, bits, h, slot| {
 	while (vals.get($b) ?? 0) != 0 {
 		$b = ($b + 1).bitwise_and(mask)
 	}
-	{ hs: hs.set($b, h) ?? crash "index bucket", vals: vals.set($b, slot + 1) ?? crash "index bucket" }
+	{ hs: hs.set($b, h) ?? crash "internal: Core.mask: index bucket", vals: vals.set($b, slot + 1) ?? crash "internal: Core.mask: index bucket" }
 }
 
 ## The table at the next size (`by_slot` is not part of it: it stays out
@@ -6010,13 +6010,13 @@ index_remove = |{ hs, vals, count, bits, by_slot }, slot| {
 		dist_home = ($j + mask + 1 - home).bitwise_and(mask)
 		dist_hole = ($j + mask + 1 - $hole).bitwise_and(mask)
 		if dist_home >= dist_hole {
-			$h = $h.set($hole, jh) ?? crash "index"
-			$v = $v.set($hole, $v.get($j) ?? 0) ?? crash "index"
+			$h = $h.set($hole, jh) ?? crash "internal: Core.h: index"
+			$v = $v.set($hole, $v.get($j) ?? 0) ?? crash "internal: Core.h: index"
 			$hole = $j
 		}
 		$j = ($j + 1).bitwise_and(mask)
 	}
-	$v = $v.set($hole, 0) ?? crash "index"
+	$v = $v.set($hole, 0) ?? crash "internal: Core.h: index"
 	{ hs: $h, vals: $v, count: count - 1, bits, by_slot }
 }
 
@@ -6247,11 +6247,11 @@ shown_unlink = |shown, address| {
 	entry = shown.entries.get(address) ?? return shown
 	var $entries = shown.entries.remove(address)
 	if entry.prev != 0 {
-		previous = $entries.get(entry.prev) ?? crash "shown previous link"
+		previous = $entries.get(entry.prev) ?? crash "internal: Core.shown_unlink: shown previous link"
 		$entries = $entries.insert(entry.prev, { ..previous, next: entry.next })
 	}
 	if entry.next != 0 {
-		following = $entries.get(entry.next) ?? crash "shown next link"
+		following = $entries.get(entry.next) ?? crash "internal: Core.following: shown next link"
 		$entries = $entries.insert(entry.next, { ..following, prev: entry.prev })
 	}
 	{
@@ -6300,7 +6300,7 @@ shown_record = |shown, fact| {
 			owners = shown.owners.remove(fact.node).insert(fact.node, keys.append(address))
 			var $entries = shown.entries
 			if shown.last != 0 {
-				last = $entries.get(shown.last) ?? crash "shown last link"
+				last = $entries.get(shown.last) ?? crash "internal: Core.shown_record: shown last link"
 				$entries = $entries.insert(shown.last, { ..last, next: address })
 			}
 			{
@@ -6343,7 +6343,7 @@ shown_since = |shown, start, tx| {
 	var $shown = shown
 	var $i = start
 	while $i < tx.observations.shown.len() {
-		match tx.observations.shown.get($i) ?? crash "shown change" {
+		match tx.observations.shown.get($i) ?? crash "internal: Core.shown_since: shown change" {
 			DropShown(node) => {
 				keys = $shown.owners.get(node) ?? []
 				$shown = { ..$shown, owners: $shown.owners.remove(node) }
@@ -6384,16 +6384,16 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match handler.echo {
 		} else {
 			"false"
 		}
-		hole = plan.holes.get(echo.hole) ?? crash "paired row shown hole"
+		hole = plan.holes.get(echo.hole) ?? crash "internal: Core.value: paired row shown hole"
 		si = slot.to_u64()
 		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo: _, rnodes } = cols
-		{ list: columns, prev: column } = lasts.replace(hole.col, []) ?? crash "paired row shown column"
-		lasts2 = columns.set(hole.col, column.set(si, Present(value)) ?? crash "paired row shown slot") ?? crash "paired row shown column"
-		node = rnodes.get(si) ?? crash "paired row node"
+		{ list: columns, prev: column } = lasts.replace(hole.col, []) ?? crash "internal: Core.value: paired row shown column"
+		lasts2 = columns.set(hole.col, column.set(si, Present(value)) ?? crash "internal: Core.value: paired row shown slot") ?? crash "internal: Core.value: paired row shown column"
+		node = rnodes.get(si) ?? crash "internal: Core.value: paired row node"
 		start = tx.observations.shown.len()
 		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, value)
-		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "shown column"
-		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "shown column"
+		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.value: shown column"
+		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.value: shown column"
 		dirty2 = if !Sig.any_bit(pend.get(si) ?? Sig.empty) {
 			dirty.append(slot)
 		} else {
@@ -6412,7 +6412,7 @@ move_row = |cols, slot, before, tx| {
 	shown = cols.shown.get(slot.to_u64()) ?? shown_empty
 	var $address = shown.first
 	while $address != 0 {
-		entry = shown.entries.get($address) ?? crash "shown move link"
+		entry = shown.entries.get($address) ?? crash "internal: Core.shown: shown move link"
 		$tx = if entry.hole == 256 {
 			emit_op($tx, 21, |c| put_str(put_u32(c, entry.node).append(entry.property), entry.value))
 		} else {
@@ -6500,7 +6500,7 @@ node_of : Cols(r, item), U32 -> U32
 node_of = |cols, slot| cols.rnodes.get(slot.to_u64()) ?? crash "internal: row node"
 
 put_at : List(a), U64, a -> List(a)
-put_at = |list, i, v| if (i == list.len()) list.append(v) else (list.set(i, v) ?? crash "column")
+put_at = |list, i, v| if (i == list.len()) list.append(v) else (list.set(i, v) ?? crash "internal: Core.put_at: column")
 
 ## Create one row of an `each` site before `before`: index its key, then
 ## place it. Returns the slot.
@@ -6577,8 +6577,8 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 			}
 			$c = if (hole.kind == 2) put_presence($c, v) else put_str($c, observed_text(v))
 			if hole.live {
-				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "lasts"
-				$lasts = list.set(hole.col, put_at(prev, si, v)) ?? crash "lasts"
+				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.place_row: lasts"
+				$lasts = list.set(hole.col, put_at(prev, si, v)) ?? crash "internal: Core.place_row: lasts"
 			}
 			if Sig.any_bit(hole.smask) and !known {
 				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
@@ -6591,8 +6591,8 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 			$bound = $bound.append(bid)
 			$ev = $ev + if (hole.evaluated) 1 else 0
 			if hole.live {
-				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "lasts"
-				$lasts = list.set(hole.col, put_at(prev, si, Present(name))) ?? crash "lasts"
+				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.place_row: lasts"
+				$lasts = list.set(hole.col, put_at(prev, si, Present(name))) ?? crash "internal: Core.place_row: lasts"
 			}
 			if Sig.any_bit(hole.smask) and !known {
 				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
@@ -6621,7 +6621,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 			mount = match m {
 				Mount(f) => f
 			}
-			bid = $bound.get($j) ?? crash "bind"
+			bid = $bound.get($j) ?? crash "internal: Core.place_row: bind"
 			(inst, reads, t4) = mount(row_env, { depth: cfg.depth, path: cfg.path.concat([slot, $j.to_u32_wrap()]), parent: 0, before: bid, sole: False, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.every, Sig.upto(cfg.depth))), enclosing: root_enclosing }, $tx)
 			$insts = $insts.append(inst)
 			$km = Sig.mask_or($km, reads)
@@ -6652,7 +6652,7 @@ remove_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), U32, Bool, Tx ->
 remove_row = |cfg, cols, env, slot, remove, tx| {
 	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = cols
 	si = slot.to_u64()
-	key = keys.get(si) ?? crash "key"
+	key = keys.get(si) ?? crash "internal: Core.key: key"
 	# The slot is live, so `set` cannot fail; a fallback naming the column
 	# would make each row copy it under Boxy (see `set_row_route`).
 	pend2 = pend.set(si, Sig.empty) ?? crash "internal: row marks"
@@ -6661,16 +6661,16 @@ remove_row = |cfg, cols, env, slot, remove, tx| {
 	# Child scopes and their registrations are disposed before the row's DOM.
 	t1 = bump(bump(tx, w_rows_removed, 1), w_scopes_disposed, 1)
 	if cfg.dynamic {
-		{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "kids"
-		{ list: bl, prev: row_binds } = binds.replace(si, []) ?? crash "binds"
-		item = items.get(si) ?? crash "item"
+		{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "internal: Core.rnodes: kids"
+		{ list: bl, prev: row_binds } = binds.replace(si, []) ?? crash "internal: Core.rnodes: binds"
+		item = items.get(si) ?? crash "internal: Core.item: item"
 		row_env = env(key, item)
 		var $t = t1
 		var $rk = row_kids
 		var $j = 0.U64
 		var $orph = []
 		while $j < $rk.len() {
-			{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "kid"
+			{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.item: kid"
 			(_, out, t2) = call(kid, row_env, Dispose(False), $t)
 			$orph = $orph.concat(orphans_of(out))
 			$rk = rl
@@ -6738,13 +6738,13 @@ keep_row_n = |cols, slot, item, row_bit| {
 	si = slot.to_u64()
 	same = match cols.items.get(si) {
 		Ok(old) => old == item
-		Err(_) => crash "item"
+		Err(_) => crash "internal: Core.keep_row_n: item"
 	}
 	if same {
 		(cols, 0)
 	} else {
 		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
-		(mark({ items: items.set(si, item) ?? crash "item", keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, row_bit), 1)
+		(mark({ items: items.set(si, item) ?? crash "internal: Core.keep_row_n: item", keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, row_bit), 1)
 	}
 }
 
@@ -6762,7 +6762,7 @@ end_ref : EachCfg(r, find) -> U32
 end_ref = |cfg| if (cfg.sole) 0 else cfg.anchor
 
 key_of_slot : Cols(r, item), U32 -> Str
-key_of_slot = |cols, slot| cols.keys.get(slot.to_u64()) ?? crash "key"
+key_of_slot = |cols, slot| cols.keys.get(slot.to_u64()) ?? crash "internal: Core.key_of_slot: key"
 
 ## Release every live row's node id (the DOM goes with its parent).
 free_rows : Cols(r, item), Tx -> Tx
@@ -6791,7 +6791,7 @@ clear_rows = |cfg, cols, env, dom, tx| {
 					var $j = 0.U64
 					var $orph = []
 					while $j < $rk.len() {
-						{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "kid"
+						{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.clear_rows: kid"
 						(_, out, t2) = call(kid, row_env, Dispose(False), $tx)
 						$orph = $orph.concat(orphans_of(out))
 						$rk = rl
@@ -6842,8 +6842,8 @@ append_rows = |cfg, cols, env, rows, from, tx| {
 	var $i = from
 	before = end_ref(cfg)
 	while $i < items.len() {
-		item = items.get($i) ?? crash "row"
-		key = keys.get($i) ?? crash "key"
+		item = items.get($i) ?? crash "internal: Core.item: row"
+		key = keys.get($i) ?? crash "internal: Core.key: key"
 		(c2, slot, t2) = create_row(cfg, $cols, env, item, key, before, $tx)
 		(c3, order) = take_order(c2)
 		$cols = set_order(c3, order.append(slot))
@@ -6910,7 +6910,7 @@ reconcile_rows = |cfg, cols, env, rows, tx| {
 		}
 		match Reconcile.plan(lists, start, place_step) {
 			Ok(placing) => placed_order(placing, n_old, n_new)
-			Err(DuplicateKey(n)) => crash dup_key(cfg.path, keys.get(n) ?? crash "key")
+			Err(DuplicateKey(n)) => crash dup_key(cfg.path, keys.get(n) ?? crash "internal: Core.at: key")
 		}
 	}
 }
@@ -6945,7 +6945,7 @@ Placing(r, item) : {
 ## of `keys[n]`.
 same_step : Placing(r, item), U64, U64 -> Bool
 	where [item.is_eq : item, item -> Bool]
-same_step = |p, o, n| key_of_slot(p.cols, slot_at(p.order, o)) == (p.at.keys.get(n) ?? crash "key")
+same_step = |p, o, n| key_of_slot(p.cols, slot_at(p.order, o)) == (p.at.keys.get(n) ?? crash "internal: Core.same_step: key")
 
 ## `Reconcile.plan`'s lookup: the old position of the row holding `keys[n]`,
 ## found in the key index and counted as a reconciliation's hash and
@@ -6955,7 +6955,7 @@ same_step = |p, o, n| key_of_slot(p.cols, slot_at(p.order, o)) == (p.at.keys.get
 find_step : Placing(r, item), U64 -> (Placing(r, item), Reconcile.Found)
 find_step = |placing, n| {
 	{ at, cols, order, tx, updated, tail, placed, created, hashes, hashed_from: from0, positions: pos0 } = placing
-	key = at.keys.get(n) ?? crash "key"
+	key = at.keys.get(n) ?? crash "internal: Core.key: key"
 	h = hash_str(key)
 	probe = index_probe(cols.index, cols.keys, key, h)
 	(positions, hashed_from) =
@@ -6989,7 +6989,7 @@ place_step = |placing, step| {
 	match step {
 		Keep(o, n) => {
 			slot = slot_at(order, o)
-			(c2, u) = keep_row_n(cols, slot, list.get(n) ?? crash "row", row_bit)
+			(c2, u) = keep_row_n(cols, slot, list.get(n) ?? crash "internal: Core.place_step: row", row_bit)
 			n_new = list.len()
 			if o == n {
 				{ at, cols: c2, order, tx, updated: updated + u, tail, placed, created, hashes, hashed_from, positions }
@@ -7002,7 +7002,7 @@ place_step = |placing, step| {
 		Create(n, before) => {
 			hash = if (!hashes.is_empty() and n >= hashed_from) hashes.get(n - hashed_from).map_err(|_| Unhashed) else Err(Unhashed)
 			node = node_before(cfg, cols, order, created, before)
-			(c2, slot, t2) = create_row_h(cfg, cols, env, list.get(n) ?? crash "row", keys.get(n) ?? crash "key", node, hash, tx)
+			(c2, slot, t2) = create_row_h(cfg, cols, env, list.get(n) ?? crash "internal: Core.place_step: row", keys.get(n) ?? crash "internal: Core.place_step: key", node, hash, tx)
 			if n == order.len() and tail == 0 {
 				{ at, cols: c2, order: order.append(slot), tx: t2, updated, tail, placed, created: { at: n, slot }, hashes, hashed_from, positions }
 			} else {
@@ -7043,7 +7043,7 @@ placed_order = |{ at: _, cols, order, tx, updated, tail, placed, created: _, has
 		shift = n_old - n_new
 		var $n = n_new - tail
 		while $n < n_new {
-			$order = $order.set($n, $order.get($n + shift) ?? crash "order") ?? crash "order"
+			$order = $order.set($n, $order.get($n + shift) ?? crash "internal: Core.placed_order: order") ?? crash "internal: Core.placed_order: order"
 			$n = $n + 1
 		}
 	} else if n_new > n_old {
@@ -7054,11 +7054,11 @@ placed_order = |{ at: _, cols, order, tx, updated, tail, placed, created: _, has
 		var $n = n_new
 		while $n > n_new - tail {
 			$n = $n - 1
-			$order = $order.set($n, $order.get($n - shift) ?? crash "order") ?? crash "order"
+			$order = $order.set($n, $order.get($n - shift) ?? crash "internal: Core.placed_order: order") ?? crash "internal: Core.placed_order: order"
 		}
 	}
 	for p in placed {
-		$order = $order.set(p.at, p.slot) ?? crash "order"
+		$order = $order.set(p.at, p.slot) ?? crash "internal: Core.placed_order: order"
 	}
 	if $order.len() > n_new {
 		$order = $order.drop_last($order.len() - n_new)
@@ -7089,8 +7089,8 @@ settle = |cfg, cols, env, pass, tx| {
 		# The slot is live, so `set` cannot fail; a fallback naming the column
 		# would make each row copy it under Boxy (see `set_row_route`).
 		$pend = $pend.set(si, Sig.empty) ?? crash "internal: row marks"
-		key = keys.get(si) ?? crash "key"
-		item = items.get(si) ?? crash "item"
+		key = keys.get(si) ?? crash "internal: Core.key: key"
+		item = items.get(si) ?? crash "internal: Core.item: item"
 		row_env = env(key, item)
 		node = rnodes.get(si) ?? crash "internal: row node"
 		$tx = probe_note($tx, EnteredRow(slot))
@@ -7102,12 +7102,12 @@ settle = |cfg, cols, env, pass, tx| {
 			}
 			if hole.live and (echo_dirty or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), m)) {
 				v = (hole.read)(row_env)
-				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "lasts"
+				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.item: lasts"
 				old = prev.get(si) ?? crash "internal: missing row hole observation"
 				$evals = $evals + 1
 				$tx = probe_note($tx, Evaluated({ node, hole: $hi, carried: m, kept: v == old }))
 				if v == old {
-					$lasts = list.set(hole.col, prev) ?? crash "lasts"
+					$lasts = list.set(hole.col, prev) ?? crash "internal: Core.item: lasts"
 				} else {
 					if hole.kind == 5 {
 						id = (binds.get(si) ?? []).get(cfg.plan.mounts.len() + hole.ctl) ?? crash "internal: reference binding"
@@ -7117,7 +7117,7 @@ settle = |cfg, cols, env, pass, tx| {
 						hidx = $hi.to_u8_wrap()
 						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(hidx), v) else put_str(put_u32(c, node).append(hidx), observed_text(v))), node, $hi.to_u16_wrap(), hole.property, v)
 					}
-					$lasts = list.set(hole.col, prev.set(si, v) ?? crash "lasts") ?? crash "lasts"
+					$lasts = list.set(hole.col, prev.set(si, v) ?? crash "internal: Core.item: lasts") ?? crash "internal: Core.item: lasts"
 				}
 			}
 			$hi = $hi + 1
@@ -7127,20 +7127,20 @@ settle = |cfg, cols, env, pass, tx| {
 			Turn(_) => Turn(m)
 		}
 		if cfg.dynamic and (kid_pass == Check or Sig.intersects(kid_mask, m)) {
-			{ list: kl, prev: row_kids } = $kids.replace(si, []) ?? crash "kids"
+			{ list: kl, prev: row_kids } = $kids.replace(si, []) ?? crash "internal: Core.item: kids"
 			var $rk = row_kids
 			var $j = 0.U64
 			while $j < $rk.len() {
-				{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "kid"
+				{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.item: kid"
 				(k2, _, t2) = call(kid, row_env, Changed(kid_pass), probe_note($tx, Entered($j)))
-				$rk = rl.set($j, k2) ?? crash "kid"
+				$rk = rl.set($j, k2) ?? crash "internal: Core.item: kid"
 				$tx = probe_note(t2, Left)
 				$j = $j + 1
 			}
-			$kids = kl.set(si, $rk) ?? crash "kids"
+			$kids = kl.set(si, $rk) ?? crash "internal: Core.item: kids"
 		}
-		{ list: maps, prev: row_shown } = $shown.replace(si, shown_empty) ?? crash "shown column"
-		$shown = maps.set(si, shown_since(row_shown, start, $tx)) ?? crash "shown column"
+		{ list: maps, prev: row_shown } = $shown.replace(si, shown_empty) ?? crash "internal: Core.item: shown column"
+		$shown = maps.set(si, shown_since(row_shown, start, $tx)) ?? crash "internal: Core.item: shown column"
 		$tx = probe_note($tx, Left)
 	}
 	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, count_evals($tx, $evals))
@@ -7159,8 +7159,8 @@ select_changed = |cfg, cols, env, find, pass| {
 	match cols.order.first() {
 		Err(_) => with_sels(cols, plan_selectors(cfg.plan), False)
 		Ok(s0) => {
-			key0 = cols.keys.get(s0.to_u64()) ?? crash "key"
-			item0 = cols.items.get(s0.to_u64()) ?? crash "item"
+			key0 = cols.keys.get(s0.to_u64()) ?? crash "internal: Core.select_changed: key"
+			item0 = cols.items.get(s0.to_u64()) ?? crash "internal: Core.select_changed: item"
 			probe = env(key0, item0)
 			count = cols.order.len()
 			known = cols.known
@@ -7204,8 +7204,8 @@ select_drift = |cfg, cols, env| {
 			if !cols.known {
 				""
 			} else {
-				key0 = cols.keys.get(s0.to_u64()) ?? crash "key"
-				item0 = cols.items.get(s0.to_u64()) ?? crash "item"
+				key0 = cols.keys.get(s0.to_u64()) ?? crash "internal: Core.select_drift: key"
+				item0 = cols.items.get(s0.to_u64()) ?? crash "internal: Core.select_drift: item"
 				probe = env(key0, item0)
 				var $drift = ""
 				var $hi = 0.U64
@@ -7243,7 +7243,7 @@ describe_rows = |cfg, cols, env, tx| {
 	for slot in cols.order {
 		si = slot.to_u64()
 		key = cols.keys.get(si) ?? ""
-		item = cols.items.get(si) ?? crash "item"
+		item = cols.items.get(si) ?? crash "internal: Core.item: item"
 		node = cols.rnodes.get(si) ?? 0
 		$tx = probe_note($tx, RowAt({ slot, node, key: if (key.is_empty()) Str.inspect(item) else key, reads: marks, kids: cols.kid_mask }))
 		$tx = probe_note($tx, NodesHeld([node].concat(cols.binds.get(si) ?? [])))
@@ -7259,7 +7259,7 @@ describe_rows = |cfg, cols, env, tx| {
 		var $rk = cols.kids.get(si) ?? []
 		var $j = 0.U64
 		while $j < $rk.len() {
-			{ list, prev } = $rk.replace($j, noop({})) ?? crash "kid"
+			{ list, prev } = $rk.replace($j, noop({})) ?? crash "internal: Core.item: kid"
 			(_, _, t1) = call(prev, row_env, Describe, probe_note($tx, ChildAt({ index: $j, reads: cols.kid_mask })))
 			$tx = probe_note(t1, Close)
 			$rk = list
@@ -7285,18 +7285,18 @@ each_fire_kid = |cols, row_env, si, path, pos, h, payload, tx| {
 	start = tx.observations.shown.len()
 	j = (path.get(pos + 1) ?? 0).to_u64()
 	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
-	{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "kids"
+	{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "internal: Core.each_fire_kid: kids"
 	if j < row_kids.len() {
-		{ list: rl, prev: kid } = row_kids.replace(j, noop({})) ?? crash "kid"
+		{ list: rl, prev: kid } = row_kids.replace(j, noop({})) ?? crash "internal: Core.each_fire_kid: kid"
 		(k2, out, t3) = call(kid, row_env, Fire(path, pos + 2, h, payload), probe_note(probe_note(tx, EnteredRow(si.to_u32_wrap())), Entered(j)))
 		t2 = probe_note(probe_note(t3, Left), Left)
-		kids2 = kl.set(si, rl.set(j, k2) ?? crash "kid") ?? crash "kids"
+		kids2 = kl.set(si, rl.set(j, k2) ?? crash "internal: Core.each_fire_kid: kid") ?? crash "internal: Core.each_fire_kid: kids"
 		(outer, m) = row_out(out)
-		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "shown column"
-		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "shown column"
+		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.each_fire_kid: shown column"
+		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.each_fire_kid: shown column"
 		({ items, keys, order, free, index, lasts, kids: kids2, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown2, pending_echo, rnodes }, outer, m, t2)
 	} else {
-		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "kids", binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
+		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "internal: Core.each_fire_kid: kids", binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
 	}
 }
 
@@ -7363,7 +7363,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					si = slot.to_u64()
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
-						res = fx ?? crash "fx"
+						res = fx ?? crash "internal: Core.each_inst: fx"
 						(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
 						(each_inst(cfg, rows, ad2, cols), out, t2)
 					} else if !is_live(cols, si) {
@@ -7371,8 +7371,8 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 						# handler: nothing to run.
 						(each_inst(cfg, rows, adopted, cols), Pending(env, Sig.none), tx)
 					} else {
-						key = cols.keys.get(si) ?? crash "key"
-						item = cols.items.get(si) ?? crash "item"
+						key = cols.keys.get(si) ?? crash "internal: Core.each_inst: key"
+						item = cols.items.get(si) ?? crash "internal: Core.each_inst: item"
 						row_env = Row.{ outer: env, key, item }
 						if pos + 1 >= path.len() and !fires(payload) {
 							(c2, t2) = settle(cfg, cols, mk, Turn(Sig.empty), tx)
@@ -7808,7 +7808,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					si = slot.to_u64()
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
-						res = fx ?? crash "fx"
+						res = fx ?? crash "internal: Core.view_inst: fx"
 						(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
 						(view_inst(cfg, shows, q, view, ad2, cols, slots), out, t2)
 					} else if !is_live(cols, si) {
@@ -7816,7 +7816,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						# handler: nothing to run.
 						(view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(env, Sig.none), tx)
 					} else {
-						key = cols.items.get(si) ?? crash "item"
+						key = cols.items.get(si) ?? crash "internal: Core.view_inst: item"
 						row_env = ViewRow.{ outer: env, key }
 						if pos + 1 >= path.len() and !fires(payload) {
 							(c2, t2) = settle(cfg, cols, mk, Turn(Sig.empty), tx)
@@ -8878,7 +8878,7 @@ adopt_deliver : List(Orphan(ctx)), ctx, U32, EffectInput, Tx -> (List(Orphan(ctx
 adopt_deliver = |adopted, env, id, res, tx| {
 	match adopted.find_first_index(|o| o.id == id) {
 		Ok(i) => {
-			o = adopted.get(i) ?? crash "adopted"
+			o = adopted.get(i) ?? crash "internal: Core.adopt_deliver: adopted"
 			run = o.run
 			kept = if (keeps_owned(res)) adopted else adopted.drop_at(i)
 			(e2, m, sk) = run(env, res)
@@ -9127,7 +9127,7 @@ effect_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput,
 effect_deliver = |cfg, last, owned, env, id, res, tx| {
 	match owned.find_first_index(|o| o.id == id) {
 		Ok(i) => {
-			entry = owned.get(i) ?? crash "owned"
+			entry = owned.get(i) ?? crash "internal: Core.effect_deliver: owned"
 			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
 			accepted = accepts_result(cfg.only, id)
 			react = cfg.react
@@ -9219,7 +9219,7 @@ latest_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput,
 latest_deliver = |cfg, last, owned, env, id, res, tx| {
 	match owned.find_first_index(|o| o.id == id) {
 		Ok(i) => {
-			entry = owned.get(i) ?? crash "owned"
+			entry = owned.get(i) ?? crash "internal: Core.latest_deliver: owned"
 			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
 			react = cfg.react
 			next = latest_inst(cfg, last, kept)
@@ -9462,7 +9462,7 @@ resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx
 resource_deliver = |rc, last, s, owned, block, env, id, fx_input, tx| {
 	match owned.find_first_index(|o| o.id == id) {
 		Ok(i) => {
-			entry = owned.get(i) ?? crash "owned"
+			entry = owned.get(i) ?? crash "internal: Core.resource_deliver: owned"
 			kept = if (keeps_owned(fx_input)) owned else owned.drop_at(i)
 			s2 = match fx_input {
 				Final(res, _) => (rc.resolve)(s, entry.a, entry.at, res)
@@ -9940,7 +9940,7 @@ expect {
 	index = Dict.empty()
 		.insert(6.U64, { cell: 6, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a + 1, b), ready: |_| True })
 		.insert(70, { cell: 70, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a, b + 1), ready: |_| True })
-		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "an unwritten table finalizer was invoked", ready: |_| True })
+		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "internal: Core.expect: an unwritten table finalizer was invoked", ready: |_| True })
 	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)) }
 	wrote = Sig.union(Sig.one_cell(6), Sig.one_cell(70))
 	{
@@ -10475,7 +10475,7 @@ expect {
 	(before, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
 	path = match tx_of(before).routes.get(1) ?? NoRoute {
 		Route(route, _) => route
-		_ => crash "the clicked element has a route"
+		_ => crash "internal: Core.expect: the clicked element has a route"
 	}
 	every_turn = |Core.App.(AppBody.({ store: start, root, tx, programs }))| {
 		(root2, out, tx2) = call(root, Root.{ store: Box.box(start) }, Fire(path, 0, 0, Ev([])), bump(start_batch(tx), w_turns, 1))
@@ -10685,7 +10685,7 @@ expect {
 	mounted = Core.mount(Core.controlled_dialog({ label: "Settings", open: Core.const(True), on_close: handler, modal: Modal, attrs: [], children: [] }))
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
-	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_str(put_u32([21], 1).append(6), "modal") and Core.evals(closed) == before + 1 and Core.settled(closed).is_ok()
 }
@@ -10697,7 +10697,7 @@ expect {
 	mounted = Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] }))]))
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
-	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_str(put_u32([22], 2).append(0), "true") and Core.evals(closed) == before + 1 and Core.settled(closed).is_ok()
 }
@@ -10709,7 +10709,7 @@ expect {
 expect {
 	view = Core.state(["a", "b"], |rows| Core.element("main", [], [Core.each(rows.signal().map(|items| Core.Rows.distinct(items, |key| key)), |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: rows.update(|list| list.drop_first(1)).lift_row(), dismiss: Auto, attrs: [], children: [] }))]))
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
-	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_u32([5], 2) and Core.settled(closed).is_ok()
 }
@@ -10722,7 +10722,7 @@ expect {
 	plan = |_| { keep: |_, _| Bool.True, sort: |k, _| k }
 	view = Core.element("main", [], [Core.table_view(todos, { query: Core.const({}), plan, window: Core.const({ start: 0, count: 10 }) }, |key, _| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: Core.store_handler_by(key, |k, _| [todos.update(|t| t.remove(k))]), dismiss: Auto, attrs: [], children: [] }))])
 	(clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
-	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_u32([5], 2) and Core.settled(closed).is_ok()
 }
@@ -10975,7 +10975,7 @@ expect {
 	mounted = Core.mount(view)
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
-	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_str(put_u32([21], 1).append(6), "modal") and Core.evals(closed) == before + 2 and Core.settled(closed).is_ok()
 }
@@ -10987,7 +10987,7 @@ expect {
 	mounted = Core.mount(view)
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
-	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_u32([5], 3) and Core.evals(closed) == before + 2 and Core.settled(closed).is_ok()
 }
@@ -11012,7 +11012,7 @@ expect {
 	mounted = Core.mount(view)
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
-	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_str(put_u32([21], 1).append(7), "true") and Core.evals(closed) == before + 2 and Core.settled(closed).is_ok()
 }
@@ -11023,7 +11023,7 @@ expect {
 	mounted = Core.mount(view)
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
-	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "UTF8")
+	closed = Core.event(clean, 1, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
 	commands.drop_first(1) == put_str(put_u32([21], 1).append(7), "true") and Core.evals(closed) == before + 2 and Core.settled(closed).is_ok()
 }
@@ -11113,11 +11113,11 @@ expect {
 		),
 	)
 	opened = Core.event(Core.mount(view), 1, 0, "")
-	first_nested = ((tx_of(opened).fx.refs.get("nested-b") ?? []).first() ?? crash "nested b").node
-	second_nested = ((tx_of(opened).fx.refs.get("nested-a") ?? []).first() ?? crash "nested a").node
-	first = ((tx_of(opened).fx.refs.get("first-a") ?? []).first() ?? crash "first a").node
+	first_nested = ((tx_of(opened).fx.refs.get("nested-b") ?? []).first() ?? crash "internal: Core.expect: nested b").node
+	second_nested = ((tx_of(opened).fx.refs.get("nested-a") ?? []).first() ?? crash "internal: Core.expect: nested a").node
+	first = ((tx_of(opened).fx.refs.get("first-a") ?? []).first() ?? crash "internal: Core.expect: first a").node
 	(c0, _) = Core.take_cmds(opened, [])
-	echoed = Core.event(c0, first, 0, Str.from_utf8([1]) ?? crash "UTF8")
+	echoed = Core.event(c0, first, 0, Str.from_utf8([1]) ?? crash "internal: Core.expect: UTF8")
 	(clean, echo_commands) = Core.take_cmds(echoed, [])
 	moved = Core.event(clean, 1, 0, "")
 	(_, commands) = Core.take_cmds(moved, [])
@@ -11271,7 +11271,7 @@ expect {
 				[
 					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 1 }))], []),
 					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 2, out: value.out.post(7.U64) }))], []),
-					Core.on_post_by(state.signal().map(|value| value.out), state.signal().map(|value| if (value.value == 2) value.value else crash "reading sampled without a post"), |value, item| [Core.command(ServiceCommand(Services.command({ kind: 100, payload: "${value.to_str()}:${item.to_str()}".to_utf8(), handles: [] })))], Core.ignore({})),
+					Core.on_post_by(state.signal().map(|value| value.out), state.signal().map(|value| if (value.value == 2) value.value else crash "internal: Core.expect: reading sampled without a post"), |value, item| [Core.command(ServiceCommand(Services.command({ kind: 100, payload: "${value.to_str()}:${item.to_str()}".to_utf8(), handles: [] })))], Core.ignore({})),
 				],
 			),
 		),
@@ -11405,7 +11405,7 @@ test_ask = |delivery| Core.make_ask(
 	|result| match result {
 		ServiceResult(_) => Ok({})
 		Refused => Err(Refused)
-		_ => crash "the fixture received an unexpected result"
+		_ => crash "internal: Core.test_ask: the fixture received an unexpected result"
 	},
 )
 
@@ -11677,7 +11677,7 @@ expect {
 		|root| {
 			(state, commands, _) = (program.init)(Core.write_mount_raw([], root, Legacy))
 			if Core.settled(state).is_err() {
-				crash "root-context program did not settle"
+				crash "internal: Core.expect: root-context program did not settle"
 			}
 			commands.get(14)
 		},
@@ -11730,8 +11730,8 @@ expect {
 ## child_enclosing refuses with the construction site.
 expect {
 	svg = child_enclosing(root_enclosing, { name: resolve_element(Web.Tag.from_str("svg")?, root_enclosing), site: [], placement: "", describe: || "" })
-	locals = ["xlink:x", "xml:foo", "xmlns:foo"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "test: raw name", svg))
-	refused = [":foo", "Xlink:x", "_a:b"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "test: raw name", svg))
+	locals = ["xlink:x", "xml:foo", "xmlns:foo"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "internal: Core.expect: test: raw name", svg))
+	refused = [":foo", "Xlink:x", "_a:b"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "internal: Core.expect: test: raw name", svg))
 	locals.all(|name| name.namespace() == Explicit(Svg) and name.prefix() == Unprefixed and name.local().contains(":")) and refused.all(|name| name.namespace() == Inherit)
 }
 
@@ -12072,14 +12072,14 @@ expect {
 	mounted = Core.mount_store(0, Core.no_store, Fragment([first, second]))
 	g1 = match Core.startup_opportunity(mounted) {
 		Some(value) => value
-		None => crash "expected initial task"
+		None => crash "internal: Core.expect: expected initial task"
 	}
 	(a1, _) = Core.take_cmds(mounted, [])
 	a2 = Core.opportunity(a1, g1)
 	q2 = (tx_of(a2)).fx.startup
 	g2 = match Core.startup_opportunity(a2) {
 		Some(value) => value
-		None => crash "expected next task"
+		None => crash "internal: Core.expect: expected next task"
 	}
 	# first's nested site appends behind the second existing owner.
 	owner2 = q2.ready.get(q2.head)?
@@ -12103,7 +12103,7 @@ expect {
 ## Cold admission uses expanded identities; foreign same-local attributes and
 ## SVG hyphenated names remain ordinary. Row plans carry the same early refusal.
 expect {
-	resolve = |text| resolve_element(Web.Tag.from_str(text) ?? crash "test tag", root_enclosing)
+	resolve = |text| resolve_element(Web.Tag.from_str(text) ?? crash "internal: Core.expect: test tag", root_enclosing)
 	plain = cold_element_problem(resolve("div"), []).is_empty()
 	custom = !cold_element_problem(resolve("x-control"), []).is_empty()
 	selected = !cold_element_problem(resolve("selectedcontent"), []).is_empty()
@@ -12266,13 +12266,13 @@ expect {
 										None => [7]
 									}
 									if reason != expected {
-										crash "bad test service refusal"
+										crash "internal: Core.expect: bad test service refusal"
 									}
 									Ok({})
 								}
-								_ => crash "expected local service refusal"
+								_ => crash "internal: Core.expect: expected local service refusal"
 							}
-							_ => crash "admission cap ran before the platform budget"
+							_ => crash "internal: Core.expect: admission cap ran before the platform budget"
 						},
 					),
 			)
@@ -12283,7 +12283,7 @@ expect {
 		fixture,
 		|adapter| {
 			if adapter != put_section([], 200, [1]) {
-				crash "test service budget did not receive opaque platform boot bytes"
+				crash "internal: Core.expect: test service budget did not receive opaque platform boot bytes"
 			}
 			|{ kind, payload }| if (kind == 900 and payload.len() > 1) Refused([7]) else None
 		},
@@ -12315,10 +12315,10 @@ TestFrameAsker := [Live].{
 			Answered({ tag: 1, payload, handles: [] }) => Ok(Str.from_utf8(payload) ?? "bad-utf8")
 			Answered({ tag: 2, payload, handles: [] }) => Err(Str.from_utf8(payload) ?? "bad-utf8")
 			Refused => Err("refused")
-			_ => crash "test frame asker received unexpected service outcome"
+			_ => crash "internal: Core.expect: test frame asker received unexpected service outcome"
 		}
 		Refused => Err("refused")
-		_ => crash "test frame asker received unrelated result"
+		_ => crash "internal: Core.expect: test frame asker received unrelated result"
 	}
 }
 
@@ -12348,7 +12348,7 @@ expect {
 	fold_update = |layer, _input, frame| match frame {
 		{ tag: 10, payload: [code], handles: [] } => { ..layer, request: Waiting(code) }
 		{ tag: 11, payload: [], handles: [] } => { ..layer, request: Running }
-		_ => crash "unexpected update frame"
+		_ => crash "internal: Core.expect: unexpected update frame"
 	}
 	settle_answer = |_, _, res| match res {
 		Ok(text) => { request: Idle, answer: Answered(text) }
@@ -12691,7 +12691,7 @@ expect {
 	all_256 = { a: sixty_four({}), b: sixty_four({}), c: sixty_four({}), d: sixty_four({}) }.Core.Cells.map(|h| h.a.concat(h.b).concat(h.c).concat(h.d))
 	store = Core.store_of(WideStoreTag.WideStoreTag, all_256)
 	cs = store.cells()
-	at = |i| cs.get(i) ?? crash "wide store cell"
+	at = |i| cs.get(i) ?? crash "internal: Core.expect: wide store cell"
 	c10 = at(10)
 	c34 = at(34)
 	c74 = at(74)

@@ -232,17 +232,17 @@ expect {
 	for key in keys {
 		$index = $index.insert({ key, value: key })
 		if !$index.is_valid() {
-			crash "index insertion invariant"
+			crash "internal: ReadyIndex.expect: index insertion invariant"
 		}
 	}
 	$index = $index.insert({ key: 1, value: 9 })
 	if $index.len() != keys.len() or $index.get(1) != Ok(9) {
-		crash "index overwrite changed count or failed lookup"
+		crash "internal: ReadyIndex.expect: index overwrite changed count or failed lookup"
 	}
 	for key in keys {
 		$index = $index.remove(key)
 		if !$index.is_valid() or $index.contains(key) {
-			crash "index removal invariant"
+			crash "internal: ReadyIndex.expect: index removal invariant"
 		}
 	}
 	$index == ReadyIndex.empty()
@@ -267,7 +267,7 @@ expect {
 	var $live_removals = 0.U64
 	var $reinsertions = 0.U64
 	for turn in 0.U64..<96 {
-		key = keys.get((turn * 7) % keys.len()) ?? crash "fixed key position"
+		key = keys.get((turn * 7) % keys.len()) ?? crash "internal: ReadyIndex.expect: fixed key position"
 		if (turn // keys.len()) % 3 == 0 {
 			if $model.contains(key) {
 				$live_removals = $live_removals + 1
@@ -284,11 +284,11 @@ expect {
 			$model = $model.insert(key, turn)
 		}
 		if !$index.is_valid() or $index.len() != $model.len() {
-			crash "ready index structure or live count differs from finite map"
+			crash "internal: ReadyIndex.expect: ready index structure or live count differs from finite map"
 		}
 		for probe in keys.concat([42, 0x8000000000000042]) {
 			if $index.get(probe) != $model.get(probe).map_err(|_| Missing) or $index.contains(probe) != $model.contains(probe) {
-				crash "ready index lookup differs from finite map"
+				crash "internal: ReadyIndex.expect: ready index lookup differs from finite map"
 			}
 		}
 	}

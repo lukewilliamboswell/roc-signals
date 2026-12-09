@@ -195,7 +195,7 @@ admit = |m, k, c, kind| {
 		# G asks for 300 ms (odd c) or c * 250 s, capped at 600 s; H for none
 		asked = if (c % 2 == 1) 300 else c * 250000
 		timeout = if (kind == G) (if (asked > 600000) 600000 else asked.to_u32_wrap()) else 0
-		{ ..m, next: id + 1, issued: m.issued + 1, live: m.live.append({ id, k, c, at: 0, kind, orphan: False }), fx: m.fx.append(Http(id, "GET", url, headers, "", timeout, { cache: "default", credentials: "same-origin", progress_ms: 0 })) }
+		{ ..m, next: id + 1, issued: m.issued + 1, live: m.live.append({ id, k, c, at: 0, kind, orphan: False }), fx: m.fx.append(Http(id, "GET", url, headers, "", timeout, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608)) }
 	}
 }
 
@@ -269,11 +269,11 @@ issue_l = |m, q| {
 	if q == 0 {
 		m
 	} else if q % 4 == 1 {
-		admit_x(m, k_l, q, Lh, |id| Http(id, "GET", url, [], "", 5000, { cache: "default", credentials: "same-origin", progress_ms: 0 }), RefL)
+		admit_x(m, k_l, q, Lh, |id| Http(id, "GET", url, [], "", 5000, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608), RefL)
 	} else if q % 4 == 2 {
 		admit_x(m, k_l, q, Li, |id| Interval(id, 500), RefL)
 	} else if q % 4 == 3 {
-		m1 = admit_x(m, k_l, q, Lh, |id| Http(id, "GET", url, [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }), RefL)
+		m1 = admit_x(m, k_l, q, Lh, |id| Http(id, "GET", url, [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608), RefL)
 		{ ..m1, queue: m1.queue.concat([{ k: k_l, c: q, at: 1, what: SelfL }, { k: k_l, c: q, at: 2, what: SelfL }]) }
 	} else {
 		m
@@ -287,9 +287,9 @@ issue_r = |m, r| {
 	if r == 0 {
 		m
 	} else if r % 3 == 1 {
-		admit_x(m, k_r, r, Rh, |id| Http(id, "GET", url, [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }), RefR)
+		admit_x(m, k_r, r, Rh, |id| Http(id, "GET", url, [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608), RefR)
 	} else if r % 3 == 2 {
-		m1 = admit_x(m, k_r, r, Rh, |id| Http(id, "GET", url, [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }), RefR)
+		m1 = admit_x(m, k_r, r, Rh, |id| Http(id, "GET", url, [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608), RefR)
 		admit_x(m1, k_r, r, Rt, |id| Timer(id, 100), RefR)
 	} else {
 		m1 = admit_x(m, k_r, r, Ri, |id| Interval(id, 700), RefR)
@@ -364,7 +364,7 @@ issue_x = |m, g| {
 	var $m = m
 	var $at = 0
 	for input in FxApp.inputs_x(g) {
-		$m = admit_at($m, { k: k_x, c: g, at: $at }, Xh, |id| Http(id, "GET", "/x/${input.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }), RefX)
+		$m = admit_at($m, { k: k_x, c: g, at: $at }, Xh, |id| Http(id, "GET", "/x/${input.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608), RefX)
 		$at = $at + 1
 	}
 	$m
@@ -463,7 +463,7 @@ model_post : M -> M
 model_post = |m| {
 	posts = m.posts + 1
 	item = posts // 2
-	drain(admit_x({ ..m, posts }, k_o, item, Oh, |id| Http(id, "GET", "/o/${item.to_str()}?q=${m.q.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }), RefO))
+	drain(admit_x({ ..m, posts }, k_o, item, Oh, |id| Http(id, "GET", "/o/${item.to_str()}?q=${m.q.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608), RefO))
 }
 
 ## The query changes (a click or L's own follow-up): L supersedes, then
@@ -1365,7 +1365,7 @@ run_progress = |bytes| {
 				id = $next
 				$next = $next + 1
 				$live = $live.append({ id, query: $query, orphan: False })
-				$wanted = $wanted.append(Http(id, "GET", "/progress/${$query.to_str()}", [], "", 0, { cache: "no-store", credentials: "include", progress_ms: 16 }))
+				$wanted = $wanted.append(Http(id, "GET", "/progress/${$query.to_str()}", [], "", 0, { cache: "no-store", credentials: "include", progress_ms: 16 }, 8388608))
 			}
 			label = if (toggle) "toggle" else "query"
 			index = SpecRunner.find($dom, Text(label)) ?? crash "progress model button absent"
