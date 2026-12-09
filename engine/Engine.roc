@@ -7,6 +7,7 @@ import OrderedTableCore
 import EntryRoutes
 import SignalCore
 import Services
+import Sig
 
 ## The authoring API of the roc-signals web platform: the reactive engine as an
 ## app sees it.
@@ -1802,26 +1803,26 @@ expect {
 ## declared dependencies; explicit text conversion combines differing types.
 expect {
 	count : Engine.Signal(U64, U64)
-	count = SignalCore.varying({ mask: 1, read: |value| value, sel: NoSel })
+	count = SignalCore.varying({ mask: Sig.bit(0), read: |value| value, sel: NoSel })
 	caption : Engine.Signal(U64, Str)
 	caption = "count ${count}!"
 	mixed : Engine.Signal(U64, Str)
 	mixed = "${Engine.const("count")} ${count.to_text_signal()}"
 	value = core_signal(caption)
-	{ mask: value.mask, text: (value.read)(7), mixed: (core_signal(mixed).read)(7) } == { mask: 1.U128, text: "count 7!", mixed: "count 7" }
+	{ mask: value.mask, text: (value.read)(7), mixed: (core_signal(mixed).read)(7) } == { mask: Sig.bit(0), text: "count 7!", mixed: "count 7" }
 }
 
 ## map2 keeps a varying row's selection when its other input is truly fixed.
 expect {
 	row : Engine.Signal(Engine.Row(Core.Root({}), {}), Str)
-	row = Engine.keyed(SignalCore.varying({ mask: 8, read: |_| "A", sel: NoSel }), "yes", "no").select()
+	row = Engine.keyed(SignalCore.varying({ mask: Sig.bit(3), read: |_| "A", sel: NoSel }), "yes", "no").select()
 	joined = row.map2(Engine.const("!"), |seen, ending| "${seen}${ending}")
 	value = core_signal(joined)
 	selection = match value.sel {
 		Sel(mask, _) => mask
-		NoSel => 0
+		NoSel => Sig.empty
 	}
-	{ selection, mask: value.mask, text: (value.read)(Row.{ outer: Root.{ store: {} }, key: "A", item: {} }) } == { selection: 8.U128, mask: 0.U128, text: "yes!" }
+	{ selection, mask: value.mask, text: (value.read)(Row.{ outer: Root.{ store: Box.box({}) }, key: "A", item: {} }) } == { selection: Sig.bit(3), mask: Sig.empty, text: "yes!" }
 }
 
 ## Fixed text, ordinary attributes and block properties use their existing

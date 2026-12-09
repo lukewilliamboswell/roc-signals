@@ -48,8 +48,11 @@ back by the engine.
 
 A site's environment is a typed context:
 
-- `Root(st)` — the top of the tree. It carries the program's store, whose
-  store type is `st` (`{}` for a program without one).
+- `Root(st)` — the top of the tree. It carries a boxed handle (`Box(st)`) to
+  the program's store, whose store type is `st` (`{}` for a program without
+  one), so nested `In`, `Row` and `ViewRow` environments carry a pointer-sized
+  reference rather than copying the store struct by value across site
+  traversals.
 - `In(outer, s)` — inside a state, derived or asynchronous layer of type `s`.
 - `Row(outer, item)` — inside one row of an `each` site: its text key and
   its item.
@@ -96,14 +99,16 @@ selections remain varying.
 
 A varying `Core.Signal(ctx, a)` is `{ mask, read, sel }`: a signature of
 what it reads, a reader from the environment, and an optional keyed selector.
-A signature has two words. The layers' word has a bit for each layer index
-and the cells' word a bit for each cell's position in the store, each taken
-modulo the width of its word. A signature can only over-approximate: two
-layers far enough apart on one path, or two cells far enough apart in the
-store, share a bit, and a shared bit costs an evaluation that equality
-pruning then discards. A reader of something that changed is never skipped.
-A cell never shares a bit with a layer, so a store of any size leaves the
-precision of local state as it was, and layers nest without a limit.
+A signature is a fixed-width inline bitset of five 64-bit words (no heap
+allocation): one 64-bit word for layer indices (modulo 64) and four 64-bit
+words (256 bits) for store cell positions (modulo 256). The first 256 cells of
+a store each have a distinct signature bit, so medium and large stores suffer
+no mod-64 false-positive wakeups. A signature can only over-approximate: two
+layers 64 apart on one path, or two cells 256 apart in the store, share a bit,
+and a shared bit costs an evaluation that equality pruning then discards. A
+reader of something that changed is never skipped. A cell never shares a bit
+with a layer, so a store of any size leaves the precision of local state as it
+was, and layers nest without a limit.
 
 Text literals produce constant text signals. Interpolation parts provide
 `to_text_signal`; one literal has one part type, with explicit conversion for
@@ -124,12 +129,14 @@ retain their required machinery. Constant recognition invents no reference or
 absence representation and changes no wire counter's meaning.
 
 **Write sets.** What an event wrote is kept exactly wherever exactness
-decides something. A write set names the layers written by index, without
-wrapping, and carries the cells' word beside them. Which site settles a
-written layer, what a site hands up, and what a reparented reaction may still
-touch are all read from the set, never from a signature. Only the root
-settles cells, so for them the word is enough: a write to one cell also
-visits the readers of a cell that shares its bit, and they prune.
+decides something. A write set names both the layers written by index and the
+store cells written by position, without wrapping. Which site settles a
+written layer, what a site hands up, what a reparented reaction may still
+touch, and which table cells rearm at end of turn are all read from the exact
+set, never from a signature. Only the root settles cells, refreshing their
+readers through the 256-bit cell signature: a write to one cell can also
+visit the readers of a cell 256 positions away that shares its bit, and they
+prune.
 
 A `State(ctx, s)` is a piece of state as one context sees it, local or
 shared. It is a lens (`get`, `modify`) with what a read of it listens to
@@ -189,8 +196,9 @@ to carry it.
   write: a table started this way has no changes.
 - **Held beside the sites.** The instance is the store's one holder. It holds
   the store as plain data beside its site tree, never inside a site's closure.
-  Each root call moves it into the root context and returns it with the write
-  set, so a write at any depth receives its cell's value uniquely owned. The
+  Each turn moves it into one `Root` box (`Box(st)`) for its root calls and
+  unboxes it back at turn end, so nested scopes stay pointer-sized while a
+  write at any depth still receives its cell's value uniquely owned. The
   platform's `Program(st)` carries that storage type through mount and
   events without exposing engine state. The platform's `requires` clause
   binds `Store` to the type inferred from the app's `main`; no separate
@@ -227,9 +235,11 @@ value differs from the last one, and
 descends only into children whose signature intersects `m`. A site's reads
 are computed statically (`elem_reads`) without mounting it, including the
 reads of branches that are not currently mounted, so a conditional listens to
-everything it could need. A layer site's reads include its own layer and the
-layers below it: a pass from above reaches a changed layer only through the
-signatures of the sites above it.
+everything it could need. A layer site (`state`, `derive`, `resource`) strips
+its own layer's bit below depth 64 from the reads it reports above it, because
+no pass from above carries that layer's bit; below depth 64 a local-only state
+reports an empty signature upward, and layer sites skip reconstructing `In` on
+turn passes that do not intersect their block's reads.
 
 An element takes one handler per event type, whatever its policies or payload
 kind. Two handlers for one event type on one
