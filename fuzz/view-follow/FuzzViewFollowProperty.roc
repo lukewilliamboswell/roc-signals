@@ -105,16 +105,20 @@ first_window = { start: 1, count: 4 }
 
 # ---------------------------------------------------------------- queries
 
-## The four queries a session moves between.
-Rank := [Asc(U64, U64), Desc(U64, U64)].{
+## The six queries a session moves between, including two tie-producing
+## orders whose equal sort values are broken by the table's entry serial.
+Rank := [Asc(U64, U64), Desc(U64, U64), Tie(U64)].{
 	is_eq : _
 
 	order_relative_to : Rank, Rank -> [Before, Same, After]
 	order_relative_to = |left, right| match (left, right) {
 		(Asc(a1, a2), Asc(b1, b2)) => ascending((a1, a2), (b1, b2))
 		(Desc(a1, a2), Desc(b1, b2)) => descending((a1, a2), (b1, b2))
-		(Asc(_, _), Desc(_, _)) => Before
-		(Desc(_, _), Asc(_, _)) => After
+		(Tie(a), Tie(b)) => if (a < b) Before else if (a > b) After else Same
+		(Asc(_, _), _) => Before
+		(_, Asc(_, _)) => After
+		(Desc(_, _), Tie(_)) => Before
+		(Tie(_), Desc(_, _)) => After
 	}
 }
 
@@ -127,11 +131,13 @@ descending : (U64, U64), (U64, U64) -> [Before, Same, After]
 descending = |a, b| ascending(b, a)
 
 plan : U64 -> Plan
-plan = |q| match q % 4 {
+plan = |q| match q % 6 {
 	0 => { keep: |_, _| Bool.True, sort: |key, _| Rank.Asc(0, key) }
 	1 => { keep: |_, row| row % 2 == 0, sort: |key, row| Rank.Asc(row, key) }
 	2 => { keep: |_, _| Bool.True, sort: |key, row| Rank.Desc(row, key) }
-	_ => { keep: |_, row| row >= 2, sort: |key, _| Rank.Desc(0, key) }
+	3 => { keep: |_, row| row >= 2, sort: |key, _| Rank.Desc(0, key) }
+	4 => { keep: |_, _| Bool.True, sort: |_, row| Rank.Tie(row % 3) }
+	_ => { keep: |_, row| row % 2 == 0, sort: |_, row| Rank.Tie(row // 4) }
 }
 
 # ------------------------------------------------------------- the codec
@@ -170,7 +176,7 @@ step_at = |bytes, at| {
 		if (head // 2) % 2 == 1 {
 			q = byte(bytes, $next)?
 			$next = $next + 1
-			Ok(q % 4)
+			Ok(q % 6)
 		} else {
 			Err(Same)
 		}
@@ -257,27 +263,49 @@ step_bytes = |out, step| {
 
 # --------------------------------------------------------------- the model
 
+## One row in the model with its monotonic table entry serial.
+ModelRow : { key : U64, row : U64, serial : U64 }
+
 by_key : (U64, U64), (U64, U64) -> [Before, Same, After]
 by_key = |(a, _), (b, _)| if (a < b) Before else if (a > b) After else Same
 
-rget : List((U64, U64)), U64 -> Try(U64, [Missing])
-rget = |rows, key| match rows.find_first(|(k, _)| k == key) {
-	Ok((_, row)) => Ok(row)
+by_row_key : ModelRow, ModelRow -> [Before, Same, After]
+by_row_key = |a, b| if (a.key < b.key) Before else if (a.key > b.key) After else Same
+
+serialised : List((U64, U64)) -> { rows : List(ModelRow), next_serial : U64 }
+serialised = |pairs| {
+	var $rows = List.with_capacity(pairs.len())
+	var $serial = 0.U64
+	for (key, row) in pairs {
+		$rows = $rows.append({ key, row, serial: $serial })
+		$serial = $serial + 1
+	}
+	{ rows: $rows.sort_with(by_row_key), next_serial: $serial }
+}
+
+rget : List(ModelRow), U64 -> Try(ModelRow, [Missing])
+rget = |rows, key| match rows.find_first(|entry| entry.key == key) {
+	Ok(entry) => Ok(entry)
 	Err(_) => Err(Missing)
 }
 
-## The model's rows within a turn, with the keys written and whether the
-## table was rewritten whole.
-Written : { rows : List((U64, U64)), keys : List(U64), whole : Bool }
+## The model's rows within a turn, with its next entry serial, the keys written
+## and whether the table was rewritten whole.
+Written : { rows : List(ModelRow), next_serial : U64, keys : List(U64), whole : Bool }
 
 note : Written, U64, Try(U64, [Missing]) -> Written
 note = |t, key, after| {
-	without = t.rows.drop_if(|(k, _)| k == key)
-	rows = match after {
-		Ok(row) => without.append((key, row)).sort_with(by_key)
-		Err(Missing) => without
+	existing = rget(t.rows, key)
+	without = t.rows.drop_if(|entry| entry.key == key)
+	(rows, next_serial) = match after {
+		Ok(row) =>
+			match existing {
+				Ok(old) => (without.append({ key, row, serial: old.serial }).sort_with(by_row_key), t.next_serial)
+				Err(Missing) => (without.append({ key, row, serial: t.next_serial }).sort_with(by_row_key), t.next_serial + 1)
+			}
+		Err(Missing) => (without, t.next_serial)
 	}
-	{ ..t, rows, keys: if (t.keys.contains(key)) t.keys else t.keys.append(key) }
+	{ ..t, rows, next_serial, keys: if (t.keys.contains(key)) t.keys else t.keys.append(key) }
 }
 
 model_op : Written, Op -> Written
@@ -288,24 +316,35 @@ model_op = |t, op| {
 		Put(k, r) => note(t, k, Ok(r))
 		Replace(k, r) => if (present(k)) note(t, k, Ok(r)) else t
 		Update(k) => match rget(t.rows, k) {
-			Ok(r) => note(t, k, Ok(bump(r)))
+			Ok(entry) => note(t, k, Ok(bump(entry.row)))
 			Err(Missing) => t
 		}
 		Remove(k) => if (present(k)) note(t, k, Err(Missing)) else t
 		Fill(k, n) => run_of(k, n).fold(t, |acc, key| note(acc, key, Ok((key + n) % row_space)))
 		Clear(k, n) => run_of(k, n).fold(t, |acc, key| if (rget(acc.rows, key).is_ok()) note(acc, key, Err(Missing)) else acc)
-		All => { ..t, rows: t.rows.map(|(k, r)| (k, bump(r))), whole: Bool.True }
+		All => { ..t, rows: t.rows.map(|entry| { ..entry, row: bump(entry.row) }), whole: Bool.True }
 	}
 }
 
-## The keys a query keeps, in its order: a filter and a sort of the rows.
-spec_keys : U64, List((U64, U64)) -> List(U64)
+## The keys a query keeps, in its order: a filter and a sort of the rows,
+## breaking equal sort ties by table entry serial.
+spec_keys : U64, List(ModelRow) -> List(U64)
 spec_keys = |q, rows| plan_keys(plan(q), rows)
 
 ## The keys a plan keeps, in its order.
-plan_keys : Plan, List((U64, U64)) -> List(U64)
+plan_keys : Plan, List(ModelRow) -> List(U64)
 plan_keys = |{ keep, sort }, rows| {
-	rows.keep_if(|(k, r)| keep(k, r)).map(|(k, r)| (sort(k, r), k)).sort_with(|(a, _), (b, _)| a.order_relative_to(b)).map(|(_, k)| k)
+	rows
+		.keep_if(|entry| keep(entry.key, entry.row))
+		.map(|entry| (sort(entry.key, entry.row), entry.serial, entry.key))
+		.sort_with(
+			|(sa, na, _), (sb, nb, _)| match sa.order_relative_to(sb) {
+				Before => Before
+				After => After
+				Same => if (na < nb) Before else if (na > nb) After else Same
+			},
+		)
+		.map(|(_, _, k)| k)
 }
 
 spec_window : List(U64), Window -> List(U64)
@@ -414,7 +453,7 @@ changed_key = |change| match change {
 }
 
 ## The rules after one turn the site took part in.
-check : { site : Site, after : Site, changes : List(Change), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, table : Table(U64, U64), rows : List((U64, U64)), window : Window, written : List(U64), every : Bool, want_how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], recorded : U64 } -> Try({}, Str)
+check : { site : Site, after : Site, changes : List(Change), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, table : Table(U64, U64), rows : List(ModelRow), window : Window, written : List(U64), every : Bool, want_how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], recorded : U64 } -> Try({}, Str)
 check = |{ site, after, changes, how, placed, table, rows, window, written, every, want_how, recorded }| {
 	keys = spec_keys(after.q, rows)
 	shown = spec_window(keys, window)
@@ -475,7 +514,7 @@ drawn_rules = |{ before, shown, changes, written, every }| {
 ## a modifier; otherwise it has missed writes.
 expected_how : List(Written) -> { how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], last : Written }
 expected_how = |since| {
-	none = { rows: [], keys: [], whole: Bool.False }
+	none = { rows: [], next_serial: 0, keys: [], whole: Bool.False }
 	last = since.last() ?? none
 	changed = since.keep_if(|w| w.whole or !w.keys.is_empty())
 	how =
@@ -493,39 +532,42 @@ expected_how = |since| {
 	{ how, last }
 }
 
-## A session between turns: the table, the model's rows, the site and its
-## window, the turns that wrote the table since the site last followed it,
-## and the tally so far.
-Session : { table : Table(U64, U64), rows : List((U64, U64)), site : Site, window : Window, since : List(Written), tally : Tally }
+## A session between turns: the table, the model's rows (with serials), the site
+## and its window, the turns that wrote the table since the site last followed
+## it, and the tally so far.
+Session : { table : Table(U64, U64), rows : List(ModelRow), next_serial : U64, site : Site, window : Window, since : List(Written), tally : Tally }
 
 ## A session's start.
 first_session : Session
 first_session = {
-	table: first_table,
-	rows: first_rows,
-	site: { view: View.build(first_table, { query: plan(0), window: first_window, limit: 4, site: "view-follow" }), q: 0, drawn: spec_window(spec_keys(0, first_rows), first_window) },
-	window: first_window,
-	since: [],
-	tally: no_tally,
+	started = serialised(first_rows)
+	{
+		table: first_table,
+		rows: started.rows,
+		next_serial: started.next_serial,
+		site: { view: View.build(first_table, { query: plan(0), window: first_window, limit: 4, site: "view-follow" }), q: 0, drawn: spec_window(spec_keys(0, started.rows), first_window) },
+		window: first_window,
+		since: [],
+		tally: no_tally,
+	}
 }
 
 ## One turn of a session: the session after it, or the first rule it broke.
 advance : Session, Step -> Try(Session, Str)
 advance = |session, step| {
 	writes = step.fresh.is_ok() or !step.ops.is_empty()
-	start = {
-		rows: match step.fresh {
-			Ok(seed) => fresh_rows(seed).sort_with(by_key)
-			Err(Kept) => session.rows
-		},
-		keys: [],
-		whole: step.fresh.is_ok(),
+	start = match step.fresh {
+		Ok(seed) => {
+			seeded_rows = serialised(fresh_rows(seed))
+			{ rows: seeded_rows.rows, next_serial: seeded_rows.next_serial, keys: [], whole: Bool.True }
+		}
+		Err(Kept) => { rows: session.rows, next_serial: session.next_serial, keys: [], whole: Bool.False }
 	}
 	model = step.ops.fold(start, model_op)
 	table = if (writes) write_table(session.table, step) else session.table
 	since = if (writes) session.since.append(model) else session.since
 	if step.skip and writes {
-		Ok({ ..session, table, rows: model.rows, since })
+		Ok({ ..session, table, rows: model.rows, next_serial: model.next_serial, since })
 	} else {
 		q2 = step.query ?? session.site.q
 		w2 = step.window ?? session.window
@@ -560,7 +602,7 @@ advance = |session, step| {
 			Rebuilt(Behind) => { ..tally, behind: tally.behind + 1 }
 			Unchanged => { ..tally, unchanged: tally.unchanged + 1 }
 		}
-		Ok({ table, rows: model.rows, site: after, window: w2, since: [], tally: if (view.chunk_count() >= 3) { ..counted, split: counted.split + 1 } else counted })
+		Ok({ table, rows: model.rows, next_serial: model.next_serial, site: after, window: w2, since: [], tally: if (view.chunk_count() >= 3) { ..counted, split: counted.split + 1 } else counted })
 	}
 }
 
@@ -618,6 +660,8 @@ small_steps = [
 	{ ..writes([Insert(2, 2)]), fresh: Ok(4) },
 	{ ..writes([]), query: Ok(2) },
 	{ ..writes([]), query: Ok(1) },
+	{ ..writes([]), query: Ok(4) },
+	writes([Remove(0), Insert(0, 0)]),
 	{ ..writes([Put(20, 1)]), window: Ok({ start: 0, count: 2 }) },
 	{ ..writes([]), window: Ok({ start: 2, count: U64.highest }) },
 	{ ..writes([Put(10, 5)]), skip: Bool.True },
@@ -695,11 +739,28 @@ chunks_steps = [
 	{ ..writes([Put(11, 0), Put(12, 4)]), query: Ok(3), window: Ok({ start: 3, count: 5 }) },
 ]
 
+## Equal-sort ties broken by table entry serial: updating a row keeps its
+## serial, removing and reinserting (both same-turn and cross-turn) assigns a
+## fresh serial moving it after earlier tied entries, `update_all` preserves
+## serials, and a fresh table assigns serials in `from_list` order.
+ties_steps : List(Step)
+ties_steps = [
+	{ ..writes([]), query: Ok(4), window: Ok({ start: 0, count: U64.highest }) },
+	writes([Put(0, 3), Replace(5, 3)]),
+	writes([Remove(0), Insert(0, 3)]),
+	writes([Remove(5)]),
+	writes([Insert(5, 3)]),
+	writes([All]),
+	{ ..writes([Put(1, 0), Put(2, 0)]), query: Ok(5) },
+	{ ..writes([Remove(1), Insert(1, 0)]), fresh: Ok(2) },
+]
+
 written_cases : List({ name : Str, steps : List(Step) })
 written_cases = [
 	{ name: "one-change", steps: one_change_steps },
 	{ name: "reasons", steps: reasons_steps },
 	{ name: "chunks", steps: chunks_steps },
+	{ name: "ties", steps: ties_steps },
 ]
 
 expect written_cases.all(|written| steps_of(bytes_of(written.steps)) == written.steps)

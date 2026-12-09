@@ -1,4 +1,5 @@
 import star.Fuzz
+import engine.Core
 import engine.Reconcile
 
 ## The plan of a keyed reconciliation, held to the lists it reconciles:
@@ -418,11 +419,83 @@ creates_a_held_key = |old, new, steps| {
 	Bool.False
 }
 
+## First repeated key in `keys`, or `Err(Unique)` if every key is distinct.
+first_duplicate : List(U64) -> Try(U64, [Unique])
+first_duplicate = |keys| {
+	var $seen = Set.empty()
+	for key in keys {
+		if $seen.contains(key) {
+			return Ok(key)
+		}
+		$seen = $seen.insert(key)
+	}
+	Err(Unique)
+}
+
+## Check `Core.Rows` constructors (`from_list`, `distinct`, `by_position`) and
+## `Core.each` key changes on equal items against the list oracle.
+check_rows : List(U64) -> Try({}, Str)
+check_rows = |keys| {
+	if keys.len() > 64 {
+		return Ok({})
+	}
+	match (Core.Rows.from_list(keys, U64.to_str), first_duplicate(keys)) {
+		(Err(DuplicateKey(got)), Ok(want)) =>
+			if got != want.to_str() {
+				return Err("Rows.from_list refused ${got}, expected first duplicate ${want.to_str()}")
+			}
+		(Ok(built), Err(Unique)) =>
+			if built.to_list() != keys or built.len() != keys.len() {
+				return Err("Rows.from_list did not preserve items or length")
+			}
+		(got, want) => return Err("Rows.from_list ${Str.inspect(got)} disagreed with duplicate oracle ${Str.inspect(want)}")
+	}
+	dedup = Core.Rows.distinct(keys, U64.to_str)
+	want_dedup = distinct_in_order(keys)
+	if dedup.to_list() != want_dedup or dedup.len() != want_dedup.len() {
+		return Err("Rows.distinct did not keep first occurrences in order")
+	}
+	pos = Core.Rows.by_position(keys)
+	if pos.to_list() != keys or pos.len() != keys.len() {
+		return Err("Rows.by_position did not preserve items or length")
+	}
+	if !keys.is_empty() and keys.len() <= 8 and !repeats(keys) {
+		same_a = Core.Rows.from_list(keys, |k| "a-${k.to_str()}") ?? crash "reconcile: distinct keys refused"
+		same_b = Core.Rows.from_list(keys, |k| "b-${k.to_str()}") ?? crash "reconcile: distinct keys refused"
+		if same_a == same_b {
+			return Err("Rows equality ignored changed keys on equal items")
+		}
+		view = Core.state(
+			False,
+			|flipped| Core.element(
+				"div",
+				[Core.on("click", flipped.update(|b| !b))],
+				[
+					Core.each(
+						flipped.signal().map(|b| if (b) same_b else same_a),
+						|row| Core.element("li", [], [Core.state(0.U64, |local| Core.text_s(row.key().lift().map2(local.signal(), |k, n| "${k}:${n.to_str()}")))]),
+					),
+				],
+			),
+		)
+		(m0, _) = Core.take_cmds(Core.mount(view), [])
+		(m1, cmds1) = Core.take_cmds(Core.event(m0, 1, 0, ""), [])
+		if cmds1.is_empty() {
+			return Err("each did not emit DOM commands when keys changed on equal items")
+		}
+		if Core.settled(m1).is_err() {
+			return Err("each was not settled after keys changed on equal items")
+		}
+	}
+	Ok({})
+}
+
 ## The property of one input, as a problem or none.
 check : Input -> Try({}, Str)
 check = |input| {
 	old = old_of(input)
 	new = new_of(input)
+	check_rows(new)?
 	match plan_of(old, new) {
 		Err(DuplicateKey(n)) => {
 			key = new.get(n) ?? 0

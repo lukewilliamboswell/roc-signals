@@ -24,8 +24,12 @@ import harness.EngineTurn
 ## - `Cell`: a decision writes a counter cell read by one text; the
 ##   unrelated work sits under a site of its own, which the root's pass
 ##   skips by its reads.
+## - `CellWord1`: writes cell 0 (`count`, word 0 bit 0) while a direct reader
+##   and n grouped readers read cell 64 (word 1 bit 0, 64 cells away): under
+##   256-cell read signatures they do not collide, so only cell 0's reader
+##   evaluates (`evals == 1`) with constant bytes and instructions.
 ## - `CellFlat`: the same, with the unrelated readers as holes of the root
-##   block itself. The pass makes one 128-bit test of every hole of a block
+##   block itself. The pass makes one read-mask test of every hole of a block
 ##   it refreshes (`engine/Sig.roc`), so its instructions are linear in the
 ##   holes of the blocks on its path, the "static structure on the path";
 ##   it evaluates none of them, and requests no more bytes.
@@ -33,6 +37,9 @@ import harness.EngineTurn
 ##   the unrelated work and n sibling states, each read by a text of its
 ##   own: the pass starts at the written state's site and never visits a
 ##   sibling's readers.
+## - `NestedState`: a local state nested inside outer states over a 73-cell
+##   store holding an n-row table and an n-element list writes only the inner
+##   local state: boxed `Root(st)` never copies the store during traversal.
 ## - `ListCell`: a cell holds a list of n numbers and the decision writes
 ##   one of them, read by one text: the list is written in place.
 ##
@@ -66,7 +73,7 @@ import harness.EngineTurn
 ##   state read beside the cell and a `derive` of the cell read beside the
 ##   state each evaluate once, after every write (design.md, "Glitch
 ##   freedom and ordering").
-Case : [Cell, CellFlat, State, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
+Case : [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
 
 Input : { case : Case, n : U64 }
 
@@ -77,8 +84,9 @@ four = |_| { w: Engine.cell(0.U64), x: Engine.cell(0.U64), y: Engine.cell(0.U64)
 
 sixteen = |_| { w: four({}), x: four({}), y: four({}), z: four({}) }.Engine.Cells.map(|h| h.w.concat(h.x).concat(h.y).concat(h.z))
 
-## The store: 41 cells, each with a read-signature bit of its own (cells 64
-## apart would share one).
+## The store: 73 cells spanning cell words 0 and 1 of the 256-cell read
+## signature. `count` is cell 0 (word 0, bit 0) and `extra` index 23 is cell 64
+## (word 1, bit 0), so writing `count` must not wake readers of cell 64.
 store = Engine.store(
 	CellRoom.CellRoom,
 	{
@@ -92,10 +100,15 @@ store = Engine.store(
 		items: Engine.table(Engine.Table.empty({})),
 		query: Engine.cell({}),
 		many: { l: sixteen({}), r: sixteen({}) }.Engine.Cells.map(|h| h.l.concat(h.r)),
+		extra: { l: sixteen({}), r: sixteen({}) }.Engine.Cells.map(|h| h.l.concat(h.r)),
 	}.Engine.Cells,
 )
 
 cells = store.cells()
+
+## Cell 64 (word 1, bit 0): shares bit position 0 with `cells.count` (cell 0)
+## modulo 64, exercising non-collision across the 256-cell signature words.
+cell_64 = cells.extra.get(23) ?? crash "cell-turn-scaling: extra has 32 cells"
 
 inc : U64 -> U64
 inc = |v| v + 1
@@ -152,6 +165,16 @@ bump = |values| if values.len() <= 7 {
 
 view = |case, n| match case {
 	Cell => Engine.element("div", [], [button(Engine.does([cells.count.update(inc)])), reader(cells.count.signal()), grouped(n)])
+	CellWord1 => Engine.element(
+		"div",
+		[],
+		[
+			button(Engine.does([cells.count.update(inc)])),
+			reader(cells.count.signal()),
+			reader(cell_64.signal()),
+			Engine.state({}, |_| Engine.element("div", [], [Engine.element("ol", [], repeat(n, |_| reader(cell_64.signal())))].concat(unrelated(n)))),
+		],
+	)
 	CellFlat => Engine.element("div", [], [button(Engine.does([cells.count.update(inc)])), reader(cells.count.signal())].concat(unrelated(n)))
 	State => Engine.element(
 		"div",
@@ -159,6 +182,20 @@ view = |case, n| match case {
 		[Engine.state(0.U64, |s| Engine.element("div", [], [button(s.update(inc)), reader(s.signal())]))]
 			.concat(unrelated(n))
 			.concat(repeat(n, |_| Engine.state(0.U64, |t| reader(t.signal())))),
+	)
+	NestedState => Engine.element(
+		"div",
+		[],
+		[
+			Engine.state(
+				0.U64,
+				|outer| Engine.state(
+					0.U64,
+					|inner| Engine.element("div", [], [button(inner.update(inc)), reader(inner.signal()), reader(outer.lift().signal())]),
+				),
+			),
+			grouped(n),
+		],
 	)
 	ListCell => Engine.element("div", [], [button(Engine.does([cells.values.update(bump)])), reader(cells.values.signal().map(|l| l.get(7) ?? 0))])
 	Depth => Engine.element("div", [], [reader(cells.count.signal()), nest(n, || button(Engine.does([cells.count.update(inc)])))])
@@ -230,8 +267,10 @@ mounted = |case| |n| EngineTurn.mount(program({ case, n }), { before: ["turn"], 
 name_of : Case -> Str
 name_of = |case| match case {
 	Cell => "cell"
+	CellWord1 => "cell-word1"
 	CellFlat => "cell-flat"
 	State => "state"
+	NestedState => "nested-state"
 	ListCell => "list-cell"
 	Depth => "depth"
 	Width => "width"
@@ -252,8 +291,10 @@ rule = |case| {
 	flat = { bytes: Flat(64), commands: Same, evals: |_| 1, growth: Constant, cases: EngineTurn.sizes, examples: [256, 1024] }
 	match case {
 		Cell => flat
+		CellWord1 => flat
 		CellFlat => { ..flat, growth: Linear }
 		State => flat
+		NestedState => flat
 		ListCell => flat
 		Depth => { ..flat, bytes: Below(5), growth: Linear, cases: [32, 64, 128, 256, 512], examples: [16, 64] }
 		Width => flat
@@ -273,7 +314,7 @@ test! = |{ case, n }| {
 }
 
 all : List(Case)
-all = [Cell, CellFlat, State, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
+all = [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
 
 fuzz_target = Fuzz.target_with!({
 	name: "cell-turn-scaling",

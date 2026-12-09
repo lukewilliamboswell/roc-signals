@@ -23,6 +23,7 @@ TableCore := [].{
 		id : U64,
 		phase : [Ready, Writing],
 		next_serial : U64,
+		start_serial : U64,
 		epoch : U64,
 	}.{
 
@@ -44,12 +45,12 @@ TableCore := [].{
 				}
 				$serial = $serial + 1
 			}
-			Ok({ rows: $rows, record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: $serial, epoch: 0 })
+			Ok({ rows: $rows, record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: $serial, start_serial: $serial, epoch: 0 })
 		}
 
 		## An unassigned, ready table with no rows and no recorded writes.
 		empty : {} -> Table(k, v)
-		empty = |_| { rows: Dict.empty(), record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: 0, epoch: 0 }
+		empty = |_| { rows: Dict.empty(), record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: 0, start_serial: 0, epoch: 0 }
 
 		## Read the dictionary count without walking rows or the change record.
 		len : Table(k, v) -> U64
@@ -145,8 +146,9 @@ TableCore := [].{
 		## the preceding change record.
 		update_all : Table(k, v), (k, v -> v) -> Table(k, v)
 		update_all = |table, change| {
-			{ rows, record, version: now, start, id, phase, next_serial, epoch, .. } = table
-			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: UpdatedAll, version: now + 1, start, id, phase, next_serial, epoch }
+			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } = table
+			next_whole = if (whole == Replaced) Replaced else UpdatedAll
+			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: next_whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
 		}
 
 		## Walk the dictionary once in unspecified order, threading the
@@ -247,17 +249,11 @@ TableCore := [].{
 				Writing =>
 					match table.whole {
 						Replaced => Err(Missing)
-						UpdatedAll => Ok({ epoch: table.epoch, serial })
-						Keyed =>
-							match table.record.get(key) {
-								Ok(Was({ serial: before_serial, .. })) =>
-									if before_serial == serial {
-										Ok({ epoch: table.epoch, serial })
-									} else {
-										Err(Missing)
-									}
-								Ok(Absent) => Err(Missing)
-								Err(_) => Ok({ epoch: table.epoch, serial })
+						Keyed | UpdatedAll =>
+							if serial < table.start_serial {
+								Ok({ epoch: table.epoch, serial })
+							} else {
+								Err(Missing)
 							}
 					}
 			}
@@ -311,7 +307,7 @@ TableCore := [].{
 	clear_changes : Table(k, v) -> Table(k, v)
 	clear_changes = |table| {
 		{ rows, record, version: now, id, next_serial, epoch, .. } = table
-		{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: Keyed, version: now, start: now, id, phase: Ready, next_serial, epoch }
+		{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: Keyed, version: now, start: now, id, phase: Ready, next_serial, start_serial: next_serial, epoch }
 	}
 
 	## Start recording a turn once, before its first modifier. Retained
@@ -333,8 +329,8 @@ TableCore := [].{
 	## For the engine: the table as cell `id` of its store holds it.
 	with_id : Table(k, v), U64 -> Table(k, v)
 	with_id = |table, id| {
-		{ rows, record, whole, version: now, start, phase, next_serial, epoch, .. } = table
-		{ rows, record, whole, version: now, start, id, phase, next_serial, epoch }
+		{ rows, record, whole, version: now, start, phase, next_serial, start_serial, epoch, .. } = table
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
 	}
 
 	## For the engine: what a table cell notes of the table its modifier
@@ -380,7 +376,7 @@ TableCore := [].{
 			{ table: { ..table, phase: Writing }, how: Own }
 		} else {
 			{ rows, next_serial, .. } = table
-			{ table: { rows, record: Dict.empty(), whole: Replaced, version: before.version + 1, start: before.start, id: before.id, phase: Writing, next_serial, epoch: before.epoch + 1 }, how: Rewritten }
+			{ table: { rows, record: Dict.empty(), whole: Replaced, version: before.version + 1, start: before.start, id: before.id, phase: Writing, next_serial, start_serial: next_serial, epoch: before.epoch + 1 }, how: Rewritten }
 		}
 
 	## For the engine: one more version, recording no row. An ordered table
@@ -388,7 +384,7 @@ TableCore := [].{
 	## do not name it, and the order's changes do.
 	touch : Table(k, v) -> Table(k, v)
 	touch = |table| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, epoch } => { rows, record, whole, version: now + 1, start, id, phase, next_serial, epoch }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => { rows, record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
 	}
 
 	## For the engine: `remove`, also answering the row it removed, which an
@@ -396,14 +392,14 @@ TableCore := [].{
 	pop : Table(k, v), k -> { table : Table(k, v), row : Try(v, [Missing]) }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	pop = |table, key| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, epoch } => match rows.get(key) {
-			Err(_) => { table: { rows, record, whole, version: now, start, id, phase, next_serial, epoch }, row: Err(Missing) }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => match rows.get(key) {
+			Err(_) => { table: { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }, row: Err(Missing) }
 			Ok(entry) => {
 				next_record = match whole {
 					UpdatedAll | Replaced => record
 					Keyed => if (record.contains(key)) record else record.insert(key, Was(entry))
 				}
-				{ table: { rows: drop_key(rows, key), record: next_record, whole, version: now + 1, start, id, phase, next_serial, epoch }, row: Ok(entry.row) }
+				{ table: { rows: drop_key(rows, key), record: next_record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }, row: Ok(entry.row) }
 			}
 		}
 	}
@@ -413,7 +409,8 @@ TableCore := [].{
 	## table collapses a turn whose order changes outgrow their bound.
 	forget : Table(k, v) -> Table(k, v)
 	forget = |table| match table {
-		{ rows, record, version: now, start, id, phase, next_serial, epoch, .. } => { rows, record: if (record.is_empty()) record else Dict.empty(), whole: UpdatedAll, version: now, start, id, phase, next_serial, epoch }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } =>
+			{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: if (whole == Replaced) Replaced else UpdatedAll, version: now, start, id, phase, next_serial, start_serial, epoch }
 	}
 }
 
@@ -442,8 +439,8 @@ TableCore := [].{
 keyed_write : Table(k, v), k, (Try(TableCore.Entry(v), [KeyNotFound]) -> [Keep, Write([Absent, Was(TableCore.Entry(v))], [Set(TableCore.Entry(v)), Fresh(v), Remove])]) -> Table(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 keyed_write = |table, key, decide| match table {
-	{ rows, record, whole, version: now, start, id, phase, next_serial, epoch } => match decide(rows.get(key)) {
-		Keep => { rows, record, whole, version: now, start, id, phase, next_serial, epoch }
+	{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => match decide(rows.get(key)) {
+		Keep => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
 		Write(before, after) => {
 			next_record = match whole {
 				UpdatedAll | Replaced => record
@@ -454,16 +451,22 @@ keyed_write = |table, key, decide| match table {
 				Fresh(row) => (rows.insert(key, { row, serial: next_serial }), next_serial + 1)
 				Remove => (drop_key(rows, key), next_serial)
 			}
-			{ rows: next_rows, record: next_record, whole, version: now + 1, start, id, phase, next_serial: next_id, epoch }
+			{ rows: next_rows, record: next_record, whole, version: now + 1, start, id, phase, next_serial: next_id, start_serial, epoch }
 		}
 	}
 }
 
 ## Remove `key` from the rows, as `Dict.remove` would; see `keyed_write`
-## for why it is spelled through `Dict.update` (roc-lang/roc#13087).
+## for why it is spelled through `Dict.update` (roc-lang/roc#13087) and kept
+## behind a self-recursive boundary so `--opt=speed` cannot inline it into
+## `keyed_write`, where inlining `Dict.update` after `rows.get` copied `rows`.
 drop_key : Dict(k, v), k -> Dict(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-drop_key = |rows, key| rows.update(key, |_| Err(Missing))
+drop_key = |rows, key| drop_key_once(rows, key, Bool.True)
+
+drop_key_once : Dict(k, v), k, Bool -> Dict(k, v)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+drop_key_once = |rows, key, run| if (run) rows.update(key, |_| Err(Missing)) else drop_key_once(rows, key, Bool.True)
 
 ## How many keys a table's changes hold, or `Rewritten`.
 recorded : Table(k, v) -> Try(U64, [Rewritten])
@@ -606,6 +609,8 @@ expect {
 	reinserted = removed.insert(1, "a2")
 	updated = t0.update(1, |r| "${r}!")
 	rewritten = TableCore.kept(Table.from_list([{ key: 1.U64, row: "fresh" }])?, mark)
+	rewritten_then_all = rewritten.update_all(|_, r| "${r}!")
+	reinserted_then_all = reinserted.update_all(|_, r| "${r}!")
 	all_mapped = t0.remove(1).update_all(|_, r| "${r}!")
 	actual = {
 		live: TableCore.read_or_was(removed, 2),
@@ -616,7 +621,10 @@ expect {
 		stamp_updated: TableCore.orphan_stamp(updated, 1) == TableCore.stamp_of(t0, 1),
 		stamp_removed: TableCore.orphan_stamp(removed, 1),
 		stamp_reinserted: TableCore.orphan_stamp(reinserted, 1),
+		stamp_reinserted_then_all: TableCore.orphan_stamp(reinserted_then_all, 1),
+		stamp_kept_then_all: TableCore.orphan_stamp(reinserted_then_all, 2) == TableCore.stamp_of(t0, 2),
 		stamp_replaced: TableCore.orphan_stamp(rewritten, 1),
+		stamp_replaced_then_all: TableCore.orphan_stamp(rewritten_then_all, 1),
 		epoch_bumped: TableCore.stamp_of(rewritten, 1) != TableCore.stamp_of(t0, 1),
 	}
 	actual == {
@@ -628,7 +636,10 @@ expect {
 		stamp_updated: True,
 		stamp_removed: Err(Missing),
 		stamp_reinserted: Err(Missing),
+		stamp_reinserted_then_all: Err(Missing),
+		stamp_kept_then_all: True,
 		stamp_replaced: Err(Missing),
+		stamp_replaced_then_all: Err(Missing),
 		epoch_bumped: True,
 	}
 }

@@ -126,7 +126,11 @@ decode! = |input, label| {
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	small = decode!({ ..input, count: input.count // 10 }, "small")
+	# Use ceiling division for non-zero counts so `count` in 1..9 compares
+	# against 1 row rather than 0 rows (which skips all row allocations and
+	# makes the 64->128 node capacity doubling at count 8 look disproportionate).
+	small_count = if (input.count == 0) 0 else (input.count + 9) // 10
+	small = decode!({ ..input, count: small_count }, "small")
 	large = decode!(input, "large")
 	# Ten times as many rows must not require quadratic allocator traffic.
 	# Geometric capacity and fixed decoder metadata have ample headroom;
@@ -139,7 +143,7 @@ test! = |input| {
 
 fuzz_target = Fuzz.target_with!({
 	name: "dom",
-	examples: [Elements, TemplateRows, ContentRows].map(|shape| [0.U64, 1, 100, 200, 400, 1000].map(|count| Fuzz.example({ name: "${Str.inspect(shape)}-${count.to_str()}", revision: "3", make: || { count, shape } }))).join(),
+	examples: [Elements, TemplateRows, ContentRows].map(|shape| [0.U64, 1, 8, 100, 200, 400, 1000].map(|count| Fuzz.example({ name: "${Str.inspect(shape)}-${count.to_str()}", revision: "3", make: || { count, shape } }))).join(),
 	generator: {
 		count: Fuzz.u64_in(0, 1000),
 		shape: Fuzz.map(
