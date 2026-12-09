@@ -32,8 +32,7 @@ ManyApp := [].{
 				[],
 				[
 					Engine.each(
-						st.signal().map(|s| ManyApp.keys_of(s.n, s.gen)),
-						|k| k,
+						st.signal().map(|s| Engine.Rows.distinct(ManyApp.keys_of(s.n, s.gen), |k| k)),
 						|row| Engine.element(
 							"li",
 							[],
@@ -44,8 +43,7 @@ ManyApp := [].{
 									[],
 									[
 										Engine.each(
-											row.key().map(|k| ["${k}-a", "${k}-b"]),
-											|k| k,
+											row.key().map(|k| Engine.Rows.distinct(["${k}-a", "${k}-b"], |item_key| item_key)),
 											|item| Engine.element("li", [Engine.attr_s("aria-label", item.key()), Engine.on_click(st.lift_row().lift_row().update_by(item.key(), |s, k| { ..s, log: s.log.append(k) }))], [Engine.text_s(item.key())]),
 										),
 									],

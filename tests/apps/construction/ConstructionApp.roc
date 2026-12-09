@@ -18,10 +18,10 @@ ConstructionApp := [].{
 				Engine.element("button", [Engine.on_click(changed.update(|_| Bool.True))], [Engine.text("Trigger construction")]),
 				match mode {
 					"/branch" => Engine.element("p", [], [Engine.when(changed.signal(), || Engine.element("div", [], []), || Engine.text(""))])
-					"/row" => Engine.element("p", [], [Engine.each(changed.signal().map(|value| if (value) [1.U64] else []), |value| value.to_str(), |_row| Engine.element("span", [], [Engine.when(Engine.const(Bool.True), || Engine.element("div", [], []), || Engine.text(""))]))])
+					"/row" => Engine.element("p", [], [Engine.each(changed.signal().map(|value| Engine.Rows.by_position(if (value) [1.U64] else [])), |_row| Engine.element("span", [], [Engine.when(Engine.const(Bool.True), || Engine.element("div", [], []), || Engine.text(""))]))])
 					"/state" => Engine.element("p", [], [Engine.when(changed.signal(), || Engine.state(0.U64, |_local| Engine.element("div", [], [])), || Engine.text(""))])
 					"/text" => Engine.element("table", [], [Engine.text_s(changed.signal().map(|value| if (value) "bad text" else ""))])
-					"/row-text" => Engine.each(changed.signal().map(|value| [if (value) "bad text" else " "]), |_| "one", |row| Engine.element("table", [], [Engine.text_s(row.item())]))
+					"/row-text" => Engine.each(changed.signal().map(|value| Engine.Rows.distinct([if (value) "bad text" else " "], |_| "one")), |row| Engine.element("table", [], [Engine.text_s(row.item())]))
 					_ => Engine.text("Choose a construction contract")
 				},
 			],

@@ -61,8 +61,7 @@ inbox = |model| {
 		[],
 		[
 			Engine.each(
-				messages,
-				|m| m.id,
+				messages.map(|list| Engine.Rows.distinct(list, |m| m.id)),
 				|row| message_row(model, row, row.select(selected)),
 			),
 		],

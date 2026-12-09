@@ -61,8 +61,8 @@ MarkupApp := [].{
 				inert.to_elem(),
 				xml_inert.to_elem(),
 				formula.to_elem(),
-				Engine.element("ul", [Engine.test_id("html-rows")], [Engine.each(value.map(|model| model.rows), |row| row, MarkupApp.html_row)]),
-				Engine.element("svg", [Engine.test_id("svg-rows"), Engine.attr("viewBox", "0 0 100 100")], [Engine.each(value.map(|model| model.rows), |row| row, |row| MarkupApp.svg_row(row, count.lift_row()))]),
+				Engine.element("ul", [Engine.test_id("html-rows")], [Engine.each(value.map(|model| Engine.Rows.distinct(model.rows, |row| row)), MarkupApp.html_row)]),
+				Engine.element("svg", [Engine.test_id("svg-rows"), Engine.attr("viewBox", "0 0 100 100")], [Engine.each(value.map(|model| Engine.Rows.distinct(model.rows, |row| row)), |row| MarkupApp.svg_row(row, count.lift_row()))]),
 				Engine.when(
 					value.map(|model| model.shown),
 					|| {

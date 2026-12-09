@@ -380,7 +380,7 @@ captured_notes = |rows| {
 			Engine.when(
 				rows.map(|r| r.is_empty()),
 				|| Html.p("No notes captured yet. Write one above — it will save even while you are offline.", "empty-state"),
-				|| Html.div("grid gap-3", [Engine.each(shown, |r| r.id, note_card)]),
+				|| Html.div("grid gap-3", [Engine.each(shown.map(|list| Engine.Rows.distinct(list, |r| r.id)), note_card)]),
 			),
 		],
 	)

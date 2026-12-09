@@ -33,8 +33,7 @@ long_exit : {} -> Engine.Elem(ctx)
 long_exit = |_| Engine.state(
 	[{ id: "slow", title: "A slowly leaving book", leaving: False }],
 	|books| Engine.each(
-		books.signal(),
-		|book| book.id,
+		books.signal().map(|list| Engine.Rows.distinct(list, |book| book.id)),
 		|row| Engine.element(
 			"article",
 			[Engine.class_s(row.item().map(|book| if (book.leaving) "leaving" else ""))],

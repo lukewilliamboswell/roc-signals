@@ -842,14 +842,30 @@ Engine := [].{
 	## `sent` exposes the original request for pure request/answer tests.
 	Ask(output, error) : Core.Ask(output, error)
 
-	## Ask through a declared request/result protocol, retaining its reader once.
-	ask_of : asker, input -> Ask(output, error)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
-	ask_of = Core.ask_of
+	## A non-zero duration in milliseconds (1 to 4,294,967,295 ms). Numeric
+	## literals check this while compiling, so `Ms(0)` and `Engine.interval(0)`
+	## are compile errors; computed durations enter through `from_u32`.
+	Milliseconds :: U32.{
 
-	## Keep the whole Result union deliberately for a protocol-level reaction.
-	raw : Request -> Ask(Result, [])
-	raw = Core.raw
+		## Check a numeric literal while compiling: 1 to 4,294,967,295 ms.
+		from_numeral : Numeral -> Try(Milliseconds, [InvalidNumeral(Str)])
+		from_numeral = |num| match U32.from_numeral(num) {
+			Ok(0) => Err(InvalidNumeral("Milliseconds must be at least 1; a timeout of Ms(0) is invalid (write Unlimited for none) and an interval period cannot be 0"))
+			Ok(ms) => Ok(Milliseconds.(ms))
+			Err(InvalidNumeral(msg)) => Err(InvalidNumeral(msg))
+		}
+
+		## Check a computed duration in milliseconds, refusing 0.
+		from_u32 : U32 -> Try(Milliseconds, [Zero])
+		from_u32 = |ms| if (ms == 0) Err(Zero) else Ok(Milliseconds.(ms))
+
+		## The positive millisecond count as a plain `U32`.
+		to_u32 : Milliseconds -> U32
+		to_u32 = |Milliseconds.(ms)| ms
+
+		## Structural equality on the millisecond count.
+		is_eq : _
+	}
 
 	## Issue a command, which has no result, alongside a plan's typed asks.
 	command : Command -> Ask(output, error)
@@ -1037,18 +1053,25 @@ Engine := [].{
 	state : s, (State(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
 	state = |init, body| Core.state(init, |s| body({ s: s }))
 
-	## `each(rows, key, template)` renders one row per item of `rows`, identified by
-	## `key(item)`. Rows are matched by key across updates: a surviving row is kept
+	## A list of items whose text keys are unique by construction, for `each`
+	## and `Html.select`. Build one from outside data with `Rows.from_list`
+	## (which answers `DuplicateKey(key)` rather than poisoning), keep the first
+	## item of each key with `Rows.distinct`, or key by 0-based position with
+	## `Rows.by_position`.
+	Rows(item) : Core.Rows(item)
+
+	## `each(rows, template)` renders one row per keyed item of `rows`.
+	## Rows are matched by key across updates: a surviving row is kept
 	## (and moved if needed) rather than rebuilt, a row whose item is unchanged does
 	## no work, and a changed item re-evaluates only that row's holes that read it.
 	##
 	## `template` runs once per site against a [RowRef] and must return a single
-	## element. A duplicate key is a contract error. A row may name an element
+	## element. Keys are unique by construction (`Rows`). A row may name an element
 	## with `ref_s`, usually from its key; reference names must be unique among
 	## live elements, and the empty name names nothing.
-	each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
+	each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 		where [item.is_eq : item, item -> Bool]
-	each = |rows, key, template| Core.each(core_signal(rows), key, |r| template({ r: r }))
+	each = |rows, template| Core.each(core_signal(rows), |r| template({ r: r }))
 
 	## `when(cond, yes, no)` builds only the branch `cond` selects, and rebuilds it
 	## when `cond` changes, disposing the old branch with everything it owns.
@@ -1299,21 +1322,20 @@ Engine := [].{
 	## question's answer meanwhile.
 	Gathered(output, error) : Core.Gathered(output, error)
 
-	## `gather(asker, inputs, body)` asks one request per input, all at
+	## `gather(ask, inputs, body)` asks `ask(input)` for each input, all at
 	## once, and gives `body` a signal gathering the answers (see
-	## [Gathered]): a worker task's jobs over shards of one question, or a
-	## port call per item. `asker` is anything with `request` and `result`
-	## (`Worker.gather` is this for tasks). An empty list is answered at
-	## once with `[]`.
+	## [Gathered]): a worker task's jobs over shards of one question, an HTTP
+	## request per URL, or a port call per item (`Worker.gather` adapts tasks
+	## directly). An empty list is answered at once with `[]`.
 	##
 	## A new, unequal list stops every request of the old one and asks
 	## again, as `resource` does; an equal list asks nothing. Each request
 	## takes a slot of the in-flight bound, and one refused there is its
 	## job's `Failed`, so split a question into no more parts than the bound
 	## allows (32 by default). Disposal follows `resource`.
-	gather : asker, Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error), input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
-	gather = |asker, inputs, body| Core.resource_at(core_signal(inputs), Core.gather(asker), |v| body(SignalCore.varying(v)))
+	gather : (input -> Ask(output, error)), Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
+		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather = |ask, inputs, body| Core.resource_at(core_signal(inputs), Core.gather(ask), |v| body(SignalCore.varying(v)))
 
 	## An outbox in the app's state: the latest thing a handler posted for
 	## an `on_post` site to send. A handler posts with `box.post(item)`,
@@ -1831,4 +1853,28 @@ expect {
 	page = Engine.element("div", [Engine.attr_s("title", "fixed"), Engine.class_s("fixed"), Engine.test_id_s("fixed"), Engine.ref_s("fixed"), Engine.attr_presence("data-empty", Engine.const(Present("")))], [Engine.text_s("fixed"), Engine.element("input", [Engine.prop_s(Engine.Prop.value, "fixed")], [])])
 	mounted = Core.mount(page)
 	Core.evals(mounted) == 2 and Core.settled(mounted).is_ok()
+}
+
+## Milliseconds accepts 1 through U32 max as literals and through from_u32,
+## and refuses 0 from computed U32 values.
+expect {
+	min_ms : Engine.Milliseconds
+	min_ms = 1
+	max_ms : Engine.Milliseconds
+	max_ms = 4294967295
+	{
+		min: min_ms.to_u32(),
+		max: max_ms.to_u32(),
+		zero: Engine.Milliseconds.from_u32(0),
+		one: Engine.Milliseconds.from_u32(1),
+		top: Engine.Milliseconds.from_u32(4294967295),
+		eq: Engine.Milliseconds.from_u32(500) == Ok(500),
+	} == {
+		min: 1,
+		max: 4294967295,
+		zero: Err(Zero),
+		one: Ok(min_ms),
+		top: Ok(max_ms),
+		eq: True,
+	}
 }

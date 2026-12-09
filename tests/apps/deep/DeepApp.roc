@@ -156,8 +156,7 @@ DeepApp := [].{
 			DeepApp.reader("rows", rs.signal().map(|items| items.fold(0, |sum, it| sum + it.n))),
 			Html.button("Reset rows", [], rs.update(|_| DeepApp.rows)),
 			Engine.each(
-				rs.signal(),
-				|it| it.id,
+				rs.signal().map(|items| Engine.Rows.distinct(items, |it| it.id)),
 				|r| Html.li(
 					[],
 					[

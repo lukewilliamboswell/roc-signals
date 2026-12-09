@@ -201,7 +201,7 @@ answer_row = |answers, { key, field, attempted }| {
 					|| Html.select(
 						named("Answer"),
 						text,
-						defined.map(|now| [""].concat(Form.options_of(now.options_text))),
+						defined.map(|now| Engine.Rows.distinct([""].concat(Form.options_of(now.options_text)), |option| option)),
 						{ key: |option| option, label: |option| if (option == "") "Choose..." else option },
 						[Engine.class("input"), invalid, reference],
 						Engine.handle_by(key, |number, picked| Preview.answered_choice(answers, { key: number, picked })),

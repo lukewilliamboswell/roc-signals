@@ -12,7 +12,7 @@ Picture := [].{
 
 	## Draws one strip. A timeout the user picks is the task's, as for
 	## the other workloads, so there is a task per timeout.
-	strip : [Unlimited, Ms(U32)] -> Worker.Task(Lab.StripSpec, Lab.Drawn, [TooLarge])
+	strip : [Unlimited, Ms(Engine.Milliseconds)] -> Worker.Task(Lab.StripSpec, Lab.Drawn, [TooLarge])
 	strip = |timeout| Worker.task({ name: Lab.strip_task, run!: Picture.strip!, timeout })
 
 	## The strip's pixels, then its file: a header for its own size and

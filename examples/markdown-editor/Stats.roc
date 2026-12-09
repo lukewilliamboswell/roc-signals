@@ -112,7 +112,7 @@ Stats := {}.{
 										Html.select(
 											Engine.const("Reading speed"),
 											speed.signal(),
-											Engine.const([100, 200, 300]),
+											Engine.const(Engine.Rows.distinct([100, 200, 300], |wpm| wpm.to_str())),
 											{
 												key: |wpm| wpm.to_str(),
 												label: |wpm| match wpm {

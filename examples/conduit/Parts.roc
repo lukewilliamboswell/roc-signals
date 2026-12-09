@@ -14,17 +14,6 @@ Parts := [].{
 	textarea : Str, Signal(ctx, Str), Engine.Handler(ctx) -> Elem(ctx)
 	textarea = |name, v, h| Engine.element("textarea", [Engine.attr("aria-label", name), Engine.class(Styles.field), Engine.prop_s(Engine.Prop.value, v), Engine.on("input", h)], [])
 
-	keyed_lines : List(Str) -> List({ key : Str, text : Str })
-	keyed_lines = |lines| {
-		var $out = []
-		var $i = 0.U64
-		for line in lines {
-			$out = $out.append({ key: "e:${$i.to_str()}", text: line })
-			$i = $i + 1
-		}
-		$out
-	}
-
 	## A list of error lines, absent while there are none.
 	error_list : Signal(ctx, List(Str)) -> Elem(ctx)
 	error_list = |errors| Engine.element(
@@ -33,7 +22,7 @@ Parts := [].{
 		[
 			Engine.when(
 				errors.map(|l| !l.is_empty()),
-				|| Engine.element("ul", [Engine.class(Styles.error_list)], [Engine.each(errors.map(Parts.keyed_lines), |i| i.key, |row| Engine.element("li", [], [Engine.text_s(row.field(|i| i.text))]))]),
+				|| Engine.element("ul", [Engine.class(Styles.error_list)], [Engine.each(errors.map(Engine.Rows.by_position), |row| Engine.element("li", [], [Engine.text_s(row.item())]))]),
 				|| Engine.text(""),
 			),
 		],

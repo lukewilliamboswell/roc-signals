@@ -158,7 +158,7 @@ check_session = |keys| {
 		|chosen| Core.element(
 			"div",
 			[Core.on("input", chosen.set_value(|_, payload| if (payload == "-") Unselected else Selected(payload)))],
-			[Core.each(Core.const(row_keys), |key| key, |row| Core.element("li", [Core.class_s(row.select(Core.keyed_maybe(chosen.signal(), "on", "")))], []))],
+			[Core.each(Core.const(Core.Rows.distinct(row_keys, |key| key)), |row| Core.element("li", [Core.class_s(row.select(Core.keyed_maybe(chosen.signal(), "on", "")))], []))],
 		),
 	)
 	var $app = Core.mount(page)

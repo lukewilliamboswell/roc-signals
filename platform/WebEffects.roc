@@ -13,7 +13,7 @@ WebEffects := [].{
 	Credentials : WebServiceWire.Credentials
 
 	## Configure a text HTTP request. Method literals are checked and timeouts are per request.
-	HttpProps := { url : Str, method : Web.Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "", timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
+	HttpProps := { url : Str, method : Web.Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "", timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
 
 	## Send an HTTP request. The app classifies every returned status. A
 	## `GET` or `HEAD` request carries no body: one given a nonempty `body`
@@ -34,8 +34,8 @@ WebEffects := [].{
 	timer = |delay| clock(3, delay, OneShot)
 
 	## Sample the wall clock each time the live interval fires.
-	interval : U32 -> Engine.Ask(I64, [Refused])
-	interval = |delay| clock(4, delay, Subscription)
+	interval : Engine.Milliseconds -> Engine.Ask(I64, [Refused])
+	interval = |delay| clock(4, delay.to_u32(), Subscription)
 
 	## Receive the new location from the browser's history traversal.
 	popstate : {} -> Engine.Ask(Str, [Refused])
@@ -127,10 +127,6 @@ clock : U16, U32, [OneShot, Subscription, OneShotWithProgress] -> Engine.Ask(I64
 clock = |kind, delay, delivery| {
 	if delivery == Subscription and delay == 0 {
 		crash "contract: Interval(0) has no period"
-	}
-	if delay > 2147483647 {
-		label = if (delivery == Subscription) "Interval" else "Timer"
-		crash "contract: ${label}(${delay.to_str()}) exceeds 2147483647 ms"
 	}
 	ask(kind, WebServiceWire.put_u32([], delay), { disposal: Cancel, delivery }, read_clock)
 }

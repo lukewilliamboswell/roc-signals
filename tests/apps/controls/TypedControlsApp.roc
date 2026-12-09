@@ -23,7 +23,7 @@ TypedControlsApp := [].{
 					Html.select(
 						Engine.const("Typed choice"),
 						value.map(|s| s.selected),
-						value.map(|s| s.offered),
+						value.map(|s| Engine.Rows.distinct(s.offered, |choice| choice.key)),
 						{ key: |choice| choice.key, label: |choice| choice.title },
 						[],
 						state.set_value(
@@ -45,7 +45,7 @@ TypedControlsApp := [].{
 						[],
 						[
 							Engine.element("input", [Engine.attr("type", "RaDiO"), Engine.attr("aria-label", "SVG checked target"), Engine.on_checked(state.set_value(|s, _| { ..s, status: "svg-fired" }))], []),
-							Engine.each(Engine.const(["one"]), |key| key, |_| Engine.element("input", [Engine.attr("type", "RaDiO"), Engine.attr("aria-label", "SVG row checked target"), Engine.on_checked(state.lift_row().set_value(|s, _| { ..s, status: "svg-row-fired" }))], [])),
+							Engine.each(Engine.const(Engine.Rows.distinct(["one"], |key| key)), |_| Engine.element("input", [Engine.attr("type", "RaDiO"), Engine.attr("aria-label", "SVG row checked target"), Engine.on_checked(state.lift_row().set_value(|s, _| { ..s, status: "svg-row-fired" }))], [])),
 							Engine.element(
 								"foreignObject",
 								[],

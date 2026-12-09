@@ -138,7 +138,7 @@ SelectionApp := [Selection].{
 				),
 				Html.ul(
 					[Engine.test_id("names")],
-					[Engine.each(Engine.const(["1", "2", "7", "9"]), |key| key, |entry| Html.li([Engine.test_id_s(entry.key().map(|key| "name-${key}")), Engine.attr_s("data-focus", entry.select(named))], [Html.span_s(entry.key(), [])]))],
+					[Engine.each(Engine.const(Engine.Rows.distinct(["1", "2", "7", "9"], |key| key)), |entry| Html.li([Engine.test_id_s(entry.key().map(|key| "name-${key}")), Engine.attr_s("data-focus", entry.select(named))], [Html.span_s(entry.key(), [])]))],
 				),
 			],
 		)

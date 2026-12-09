@@ -648,8 +648,7 @@ Scm := [].{
 	}
 
 	## An interval's period, as the engine can issue one: at least 1 ms, and
-	## at most 2147483647 ms, the longest a browser timer holds, past which
-	## the engine refuses an interval (`max_browser_timer_ms` in `Core.roc`), so a
+	## at most 4294967295 ms (`U32` max, the full `Milliseconds` range), so a
 	## step names exactly a period an interval can have and never one that
 	## wraps onto another. A period no live interval has fails at run time
 	## in both runners; one no interval can have fails here, at its position.
@@ -659,8 +658,8 @@ Scm := [].{
 		if n == 0 {
 			return Err(Scm.bad(sx, "the period must be at least 1 ms: no interval has a period of 0"))
 		}
-		if n > 2147483647 {
-			return Err(Scm.bad(sx, "the period must be at most 2147483647 ms, the longest an interval can have"))
+		if n > 4294967295 {
+			return Err(Scm.bad(sx, "the period must be at most 4294967295 ms, the longest an interval can have"))
 		}
 		Ok(n.to_u32_wrap())
 	}
@@ -3474,23 +3473,21 @@ expect problem_of("(test \"t\"\n  (steps\n    (click (label \"a\"))\n    (frobni
 expect {
 	actual = [
 		problem_of("(test \"t\" (steps (tick-interval 4294968296)))"),
-		problem_of("(test \"t\" (steps (tick-interval 2147483648)))"),
 		problem_of("(test \"t\" (steps (tick-interval 0)))"),
 		problem_of("(test \"t\" (steps (expect-interval 4294967296 1)))"),
 		problem_of("(test \"t\" (steps (tick-interval 7) (tick-interval-if-active 0)))"),
 	]
 	expected = [
-		"x.scm:1:33: the period must be at most 2147483647 ms, the longest an interval can have",
-		"x.scm:1:33: the period must be at most 2147483647 ms, the longest an interval can have",
+		"x.scm:1:33: the period must be at most 4294967295 ms, the longest an interval can have",
 		"x.scm:1:33: the period must be at least 1 ms: no interval has a period of 0",
-		"x.scm:1:35: the period must be at most 2147483647 ms, the longest an interval can have",
+		"x.scm:1:35: the period must be at most 4294967295 ms, the longest an interval can have",
 		"x.scm:1:61: the period must be at least 1 ms: no interval has a period of 0",
 	]
 	actual == expected
 }
 
 ## The longest period parses as itself, and so does the shortest.
-expect Scm.parse("(test \"t\" (steps (tick-interval 2147483647) (expect-interval 1 0 :never-started)))").map_ok(|spec| spec.steps.map(|st| st.op)) == Ok([TickInterval(2147483647), ExpectInterval({ period_ms: 1, count: 0 })])
+expect Scm.parse("(test \"t\" (steps (tick-interval 4294967295) (expect-interval 1 0 :never-started)))").map_ok(|spec| spec.steps.map(|st| st.op)) == Ok([TickInterval(4294967295), ExpectInterval({ period_ms: 1, count: 0 })])
 
 ## A setup file the browser runner could not give the app exactly is refused
 ## where it is declared: a name that cannot be written to disk for

@@ -2,7 +2,6 @@ app [main] { pf: platform "../../../platform/main.roc" }
 
 import pf.Engine exposing [File]
 import pf.Html
-import pf.Port
 import pf.Web
 
 ## The declaration and request contracts of the platform, one case per
@@ -64,15 +63,16 @@ case = |path| match path {
 		show_bad_name = |proposed| [File.save_as(Bytes([1]), { name: proposed })]
 		Engine.watch(Engine.const(path), show_bad_name, Engine.ignore({}))
 	}
-	"/interval-zero" => Engine.watch(Engine.const(zero(path)), |length| [Engine.interval(length)], Engine.ignore({}))
 	"/timer-overflow" => Engine.watch(Engine.const(zero(path)), |length| [Engine.timer(3000000000 + length)], Engine.ignore({}))
-	"/interval-overflow" => Engine.watch(Engine.const(zero(path)), |length| [Engine.interval(2147483648 + length)], Engine.ignore({}))
+	"/interval-overflow" => Engine.watch(
+		Engine.const(zero(path)),
+		|length| match Engine.Milliseconds.from_u32(2147483648 + length) {
+			Ok(ms) => [Engine.interval(ms)]
+			Err(Zero) => []
+		},
+		Engine.ignore({}),
+	)
 	"/timer-overflow-boundary" => Engine.watch(Engine.const(zero(path)), |length| [Engine.timer(2147483648 + length)], Engine.ignore({}))
-	"/timeout-zero" => {
-		call : Port.Call({}, Str)
-		call = Port.call({ name: "test.roc-signals/zero-timeout", timeout: Ms(zero(path)) })
-		Engine.watch(Engine.const({}), |_| [call.ask({})], Engine.ignore({}))
-	}
 	"/raw-controlled-attributes" => Engine.element("dialog", [Engine.attr_s("open", Engine.const("")), Engine.attr("popover", "manual"), Engine.attr_s("closedby", Engine.const("any")), Engine.on("beforetoggle", Engine.does([]))], [])
 	"/raw-uppercase-value" => Engine.element("input", [Engine.attr(Web.AttrName.from_str("VALUE") ?? crash "valid raw attribute", "ordinary")], [])
 	_ => Engine.text("key contracts: boot at a case's path")

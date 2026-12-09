@@ -739,8 +739,7 @@ page = |{}| {
 				[Engine.test_id("lanes")],
 				[
 					Engine.each(
-						cells.lanes.signal(),
-						|shade| shade.to_str(),
+						cells.lanes.signal().map(|list| Engine.Rows.distinct(list, |shade| shade.to_str())),
 						|lane| Engine.element(
 							"li",
 							[],

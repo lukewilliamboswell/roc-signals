@@ -182,8 +182,7 @@ HandlersApp := [].{
 			[],
 			[
 				Engine.each(
-					rows.signal(),
-					|row| row.id,
+					rows.signal().map(|list| Engine.Rows.distinct(list, |row| row.id)),
 					|r| Html.li(
 						[],
 						[
@@ -291,7 +290,7 @@ HandlersApp := [].{
 					Html.button("Toggle keymap", [], state.update(|s| { ..s, inner: !s.inner })),
 					Html.button("Toggle shortcut scope", [], state.update(|s| { ..s, modal: !s.modal })),
 					Engine.when(state.signal().map(|s| s.modal), || Engine.element("aside", [Engine.on_document_key({ keymap: Engine.const(Engine.Keymap.prevent([Engine.Chord.plain("F4")])) }, append("modal"))], [Engine.text("Shortcut scope")]), || Engine.text("")),
-					Engine.each(Engine.const(["one", "two"]), |key| key, |row| Engine.element("button", [Engine.test_id_s(row.key().map(|key| "key-row-${key}")), Engine.on_key({ keymap: row.key().map(|key| Engine.Keymap.prevent([Engine.Chord.plain(if (key == "one") "F5" else "F6")])) }, state.lift_row().update(|s| { ..s, log: "${s.log}row;" }))], [Engine.text_s(row.key())])),
+					Engine.each(Engine.const(Engine.Rows.distinct(["one", "two"], |key| key)), |row| Engine.element("button", [Engine.test_id_s(row.key().map(|key| "key-row-${key}")), Engine.on_key({ keymap: row.key().map(|key| Engine.Keymap.prevent([Engine.Chord.plain(if (key == "one") "F5" else "F6")])) }, state.lift_row().update(|s| { ..s, log: "${s.log}row;" }))], [Engine.text_s(row.key())])),
 					Engine.element("div", [Html.aria_label("Keyboard editable"), Engine.attr("contenteditable", "true")], [Engine.text("Editable host")]),
 					Engine.element("a", [Html.aria_label("Unprevented shortcut link"), Engine.attr("href", "#shortcut")], [Engine.text("Unprevented shortcut link")]),
 					Engine.element("a", [Html.aria_label("Prevented shortcut link"), Engine.attr("href", "#shortcut"), Engine.on_key({ keymap: Engine.const(Engine.Keymap.prevent([Engine.Chord.plain("Enter").with_ctrl()])) }, append("link"))], [Engine.text("Prevented shortcut link")]),

@@ -87,8 +87,7 @@ view = |route| Engine.state(
 				),
 				Engine.element(tag("math", Uri("http://www.w3.org/1998/Math/MathML")), [Engine.test_id("math")], [Engine.element(tag("mi", MathML), [], [Engine.text("x")]), Engine.element(tag("mo", MathML), [], [Engine.text("+")]), Engine.element(tag("mn", MathML), [], [Engine.text("1")])]),
 				Engine.each(
-					Engine.const(["a", "b"]),
-					|key| key,
+					Engine.const(Engine.Rows.distinct(["a", "b"], |key| key)),
 					|row| Engine.element(
 						"article",
 						[Engine.test_id_s(row.key().map(|key| "row-${key}"))],

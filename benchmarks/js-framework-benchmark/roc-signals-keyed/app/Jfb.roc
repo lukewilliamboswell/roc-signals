@@ -173,7 +173,7 @@ Jfb := [].{
 						Engine.element(
 							"table",
 							[Engine.class("table table-hover table-striped test-data")],
-							[Engine.element("tbody", [Engine.attr("id", "tbody")], [Engine.each(rows, |r| r.id.to_str(), |row| Jfb.row_view(row, sel, model, selected))])],
+							[Engine.element("tbody", [Engine.attr("id", "tbody")], [Engine.each(rows.map(|list| Engine.Rows.distinct(list, |r| r.id.to_str())), |row| Jfb.row_view(row, sel, model, selected))])],
 						),
 						Engine.element("span", [Engine.class("preloadicon glyphicon glyphicon-remove"), Engine.attr("aria-hidden", "true")], []),
 					],

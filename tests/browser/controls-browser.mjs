@@ -134,8 +134,10 @@ const text = (page, id) => page.$eval(`[data-testid="${id}"]`, (e) => e.textCont
   await clickButton("Add row");
   check("rows render", await text(page, "rows"), "r0r1");
   await clickButton("Duplicate row");
+  check("Rows.distinct drops repeated keys without poisoning", [await text(page, "rows"), await page.evaluate(() => window.__faults.length)], ["r0r1", 0]);
+  await clickButton("Duplicate references");
   const f = await page.evaluate(() => window.__faults);
-  check("one fault reported with class and construction-site path", [f.length, f[0] && f[0].class, f[0] && /^contract: duplicate key "r0" in each at site \/\d/.test(f[0].message)], [1, "contract", true]);
+  check("one fault reported with class and construction-site path", [f.length, f[0] && f[0].class, f[0] && /^contract: duplicate reference "duplicate" at sites \/\d/.test(f[0].message)], [1, "contract", true]);
   check("host reports the poisoned class; staged commands discarded", await page.evaluate(() => [window.__rt.x.fault(), window.__rt.x.cmd_len()]), [1, 0]);
   check("last committed DOM kept as fallback", await text(page, "rows"), "r0r1");
   const before = await text(page, "state");

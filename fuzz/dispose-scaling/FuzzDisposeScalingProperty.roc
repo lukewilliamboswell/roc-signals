@@ -100,7 +100,7 @@ program = |{ case, size: n }| Engine.program_store(
 			WhenHide | WhenShow => (cells.shown.update(|b| !b), Engine.when(cells.shown.signal(), || subtree(n, Bool.False), || Engine.element("p", [], [])))
 			Switch => (cells.pick.update(|p| 1 - p), Engine.switch(cells.pick.signal(), [0, 1], |p| subtree(n, p != 0)))
 			Remount => (cells.generation.update(|g| g + 1), Engine.remount_on(cells.generation.signal(), || subtree(n, Bool.False)))
-			EachRow => (cells.items.update(toggle_item), Engine.each(cells.items.signal(), key, |row| Engine.element("li", [], [Engine.text_s(row.key())])))
+			EachRow => (cells.items.update(toggle_item), Engine.each(cells.items.signal().map(|list| Engine.Rows.distinct(list, key)), |row| Engine.element("li", [], [Engine.text_s(row.key())])))
 			ViewRow | ViewWindowed => (
 				cells.rows.update(toggle_row),
 				Engine.table_view(
@@ -164,7 +164,7 @@ name_of = |case| match case {
 
 ## A row disposed whose turn allocates nothing that grows with the site.
 flat : Case -> Bool
-flat = |case| case == EachRow or case == ViewWindowed
+flat = |case| case == ViewWindowed
 
 test! : Input => Fuzz.Outcome
 test! = |{ case, size: n }| {

@@ -1271,7 +1271,7 @@ Dom := [].{
 			3 | 4 => {
 				Dom.service_end(payload, 4)
 				delay = Dom.u32(payload, 0)
-				if delay > 2147483647 or (kind == 4 and delay == 0) {
+				if kind == 4 and delay == 0 {
 					crash "contract: invalid timer or interval delay"
 				}
 				if (kind == 3) Timer(id, delay) else Interval(id, delay)

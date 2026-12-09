@@ -559,14 +559,10 @@ Engine := [].{
 	## and keeps only a 2xx file body. File.fetch itself returns every status.
 	FetchError : FileInternal.FetchError
 
-	## Ask through a declared request/result protocol, retaining its reader once.
-	ask_of : asker, input -> Ask(output, error)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
-	ask_of = SharedEngine.ask_of
-
-	## Keep the whole Result union deliberately for a protocol-level reaction.
-	raw : Request -> Ask(Result, [])
-	raw = SharedEngine.raw
+	## A non-zero duration in milliseconds (1 to 4,294,967,295 ms). Numeric
+	## literals check this while compiling, so `Ms(0)` and `Engine.interval(0)`
+	## are compile errors; computed durations enter through `from_u32`.
+	Milliseconds : SharedEngine.Milliseconds
 
 	## Issue a command, which has no result, alongside a plan's typed asks.
 	command : Command -> Ask(output, error)
@@ -594,7 +590,7 @@ Engine := [].{
 	timer = WebEffects.timer
 
 	## Sample the wall clock on each interval tick until its site is disposed.
-	interval : U32 -> Ask(I64, [Refused])
+	interval : Milliseconds -> Ask(I64, [Refused])
 	interval = WebEffects.interval
 
 	## Queue a follow-up in this turn, answered with an empty value.
@@ -778,16 +774,23 @@ Engine := [].{
 	state : s, (State(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
 	state = SharedEngine.state
 
-	## `each(rows, key, template)` renders one row per item of `rows`, identified by
-	## `key(item)`. Rows are matched by key across updates: a surviving row is kept
+	## A list of items whose text keys are unique by construction, for `each`
+	## and `Html.select`. Build one from outside data with `Rows.from_list`
+	## (which answers `DuplicateKey(key)` rather than poisoning), keep the first
+	## item of each key with `Rows.distinct`, or key by 0-based position with
+	## `Rows.by_position`.
+	Rows(item) : SharedEngine.Rows(item)
+
+	## `each(rows, template)` renders one row per keyed item of `rows`.
+	## Rows are matched by key across updates: a surviving row is kept
 	## (and moved if needed) rather than rebuilt, a row whose item is unchanged does
 	## no work, and a changed item re-evaluates only that row's holes that read it.
 	##
 	## `template` runs once per site against a [RowRef] and must return a single
-	## element. A duplicate key is a contract error. A row may name an element
+	## element. Keys are unique by construction (`Rows`). A row may name an element
 	## with `ref_s`, usually from its key; reference names must be unique among
 	## live elements, and the empty name names nothing.
-	each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
+	each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 		where [item.is_eq : item, item -> Bool]
 	each = SharedEngine.each
 
@@ -1129,20 +1132,19 @@ Engine := [].{
 	## question's answer meanwhile.
 	Gathered(output, error) : SharedEngine.Gathered(output, error)
 
-	## `gather(asker, inputs, body)` asks one request per input, all at
+	## `gather(ask, inputs, body)` asks `ask(input)` for each input, all at
 	## once, and gives `body` a signal gathering the answers (see
-	## [Gathered]): a worker task's jobs over shards of one question, or a
-	## port call per item. `asker` is anything with `request` and `result`
-	## (`Worker.gather` is this for tasks). An empty list is answered at
-	## once with `[]`.
+	## [Gathered]): a worker task's jobs over shards of one question, an HTTP
+	## request per URL, or a port call per item (`Worker.gather` adapts tasks
+	## directly). An empty list is answered at once with `[]`.
 	##
 	## A new, unequal list stops every request of the old one and asks
 	## again, as `resource` does; an equal list asks nothing. Each request
 	## takes a slot of the in-flight bound, and one refused there is its
 	## job's `Failed`, so split a question into no more parts than the bound
 	## allows (32 by default). Disposal follows `resource`.
-	gather : asker, Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error), input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather : (input -> Ask(output, error)), Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
+		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
 	gather = SharedEngine.gather
 
 	## An outbox in the app's state: the latest thing a handler posted for

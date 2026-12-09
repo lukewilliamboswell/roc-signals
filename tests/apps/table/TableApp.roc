@@ -407,8 +407,7 @@ TableApp := [Todos].{
 		[Engine.test_id("observed-rows")],
 		[
 			Engine.each(
-				TableApp.cells.observed_rows.signal(),
-				|key| key.to_str(),
+				TableApp.cells.observed_rows.signal().map(|observed| Engine.Rows.distinct(observed, |key| key.to_str())),
 				|accessor| Engine.element(
 					"section",
 					[Html.aria_label_s(accessor.key().map(|key| "Observed row ${key}")), Html.on_seen({}, Engine.does([])), Html.on_size(Engine.does([]))],

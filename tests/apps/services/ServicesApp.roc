@@ -163,7 +163,7 @@ ServicesApp := [].{
 				Html.select(
 					Engine.const("Fruit"),
 					v.map(|s| s.fruit),
-					Engine.const(["apple", "pear"]),
+					Engine.const(Engine.Rows.distinct(["apple", "pear"], |fruit| fruit)),
 					{ key: |fruit| fruit, label: |fruit| if (fruit == "apple") "Apple" else "Pear" },
 					[],
 					st.set_value(
@@ -177,7 +177,7 @@ ServicesApp := [].{
 				Html.select(
 					Engine.const("Shade"),
 					v.map(|s| s.shade),
-					Engine.const(["amber", "teal", "plum"]),
+					Engine.const(Engine.Rows.distinct(["amber", "teal", "plum"], |shade| shade)),
 					{ key: |shade| shade, label: |shade| shade },
 					[],
 					st.set_value(
@@ -401,8 +401,7 @@ ServicesApp := [].{
 	## (the runtime contract test boots this view by its URL).
 	too_wide : {} -> Elem(Root)
 	too_wide = |_| Engine.each(
-		Engine.const(["only"]),
-		|k| k,
+		Engine.const(Engine.Rows.distinct(["only"], |k| k)),
 		|_| Engine.element("ul", [], List.repeat(Engine.element("li", [], []), 256)),
 	)
 }
