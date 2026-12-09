@@ -628,11 +628,11 @@ place_list = |keys, key, place| match place {
 	First => [key].concat(keys)
 	Last => keys.append(key)
 	Before(anchor) => {
-		spot = keys.find_first_index(|x| x == anchor) ?? crash "internal: PosSeq.place_list: place_list: anchor"
+		spot = keys.find_first_index(|x| x == anchor) ?? crash "internal: PosSeq.place_list: anchor"
 		keys.take_first(spot).append(key).concat(keys.drop_first(spot))
 	}
 	After(anchor) => {
-		spot = keys.find_first_index(|x| x == anchor) ?? crash "internal: PosSeq.place_list: place_list: anchor"
+		spot = keys.find_first_index(|x| x == anchor) ?? crash "internal: PosSeq.place_list: anchor"
 		keys.take_first(spot + 1).append(key).concat(keys.drop_first(spot + 1))
 	}
 }

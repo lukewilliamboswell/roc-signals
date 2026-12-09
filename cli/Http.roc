@@ -61,7 +61,7 @@ Http :: [].{
 	route : Str, List(Str) -> Route
 	route = |line, runtime_names|
 		match line.split_on(" ") {
-			[req_method, target, ..] if req_method == "GET" or req_method == "HEAD" => {
+			[request_method, target, ..] if request_method == "GET" or request_method == "HEAD" => {
 				path = target.split_on("?").first() ?? target
 				if path == "/" or path == "/index.html" {
 					Page
@@ -94,7 +94,7 @@ Http :: [].{
 			}
 			$index = $index + 1
 		}
-		if $colon != 5 or !ascii_eq_lower(bytes.sublist({ start: 0, len: 5 }), "range") {
+		if $colon != 5 or !is_ascii_lower_eq(bytes.sublist({ start: 0, len: 5 }), "range") {
 			current
 		} else {
 			match current {
@@ -123,7 +123,7 @@ Http :: [].{
 		if trimmed.len() < 7 or trimmed.len() > Http.max_range_header_bytes {
 			return Ignored
 		}
-		if !ascii_eq_lower(trimmed.sublist({ start: 0, len: 6 }), "bytes=") {
+		if !is_ascii_lower_eq(trimmed.sublist({ start: 0, len: 6 }), "bytes=") {
 			return Ignored
 		}
 		spec = trimmed.sublist({ start: 6, len: trimmed.len() - 6 })
@@ -218,14 +218,14 @@ Http :: [].{
 	## A response for `GET` or `HEAD` that closes the connection. `HEAD` keeps
 	## the exact status and `content-length` with an empty body.
 	response_for : { method : Method, status : [Found, Missing, NotAllowed], content_type : Str, body : List(U8) } -> List(U8)
-	response_for = |{ method: req_method, status, content_type: body_type, body }| {
+	response_for = |{ method: request_method, status, content_type: body_type, body }| {
 		line = match status {
 			Found => "200 OK"
 			Missing => "404 Not Found"
 			NotAllowed => "405 Method Not Allowed"
 		}
 		head = "HTTP/1.1 ${line}\r\ncontent-type: ${body_type}\r\ncontent-length: ${body.len().to_str()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-		match req_method {
+		match request_method {
 			Get => head.to_utf8().concat(body)
 			Head => head.to_utf8()
 		}
@@ -235,12 +235,12 @@ Http :: [].{
 	## bytes` and serving `206 Partial Content` or `416 Range Not Satisfiable`
 	## for a parsed single byte range.
 	file_response : { method : Method, content_type : Str, body : List(U8), range : ParsedRange } -> List(U8)
-	file_response = |{ method: req_method, content_type: body_type, body, range }| {
+	file_response = |{ method: request_method, content_type: body_type, body, range }| {
 		total = body.len()
 		match Http.resolve_range(range, total) {
 			Full => {
 				head = "HTTP/1.1 200 OK\r\ncontent-type: ${body_type}\r\naccept-ranges: bytes\r\ncontent-length: ${total.to_str()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-				match req_method {
+				match request_method {
 					Get => head.to_utf8().concat(body)
 					Head => head.to_utf8()
 				}
@@ -248,7 +248,7 @@ Http :: [].{
 			Partial({ start, end }) => {
 				length = end - start + 1
 				head = "HTTP/1.1 206 Partial Content\r\ncontent-type: ${body_type}\r\naccept-ranges: bytes\r\ncontent-range: bytes ${start.to_str()}-${end.to_str()}/${total.to_str()}\r\ncontent-length: ${length.to_str()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-				match req_method {
+				match request_method {
 					Get => head.to_utf8().concat(body.sublist({ start, len: length }))
 					Head => head.to_utf8()
 				}
@@ -383,8 +383,8 @@ ascii_lower_str : Str -> Str
 ascii_lower_str = |text|
 	Str.from_utf8_lossy(text.to_utf8().map(ascii_lower_byte))
 
-ascii_eq_lower : List(U8), Str -> Bool
-ascii_eq_lower = |bytes, expected| {
+is_ascii_lower_eq : List(U8), Str -> Bool
+is_ascii_lower_eq = |bytes, expected| {
 	target = expected.to_utf8()
 	if bytes.len() != target.len() {
 		return False
@@ -417,15 +417,15 @@ trim_ows = |bytes| {
 
 parse_u64_digits : List(U8) -> Try(U64, [Overflow])
 parse_u64_digits = |bytes| {
-	var $acc = 0
+	var $total = 0
 	for byte in bytes {
 		digit = (byte - '0').to_u64()
-		if $acc > 1844674407370955161 or ($acc == 1844674407370955161 and digit > 5) {
+		if $total > 1844674407370955161 or ($total == 1844674407370955161 and digit > 5) {
 			return Err(Overflow)
 		}
-		$acc = $acc * 10 + digit
+		$total = $total * 10 + digit
 	}
-	Ok($acc)
+	Ok($total)
 }
 
 ## Requests are routed to the page, the runtime, the module, the event
@@ -617,14 +617,29 @@ expect {
 	empty_ranged = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body: [], range: Http.parse_range("bytes=0-0") }))
 	multi_ignored = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body, range: Http.parse_range("bytes=0-1, 2-3") }))
 	missing_head = Str.from_utf8_lossy(Http.response_for({ method: Head, status: Missing, content_type: "text/plain", body: "gone".to_utf8() }))
-	full_get == "HTTP/1.1 200 OK\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-length: 10\r\ncache-control: no-store\r\nconnection: close\r\n\r\n0123456789"
-		and full_head == "HTTP/1.1 200 OK\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-length: 10\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-		and partial_get == "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 3-6/10\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n3456"
-		and partial_head == "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 3-6/10\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-		and open_get == "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 7-9/10\r\ncontent-length: 3\r\ncache-control: no-store\r\nconnection: close\r\n\r\n789"
-		and suffix_get == "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 7-9/10\r\ncontent-length: 3\r\ncache-control: no-store\r\nconnection: close\r\n\r\n789"
-		and unsatisfiable == "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes */10\r\ncontent-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-		and empty_ranged == "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes */0\r\ncontent-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-		and multi_ignored == full_get
-		and missing_head == "HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
+	actual = {
+		full_get,
+		full_head,
+		partial_get,
+		partial_head,
+		open_get,
+		suffix_get,
+		unsatisfiable,
+		empty_ranged,
+		multi_ignored,
+		missing_head,
+	}
+	expected = {
+		full_get: "HTTP/1.1 200 OK\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-length: 10\r\ncache-control: no-store\r\nconnection: close\r\n\r\n0123456789",
+		full_head: "HTTP/1.1 200 OK\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-length: 10\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		partial_get: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 3-6/10\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n3456",
+		partial_head: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 3-6/10\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		open_get: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 7-9/10\r\ncontent-length: 3\r\ncache-control: no-store\r\nconnection: close\r\n\r\n789",
+		suffix_get: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 7-9/10\r\ncontent-length: 3\r\ncache-control: no-store\r\nconnection: close\r\n\r\n789",
+		unsatisfiable: "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes */10\r\ncontent-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		empty_ranged: "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes */0\r\ncontent-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		multi_ignored: full_get,
+		missing_head: "HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+	}
+	actual == expected
 }

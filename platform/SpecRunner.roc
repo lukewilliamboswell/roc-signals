@@ -1146,7 +1146,7 @@ SpecRunner := [].{
 		ui_tasks: [],
 		ui_head: 0,
 		ui_exhausted: False,
-		close_watchers: { groups: [], allowed_groups: 1, next_allows_new_group: Bool.True, history_action_activation: Bool.False },
+		close_watchers: { groups: [], allowed_groups: 1, next_allows_new_group: True, history_action_activation: False },
 		scrolls: [],
 		scroll_count: 0,
 		scroll_exhausted: Bool.False,
@@ -1343,7 +1343,7 @@ SpecRunner := [].{
 			if subs.is_empty() {
 				browser
 			} else {
-				next_queue = List.fold(subs, browser.failure_queue, |acc, sub| SpecRunner.coalesce_failure(acc, sub.id, payload))
+				next_queue = subs.fold(browser.failure_queue, |acc, sub| SpecRunner.coalesce_failure(acc, sub.id, payload))
 				{ ..browser, failure_queue: next_queue, gets: if (browser.failure_scheduled) browser.gets else browser.gets.append(Failures), failure_scheduled: True }
 			}
 		} else {
@@ -2391,33 +2391,24 @@ SpecRunner := [].{
 	## control (`date`, `time`, `datetime-local`, `month`, `week`, `color`,
 	## `range`), without dropping, clamping or canonicalizing it.
 	assign_value_refusal : Dom.DNode, Str -> Try({}, Str)
-	assign_value_refusal = |n, v| {
-		kind = Dom.input_type(n)
-		if kind == "color" and !SpecRunner.is_simple_color(v) {
-			Err("a color control rewrites a value that is not a lowercase #rrggbb color")
-		} else if kind == "date" and v != "" and !SpecRunner.is_date(v) {
-			Err("a date control drops a value that is not a valid date")
-		} else if kind == "month" and v != "" and !SpecRunner.is_month(v) {
-			Err("a month control drops a value that is not a valid month")
-		} else if kind == "week" and v != "" and !SpecRunner.is_week(v) {
-			Err("a week control drops a value that is not a valid ISO week")
-		} else if kind == "time" and v != "" and !SpecRunner.is_time(v) {
-			Err("a time control drops a value that is not a valid time")
-		} else if kind == "datetime-local" and v != "" and !SpecRunner.is_datetime_local(v) {
-			Err("a datetime-local control rewrites or drops a value that is not a canonical local date and time")
-		} else if kind == "range" and !SpecRunner.range_keeps(n, v) {
-			Err("the native runner models a range control's value only as an integer within its integer min and max on its integer step, which this is not")
-		} else {
-			Ok({})
+	assign_value_refusal = |n, v|
+		match Dom.input_type(n) {
+			"color" if !SpecRunner.is_simple_color(v) => Err("a color control rewrites a value that is not a lowercase #rrggbb color")
+			"date" if v != "" and !SpecRunner.is_date(v) => Err("a date control drops a value that is not a valid date")
+			"month" if v != "" and !SpecRunner.is_month(v) => Err("a month control drops a value that is not a valid month")
+			"week" if v != "" and !SpecRunner.is_week(v) => Err("a week control drops a value that is not a valid ISO week")
+			"time" if v != "" and !SpecRunner.is_time(v) => Err("a time control drops a value that is not a valid time")
+			"datetime-local" if v != "" and !SpecRunner.is_datetime_local(v) => Err("a datetime-local control rewrites or drops a value that is not a canonical local date and time")
+			"range" if !SpecRunner.range_keeps(n, v) => Err("the native runner models a range control's value only as an integer within its integer min and max on its integer step, which this is not")
+			_ => Ok({})
 		}
-	}
 
 	## Whether an assignment control at `i` can be filled with `v` right now.
 	assign_fill_refusal : Dom.Model, U64, Str -> Try({}, Str)
 	assign_fill_refusal = |dom, i, v| {
 		n = Dom.node(dom, i)
 		kind = Dom.input_type(n)
-		if !SpecRunner.assign_control(n) {
+		if !SpecRunner.is_assign_control(n) {
 			return Err("cannot be filled")
 		}
 		if SpecRunner.actually_disabled(dom, i) {
@@ -2795,8 +2786,8 @@ SpecRunner := [].{
 	assignable = ["date", "time", "datetime-local", "month", "week", "color", "range"]
 
 	## Whether `n` is an HTML input whose `fill` takes the assignment path.
-	assign_control : Dom.DNode -> Bool
-	assign_control = |n| Dom.html_tag(n, "input") and SpecRunner.assignable.contains(Dom.input_type(n))
+	is_assign_control : Dom.DNode -> Bool
+	is_assign_control = |n| Dom.html_tag(n, "input") and SpecRunner.assignable.contains(Dom.input_type(n))
 
 	## Move focus to node index `to` (+1; 0 blurs). The control losing focus
 	## first gets `change` if the user changed its value since it gained focus,
@@ -3068,12 +3059,12 @@ SpecRunner := [].{
 		(index, event) = match task {
 			Toggle(i) => (i, "toggle")
 			Close(i) => (i, "close")
-			Cancelled => crash "internal: SpecRunner.next: native UI task was already skipped"
+			Cancelled => crash "internal: SpecRunner.deliver_ui: native UI task was already skipped"
 		}
 		cleared = match task {
 			Toggle(_) => { ..next, dom: Dom.modify(next.dom, index, |n| { ..n, pending_toggle: False }) }
 			Close(_) => next
-			Cancelled => crash "internal: SpecRunner.next: native UI task was already skipped"
+			Cancelled => crash "internal: SpecRunner.deliver_ui: native UI task was already skipped"
 		}
 		if !SpecRunner.attached(cleared.dom, index) {
 			return cleared
@@ -3101,7 +3092,7 @@ SpecRunner := [].{
 				Err(_) => [[target]]
 			}
 		}
-		{ ..cw, groups, next_allows_new_group: Bool.True }
+		{ ..cw, groups, next_allows_new_group: True }
 	}
 
 	## Remove a closed dialog's watcher from its group, dropping empty groups.
@@ -3145,7 +3136,7 @@ SpecRunner := [].{
 					}
 					if prevent {
 						cw_after = $s.browser.close_watchers
-						$s = { ..$s, browser: { ..$s.browser, close_watchers: { ..cw_after, history_action_activation: Bool.False } } }
+						$s = { ..$s, browser: { ..$s.browser, close_watchers: { ..cw_after, history_action_activation: False } } }
 						break
 					} else if SpecRunner.attached($s.dom, target_node) and Dom.node($s.dom, target_node).shown == Modal {
 						$s = SpecRunner.change_shown($s, target_node, Hidden)
@@ -3566,8 +3557,8 @@ SpecRunner := [].{
 			next_cw = {
 				..cw,
 				allowed_groups: if (cw.next_allows_new_group) cw.allowed_groups + 1 else cw.allowed_groups,
-				next_allows_new_group: Bool.False,
-				history_action_activation: Bool.True,
+				next_allows_new_group: False,
+				history_action_activation: True,
 			}
 			{ ..s, browser: { ..s.browser, close_watchers: next_cw, sticky_activation: True, transient_activation: True } }
 		} else s
@@ -3711,7 +3702,7 @@ SpecRunner := [].{
 				actual = match record.action {
 					IntoView(_) => IntoView
 					To(_) => To
-					Focus(_) => crash "internal: SpecRunner.dom: scroll history contains focus"
+					Focus(_) => crash "internal: SpecRunner.one_ready: scroll history contains focus"
 				}
 				check(record.target == i and actual == kind, "scroll ordinal ${ordinal.to_str()} does not name ${Scm.show_loc(target)} with ${Str.inspect(kind)}")
 			}
@@ -4240,7 +4231,7 @@ SpecRunner := [].{
 	fill = |program, s, loc, v| {
 		i = SpecRunner.need(s.dom, loc)?
 		n = Dom.node(s.dom, i)
-		if SpecRunner.assign_control(n) {
+		if SpecRunner.is_assign_control(n) {
 			return SpecRunner.assign_fill(program, s, { loc, index: i, value: v })
 		}
 		kind = Dom.input_type(n)
@@ -6748,7 +6739,7 @@ SpecRunner := [].{
 					},
 			},
 		)?
-		last = spec.steps.last() ?? crash "internal: SpecRunner.last: a parsed spec has steps"
+		last = spec.steps.last() ?? crash "internal: SpecRunner.soak!: a parsed spec has steps"
 		failed = |message| { step: spec.steps.len() - 1, at: last, message: "soak: ${message}" }
 		if ran.inst.calls.is_empty() {
 			return Err(failed("the steps after the last mark-metrics call nothing in the engine, so there is no round trip to repeat"))
@@ -8243,7 +8234,7 @@ ingress_replay = |script| {
 			"c2" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(2)]) }
 			"c3" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(3)]) }
 			"c4" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(4)]) }
-			_ => crash "internal: SpecRunner.program: ingress_replay: unknown step ${op}"
+			_ => crash "internal: SpecRunner.ingress_replay: unknown step ${op}"
 		}
 	}
 	delivered = $s.inst.map(
@@ -8887,7 +8878,7 @@ expect {
 	program = report_probe({})
 	initial = SpecRunner.mount_in(program, {})
 	activated = SpecRunner.activate_step(initial, Press({ target: Focused, key: { key: "Enter", code: "Enter", ctrl: False, alt: False, shift: False, meta: False } }))
-	consumed = { ..activated, browser: { ..activated.browser, close_watchers: { ..activated.browser.close_watchers, history_action_activation: Bool.False }, guard: True } }
+	consumed = { ..activated, browser: { ..activated.browser, close_watchers: { ..activated.browser.close_watchers, history_action_activation: False }, guard: True } }
 	{ stays: SpecRunner.one(program, consumed, LeavePage({ url: "/next", outcome: Stay })).is_ok(), ordinary: SpecRunner.one(program, consumed, Navigate("/next")).is_err(), no_question: SpecRunner.one(program, consumed, LeavePage({ url: "/next", outcome: Unasked })).is_err() } == { stays: True, ordinary: True, no_question: True }
 }
 
@@ -9483,11 +9474,11 @@ expect {
 	program = {
 		..base_program,
 		event: |seen, _buf, _work, _node, handler, payload| {
-			cmds = if handler == 1 {
-				[0].concat(prop("modal"))
-			} else if handler == 2 {
-				[0].concat(prop("hidden"))
-			} else []
+			cmds = match handler {
+				1 => [0].concat(prop("modal"))
+				2 => [0].concat(prop("hidden"))
+				_ => []
+			}
 			(seen.append({ handler, payload }), cmds, List.repeat(0.U8, 8))
 		},
 	}
@@ -9670,15 +9661,13 @@ expect {
 	program = {
 		..base_program,
 		event: |seen, _buf, _work, _node, handler, payload| {
-			cmds = if handler == 10 {
-				remove_cmd(1)
-			} else if handler == 11 {
-				retype_text_cmd(2)
-			} else if handler == 20 {
-				remove_cmd(3)
-			} else if handler == 21 {
-				blur_and_write
-			} else []
+			cmds = match handler {
+				10 => remove_cmd(1)
+				11 => retype_text_cmd(2)
+				20 => remove_cmd(3)
+				21 => blur_and_write
+				_ => []
+			}
 			(seen.append({ handler, payload }), cmds, List.repeat(0.U8, 8))
 		},
 	}
