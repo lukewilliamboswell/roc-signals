@@ -1204,7 +1204,7 @@ Pruning happens at observation points:
   the browser value an open-state event echoed;
 - `each` compares a kept row's new item to its old item;
 - `derive` compares its recomputation to its last value;
-- `resource` compares its layer after each `pending` and `resolve` to its
+- `resource` compares its layer after each `pending`, `update` and `resolve` to its
   previous value;
 - `when`/`switch` compare the selected branch, and `remount_on` its key;
 - a table view site and an ordered view site compare their query and their
@@ -1480,9 +1480,24 @@ issued-for value with the owning scope. A kept request reparents with both.
 ### Admission and result delivery
 
 A service declares disposal, supersession, eligibility for `keep_current`,
-delivery and an optional exclusive key. A one-shot may produce progress until
-its terminal result. A subscription retains its route through nonterminal
-results. Cancelling a route releases the engine’s ownership immediately.
+delivery and an optional exclusive key. A one-shot with `OneShotWithProgress`
+delivery may produce non-final service frames (`Services.Update`, carrying the
+platform's tag, payload bytes and owned handles, beside `Answered` in
+`Services.Outcome`) until its terminal result. A non-final frame keeps its
+request live, bumps the progress-report counter rather than the final-delivery
+counter, and is discarded as stale when its request was superseded or retired.
+A site opts in at a sampling interval (`every_ms`, defaulting to 100 ms and
+clamped to at least 16 ms), which the engine emits on the service command so the
+host bounds reporting rate. `EngineHost.resource_with_updates`,
+`EngineHost.follow_with`, `EngineHost.follow_when_with` and
+`EngineHost.gather_with` fold non-final frames into a platform-chosen layer or
+per-job state type while leaving `Engine.Remote`, `Engine.JobState`,
+`Engine.resource` and `Engine.gather` unchanged for callers that do not opt in;
+`EngineHost.with_updates` attaches a frame reaction to `watch`, `watch_latest`,
+`keep_current` or `on_post`. A kept request on an updating resource reparents
+both its update fold and its final resolve on disposal, skipping writes to the
+retired layer. A subscription retains its route through nonterminal results.
+Cancelling a route releases the engine’s ownership immediately.
 
 The engine checks site restrictions before admission, including the ban on
 subscriptions in `keep_current`. It then checks local and deployment refusal,
