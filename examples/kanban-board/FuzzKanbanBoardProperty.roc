@@ -55,8 +55,8 @@ in_order = |board|
 	Kanban.all_columns
 		.map(
 			|column| {
-				{ keep, sort, compare } = Kanban.plan({ column, filter: "" })
-				board.keep_if(|held| keep(held.key, held.row)).sort_with(|a, b| compare(sort(a.key, a.row), sort(b.key, b.row)))
+				{ keep, sort } = Kanban.plan({ column, filter: "" })
+				board.keep_if(|held| keep(held.key, held.row)).sort_with(|a, b| sort(a.key, a.row).order_relative_to(sort(b.key, b.row)))
 			},
 		)
 		.join()
