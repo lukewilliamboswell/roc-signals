@@ -14,10 +14,11 @@ import pf.Html
 ##   cell 50 is read in each row of an `each` ten layers down; one
 ##   button writes the tenth layer and cell 3 as one event.
 ##
-## Cells are at signature bits 64 + i % 64, apart from every layer's, so
-## a store of any size leaves the layers' precision as it was. Cells 64
-## apart share a bit: a write of cell 7 also evaluates cell 71's reader,
-## and equality pruning discards it.
+## Cells occupy four 64-bit signature words (256 distinct cell bits, apart
+## from every layer's word), so a store of any size leaves the layers'
+## precision as it was. All 100 cells here have distinct signature bits
+## (only cells 256 apart share a bit), so writing cell 7 wakes only its own
+## readers and never evaluates cell 71.
 StoreApp := [Hundred].{
 
 	## Ten counters, as one description. Its cells form a list, the
