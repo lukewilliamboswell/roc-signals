@@ -459,7 +459,7 @@ expect {
 ## remove+reinsert (both across turns and within one turn), and always match
 ## a view built from scratch.
 expect {
-	by_score = { keep: |_, _| Bool.True, sort: |_, score| score }
+	by_score = { keep: |_, _| True, sort: |_, score| score }
 	window = { start: 0.U64, count: 2.U64 }
 	t0 = TableCore.begin_changes(Table.from_list([{ key: "c", row: 10.U64 }, { key: "a", row: 10 }, { key: "b", row: 10 }])?)
 	v0 = View.build(t0, { query: by_score, window, limit: 4, site: "tie expect" })
@@ -483,17 +483,35 @@ expect {
 	f5 = d4.view.follow(t5)
 	d5 = f5.view.draw(t5, { query: Same, window, wrote: f5.wrote })
 	fresh5 = View.build(t5, { query: by_score, window, limit: 4, site: "tie expect" })
-	v0.keys() == ["c", "a", "b"]
-		and v0.shown_keys() == ["c", "a"]
-		and !f1.reached
-		and d1.view.keys() == ["c", "a", "b"]
-		and !f2.reached
-		and f2.view.keys() == ["c", "a", "b", "d"]
-		and f3.reached
-		and d3.view.keys() == ["a", "b", "d", "c"]
-		and d3.view.keys() == fresh3.keys()
-		and d3.view.shown_keys() == ["a", "b"]
-		and d5.view.keys() == ["b", "d", "c", "a"]
-		and d5.view.keys() == fresh5.keys()
-		and d5.view.shown_keys() == ["b", "d"]
+	actual = {
+		initial: v0.keys(),
+		initial_shown: v0.shown_keys(),
+		edit_reached: f1.reached,
+		after_edit: d1.view.keys(),
+		insert_reached: f2.reached,
+		after_insert: f2.view.keys(),
+		cycle_reached: f3.reached,
+		after_cycle: d3.view.keys(),
+		cycle_matches_fresh: d3.view.keys() == fresh3.keys(),
+		cycle_shown: d3.view.shown_keys(),
+		after_reinsert: d5.view.keys(),
+		reinsert_matches_fresh: d5.view.keys() == fresh5.keys(),
+		reinsert_shown: d5.view.shown_keys(),
+	}
+	expected = {
+		initial: ["c", "a", "b"],
+		initial_shown: ["c", "a"],
+		edit_reached: False,
+		after_edit: ["c", "a", "b"],
+		insert_reached: False,
+		after_insert: ["c", "a", "b", "d"],
+		cycle_reached: True,
+		after_cycle: ["a", "b", "d", "c"],
+		cycle_matches_fresh: True,
+		cycle_shown: ["a", "b"],
+		after_reinsert: ["b", "d", "c", "a"],
+		reinsert_matches_fresh: True,
+		reinsert_shown: ["b", "d"],
+	}
+	actual == expected
 }

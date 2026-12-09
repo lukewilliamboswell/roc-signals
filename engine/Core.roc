@@ -5942,7 +5942,7 @@ raw_insert = |hs, vals, bits, h, slot| {
 	while (vals.get($b) ?? 0) != 0 {
 		$b = ($b + 1).bitwise_and(mask)
 	}
-	{ hs: hs.set($b, h) ?? crash "internal: Core.mask: index bucket", vals: vals.set($b, slot + 1) ?? crash "internal: Core.mask: index bucket" }
+	{ hs: hs.set($b, h) ?? crash "internal: Core.raw_insert: index bucket", vals: vals.set($b, slot + 1) ?? crash "internal: Core.raw_insert: index bucket" }
 }
 
 ## The table at the next size (`by_slot` is not part of it: it stays out
@@ -6010,13 +6010,13 @@ index_remove = |{ hs, vals, count, bits, by_slot }, slot| {
 		dist_home = ($j + mask + 1 - home).bitwise_and(mask)
 		dist_hole = ($j + mask + 1 - $hole).bitwise_and(mask)
 		if dist_home >= dist_hole {
-			$h = $h.set($hole, jh) ?? crash "internal: Core.h: index"
-			$v = $v.set($hole, $v.get($j) ?? 0) ?? crash "internal: Core.h: index"
+			$h = $h.set($hole, jh) ?? crash "internal: Core.index_remove: index"
+			$v = $v.set($hole, $v.get($j) ?? 0) ?? crash "internal: Core.index_remove: index"
 			$hole = $j
 		}
 		$j = ($j + 1).bitwise_and(mask)
 	}
-	$v = $v.set($hole, 0) ?? crash "internal: Core.h: index"
+	$v = $v.set($hole, 0) ?? crash "internal: Core.index_remove: index"
 	{ hs: $h, vals: $v, count: count - 1, bits, by_slot }
 }
 
@@ -6251,7 +6251,7 @@ shown_unlink = |shown, address| {
 		$entries = $entries.insert(entry.prev, { ..previous, next: entry.next })
 	}
 	if entry.next != 0 {
-		following = $entries.get(entry.next) ?? crash "internal: Core.following: shown next link"
+		following = $entries.get(entry.next) ?? crash "internal: Core.shown_unlink: shown next link"
 		$entries = $entries.insert(entry.next, { ..following, prev: entry.prev })
 	}
 	{
@@ -6384,16 +6384,16 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match handler.echo {
 		} else {
 			"false"
 		}
-		hole = plan.holes.get(echo.hole) ?? crash "internal: Core.value: paired row shown hole"
+		hole = plan.holes.get(echo.hole) ?? crash "internal: Core.row_echo: paired row shown hole"
 		si = slot.to_u64()
 		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo: _, rnodes } = cols
-		{ list: columns, prev: column } = lasts.replace(hole.col, []) ?? crash "internal: Core.value: paired row shown column"
-		lasts2 = columns.set(hole.col, column.set(si, Present(value)) ?? crash "internal: Core.value: paired row shown slot") ?? crash "internal: Core.value: paired row shown column"
-		node = rnodes.get(si) ?? crash "internal: Core.value: paired row node"
+		{ list: columns, prev: column } = lasts.replace(hole.col, []) ?? crash "internal: Core.row_echo: paired row shown column"
+		lasts2 = columns.set(hole.col, column.set(si, Present(value)) ?? crash "internal: Core.row_echo: paired row shown slot") ?? crash "internal: Core.row_echo: paired row shown column"
+		node = rnodes.get(si) ?? crash "internal: Core.row_echo: paired row node"
 		start = tx.observations.shown.len()
 		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, value)
-		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.value: shown column"
-		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.value: shown column"
+		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.row_echo: shown column"
+		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.row_echo: shown column"
 		dirty2 = if !Sig.any_bit(pend.get(si) ?? Sig.empty) {
 			dirty.append(slot)
 		} else {
@@ -6412,7 +6412,7 @@ move_row = |cols, slot, before, tx| {
 	shown = cols.shown.get(slot.to_u64()) ?? shown_empty
 	var $address = shown.first
 	while $address != 0 {
-		entry = shown.entries.get($address) ?? crash "internal: Core.shown: shown move link"
+		entry = shown.entries.get($address) ?? crash "internal: Core.move_row: shown move link"
 		$tx = if entry.hole == 256 {
 			emit_op($tx, 21, |c| put_str(put_u32(c, entry.node).append(entry.property), entry.value))
 		} else {
@@ -6652,7 +6652,7 @@ remove_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), U32, Bool, Tx ->
 remove_row = |cfg, cols, env, slot, remove, tx| {
 	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = cols
 	si = slot.to_u64()
-	key = keys.get(si) ?? crash "internal: Core.key: key"
+	key = keys.get(si) ?? crash "internal: Core.remove_row: key"
 	# The slot is live, so `set` cannot fail; a fallback naming the column
 	# would make each row copy it under Boxy (see `set_row_route`).
 	pend2 = pend.set(si, Sig.empty) ?? crash "internal: row marks"
@@ -6661,16 +6661,16 @@ remove_row = |cfg, cols, env, slot, remove, tx| {
 	# Child scopes and their registrations are disposed before the row's DOM.
 	t1 = bump(bump(tx, w_rows_removed, 1), w_scopes_disposed, 1)
 	if cfg.dynamic {
-		{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "internal: Core.rnodes: kids"
-		{ list: bl, prev: row_binds } = binds.replace(si, []) ?? crash "internal: Core.rnodes: binds"
-		item = items.get(si) ?? crash "internal: Core.item: item"
+		{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "internal: Core.remove_row: kids"
+		{ list: bl, prev: row_binds } = binds.replace(si, []) ?? crash "internal: Core.remove_row: binds"
+		item = items.get(si) ?? crash "internal: Core.remove_row: item"
 		row_env = env(key, item)
 		var $t = t1
 		var $rk = row_kids
 		var $j = 0.U64
 		var $orph = []
 		while $j < $rk.len() {
-			{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.item: kid"
+			{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.remove_row: kid"
 			(_, out, t2) = call(kid, row_env, Dispose(False), $t)
 			$orph = $orph.concat(orphans_of(out))
 			$rk = rl
@@ -6842,8 +6842,8 @@ append_rows = |cfg, cols, env, rows, from, tx| {
 	var $i = from
 	before = end_ref(cfg)
 	while $i < items.len() {
-		item = items.get($i) ?? crash "internal: Core.item: row"
-		key = keys.get($i) ?? crash "internal: Core.key: key"
+		item = items.get($i) ?? crash "internal: Core.append_rows: row"
+		key = keys.get($i) ?? crash "internal: Core.append_rows: key"
 		(c2, slot, t2) = create_row(cfg, $cols, env, item, key, before, $tx)
 		(c3, order) = take_order(c2)
 		$cols = set_order(c3, order.append(slot))
@@ -6910,7 +6910,7 @@ reconcile_rows = |cfg, cols, env, rows, tx| {
 		}
 		match Reconcile.plan(lists, start, place_step) {
 			Ok(placing) => placed_order(placing, n_old, n_new)
-			Err(DuplicateKey(n)) => crash dup_key(cfg.path, keys.get(n) ?? crash "internal: Core.at: key")
+			Err(DuplicateKey(n)) => crash dup_key(cfg.path, keys.get(n) ?? crash "internal: Core.reconcile_rows: key")
 		}
 	}
 }
@@ -6955,7 +6955,7 @@ same_step = |p, o, n| key_of_slot(p.cols, slot_at(p.order, o)) == (p.at.keys.get
 find_step : Placing(r, item), U64 -> (Placing(r, item), Reconcile.Found)
 find_step = |placing, n| {
 	{ at, cols, order, tx, updated, tail, placed, created, hashes, hashed_from: from0, positions: pos0 } = placing
-	key = at.keys.get(n) ?? crash "internal: Core.key: key"
+	key = at.keys.get(n) ?? crash "internal: Core.find_step: key"
 	h = hash_str(key)
 	probe = index_probe(cols.index, cols.keys, key, h)
 	(positions, hashed_from) =
@@ -7089,8 +7089,8 @@ settle = |cfg, cols, env, pass, tx| {
 		# The slot is live, so `set` cannot fail; a fallback naming the column
 		# would make each row copy it under Boxy (see `set_row_route`).
 		$pend = $pend.set(si, Sig.empty) ?? crash "internal: row marks"
-		key = keys.get(si) ?? crash "internal: Core.key: key"
-		item = items.get(si) ?? crash "internal: Core.item: item"
+		key = keys.get(si) ?? crash "internal: Core.settle: key"
+		item = items.get(si) ?? crash "internal: Core.settle: item"
 		row_env = env(key, item)
 		node = rnodes.get(si) ?? crash "internal: row node"
 		$tx = probe_note($tx, EnteredRow(slot))
@@ -7102,12 +7102,12 @@ settle = |cfg, cols, env, pass, tx| {
 			}
 			if hole.live and (echo_dirty or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), m)) {
 				v = (hole.read)(row_env)
-				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.item: lasts"
+				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.settle: lasts"
 				old = prev.get(si) ?? crash "internal: missing row hole observation"
 				$evals = $evals + 1
 				$tx = probe_note($tx, Evaluated({ node, hole: $hi, carried: m, kept: v == old }))
 				if v == old {
-					$lasts = list.set(hole.col, prev) ?? crash "internal: Core.item: lasts"
+					$lasts = list.set(hole.col, prev) ?? crash "internal: Core.settle: lasts"
 				} else {
 					if hole.kind == 5 {
 						id = (binds.get(si) ?? []).get(cfg.plan.mounts.len() + hole.ctl) ?? crash "internal: reference binding"
@@ -7117,7 +7117,7 @@ settle = |cfg, cols, env, pass, tx| {
 						hidx = $hi.to_u8_wrap()
 						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(hidx), v) else put_str(put_u32(c, node).append(hidx), observed_text(v))), node, $hi.to_u16_wrap(), hole.property, v)
 					}
-					$lasts = list.set(hole.col, prev.set(si, v) ?? crash "internal: Core.item: lasts") ?? crash "internal: Core.item: lasts"
+					$lasts = list.set(hole.col, prev.set(si, v) ?? crash "internal: Core.settle: lasts") ?? crash "internal: Core.settle: lasts"
 				}
 			}
 			$hi = $hi + 1
@@ -7127,20 +7127,20 @@ settle = |cfg, cols, env, pass, tx| {
 			Turn(_) => Turn(m)
 		}
 		if cfg.dynamic and (kid_pass == Check or Sig.intersects(kid_mask, m)) {
-			{ list: kl, prev: row_kids } = $kids.replace(si, []) ?? crash "internal: Core.item: kids"
+			{ list: kl, prev: row_kids } = $kids.replace(si, []) ?? crash "internal: Core.settle: kids"
 			var $rk = row_kids
 			var $j = 0.U64
 			while $j < $rk.len() {
-				{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.item: kid"
+				{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.settle: kid"
 				(k2, _, t2) = call(kid, row_env, Changed(kid_pass), probe_note($tx, Entered($j)))
-				$rk = rl.set($j, k2) ?? crash "internal: Core.item: kid"
+				$rk = rl.set($j, k2) ?? crash "internal: Core.settle: kid"
 				$tx = probe_note(t2, Left)
 				$j = $j + 1
 			}
-			$kids = kl.set(si, $rk) ?? crash "internal: Core.item: kids"
+			$kids = kl.set(si, $rk) ?? crash "internal: Core.settle: kids"
 		}
-		{ list: maps, prev: row_shown } = $shown.replace(si, shown_empty) ?? crash "internal: Core.item: shown column"
-		$shown = maps.set(si, shown_since(row_shown, start, $tx)) ?? crash "internal: Core.item: shown column"
+		{ list: maps, prev: row_shown } = $shown.replace(si, shown_empty) ?? crash "internal: Core.settle: shown column"
+		$shown = maps.set(si, shown_since(row_shown, start, $tx)) ?? crash "internal: Core.settle: shown column"
 		$tx = probe_note($tx, Left)
 	}
 	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, count_evals($tx, $evals))
@@ -7243,7 +7243,7 @@ describe_rows = |cfg, cols, env, tx| {
 	for slot in cols.order {
 		si = slot.to_u64()
 		key = cols.keys.get(si) ?? ""
-		item = cols.items.get(si) ?? crash "internal: Core.item: item"
+		item = cols.items.get(si) ?? crash "internal: Core.describe_rows: item"
 		node = cols.rnodes.get(si) ?? 0
 		$tx = probe_note($tx, RowAt({ slot, node, key: if (key.is_empty()) Str.inspect(item) else key, reads: marks, kids: cols.kid_mask }))
 		$tx = probe_note($tx, NodesHeld([node].concat(cols.binds.get(si) ?? [])))
@@ -7259,7 +7259,7 @@ describe_rows = |cfg, cols, env, tx| {
 		var $rk = cols.kids.get(si) ?? []
 		var $j = 0.U64
 		while $j < $rk.len() {
-			{ list, prev } = $rk.replace($j, noop({})) ?? crash "internal: Core.item: kid"
+			{ list, prev } = $rk.replace($j, noop({})) ?? crash "internal: Core.describe_rows: kid"
 			(_, _, t1) = call(prev, row_env, Describe, probe_note($tx, ChildAt({ index: $j, reads: cols.kid_mask })))
 			$tx = probe_note(t1, Close)
 			$rk = list
@@ -8414,7 +8414,7 @@ encode_transfer_payload = |{ direction, done, total }| {
 decode_transfer_payload : List(U8) -> Core.Transfer
 decode_transfer_payload = |bytes| {
 	if bytes.len() != 18 {
-		crash "contract: transfer progress needs exactly 19 bytes"
+		crash "contract: transfer progress payload needs exactly 18 bytes"
 	}
 	direction = match bytes.get(0) {
 		Ok(1) => Sending
@@ -10803,12 +10803,21 @@ expect {
 	m3 = Core.event(m2, 1, 0, "cycle")
 	m4 = Core.event(m3, 1, 0, "drop-a")
 	m5 = Core.event(m4, 1, 0, "add-a")
-	Core.settled(m0).is_ok()
-		and Core.settled(m1).is_ok()
-		and Core.settled(m2).is_ok()
-		and Core.settled(m3).is_ok()
-		and Core.settled(m4).is_ok()
-		and Core.settled(m5).is_ok()
+	{
+		mount: Core.settled(m0).is_ok(),
+		edit: Core.settled(m1).is_ok(),
+		add: Core.settled(m2).is_ok(),
+		cycle: Core.settled(m3).is_ok(),
+		drop: Core.settled(m4).is_ok(),
+		reinsert: Core.settled(m5).is_ok(),
+	} == {
+		mount: True,
+		edit: True,
+		add: True,
+		cycle: True,
+		drop: True,
+		reinsert: True,
+	}
 }
 
 ## Reading a drawn row after a keyed removal in the same turn falls back to the
@@ -10881,16 +10890,29 @@ expect {
 	o_after = Core.event(o_clean, 2, 0, "")
 	(o_st, _) = Core.split(o_after)
 	(_, o_cmds) = Core.take_cmds(o_after, [])
-	(toast.get)(t_st) == "deleted:first"
-		and Core.settled(t_after).is_ok()
-		and (Core.work_counters(t_after).get(w_cleanups) ?? 0) == 1
-		and tx_of(t_after).fx.cleanups == [("row-gone", 1)]
-		and Str.from_utf8_lossy(t_cmds).contains("first")
-		and (toast.get)(o_st) == "ordered:alpha"
-		and Core.settled(o_after).is_ok()
-		and (Core.work_counters(o_after).get(w_cleanups) ?? 0) == 1
-		and tx_of(o_after).fx.cleanups == [("ordered-gone", 1)]
-		and Str.from_utf8_lossy(o_cmds).contains("alpha")
+	{
+		table_toast: (toast.get)(t_st),
+		table_settled: Core.settled(t_after).is_ok(),
+		table_cleanup_count: Core.work_counters(t_after).get(w_cleanups) ?? 0,
+		table_cleanups: tx_of(t_after).fx.cleanups,
+		table_cmd_has_row: Str.from_utf8_lossy(t_cmds).contains("first"),
+		ordered_toast: (toast.get)(o_st),
+		ordered_settled: Core.settled(o_after).is_ok(),
+		ordered_cleanup_count: Core.work_counters(o_after).get(w_cleanups) ?? 0,
+		ordered_cleanups: tx_of(o_after).fx.cleanups,
+		ordered_cmd_has_row: Str.from_utf8_lossy(o_cmds).contains("alpha"),
+	} == {
+		table_toast: "deleted:first",
+		table_settled: True,
+		table_cleanup_count: 1,
+		table_cleanups: [("row-gone", 1)],
+		table_cmd_has_row: True,
+		ordered_toast: "ordered:alpha",
+		ordered_settled: True,
+		ordered_cleanup_count: 1,
+		ordered_cleanups: [("ordered-gone", 1)],
+		ordered_cmd_has_row: True,
+	}
 }
 
 ## An orphaned request of a table view row (and an ordered view row) captures
@@ -12313,17 +12335,21 @@ TestFrameAsker := [Live].{
 			Answered({ tag: 1, payload, handles: [] }) => Ok(Str.from_utf8(payload) ?? "bad-utf8")
 			Answered({ tag: 2, payload, handles: [] }) => Err(Str.from_utf8(payload) ?? "bad-utf8")
 			Refused => Err("refused")
-			_ => crash "internal: Core.expect: test frame asker received unexpected service outcome"
+			_ => crash "internal: TestFrameAsker.result: test frame asker received unexpected service outcome"
 		}
 		Refused => Err("refused")
-		_ => crash "internal: Core.expect: test frame asker received unrelated result"
+		_ => crash "internal: TestFrameAsker.result: test frame asker received unrelated result"
 	}
 }
 
-test_envelope : Bool, U16, List(U8), U32 -> List(U8)
-test_envelope = |final, tag, payload, handle_count| {
-	head = [32, if (final) 1 else 0, tag.to_u8_wrap(), tag.shr_wrap(8).to_u8_wrap()]
-	put_u32(put_u32(head, handle_count), payload.len().to_u32_wrap()).concat(payload)
+test_envelope : { kind : [Final, NonFinal], tag : U16, payload : List(U8), handles : U32 } -> List(U8)
+test_envelope = |{ kind, tag, payload, handles }| {
+	final_byte = match kind {
+		Final => 1
+		NonFinal => 0
+	}
+	head = [32, final_byte, tag.to_u8_wrap(), tag.shr_wrap(8).to_u8_wrap()]
+	put_u32(put_u32(head, handles), payload.len().to_u32_wrap()).concat(payload)
 }
 
 ## A resource over a platform-chosen layer folds two non-final service frames
@@ -12366,9 +12392,9 @@ expect {
 	(m0, mount_cmds) = Core.take_cmds(Core.mount(view), [])
 	# Sampling interval below 16 ms is clamped to 16 ms on the emitted FX command.
 	fx_header = put_u32(put_u16(put_u32([32], 1), 400), 16)
-	(s1, c1) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope(False, 10, [2], 0)), [])
-	(s2, c2) = Core.take_cmds(Core.receive_service(s1, 1, test_envelope(False, 11, [], 0)), [])
-	(s3, c3) = Core.take_cmds(Core.receive_service(s2, 1, test_envelope(True, 1, "done".to_utf8(), 0)), [])
+	(s1, c1) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [2], handles: 0 })), [])
+	(s2, c2) = Core.take_cmds(Core.receive_service(s1, 1, test_envelope({ kind: NonFinal, tag: 11, payload: [], handles: 0 })), [])
+	(s3, c3) = Core.take_cmds(Core.receive_service(s2, 1, test_envelope({ kind: Final, tag: 1, payload: "done".to_utf8(), handles: 0 })), [])
 	stats = Core.fx_stats(s3)
 	text_cmd = |text| put_str(put_u32([0, 12], 1), text)
 	{
@@ -12440,18 +12466,18 @@ expect {
 		),
 	)
 	(m0, _) = Core.take_cmds(Core.mount(view), [])
-	(a1, _) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope(True, 1, "first".to_utf8(), 0)), [])
+	(a1, _) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope({ kind: Final, tag: 1, payload: "first".to_utf8(), handles: 0 })), [])
 	# Start second request ("b"): previous answer ("first") stays while Waiting and Running.
 	(b0, cb0) = Core.take_cmds(Core.event(a1, 2, 0, "b"), [])
-	(b1, cb1) = Core.take_cmds(Core.receive_service(b0, 2, test_envelope(False, 10, [3], 0)), [])
-	(b2, cb2) = Core.take_cmds(Core.receive_service(b1, 2, test_envelope(False, 11, [], 0)), [])
+	(b1, cb1) = Core.take_cmds(Core.receive_service(b0, 2, test_envelope({ kind: NonFinal, tag: 10, payload: [3], handles: 0 })), [])
+	(b2, cb2) = Core.take_cmds(Core.receive_service(b1, 2, test_envelope({ kind: NonFinal, tag: 11, payload: [], handles: 0 })), [])
 	# Supersede request 2 with request 3 ("c").
 	(c0, cc0) = Core.take_cmds(Core.event(b2, 2, 0, "c"), [])
 	# Late update for superseded request 2 is discarded as stale and emits nothing.
-	(stale_u, c_stale) = Core.take_cmds(Core.receive_service(c0, 2, test_envelope(False, 10, [9], 0)), [])
+	(stale_u, c_stale) = Core.take_cmds(Core.receive_service(c0, 2, test_envelope({ kind: NonFinal, tag: 10, payload: [9], handles: 0 })), [])
 	# Duplicate equal update on live request 3 prunes with zero commands.
-	(eq_u, c_eq) = Core.take_cmds(Core.receive_service(stale_u, 3, test_envelope(False, 10, [0], 0)), [])
-	(done, c_done) = Core.take_cmds(Core.receive_service(eq_u, 3, test_envelope(True, 1, "third".to_utf8(), 0)), [])
+	(eq_u, c_eq) = Core.take_cmds(Core.receive_service(stale_u, 3, test_envelope({ kind: NonFinal, tag: 10, payload: [0], handles: 0 })), [])
+	(done, c_done) = Core.take_cmds(Core.receive_service(eq_u, 3, test_envelope({ kind: Final, tag: 1, payload: "third".to_utf8(), handles: 0 })), [])
 	text_cmd = |text| put_str(put_u32([0, 12], 3), text)
 	text_in = |cmds, text| {
 		needle = put_str(put_u32([12], 3), text)
@@ -12538,18 +12564,18 @@ expect {
 	)
 	(m0, _) = Core.take_cmds(Core.mount(view), [])
 	# Job 1 (id 2) starts running; job 0 (id 1) waits with reason 2.
-	(g1, cg1) = Core.take_cmds(Core.receive_service(m0, 2, test_envelope(False, 11, [], 0)), [])
-	(g2, cg2) = Core.take_cmds(Core.receive_service(g1, 1, test_envelope(False, 10, [2], 0)), [])
+	(g1, cg1) = Core.take_cmds(Core.receive_service(m0, 2, test_envelope({ kind: NonFinal, tag: 11, payload: [], handles: 0 })), [])
+	(g2, cg2) = Core.take_cmds(Core.receive_service(g1, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [2], handles: 0 })), [])
 	# Job 1 finishes before job 0; `all` stays pending until job 0 answers too.
-	(g3, cg3) = Core.take_cmds(Core.receive_service(g2, 2, test_envelope(True, 1, "B".to_utf8(), 0)), [])
-	(g4, cg4) = Core.take_cmds(Core.receive_service(g3, 1, test_envelope(True, 1, "A".to_utf8(), 0)), [])
+	(g3, cg3) = Core.take_cmds(Core.receive_service(g2, 2, test_envelope({ kind: Final, tag: 1, payload: "B".to_utf8(), handles: 0 })), [])
+	(g4, cg4) = Core.take_cmds(Core.receive_service(g3, 1, test_envelope({ kind: Final, tag: 1, payload: "A".to_utf8(), handles: 0 })), [])
 	# Switch inputs to ["x", "y"] (ids 3, 4): previous answer "A+B" is preserved.
 	(n0, _) = Core.take_cmds(Core.event(g4, 2, 0, ""), [])
-	(n1, cn1) = Core.take_cmds(Core.receive_service(n0, 3, test_envelope(False, 11, [], 0)), [])
+	(n1, cn1) = Core.take_cmds(Core.receive_service(n0, 3, test_envelope({ kind: NonFinal, tag: 11, payload: [], handles: 0 })), [])
 	# Stale update for old id 1 is discarded.
-	(n_stale, cn_stale) = Core.take_cmds(Core.receive_service(n1, 1, test_envelope(False, 10, [7], 0)), [])
-	(n2, _) = Core.take_cmds(Core.receive_service(n_stale, 4, test_envelope(True, 2, "boom".to_utf8(), 0)), [])
-	(n3, cn3) = Core.take_cmds(Core.receive_service(n2, 3, test_envelope(True, 1, "X".to_utf8(), 0)), [])
+	(n_stale, cn_stale) = Core.take_cmds(Core.receive_service(n1, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [7], handles: 0 })), [])
+	(n2, _) = Core.take_cmds(Core.receive_service(n_stale, 4, test_envelope({ kind: Final, tag: 2, payload: "boom".to_utf8(), handles: 0 })), [])
+	(n3, cn3) = Core.take_cmds(Core.receive_service(n2, 3, test_envelope({ kind: Final, tag: 1, payload: "X".to_utf8(), handles: 0 })), [])
 	text_cmd = |text| put_str(put_u32([0, 12], 3), text)
 	{
 		g1_ok: cg1 == text_cmd("pending|none|W0,R"),
@@ -12602,11 +12628,11 @@ expect {
 	drv = Core.driver(program)
 	(m0, _, _) = (drv.init)([])
 	# Non-final frame carrying a minted handle arrives via handle_ingress.
-	(m1, cmds1, _) = (drv.handles)(m0, [], [], fx_node, 1, test_envelope(False, 10, [], 1), [Box.box(42.U64)])
+	(m1, cmds1, _) = (drv.handles)(m0, [], [], fx_node, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 1 }), [Box.box(42.U64)])
 	# Dispose the `when` branch while request 1 is still live; it reparents.
 	(hidden, _, _) = (drv.event)(m1, [], [], 2, 0, [])
-	(orphan_u, _, _) = (drv.handles)(hidden, [], [], fx_node, 1, test_envelope(False, 10, [], 0), [])
-	(orphan_f, _, _) = (drv.event)(orphan_u, [], [], fx_node, 1, test_envelope(True, 1, "ok".to_utf8(), 0))
+	(orphan_u, _, _) = (drv.handles)(hidden, [], [], fx_node, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 0 }), [])
+	(orphan_f, _, _) = (drv.event)(orphan_u, [], [], fx_node, 1, test_envelope({ kind: Final, tag: 1, payload: "ok".to_utf8(), handles: 0 }))
 	stats = Core.fx_stats(orphan_f)
 	{
 		handle_text: cmds1 == put_str(put_u32([0, 12], 4), "42"),
@@ -12657,10 +12683,10 @@ expect {
 	m1 = Core.event(m0, 2, 0, "")
 	# Update for superseded id 1 is stale; update for older-step id 2 is ignored without running;
 	# updates for current ids 3 and 4 run!
-	m2 = Core.receive_service(m1, 1, test_envelope(False, 10, [5], 0))
-	m3 = Core.receive_service(m2, 2, test_envelope(False, 10, [6], 0))
-	m4 = Core.receive_service(m3, 3, test_envelope(False, 10, [7], 0))
-	m5 = Core.receive_service(m4, 4, test_envelope(False, 10, [8], 0))
+	m2 = Core.receive_service(m1, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [5], handles: 0 }))
+	m3 = Core.receive_service(m2, 2, test_envelope({ kind: NonFinal, tag: 10, payload: [6], handles: 0 }))
+	m4 = Core.receive_service(m3, 3, test_envelope({ kind: NonFinal, tag: 10, payload: [7], handles: 0 }))
+	m5 = Core.receive_service(m4, 4, test_envelope({ kind: NonFinal, tag: 10, payload: [8], handles: 0 }))
 	{
 		seen: (cells.seen.get)(Core.split(m5).0),
 		live: Core.fx_live(m5),
@@ -12760,8 +12786,6 @@ expect {
 	}
 }
 
-## A timer result preserves the exact signed timestamp carried by its adapter.
-
 ## Rows.from_list rejects the first duplicate key, distinct keeps the first
 ## item per key, and by_position keys items by 0-based decimal index.
 expect {
@@ -12796,8 +12820,8 @@ expect {
 
 ## Core.each reconciles keyed Rows by key, including equal items whose keys change.
 expect {
-	first = Core.Rows.from_list(["same"], |_| "a") ?? Core.Rows.by_position([])
-	second = Core.Rows.from_list(["same"], |_| "b") ?? Core.Rows.by_position([])
+	first = Core.Rows.from_list(["same"], |_| "a")?
+	second = Core.Rows.from_list(["same"], |_| "b")?
 	view = Core.state(
 		first,
 		|rows| Core.element(

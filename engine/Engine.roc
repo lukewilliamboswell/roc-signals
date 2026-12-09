@@ -849,10 +849,9 @@ Engine := [].{
 
 		## Check a numeric literal while compiling: 1 to 4,294,967,295 ms.
 		from_numeral : Numeral -> Try(Milliseconds, [InvalidNumeral(Str)])
-		from_numeral = |num| match U32.from_numeral(num) {
-			Ok(0) => Err(InvalidNumeral("Milliseconds must be at least 1; a timeout of Ms(0) is invalid (write Unlimited for none) and an interval period cannot be 0"))
-			Ok(ms) => Ok(Milliseconds.(ms))
-			Err(InvalidNumeral(msg)) => Err(InvalidNumeral(msg))
+		from_numeral = |numeral| {
+			value = U32.from_numeral(numeral)?
+			if (value == 0) Err(InvalidNumeral("Milliseconds must be at least 1; a timeout of Ms(0) is invalid (write Unlimited for none) and an interval period cannot be 0")) else Ok(Milliseconds.(value))
 		}
 
 		## Check a computed duration in milliseconds, refusing 0.

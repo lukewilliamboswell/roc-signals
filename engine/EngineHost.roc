@@ -116,19 +116,19 @@ EngineHost := [].{
 	## layer at the configured sampling interval.
 	resource_with_updates : Engine.Signal(ctx, a), ResourceUpdates(a, s, output, error), (Engine.Signal(Engine.In(ctx, s), s) -> Engine.Elem(Engine.In(ctx, s))) -> Engine.Elem(ctx)
 		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-	resource_with_updates = |input, cfg, body| Core.resource_with_updates(SignalCore.to_core(input), cfg, |v| body(SignalCore.varying(v)))
+	resource_with_updates = |input, config, body| Core.resource_with_updates(SignalCore.to_core(input), config, |v| body(SignalCore.varying(v)))
 
 	## An indexed resource that folds non-final service frames per request
 	## position in `plan(a)` into a platform-chosen layer.
 	resource_at_with_updates : Engine.Signal(ctx, a), ResourceAtUpdates(a, s, output, error), (Engine.Signal(Engine.In(ctx, s), s) -> Engine.Elem(Engine.In(ctx, s))) -> Engine.Elem(ctx)
 		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-	resource_at_with_updates = |input, cfg, body| Core.resource_at_with_updates(SignalCore.to_core(input), cfg, |v| body(SignalCore.varying(v)))
+	resource_at_with_updates = |input, config, body| Core.resource_at_with_updates(SignalCore.to_core(input), config, |v| body(SignalCore.varying(v)))
 
 	## Like `Engine.gather`, where each job's state is a platform-chosen type
 	## that folds non-final service frames per job in input order.
 	gather_with : asker, GatherWith(input, job, output, error), Engine.Signal(ctx, List(input)), (Engine.Signal(Engine.In(ctx, GatheredOf(job, output, error)), GatheredOf(job, output, error)) -> Engine.Elem(Engine.In(ctx, GatheredOf(job, output, error)))) -> Engine.Elem(ctx)
 		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error), input.is_eq : input, input -> Bool, job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
-	gather_with = |asker, cfg, inputs, body| Core.resource_at_with_updates(SignalCore.to_core(inputs), Core.gather_with(asker, cfg), |v| body(SignalCore.varying(v)))
+	gather_with = |asker, config, inputs, body| Core.resource_at_with_updates(SignalCore.to_core(inputs), Core.gather_with(asker, config), |v| body(SignalCore.varying(v)))
 
 	## Construct a typed request. Its data crosses the host boundary only
 	## after admission, and its reader stays with the request's owning scope.
@@ -262,22 +262,26 @@ HostTestAsker := [Live].{
 	}
 }
 
-host_envelope : Bool, U16, List(U8) -> List(U8)
-host_envelope = |final, tag, payload| {
-	n = payload.len().to_u32_wrap()
+host_envelope : { kind : [Final, NonFinal], tag : U16, payload : List(U8) } -> List(U8)
+host_envelope = |{ kind, tag, payload }| {
+	length = payload.len().to_u32_wrap()
+	final_byte = match kind {
+		Final => 1
+		NonFinal => 0
+	}
 	[
 		32,
-		if (final) 1 else 0,
+		final_byte,
 		tag.to_u8_wrap(),
 		tag.shr_wrap(8).to_u8_wrap(),
 		0,
 		0,
 		0,
 		0,
-		n.to_u8_wrap(),
-		n.shr_wrap(8).to_u8_wrap(),
-		n.shr_wrap(16).to_u8_wrap(),
-		n.shr_wrap(24).to_u8_wrap(),
+		length.to_u8_wrap(),
+		length.shr_wrap(8).to_u8_wrap(),
+		length.shr_wrap(16).to_u8_wrap(),
+		length.shr_wrap(24).to_u8_wrap(),
 	].concat(payload)
 }
 
@@ -306,7 +310,7 @@ expect {
 		}
 		"${r}|${a}"
 	}
-	res_cfg = EngineHost.follow_with(
+	resource_config = EngineHost.follow_with(
 		HostTestAsker.Live,
 		{
 			init: { request: Idle, answer: Unanswered },
@@ -326,7 +330,7 @@ expect {
 		"main",
 		[],
 		[
-			EngineHost.resource_with_updates(Engine.const("one"), res_cfg, |layer| Engine.text_s(layer.map(show_layer))),
+			EngineHost.resource_with_updates(Engine.const("one"), resource_config, |layer| Engine.text_s(layer.map(show_layer))),
 			EngineHost.gather_with(
 				HostTestAsker.Live,
 				{
@@ -346,15 +350,15 @@ expect {
 					},
 				},
 				Engine.const(["p", "q"]),
-				|g| Engine.text_s(
-					g.map(
+				|gathered| Engine.text_s(
+					gathered.map(
 						|state| {
 							parts = state.jobs.map(
-								|j| match j {
-									Waiting(c) => "W${c.to_str()}"
+								|job| match job {
+									Waiting(code) => "W${code.to_str()}"
 									Running => "R"
-									Answered(v) => "A:${v}"
-									Failed(e) => "F:${e}"
+									Answered(value) => "A:${value}"
+									Failed(error) => "F:${error}"
 								},
 							)
 							Str.join_with(parts, ",")
@@ -364,23 +368,23 @@ expect {
 			),
 		],
 	)
-	drv = EngineHost.driver(EngineHost.program_raw({}, view))
-	(s0, _, _) = (drv.init)([])
+	driver = EngineHost.driver(EngineHost.program_raw({}, view))
+	(s0, _, _) = (driver.init)([])
 	# id 1 belongs to resource_with_updates; ids 2 and 3 belong to gather_with.
-	(s1, _, _) = (drv.event)(s0, [], [], fx_node, 1, host_envelope(False, 20, [4]))
-	(s2, _, _) = (drv.event)(s1, [], [], fx_node, 1, host_envelope(False, 21, []))
-	(s3, _, _) = (drv.event)(s2, [], [], fx_node, 1, host_envelope(True, 1, "done".to_utf8()))
-	(s4, c4, _) = (drv.event)(s3, [], [], fx_node, 3, host_envelope(False, 21, []))
-	(s5, c5, _) = (drv.event)(s4, [], [], fx_node, 2, host_envelope(True, 1, "P".to_utf8()))
-	(s6, c6, _) = (drv.event)(s5, [], [], fx_node, 3, host_envelope(True, 1, "Q".to_utf8()))
+	(s1, _, _) = (driver.event)(s0, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 20, payload: [4] }))
+	(s2, _, _) = (driver.event)(s1, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
+	(s3, _, _) = (driver.event)(s2, [], [], fx_node, 1, host_envelope({ kind: Final, tag: 1, payload: "done".to_utf8() }))
+	(s4, c4, _) = (driver.event)(s3, [], [], fx_node, 3, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
+	(s5, c5, _) = (driver.event)(s4, [], [], fx_node, 2, host_envelope({ kind: Final, tag: 1, payload: "P".to_utf8() }))
+	(s6, c6, _) = (driver.event)(s5, [], [], fx_node, 3, host_envelope({ kind: Final, tag: 1, payload: "Q".to_utf8() }))
 	{
-		live_mid: (drv.live)(s2),
-		live_after_res: (drv.live)(s3),
-		live_end: (drv.live)(s6),
+		live_mid: (driver.live)(s2),
+		live_after_res: (driver.live)(s3),
+		live_end: (driver.live)(s6),
 		c4_nonempty: !c4.is_empty(),
 		c5_nonempty: !c5.is_empty(),
 		c6_nonempty: !c6.is_empty(),
-		settled: (drv.settled)(s2).is_ok() and (drv.settled)(s4).is_ok() and (drv.settled)(s6).is_ok(),
+		settled: (driver.settled)(s2).is_ok() and (driver.settled)(s4).is_ok() and (driver.settled)(s6).is_ok(),
 	} == {
 		live_mid: [1, 2, 3],
 		live_after_res: [2, 3],
@@ -395,7 +399,7 @@ expect {
 ## EngineHost.follow_when_with issues nothing on Skip and folds updates on Run.
 expect {
 	fx_node = 4294967295.U32
-	cfg = EngineHost.follow_when_with(
+	config = EngineHost.follow_when_with(
 		HostTestAsker.Live,
 		{
 			init: { request: Idle, answer: Unanswered },
@@ -422,15 +426,15 @@ expect {
 				Engine.element("button", [Engine.on("click", want.update(|_| Run("go")))], []),
 				EngineHost.resource_with_updates(
 					want.signal(),
-					cfg,
+					config,
 					|layer| Engine.text_s(
 						layer.map(
-							|l| match (l.request, l.answer) {
+							|current| match (current.request, current.answer) {
 								(Idle, Unanswered) => "skip"
 								(Waiting(_), _) => "wait"
 								(Running, _) => "run"
-								(Idle, Answered(v)) => "ok:${v}"
-								(Idle, Failed(e)) => "err:${e}"
+								(Idle, Answered(value)) => "ok:${value}"
+								(Idle, Failed(error)) => "err:${error}"
 							},
 						),
 					),
@@ -438,17 +442,17 @@ expect {
 			],
 		),
 	)
-	drv = EngineHost.driver(EngineHost.program_raw({}, view))
-	(s0, _, _) = (drv.init)([])
-	(s1, _, _) = (drv.event)(s0, [], [], 2, 0, [])
-	(s2, _, _) = (drv.event)(s1, [], [], fx_node, 1, host_envelope(False, 21, []))
-	(s3, _, _) = (drv.event)(s2, [], [], fx_node, 1, host_envelope(True, 1, "yes".to_utf8()))
+	driver = EngineHost.driver(EngineHost.program_raw({}, view))
+	(s0, _, _) = (driver.init)([])
+	(s1, _, _) = (driver.event)(s0, [], [], 2, 0, [])
+	(s2, _, _) = (driver.event)(s1, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
+	(s3, _, _) = (driver.event)(s2, [], [], fx_node, 1, host_envelope({ kind: Final, tag: 1, payload: "yes".to_utf8() }))
 	{
-		live_skip: (drv.live)(s0),
-		live_run: (drv.live)(s1),
-		live_update: (drv.live)(s2),
-		live_done: (drv.live)(s3),
-		settled: (drv.settled)(s0).is_ok() and (drv.settled)(s2).is_ok() and (drv.settled)(s3).is_ok(),
+		live_skip: (driver.live)(s0),
+		live_run: (driver.live)(s1),
+		live_update: (driver.live)(s2),
+		live_done: (driver.live)(s3),
+		settled: (driver.settled)(s0).is_ok() and (driver.settled)(s2).is_ok() and (driver.settled)(s3).is_ok(),
 	} == {
 		live_skip: [],
 		live_run: [1],

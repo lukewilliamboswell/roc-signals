@@ -883,99 +883,99 @@ crash_prefix_problems = |files| {
 line_crash_literals : Str -> List(Str)
 line_crash_literals = |line| {
 	bytes = line.to_utf8()
-	n = bytes.len()
-	is_ident = |b| (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
-	var $out = []
-	var $i = 0.U64
+	length = bytes.len()
+	is_ident = |byte| (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or (byte >= '0' and byte <= '9') or byte == '_'
+	var $literals = []
+	var $index = 0.U64
 	# Stack of open interpolation brace depths; empty means top-level code.
-	var $interp = []
-	var $in_str = Bool.False
-	while $i < n {
-		b = bytes.get($i) ?? 0
-		if $in_str {
-			if b == '\\' {
-				$i = $i + 2
-			} else if b == '$' and (bytes.get($i + 1) ?? 0) == '{' {
-				$interp = $interp.append(1.U64)
-				$in_str = Bool.False
-				$i = $i + 2
-			} else if b == '"' {
-				$in_str = Bool.False
-				$i = $i + 1
+	var $brace_depths = []
+	var $in_string = False
+	while $index < length {
+		byte = bytes.get($index) ?? 0
+		if $in_string {
+			if byte == '\\' {
+				$index = $index + 2
+			} else if byte == '$' and (bytes.get($index + 1) ?? 0) == '{' {
+				$brace_depths = $brace_depths.append(1.U64)
+				$in_string = False
+				$index = $index + 2
+			} else if byte == '"' {
+				$in_string = False
+				$index = $index + 1
 			} else {
-				$i = $i + 1
+				$index = $index + 1
 			}
-		} else if b == '#' {
+		} else if byte == '#' {
 			break
-		} else if b == '"' {
-			$in_str = Bool.True
-			$i = $i + 1
-		} else if b == '{' and !$interp.is_empty() {
-			top = $interp.last() ?? 1
-			$interp = $interp.drop_last(1).append(top + 1)
-			$i = $i + 1
-		} else if b == '}' and !$interp.is_empty() {
-			top = $interp.last() ?? 1
+		} else if byte == '"' {
+			$in_string = True
+			$index = $index + 1
+		} else if byte == '{' and !$brace_depths.is_empty() {
+			top = $brace_depths.last() ?? 1
+			$brace_depths = $brace_depths.drop_last(1).append(top + 1)
+			$index = $index + 1
+		} else if byte == '}' and !$brace_depths.is_empty() {
+			top = $brace_depths.last() ?? 1
 			if top <= 1 {
-				$interp = $interp.drop_last(1)
-				$in_str = Bool.True
+				$brace_depths = $brace_depths.drop_last(1)
+				$in_string = True
 			} else {
-				$interp = $interp.drop_last(1).append(top - 1)
+				$brace_depths = $brace_depths.drop_last(1).append(top - 1)
 			}
-			$i = $i + 1
-		} else if b == 'c'
-			and ($i == 0 or !is_ident(bytes.get($i - 1) ?? 0))
-			and $i + 6 < n
-			and (bytes.get($i + 1) ?? 0) == 'r'
-			and (bytes.get($i + 2) ?? 0) == 'a'
-			and (bytes.get($i + 3) ?? 0) == 's'
-			and (bytes.get($i + 4) ?? 0) == 'h'
-			and ((bytes.get($i + 5) ?? 0) == ' ' or (bytes.get($i + 5) ?? 0) == '\t')
+			$index = $index + 1
+		} else if byte == 'c'
+			and ($index == 0 or !is_ident(bytes.get($index - 1) ?? 0))
+			and $index + 6 < length
+			and (bytes.get($index + 1) ?? 0) == 'r'
+			and (bytes.get($index + 2) ?? 0) == 'a'
+			and (bytes.get($index + 3) ?? 0) == 's'
+			and (bytes.get($index + 4) ?? 0) == 'h'
+			and ((bytes.get($index + 5) ?? 0) == ' ' or (bytes.get($index + 5) ?? 0) == '\t')
 			{
-				var $k = $i + 5
-				while $k < n and ((bytes.get($k) ?? 0) == ' ' or (bytes.get($k) ?? 0) == '\t') {
-					$k = $k + 1
+				var $quote = $index + 5
+				while $quote < length and ((bytes.get($quote) ?? 0) == ' ' or (bytes.get($quote) ?? 0) == '\t') {
+					$quote = $quote + 1
 				}
-				if (bytes.get($k) ?? 0) == '"' {
-					start = $k + 1
-					var $j = start
+				if (bytes.get($quote) ?? 0) == '"' {
+					start = $quote + 1
+					var $scan = start
 					var $inner_depth = 0.U64
-					while $j < n {
-						c = bytes.get($j) ?? 0
+					while $scan < length {
+						char_byte = bytes.get($scan) ?? 0
 						if $inner_depth > 0 {
-							if c == '{' {
+							if char_byte == '{' {
 								$inner_depth = $inner_depth + 1
-								$j = $j + 1
-							} else if c == '}' {
+								$scan = $scan + 1
+							} else if char_byte == '}' {
 								$inner_depth = $inner_depth - 1
-								$j = $j + 1
-							} else if c == '\\' {
-								$j = $j + 2
+								$scan = $scan + 1
+							} else if char_byte == '\\' {
+								$scan = $scan + 2
 							} else {
-								$j = $j + 1
+								$scan = $scan + 1
 							}
-						} else if c == '\\' {
-							$j = $j + 2
-						} else if c == '$' and (bytes.get($j + 1) ?? 0) == '{' {
+						} else if char_byte == '\\' {
+							$scan = $scan + 2
+						} else if char_byte == '$' and (bytes.get($scan + 1) ?? 0) == '{' {
 							$inner_depth = 1
-							$j = $j + 2
-						} else if c == '"' {
+							$scan = $scan + 2
+						} else if char_byte == '"' {
 							break
 						} else {
-							$j = $j + 1
+							$scan = $scan + 1
 						}
 					}
-					literal = Str.from_utf8_lossy(bytes.sublist({ start, len: $j - start }))
-					$out = $out.append(literal)
-					$i = if ($j < n) $j + 1 else n
+					literal = Str.from_utf8_lossy(bytes.sublist({ start, len: $scan - start }))
+					$literals = $literals.append(literal)
+					$index = if ($scan < length) $scan + 1 else length
 				} else {
-					$i = $i + 5
+					$index = $index + 5
 				}
 			} else {
-			$i = $i + 1
+			$index = $index + 1
 		}
 	}
-	$out
+	$literals
 }
 
 ## Every crash literal in engine/ and platform/ requires a host fault prefix;

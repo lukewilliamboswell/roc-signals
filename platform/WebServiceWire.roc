@@ -187,14 +187,23 @@ expect {
 	receiving_unknown = [2, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 	bad_unknown = [2, 9, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
 	handle = EngineHost.handle_from_box(Box.box(1.U64))
-	[
-		WebServiceWire.transfer_update(Update({ tag: 26, payload: sending_known, handles: [] })) == Ok({ direction: Sending, done: 5, total: Known(10) }),
-		WebServiceWire.transfer_update(Update({ tag: 26, payload: receiving_unknown, handles: [] })) == Ok({ direction: Receiving, done: 9, total: Unknown }),
-		WebServiceWire.transfer_update(Update({ tag: 7, payload: [], handles: [] })) == Err(NotTransfer),
-		WebServiceWire.transfer_update(Answered({ tag: 26, payload: sending_known, handles: [] })) == Err(NotTransfer),
-		WebServiceWire.transfer_update(Update({ tag: 26, payload: bad_unknown, handles: [] })).is_err(),
-		WebServiceWire.transfer_update(Update({ tag: 26, payload: sending_known, handles: [handle] })).is_err(),
-	] == [True, True, True, True, True, True]
+	actual = {
+		sending: WebServiceWire.transfer_update(Update({ tag: 26, payload: sending_known, handles: [] })),
+		receiving: WebServiceWire.transfer_update(Update({ tag: 26, payload: receiving_unknown, handles: [] })),
+		other_tag: WebServiceWire.transfer_update(Update({ tag: 7, payload: [], handles: [] })),
+		answered: WebServiceWire.transfer_update(Answered({ tag: 26, payload: sending_known, handles: [] })),
+		bad_unknown_err: WebServiceWire.transfer_update(Update({ tag: 26, payload: bad_unknown, handles: [] })).is_err(),
+		handles_err: WebServiceWire.transfer_update(Update({ tag: 26, payload: sending_known, handles: [handle] })).is_err(),
+	}
+	expected = {
+		sending: Ok({ direction: Sending, done: 5, total: Known(10) }),
+		receiving: Ok({ direction: Receiving, done: 9, total: Unknown }),
+		other_tag: Err(NotTransfer),
+		answered: Err(NotTransfer),
+		bad_unknown_err: True,
+		handles_err: True,
+	}
+	actual == expected
 }
 
 ## An oversized HTTP or upload response arrives as FileFailed(TooLarge) (tag 13, reason 2).
