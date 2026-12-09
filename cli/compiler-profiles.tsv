@@ -1,8 +1,8 @@
 0.1.0	wasm32	dev	size	https://github.com/roc-lang/roc/issues/13195
-nightly-2026-12-05-6dcdf8d	app-build	cache	--no-cache	https://github.com/roc-lang/roc/issues/13572
-nightly-2026-12-05-6dcdf8d	native-fuzz	speed	size	https://github.com/roc-lang/roc/issues/13725
-nightly-2026-12-05-6dcdf8d	app-lowering	examples/log-explorer/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/13619
-nightly-2026-12-05-6dcdf8d	app-lowering	tests/apps/description-preparation/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/13619
-nightly-2026-12-05-6dcdf8d	app-lowering	tests/apps/runtime-scaling/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/13619
-nightly-2026-12-05-6dcdf8d	wasm-dev-lowering	tests/apps/workers/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/12778
-nightly-2026-12-05-6dcdf8d	wasm-dev-lowering	tests/apps/deep-payload/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/12778
+nightly-2026-12-08-e7b92d0	app-build	cache	--no-cache	https://github.com/roc-lang/roc/issues/13572
+nightly-2026-12-08-e7b92d0	native-fuzz	speed	size	https://github.com/roc-lang/roc/issues/13725
+nightly-2026-12-08-e7b92d0	app-lowering	examples/log-explorer/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/13619
+nightly-2026-12-08-e7b92d0	app-lowering	tests/apps/description-preparation/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/13619
+nightly-2026-12-08-e7b92d0	app-lowering	tests/apps/runtime-scaling/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/13619
+nightly-2026-12-08-e7b92d0	wasm-dev-lowering	tests/apps/workers/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/12778
+nightly-2026-12-08-e7b92d0	wasm-dev-lowering	tests/apps/deep-payload/main.roc	--specialize=yes	https://github.com/roc-lang/roc/issues/12778
