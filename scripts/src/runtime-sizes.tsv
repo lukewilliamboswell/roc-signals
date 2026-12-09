@@ -1,7 +1,7 @@
 # As-shipped platform JavaScript, Brotli quality 11 through Node's zlib module, bytes.
 # Update a figure with its source change and explain the size change in the PR.
-platform/runtime.mjs	78989
-platform/worker.mjs	5057
+platform/runtime.mjs	79475
+platform/worker.mjs	5327
 platform/environment.mjs	2364
 platform/startup.mjs	4709
 platform/file-service.mjs	5184

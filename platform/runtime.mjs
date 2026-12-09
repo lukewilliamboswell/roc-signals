@@ -1859,6 +1859,7 @@ export class WorkMonitor {
         page = { memBytes: pg.memBytes, liveAllocs: pg.liveAllocs, liveBytes: pg.liveBytes, turns: counters.length > 30 ? Number(counters[30]) : 0 };
         if (pg.captureRefused !== undefined) page.captureRefused = pg.captureRefused;
         if (pg.textRefused !== undefined) page.textRefused = pg.textRefused;
+        if (pg.pointerRefused !== undefined) page.pointerRefused = pg.pointerRefused;
         if (counters.length >= ENGINE_FX_FIRST + ENGINE_FX_NAMES.length) {
           engine = Object.fromEntries(ENGINE_FX_NAMES.map((n, i) => [n, Number(counters[ENGINE_FX_FIRST + i])]));
         }
@@ -2976,9 +2977,26 @@ class WorkPool {
   }
 }
 
+const STACK_EXHAUSTED_MESSAGE = "resource_limit: call stack exhausted";
+const STACK_EXHAUSTED_RE = /maximum call stack|call stack size exceeded|too much recursion|stack overflow/i;
+
+function isStackExhausted(error, x) {
+  if ((error instanceof RangeError || error?.name === "RangeError") && typeof error.message === "string" && STACK_EXHAUSTED_RE.test(error.message)) {
+    return true;
+  }
+  if (error instanceof WebAssembly.RuntimeError && x && typeof x.__stack_pointer?.value === "number") {
+    const sp = x.__stack_pointer.value;
+    const low = typeof x.__stack_low?.value === "number" ? x.__stack_low.value : 0;
+    const high = typeof x.__stack_high?.value === "number" ? x.__stack_high.value : undefined;
+    if (sp < low || (high !== undefined && sp > high)) return true;
+  }
+  return false;
+}
+
 // What an inline instance's failed call means: a job's effect that only a
 // worker has, a refusal the pool raised itself, or the instance's own fault
-// class and diagnostic when its host recorded one (else `executor`).
+// class and diagnostic when its host recorded one (else `executor`, or
+// `resource_limit` when the call stack was exhausted).
 function inlineFault(x, e) {
   let message = String(e && e.message ? e.message : e);
   if (e instanceof EffectUnavailable) return { lost: LOST_UNAVAILABLE, message };
@@ -2990,6 +3008,7 @@ function inlineFault(x, e) {
   } catch (_) {
     code = 0;
   }
+  if (code === 0 && isStackExhausted(e, x)) return { lost: LOST_RESOURCE_LIMIT, message: STACK_EXHAUSTED_MESSAGE };
   return { lost: code >= 1 && code <= 5 ? code : LOST_EXECUTOR, message };
 }
 
@@ -3172,14 +3191,13 @@ export class Ingress {
   // Admit one input. The outcome says what the runtime must do:
   // `replaced` (a waiting report took the new payload in place), `now` (an
   // idle occurrence with nothing ahead of it is delivered at once, never
-  // queued), `shared` (another queue holding `shared` entries against the
-  // same bound is full), `poison` (the raised budget is exceeded while a
+  // queued), `poison` (the raised budget is exceeded while a
   // turn runs), or `queued`, with `active` the oldest entry taken out to
   // make room, which the runtime delivers as the initiating turn, and
   // `forced` when that room was made by applying a waiting view transition.
   // The input takes the class of the slot it was admitted to: the freed
   // slot when `active` was taken, otherwise raised exactly when `busy`.
-  admit(input, { busy, transitionWaiting = false, shared = 0 }) {
+  admit(input, { busy, transitionWaiting = false }) {
     if (!busy) this.idle();
     const report = input.source !== undefined;
     if (report) {
@@ -3193,7 +3211,6 @@ export class Ingress {
       }
     } else this.epoch = {};
     if (!report && !busy && this.length === 0) return { kind: "now" };
-    if (shared > 0 && this.length + shared >= this.bound) return { kind: "shared" };
     let active = null, forced = false, raised = busy;
     if (busy && this.raised >= this.bound) {
       if (!transitionWaiting) return { kind: "poison" };
@@ -3348,6 +3365,7 @@ export class RocEngineRuntime {
     this.pointerLog = [];
     this.captureRefused = 0;
     this.textRefused = 0;
+    this.pointerRefused = 0;
     this.poisoned = null;
     this.refused = 0;
     this.onFault = options.onFault ?? null;
@@ -3529,6 +3547,7 @@ export class RocEngineRuntime {
     if (item.next) item.next.previous = item.previous;
     else this.storageFailureTail = item.previous;
     item.owner.pendingFailures.delete(item);
+    if (item.owner.waitingFailures.get(item.slotKey) === item) item.owner.waitingFailures.delete(item.slotKey);
     item.next = null; item.previous = null;
     this.storageFailureCount -= 1;
   }
@@ -3540,19 +3559,26 @@ export class RocEngineRuntime {
     this.storageFailureEpoch = {};
   }
 
+  // Coalesce waiting storage-write failures in place per (subscription, store,
+  // key), replacing an older failure in the same task epoch with the newer one
+  // so repeated failures on a full disk never poison the instance.
   storageWriteFailed(fx, error) {
     if (this.storageFailureSubscribers.size === 0) return;
-    if (this.storageFailureCount + this.storageFailureSubscribers.size + this.queue.length > MAX_QUEUED) {
-      this.contain(new Error(`resource_limit: more than ${MAX_QUEUED} pending storage failures and ingress entries`), "resource_limit");
-      return;
-    }
-    const payload = concat([new Uint8Array([RES_STORAGE_FAILED, fx.session ? 2 : 1, error?.name === "QuotaExceededError" ? 1 : 2]), utf8enc.encode(fx.key)]);
+    const store = fx.session ? 2 : 1;
+    const payload = concat([new Uint8Array([RES_STORAGE_FAILED, store, error?.name === "QuotaExceededError" ? 1 : 2]), utf8enc.encode(fx.key)]);
+    const slotKey = `${store}:${fx.key}`;
     for (const [id, owner] of this.storageFailureSubscribers) {
-      const item = { id, owner, payload, epoch: this.storageFailureEpoch, previous: this.storageFailureTail, next: null };
+      const existing = owner.waitingFailures.get(slotKey);
+      if (existing !== undefined && existing.epoch === this.storageFailureEpoch) {
+        existing.payload = payload;
+        continue;
+      }
+      const item = { id, owner, slotKey, payload, epoch: this.storageFailureEpoch, previous: this.storageFailureTail, next: null };
       if (this.storageFailureTail) this.storageFailureTail.next = item;
       else this.storageFailureHead = item;
       this.storageFailureTail = item;
       owner.pendingFailures.add(item);
+      owner.waitingFailures.set(slotKey, item);
       this.storageFailureCount += 1;
     }
     if (this.storageFailureTask === null) this.storageFailureTask = setTimeout(() => {
@@ -3967,6 +3993,10 @@ export class RocEngineRuntime {
       } catch (_) {
         code = 0;
       }
+      if (code === 0 && isStackExhausted(error, this.x)) {
+        code = LOST_RESOURCE_LIMIT;
+        message = STACK_EXHAUSTED_MESSAGE;
+      }
     }
     const said = this.calling ? this.takeDbg(null) : null;
     this.calling = false;
@@ -4085,6 +4115,7 @@ export class RocEngineRuntime {
     this.pointerLog = [];
     this.captureRefused = 0;
     this.textRefused = 0;
+    this.pointerRefused = 0;
     this.fxOut = [];
     this.busy = false;
     this.poisoned = null;
@@ -4296,17 +4327,36 @@ export class RocEngineRuntime {
     }
     if (node !== this.root || routing === null) return;
     node = routing;
+    if (handler.kind === this.protocol.KIND_POINTER) {
+      const pointer = this.pointerPayload(event);
+      if (pointer === null) {
+        this.refusePointer(type);
+        return;
+      }
+      if ((handler.policies & this.protocol.POLICY_PREVENT) !== 0) this.protocol.POLICIES[this.protocol.POLICY_PREVENT].perform(event);
+      if (event.bubbles && (handler.policies & this.protocol.POLICY_STOP) !== 0) this.protocol.POLICIES[this.protocol.POLICY_STOP].perform(event);
+      if ((handler.policies & this.protocol.POLICY_CAPTURE) !== 0) {
+        try { declaring.setPointerCapture(event.pointerId); }
+        catch (_) {
+          this.captureRefused += 1;
+          this.monitor.emit({ kind: "pointer-capture-refused", pointer: event.pointerId, at: this.monitor.tick() });
+        }
+      }
+      if (this.manual) {
+        if (this.pointerLog.length >= MAX_QUEUED) {
+          this.contain(new Error(`resource_limit: more than ${MAX_QUEUED} pointer dispatches before the replay drained its log`), "resource_limit");
+          return;
+        }
+        this.pointerLog.push({ type, id: event.pointerId, kind: event.pointerType || "other", at: pointer.at, paced: (handler.policies & this.protocol.POLICY_PACED) !== 0 });
+      }
+      const source = (handler.policies & this.protocol.POLICY_PACED) !== 0 ? this.pointerSource(declaring, handler, event.pointerId) : undefined;
+      this.dispatch(node.__rn, handler.h, pointer.bytes, node, source, event.target);
+      return;
+    }
     if (heard?.prevent || (handler.policies & this.protocol.POLICY_PREVENT) !== 0 || (handler.kind === this.protocol.KIND_FILES && type === "drop") || handler.kind === this.protocol.KIND_PASTE) this.protocol.POLICIES[this.protocol.POLICY_PREVENT].perform(event);
     // A non-bubbling event is heard during capture; stopping it there
     // would prevent its target's own listeners from running.
     if (event.bubbles && (handler.policies & this.protocol.POLICY_STOP) !== 0) this.protocol.POLICIES[this.protocol.POLICY_STOP].perform(event);
-    if ((handler.policies & this.protocol.POLICY_CAPTURE) !== 0) {
-      try { declaring.setPointerCapture(event.pointerId); }
-      catch (_) {
-        this.captureRefused += 1;
-        this.monitor.emit({ kind: "pointer-capture-refused", pointer: event.pointerId, at: this.monitor.tick() });
-      }
-    }
     if (handler.kind === this.protocol.KIND_KEY) {
       this.heardKeys.add(event);
       this.dispatch(node.__rn, handler.h, keyPayload(event, heard), node, undefined, event.target);
@@ -4318,17 +4368,6 @@ export class RocEngineRuntime {
       const flags = (event.ctrlKey ? 1 : 0) | (event.altKey ? 2 : 0) | (event.shiftKey ? 4 : 0) | (event.metaKey ? 8 : 0);
       const payload = link === null ? new Uint8Array([flags, 0]) : concat([new Uint8Array([flags, 1]), encStr(link.href), encStr(link.target), new Uint8Array([link.download ? 1 : 0])]);
       this.dispatch(node.__rn, handler.h, payload, node, undefined, event.target);
-    } else if (handler.kind === this.protocol.KIND_POINTER) {
-      const pointer = this.pointerPayload(event);
-      if (this.manual) {
-        if (this.pointerLog.length >= MAX_QUEUED) {
-          this.contain(new Error(`resource_limit: more than ${MAX_QUEUED} pointer dispatches before the replay drained its log`), "resource_limit");
-          return;
-        }
-        this.pointerLog.push({ type, id: event.pointerId, kind: event.pointerType || "other", at: pointer.at, paced: (handler.policies & this.protocol.POLICY_PACED) !== 0 });
-      }
-      const source = (handler.policies & this.protocol.POLICY_PACED) !== 0 ? this.pointerSource(declaring, handler, event.pointerId) : undefined;
-      this.dispatch(node.__rn, handler.h, pointer.bytes, node, source, event.target);
     } else if (handler.kind === this.protocol.KIND_PASTE) {
       // getData returns the whole DOMString; the browser exposes no
       // pre-read size check. UTF-8 needs at least one byte per UTF-16
@@ -4374,6 +4413,14 @@ export class RocEngineRuntime {
   refuseText(type) {
     this.textRefused += 1;
     this.monitor.emit({ kind: "event-text-refused", type, at: this.monitor.tick() });
+  }
+
+  // A synthetic or malformed event dispatched under a pointer event name that
+  // lacks valid numeric pointer fields is ignored cleanly (external input, not
+  // an executor defect) and counted in the monitor's snapshot.
+  refusePointer(type) {
+    this.pointerRefused += 1;
+    this.monitor.emit({ kind: "event-pointer-refused", type, at: this.monitor.tick() });
   }
 
   // Fix each instance's document-listener position at mount, independently
@@ -4576,13 +4623,14 @@ export class RocEngineRuntime {
 
   // A hit test ignores capture, and returns only the nearest nonempty zone
   // inside this mount. Fractions are sampled before a report can wait.
+  // Returns null when the event lacks valid numeric pointer fields.
   pointerPayload(event) {
     if (!Number.isInteger(event.pointerId) || event.pointerId < 0 || event.pointerId > 0xffffffff ||
         !Number.isInteger(event.button) || event.button < -1 || event.button > 254 ||
-        !Number.isInteger(event.buttons) || event.buttons < 0 || event.buttons > 0xffff) throw new Error("pointer fields do not fit their wire record");
+        !Number.isInteger(event.buttons) || event.buttons < 0 || event.buttons > 0xffff) return null;
     let at = null;
     if (event.type !== "pointercancel") {
-      if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) throw new Error("pointer coordinates are not finite");
+      if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
       let hit = this.doc.elementFromPoint(event.clientX, event.clientY);
       if (hit && this.root.contains(hit)) {
         while (hit && hit !== this.root) {
@@ -4651,7 +4699,7 @@ export class RocEngineRuntime {
     try {
       if (report && (owner === undefined || (owner.dom && !owner.isLive()))) return;
       const transition = this.pendingTransition?.phase === "waiting" ? this.pendingTransition : null;
-      const outcome = this.queue.admit({ node, handler, payload, el, target, source, owner }, { busy: this.busy, transitionWaiting: transition !== null, shared: this.storageFailureCount });
+      const outcome = this.queue.admit({ node, handler, payload, el, target, source, owner }, { busy: this.busy, transitionWaiting: transition !== null });
       if (outcome.kind === "replaced") {
         this.reportsReplaced += 1;
         this.guard(() => this.scheduleReports());
@@ -4667,11 +4715,6 @@ export class RocEngineRuntime {
         }
         this.drainQueue();
         return false;
-      }
-      if (outcome.kind === "shared") {
-        payload.discard?.();
-        this.contain(new Error(`resource_limit: more than ${MAX_QUEUED} pending storage failures and ingress entries`), "resource_limit");
-        return;
       }
       if (outcome.kind === "poison") {
         payload.discard?.();
@@ -6129,7 +6172,7 @@ export class RocEngineRuntime {
         return;
       }
       case "storagefailures": {
-        const entry = { kind: "sub", req: fx, pendingFailures: new Set(), cancel: () => {
+        const entry = { kind: "sub", req: fx, pendingFailures: new Set(), waitingFailures: new Map(), cancel: () => {
           this.storageFailureSubscribers.delete(fx.id);
           for (const item of entry.pendingFailures) this.unlinkStorageFailure(item);
           if (this.storageFailureCount === 0 && this.storageFailureTask !== null) {
@@ -7145,7 +7188,7 @@ export class RocEngineRuntime {
   // counters.
   pageStats() {
     const x = this.x;
-    return { memBytes: x.memory.buffer.byteLength, liveAllocs: Number(x.metric(4)), liveBytes: Number(x.metric(5)), captureRefused: this.captureRefused, textRefused: this.textRefused, counters: this.workRecord().counters };
+    return { memBytes: x.memory.buffer.byteLength, liveAllocs: Number(x.metric(4)), liveBytes: Number(x.metric(5)), captureRefused: this.captureRefused, textRefused: this.textRefused, pointerRefused: this.pointerRefused, counters: this.workRecord().counters };
   }
 
   // How work runs here: "inline", "workers", or "unavailable" (no Worker

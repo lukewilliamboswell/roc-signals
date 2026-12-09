@@ -65,6 +65,7 @@ const infinite: u32 = 0xFFFFFFFF;
 const sem_failcriticalerrors: u32 = 0x1;
 const sem_nogpfaulterrorbox: u32 = 0x2;
 const create_unicode_environment: u32 = 0x400;
+const exception_stack_overflow: u32 = 0xC00000FD;
 
 /// A file opened for reading.
 pub const File = HANDLE;
@@ -208,9 +209,16 @@ pub const Ended = union(enum) {
     exited: u32,
     /// It was ended by a signal; never on Windows.
     died,
+    /// It overflowed its call stack (EXCEPTION_STACK_OVERFLOW, 0xC00000FD).
+    stack_overflow,
     /// It ran past the bound and was ended.
     timed_out,
 };
+
+/// No-op on Windows: an unhandled `EXCEPTION_STACK_OVERFLOW` ends the child
+/// with status `0xC00000FD` (with `SetErrorMode` already set in `init`), which
+/// `runJob` classifies as `.stack_overflow`.
+pub fn installStackGuard(_: u8) void {}
 
 /// The reader thread's state: the child's output end and where it goes.
 fn Reader(comptime Out: type) type {
@@ -333,6 +341,7 @@ pub fn runJob(flag: [*:0]const u8, input: []const u8, bound_ms: u32, out: anytyp
     if (timed_out) return .timed_out;
     var code: u32 = 0;
     if (GetExitCodeProcess(info.process, &code) == 0) return .died;
+    if (code == exception_stack_overflow) return .stack_overflow;
     return .{ .exited = code };
 }
 
