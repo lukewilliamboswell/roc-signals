@@ -576,7 +576,7 @@ Targets := [].{
 		Proc.run!({ program: o.tooling, args: ["scripts/test_parallel.roc"], cwd: o.root })?
 		Proc.run!({ program: o.tooling, args: ["scripts/test_protocol.roc"], cwd: o.root })?
 		Proc.run!({ program: o.tooling, args: ["scripts/test_worker_entries.roc"], cwd: o.root })?
-		for script in ["monitor-unit.mjs", "environment-unit.mjs", "port-recipes-unit.mjs", "protocol-facts.mjs", "boot-fault-unit.mjs", "forget-fault-unit.mjs", "work-request-unit.mjs", "crypto-unit.mjs", "file-service.test.mjs", "handoffs-unit.mjs", "storage-text-unit.mjs", "storage-failure-coalesce-unit.mjs", "synthetic-pointer-unit.mjs", "stack-exhaustion-unit.mjs", "port-answer-unit.mjs", "ingress-unit.mjs", "conduit-urls.mjs", "dbg.test.mjs", "replay-errors.test.mjs", "compiler-profile.test.mjs", "http-request-unit.mjs"] {
+		for script in ["monitor-unit.mjs", "environment-unit.mjs", "port-recipes-unit.mjs", "protocol-facts.mjs", "boot-fault-unit.mjs", "forget-fault-unit.mjs", "work-request-unit.mjs", "crypto-unit.mjs", "file-service.test.mjs", "handoffs-unit.mjs", "storage-text-unit.mjs", "storage-failure-coalesce-unit.mjs", "synthetic-pointer-unit.mjs", "stack-exhaustion-unit.mjs", "serve-range-unit.mjs", "port-answer-unit.mjs", "ingress-unit.mjs", "conduit-urls.mjs", "dbg.test.mjs", "replay-errors.test.mjs", "compiler-profile.test.mjs", "http-request-unit.mjs"] {
 			code = Proc.status!({ program: o.node, args: ["tests/runtime/${script}"], cwd: o.root })?
 			if code != 0 {
 				$failures = $failures.append("${script} failed (exit ${code.to_str()})")

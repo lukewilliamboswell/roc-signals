@@ -1308,19 +1308,43 @@ SpecRunner := [].{
 	clear_callbacks : Browser -> Browser
 	clear_callbacks = |browser| { ..browser, gets: [], failure_queue: [], failure_scheduled: False, failure_active: False, opportunity: None }
 
-	## A write persists atomically or records an occurrence for each subscriber
-	## present at failure. Removal ignores quota, as the browser does.
+	## Coalesce a waiting (`ready == False`) storage failure per `(id, store, key)`,
+	## replacing its payload in place so newer failure reasons supersede older ones
+	## within the same task epoch without growing past distinct waiting keys.
+	coalesce_failure : List({ id : U32, payload : List(U8), ready : Bool }), U32, List(U8) -> List({ id : U32, payload : List(U8), ready : Bool })
+	coalesce_failure = |queue, id, payload| {
+		store = payload.get(1)
+		key_bytes = payload.drop_first(3)
+		var $replaced = False
+		var $out = []
+		for entry in queue {
+			if !$replaced and !entry.ready and entry.id == id and entry.payload.get(1) == store and entry.payload.drop_first(3) == key_bytes {
+				$replaced = True
+				$out = $out.append({ ..entry, payload })
+			} else {
+				$out = $out.append(entry)
+			}
+		}
+		if ($replaced) $out else $out.append({ id, payload, ready: False })
+	}
+
+	## A write persists atomically or records one waiting failure per
+	## `(subscriber, store, key)`, replacing an earlier waiting failure in place.
+	## Removal ignores quota, as the browser does.
 	storage_write : Browser, { capacity : U64, session : Bool, key : Str, value : [Absent, Present(Str)] } -> Browser
-	storage_write = |browser, { capacity, session, key, value }| {
+	storage_write = |browser, { capacity: _, session, key, value }| {
 		available = if (session) browser.env.session_available else browser.env.storage_available
 		full = if (session) browser.settings.session_full else browser.settings.local_full
 		fails = !available or (full and value != Absent)
 		if fails {
 			payload = [25, if (session) 2 else 1, if (available) 1 else 2].concat(key.to_utf8())
-			answers = browser.subs.keep_if(|sub| sub.sub == StorageFailures).map(|sub| { id: sub.id, payload, ready: False })
-			if SpecRunner.failure_tasks(browser) + answers.len() > capacity {
-				{ ..browser, deferred_error: "resource_limit: storage failure recipients and ingress exceed 4096" }
-			} else { ..browser, failure_queue: browser.failure_queue.concat(answers), gets: if (browser.failure_scheduled or answers.is_empty()) browser.gets else browser.gets.append(Failures), failure_scheduled: browser.failure_scheduled or !answers.is_empty() }
+			subs = browser.subs.keep_if(|sub| sub.sub == StorageFailures)
+			if subs.is_empty() {
+				browser
+			} else {
+				next_queue = List.fold(subs, browser.failure_queue, |acc, sub| SpecRunner.coalesce_failure(acc, sub.id, payload))
+				{ ..browser, failure_queue: next_queue, gets: if (browser.failure_scheduled) browser.gets else browser.gets.append(Failures), failure_scheduled: True }
+			}
 		} else {
 			pairs = if (session) browser.env.session else browser.env.storage
 			next = match value {
@@ -1897,17 +1921,13 @@ SpecRunner := [].{
 	is_raised = |s, input| input.period != 0 and input.period == s.browser.reports.period
 
 	## Where the next input may go, as the runtime's `Ingress.admit` decides:
-	## failure callbacks share the bound; a busy runner admits raised inputs
-	## up to the bound and beyond it the loop poisons; an idle runner at a
-	## full waiting budget drains early (`Full`).
+	## a busy runner admits raised inputs up to the bound and beyond it the loop
+	## poisons; an idle runner at a full waiting budget drains early (`Full`).
 	ingress_room : S(state) -> [Refuse(Str), Room(Bool), Full]
 	ingress_room = |s| {
 		bound = s.browser.reports.bound
 		queued = s.event_queue.len()
-		failures = SpecRunner.failure_tasks(s.browser)
-		if failures > 0 and queued + failures >= bound {
-			Refuse("resource_limit: more than ${bound.to_str()} pending storage failures and ingress entries")
-		} else if SpecRunner.busy(s) {
+		if SpecRunner.busy(s) {
 			if (s.browser.reports.raised >= bound) Refuse("resource_limit: more than ${bound.to_str()} events raised since the runtime left idle are waiting (an event feedback loop)") else Room(Bool.True)
 		} else if queued >= bound {
 			Full
@@ -8797,16 +8817,16 @@ expect {
 	{ seen: advanced.inst, now: advanced.browser.env.now_ms, overflow: SpecRunner.one(program, advanced, AdvanceTime(1)).is_err() } == { seen: [], now: 9223372036854775807, overflow: True }
 }
 
-## Failed writes share one bounded task FIFO; no subscriber means no retained work.
+## Failed writes coalesce in place per `(subscriber, store, key)` without
+## poisoning past 4,096 refused writes; no subscriber means no retained work.
 expect {
-	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root } }
+	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: True, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root } }
 	subscribed = SpecRunner.absorb(initial, [StorageFailures(1)])
-	full = SpecRunner.absorb(subscribed, List.repeat(Set("draft", "value"), 4096))
-	overflow = SpecRunner.absorb(full, [Set("draft", "another")])
-	canceled = SpecRunner.absorb(full, [Cancel(1), StorageFailures(2), Set("draft", "new")])
-	combined = SpecRunner.absorb_limit(subscribed, List.repeat(Set("draft", "value"), 4096), 4095)
+	many = SpecRunner.absorb(subscribed, List.repeat(Set("draft", "value"), 5000))
+	distinct_keys = SpecRunner.absorb(many, [Set("other", "v"), SessionSet("draft", "v")])
+	canceled = SpecRunner.absorb(distinct_keys, [Cancel(1), StorageFailures(2), Set("draft", "new")])
 	silent = SpecRunner.absorb(initial, [Set("draft", "value")])
-	{ full: SpecRunner.failure_tasks(full), fits: full.deferred_error.is_empty(), overflow: !overflow.deferred_error.is_empty(), retained: SpecRunner.failure_tasks(overflow), freed: SpecRunner.failure_tasks(canceled), successor: canceled.deferred_error.is_empty(), combined: !combined.deferred_error.is_empty(), silent: silent.gets.is_empty() } == { full: 4096, fits: True, overflow: True, retained: 4096, freed: 1, successor: True, combined: True, silent: True }
+	{ many: SpecRunner.failure_tasks(many), healthy: many.deferred_error.is_empty(), distinct: SpecRunner.failure_tasks(distinct_keys), freed: SpecRunner.failure_tasks(canceled), successor: canceled.deferred_error.is_empty(), silent: silent.gets.is_empty() } == { many: 1, healthy: True, distinct: 3, freed: 1, successor: True, silent: True }
 }
 
 ## The clipboard's observation ordinal can exhaust without refusing the actual copy.
