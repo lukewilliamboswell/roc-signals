@@ -116,7 +116,7 @@ Lab := [].{
 	## One job of a run. `run` and `attempt` make each request distinct: a new
 	## run, or another attempt after a refusal, is a new value for the row's
 	## effect site, which then issues again.
-	Job : { index : U64, run : U64, attempt : U64, timeout : [Unlimited, Ms(U32)], task : Task, phase : Phase }
+	Job : { index : U64, run : U64, attempt : U64, timeout : [Unlimited, Ms(Engine.Milliseconds)], task : Task, phase : Phase }
 
 	## A run's jobs, by index: the keys of a run of `n` jobs are 0 to `n - 1`.
 	Jobs : Table(U64, Job)
@@ -126,13 +126,13 @@ Lab := [].{
 	Listing : [Every, Strips]
 
 	## The validated parameters of a run.
-	Params : { workload : Workload, jobs : U64, weight : U64, timeout : [Unlimited, Ms(U32)] }
+	Params : { workload : Workload, jobs : U64, weight : U64, timeout : [Unlimited, Ms(Engine.Milliseconds)] }
 
 	## The parameters as typed.
 	Form : { workload : Workload, jobs_text : Str, weight_text : Str, timeout_text : Str }
 
 	## What a row's effect site wants: a run of its job's task, or nothing.
-	Want : [Run({ run : U64, index : U64, attempt : U64, timeout : [Unlimited, Ms(U32)], task : Task }), Hold]
+	Want : [Run({ run : U64, index : U64, attempt : U64, timeout : [Unlimited, Ms(Engine.Milliseconds)], task : Task }), Hold]
 
 	## What a row's URL site wants: a URL for its drawn strip, or nothing.
 	UrlWant : [Show({ run : U64, index : U64, attempt : U64, file : Engine.File }), Hold]
@@ -199,7 +199,15 @@ Lab := [].{
 				Lab.bounded(typed.weight_text, 1, Lab.max_weight) ? |_| Invalid("Weight must be a whole number from 1 to ${Lab.max_weight.to_str()}.")
 			}
 		timeout = Lab.bounded(typed.timeout_text, 0, Lab.max_timeout_ms) ? |_| Invalid("Timeout must be a number of milliseconds from 0 (none) to ${Lab.max_timeout_ms.to_str()}.")
-		Ok({ workload: typed.workload, jobs, weight, timeout: if (timeout == 0) Unlimited else Ms(timeout.to_u32_wrap()) })
+		Ok({
+			workload: typed.workload,
+			jobs,
+			weight,
+			timeout: match Engine.Milliseconds.from_u32(timeout.to_u32_wrap()) {
+				Ok(ms) => Ms(ms)
+				Err(Zero) => Unlimited
+			},
+		})
 	}
 
 	## Why the parameters cannot start a run, or `""`.
@@ -514,14 +522,14 @@ Lab := [].{
 
 	## How a listing selects and orders a run's jobs: the `plan` of both
 	## views of the run, the job grid and the picture's bands.
-	listed : Listing -> Engine.QueryPlan(U64, Job, (U64, U64))
-	listed = |listing| Engine.sort_by({
+	listed : Listing -> Engine.QueryPlan(U64, Job, U64)
+	listed = |listing| {
 		keep: |_, job| match listing {
 			Every => True
 			Strips => Lab.is_strip(job)
 		},
 		sort: |index, _| index,
-	})
+	}
 
 	## Fold over a run's jobs in index order.
 	fold_jobs : Jobs, state, (state, Job -> state) -> state
@@ -886,6 +894,7 @@ Lab := [].{
 			ExpectFailed => "expect failed"
 			Unavailable => "no workers"
 			Executor => "worker failed"
+			Internal => "internal error"
 		}
 
 	phase_text : Phase -> Str

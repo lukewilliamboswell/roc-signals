@@ -120,7 +120,7 @@ program = |shape| Engine.program_store(
 			),
 			Engine.watch_latest(cells.stop.signal(), |stopped| if (stopped) [] else [ask(Bool.False, Bool.False)], counted({})),
 			Engine.watch_changes(cells.focus.signal(), |f| [Engine.command(Focus("r${f.to_str()}"))], Engine.ignore({})),
-			Engine.element("ul", [], [Engine.each(Engine.const(names(shape.rows)), |s| s, |row| Engine.element("li", [Engine.ref_s(row.key())], [Engine.text_s(row.key())]))]),
+			Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.distinct(names(shape.rows), |s| s)), |row| Engine.element("li", [Engine.ref_s(row.key())], [Engine.text_s(row.key())]))]),
 		],
 	),
 )

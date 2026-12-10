@@ -195,7 +195,7 @@ OrderedTableCore := [].{
 					Ok(around) =>
 						match TableCore.pop(table, key) {
 							{ table: popped, row: Ok(row) } => bounded({ table: popped, seq: seq.remove(key), log: logged(log, Removed(key, row, was_before(around))) })
-							{ row: Err(Missing), .. } => crash "OrderedTable.remove: the order holds a key the rows do not"
+							{ row: Err(Missing), .. } => crash "internal: OrderedTable.remove: the order holds a key the rows do not"
 						}
 				}
 		}
@@ -217,7 +217,7 @@ OrderedTableCore := [].{
 		## the turn's order changes undone from the last to the first, then
 		## each written row put back as it was.
 		inverse : OrderedTable(k, v) -> Try(List(Write(k, v)), [Rewritten])
-		inverse = |ordered| match (ordered.log, ordered.table.changes()) {
+		inverse = |ordered| match (ordered.log, TableCore.entry_changes(ordered.table)) {
 			(Steps(steps), Keyed(record)) => {
 				var $undo = List.with_capacity(steps.len() + record.len())
 				var $i = steps.len()
@@ -227,7 +227,7 @@ OrderedTableCore := [].{
 						Ok(Inserted(key)) => $undo.append(Remove(key))
 						Ok(Removed(key, row, after)) => $undo.append(Put(key, row, as_place(after)))
 						Ok(Moved(key, after)) => $undo.append(Move(key, as_place(after)))
-						Err(_) => crash "OrderedTable.inverse: step index"
+						Err(_) => crash "internal: OrderedTable.inverse: step index"
 					}
 				}
 				undo_order = $undo
@@ -235,7 +235,7 @@ OrderedTableCore := [].{
 					record.fold(
 						undo_order,
 						|acc, key, before| match before {
-							Was(row) => acc.append(Put(key, row, Last))
+							Was({ row, .. }) => acc.append(Put(key, row, Last))
 							Absent => acc
 						},
 					),
@@ -355,14 +355,35 @@ OrderedTableCore := [].{
 		{ table, seq, log } => { table: TableCore.with_id(table, id), seq, log }
 	}
 
+	## For the engine: read a row, falling back to a keyed removal's earlier
+	## row in the turn's changes (see TableCore.read_or_was).
+	read_or_was : OrderedTable(k, v), k -> Try(v, [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	read_or_was = |ordered, key| TableCore.read_or_was(ordered.table, key)
+
+	## For the engine: a held key's lifetime stamp (see TableCore.stamp_of).
+	stamp_of : OrderedTable(k, v), k -> Try(TableCore.Stamp, [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	stamp_of = |ordered, key| TableCore.stamp_of(ordered.table, key)
+
+	## For the engine: the lifetime stamp a disposed row belonged to (see
+	## TableCore.orphan_stamp).
+	orphan_stamp : OrderedTable(k, v), k -> Try(TableCore.Stamp, [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	orphan_stamp = |ordered, key| TableCore.orphan_stamp(ordered.table, key)
+
+	## For the engine: expose the retained change record without copying.
+	entry_changes : OrderedTable(k, v) -> [Keyed(Dict(k, [Absent, Was(TableCore.Entry(v))])), Rewritten]
+	entry_changes = |ordered| TableCore.entry_changes(ordered.table)
+
 	## For the engine: what a cell notes before its modifier (see TableCore).
-	mark : OrderedTable(k, v) -> { id : U64, start : U64, version : U64 }
+	mark : OrderedTable(k, v) -> { id : U64, start : U64, version : U64, epoch : U64 }
 	mark = |ordered| TableCore.mark(ordered.table)
 
 	## For the engine: what a cell stores after a write of it (see
 	## `TableCore.kept`). A table stored as a whole rewrite drops its order
 	## changes with its rows'.
-	kept : OrderedTable(k, v), { id : U64, start : U64, version : U64 } -> OrderedTable(k, v)
+	kept : OrderedTable(k, v), { id : U64, start : U64, version : U64, epoch : U64 } -> OrderedTable(k, v)
 	kept = |ordered, before| match ordered {
 		{ table, seq, log } =>
 			match TableCore.judge(table, before) {
@@ -387,7 +408,7 @@ log_floor = 64
 
 ## The row of a key the order holds.
 row_of : Table(k, v), k -> v where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-row_of = |table, key| table.get(key) ?? crash "OrderedTable: the order holds a key the rows do not"
+row_of = |table, key| table.get(key) ?? crash "internal: OrderedTable: the order holds a key the rows do not"
 
 ## Whether the anchor of `place` is held (`First` and `Last` need none).
 anchored : PosSeq(k), [First, Last, Before(k), After(k)] -> Bool

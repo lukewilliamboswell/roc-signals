@@ -131,14 +131,14 @@ SelectionApp := [Selection].{
 					[
 						Engine.table_view(
 							SelectionApp.cells.items,
-							{ query: Engine.const({}), plan: |_| Engine.sort_by({ keep: |_, _| True, sort: |key, _| key }), window: SelectionApp.cells.window.signal() },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| True, sort: |key, _| key }, window: SelectionApp.cells.window.signal() },
 							|key, text| SelectionApp.row(key, text.signal(), picked.select(), focused.select(), noted.select()),
 						),
 					],
 				),
 				Html.ul(
 					[Engine.test_id("names")],
-					[Engine.each(Engine.const(["1", "2", "7", "9"]), |key| key, |entry| Html.li([Engine.test_id_s(entry.key().map(|key| "name-${key}")), Engine.attr_s("data-focus", entry.select(named))], [Html.span_s(entry.key(), [])]))],
+					[Engine.each(Engine.const(Engine.Rows.distinct(["1", "2", "7", "9"], |key| key)), |entry| Html.li([Engine.test_id_s(entry.key().map(|key| "name-${key}")), Engine.attr_s("data-focus", entry.select(named))], [Html.span_s(entry.key(), [])]))],
 				),
 			],
 		)

@@ -64,8 +64,7 @@ program = |{ width, case: _ }| Engine.program_store(
 				[],
 				[
 					Engine.each(
-						cells.items.signal(),
-						|id| (1000000 + id).to_str(),
+						cells.items.signal().map(|list| Engine.Rows.distinct(list, |id| (1000000 + id).to_str())),
 						|row| Engine.element("li", [], [Engine.text_s(row.key())].concat(groups(width))),
 					),
 				],

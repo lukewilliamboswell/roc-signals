@@ -97,8 +97,7 @@ PointerApp := [].{
 								[Engine.test_id("pointer-rows")],
 								[
 									Engine.each(
-										state.signal().map(|s| s.rows),
-										|key| key,
+										state.signal().map(|s| Engine.Rows.distinct(s.rows, |key| key)),
 										|row| Engine.element(
 											"div",
 											[Engine.test_id_s(row.key().map(|key| "pointer-row-${key}"))],

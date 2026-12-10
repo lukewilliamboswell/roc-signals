@@ -123,12 +123,14 @@ Comments :: { slug : Str, loaded : Fetch.Loaded(List(Api.Comment)), refetch : U6
 							[
 								Engine.each(
 									list.map(
-										|shown| match shown {
-											Ready(l) => l
-											_ => []
-										},
+										|shown| Engine.Rows.distinct(
+											match shown {
+												Ready(l) => l
+												_ => []
+											},
+											|c| c.id.to_str(),
+										),
 									),
-									|c| c.id.to_str(),
 									|r| Comments.one(props, r),
 								),
 							],

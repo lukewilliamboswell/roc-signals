@@ -55,6 +55,7 @@ CheckPlan := [].{
 		{ name: "spec lists", placement: Part(1) },
 		{ name: "platform JavaScript sizes", placement: Part(1) },
 		{ name: "platform packages", placement: Part(1) },
+		{ name: "crash prefixes", placement: Part(1) },
 		{ name: "API docs", placement: Part(1) },
 		{ name: "platform expects", placement: Part(1) },
 		{ name: "app expects", placement: Part(1) },

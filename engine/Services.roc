@@ -36,11 +36,14 @@ Services := [].{
 	## It returns a refusal in the same vocabulary as the request builder.
 	Budget : { kind : U16, payload : List(U8) } -> [None, Refused(List(U8))]
 
-	## The platform's answer and the engine's pre-admission outcomes.
-	Outcome : [Answered({ tag : U16, payload : List(U8), handles : List(HostHandle) }), Progress(Transfer), LocalRefused(List(U8)), Busy, Refused]
+	## One platform-framed service message: tag, payload bytes and owned handles.
+	Frame : { tag : U16, payload : List(U8), handles : List(HostHandle) }
 
-	## A nonterminal byte-count report in one direction of a service transfer.
-	Transfer : { direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }
+	## A non-final frame delivered while a request stays live.
+	Update : Frame
+
+	## The platform's answer, non-final update, and the engine's pre-admission outcomes.
+	Outcome : [Answered(Frame), Update(Frame), LocalRefused(List(U8)), Busy, Refused]
 
 	## The service command's kind, exact payload and owned handle references.
 	CommandData : { kind : U16, payload : List(U8), handles : List(HostHandle) }
@@ -103,7 +106,7 @@ Services := [].{
 
 	## Read the fixed service envelope once before routing. The platform's
 	## retained reader alone interprets the payload and the handles' kinds.
-	read_answer : List(U8), List(HostHandle) -> Try({ ended : Bool, answer : { tag : U16, payload : List(U8), handles : List(HostHandle) } }, [BadHeader, BadCount, BadLength])
+	read_answer : List(U8), List(HostHandle) -> Try({ ended : Bool, answer : Frame }, [BadHeader, BadCount, BadLength])
 	read_answer = |record, handles| match record {
 		[32, final, tag_lo, tag_hi, h0, h1, h2, h3, n0, n1, n2, n3, ..] if final <= 1 => {
 			if le32(h0, h1, h2, h3) != handles.len() {
@@ -150,4 +153,14 @@ expect {
 		Services.read_answer(valid.drop_last(1), []).is_err(),
 		Services.read_answer(valid.append(0), []).is_err(),
 	] == [True, True, True, True, True]
+}
+
+## Non-final envelopes decode with ended == False and round-trip through
+## Services.Update alongside Answered, preserving tag, bytes and handles.
+expect {
+	handle = Services.from_box(Box.box(202.U64))
+	{ ended, answer } = Services.read_answer([32, 0, 7, 0, 1, 0, 0, 0, 2, 0, 0, 0, 9, 10], [handle])?
+	update_outcome = Services.outcome(Services.result(Update(answer)))
+	answered_outcome = Services.outcome(Services.result(Answered(answer)))
+	!ended and update_outcome == Update(answer) and answered_outcome == Answered(answer) and update_outcome != answered_outcome
 }

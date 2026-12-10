@@ -3,28 +3,69 @@ import engine.Sig
 
 ## Two generated sets of layer indices and of store cells, an index for a
 ## site, and a choice that often puts that index in the same word position
-## as one of the first set's layers. Indices span five words, so every
-## operation meets indices of 64 and more and indices 64 apart.
+## as one of the first set's layers. Indices span six words (384), so every
+## operation meets indices across all four cell words (0..255), indices 64
+## apart (distinct in cells, shared in layers) and indices 256 apart.
 Input : { layers : List(U64), others : List(U64), cells : List(U64), other_cells : List(U64), at_word : U64, pick : U64 }
 
 ## Past every generated index, so a membership sweep also sees the words a
 ## set must not grow.
 limit : U64
-limit = 6 * 64
+limit = 7 * 64
 
-## The model's signature bit of layer `index`: bit `index % 64` of the low
-## word, written from the representation design.md states, not from Sig.
-model_bit : U64 -> U128
-model_bit = |index| (1.U128).shl_wrap((index % 64).to_u8_wrap())
+ModelMask : { layers : U64, c0 : U64, c1 : U64, c2 : U64, c3 : U64 }
 
-## The model's signature bit of store cell `cell`: bit `cell % 64` of the
-## high word.
-model_cell_bit : U64 -> U128
-model_cell_bit = |cell| (1.U128).shl_wrap((64 + cell % 64).to_u8_wrap())
+model_empty : ModelMask
+model_empty = { layers: 0, c0: 0, c1: 0, c2: 0, c3: 0 }
+
+model_or : ModelMask, ModelMask -> ModelMask
+model_or = |a, b| {
+	layers: a.layers.bitwise_or(b.layers),
+	c0: a.c0.bitwise_or(b.c0),
+	c1: a.c1.bitwise_or(b.c1),
+	c2: a.c2.bitwise_or(b.c2),
+	c3: a.c3.bitwise_or(b.c3),
+}
+
+model_and : ModelMask, ModelMask -> ModelMask
+model_and = |a, b| {
+	layers: a.layers.bitwise_and(b.layers),
+	c0: a.c0.bitwise_and(b.c0),
+	c1: a.c1.bitwise_and(b.c1),
+	c2: a.c2.bitwise_and(b.c2),
+	c3: a.c3.bitwise_and(b.c3),
+}
+
+model_without : ModelMask, ModelMask -> ModelMask
+model_without = |a, b| {
+	layers: a.layers.bitwise_and(b.layers.bitwise_not()),
+	c0: a.c0.bitwise_and(b.c0.bitwise_not()),
+	c1: a.c1.bitwise_and(b.c1.bitwise_not()),
+	c2: a.c2.bitwise_and(b.c2.bitwise_not()),
+	c3: a.c3.bitwise_and(b.c3.bitwise_not()),
+}
+
+## The model's signature bit of layer `index`: bit `index % 64` of the
+## layers word, written from the representation design.md states, not from Sig.
+model_bit : U64 -> ModelMask
+model_bit = |index| { layers: (1.U64).shl_wrap((index % 64).to_u8_wrap()), c0: 0, c1: 0, c2: 0, c3: 0 }
+
+## The model's signature bit of store cell `cell`: bit `cell % 64` of cell
+## word `(cell / 64) % 4` (256 exact cell bits).
+model_cell_bit : U64 -> ModelMask
+model_cell_bit = |cell| {
+	b = (1.U64).shl_wrap((cell % 64).to_u8_wrap())
+	match (cell // 64) % 4 {
+		0 => { layers: 0, c0: b, c1: 0, c2: 0, c3: 0 }
+		1 => { layers: 0, c0: 0, c1: b, c2: 0, c3: 0 }
+		2 => { layers: 0, c0: 0, c1: 0, c2: b, c3: 0 }
+		_ => { layers: 0, c0: 0, c1: 0, c2: 0, c3: b }
+	}
+}
 
 ## The signature of exact sets of layers and cells, by the model's bits.
-model_mask : List(U64), List(U64) -> U128
-model_mask = |layers, cells| cells.fold(layers.fold(0, |mask, i| mask.bitwise_or(model_bit(i))), |mask, c| mask.bitwise_or(model_cell_bit(c)))
+model_mask : List(U64), List(U64) -> ModelMask
+model_mask = |layers, cells| cells.fold(layers.fold(model_empty, |mask, i| model_or(mask, model_bit(i))), |mask, c| model_or(mask, model_cell_bit(c)))
 
 ## The distinct members of a list, in increasing order.
 canon : List(U64) -> List(U64)
@@ -62,14 +103,14 @@ rotated = |items| {
 test : Input -> Fuzz.Outcome
 test = |input| {
 	# A saved or mutated input is decoded without the generator's ranges, so
-	# every index is brought into the five words here: a write set is as long
+	# every index is brought into the six words here: a write set is as long
 	# as its largest index.
-	words = |items| items.map(|i| i % (5 * 64))
+	words = |items| items.map(|i| i % (6 * 64))
 	layers = words(input.layers)
 	others = words(input.others)
 	cells = words(input.cells)
 	other_cells = words(input.other_cells)
-	at_word = input.at_word % 5
+	at_word = input.at_word % 6
 	pick = input.pick % 64
 	a = build(layers, cells)
 	b = build(others, other_cells)
@@ -108,7 +149,12 @@ test = |input| {
 			crash "the bit of layer ${i.to_str()} is not bit ${(i % 64).to_str()}"
 		}
 	}
-	if Sig.mask_of(Sig.union(a, b)) != Sig.mask_of(a).bitwise_or(Sig.mask_of(b)) {
+	for c in cells {
+		if Sig.cell_bit(c) != model_cell_bit(c) {
+			crash "the bit of cell ${c.to_str()} disagrees with the model"
+		}
+	}
+	if Sig.mask_of(Sig.union(a, b)) != Sig.mask_or(Sig.mask_of(a), Sig.mask_of(b)) {
 		crash "the mask of a union is not the union of the masks"
 	}
 
@@ -137,40 +183,40 @@ test = |input| {
 
 	above = Sig.above_bits(at)
 	for j in (0.U64).until(at.min(limit)) {
-		if model_bit(j).bitwise_and(above) == 0 {
+		if model_and(model_bit(j), above) == model_empty {
 			crash "above_bits(${at.to_str()}) misses layer ${j.to_str()}"
 		}
 	}
-	for c in (0.U64).until(64) {
-		if model_cell_bit(c).bitwise_and(above) == 0 {
+	for c in (0.U64).until(256) {
+		if model_and(model_cell_bit(c), above) == model_empty {
 			crash "above_bits(${at.to_str()}) misses cell ${c.to_str()}"
 		}
 	}
 	if at < 64 {
 		for j in at.until(64) {
-			if model_bit(j).bitwise_and(above) != 0 {
+			if model_and(model_bit(j), above) != model_empty {
 				crash "above_bits(${at.to_str()}) holds layer ${j.to_str()}, at or below the site"
 			}
 		}
 	}
 	upto = Sig.upto(at)
 	for j in (0.U64).until((at + 1).min(limit)) {
-		if model_bit(j).bitwise_and(upto) == 0 {
+		if model_and(model_bit(j), upto) == model_empty {
 			crash "upto(${at.to_str()}) misses layer ${j.to_str()}"
 		}
 	}
-	if upto.bitwise_and(Sig.all_cells) != 0 {
+	if model_and(upto, Sig.all_cells) != model_empty {
 		crash "upto(${at.to_str()}) holds a cell"
 	}
 
-	reported = model_mask(layers, cells).bitwise_and(Sig.own_bit(at).bitwise_not())
+	reported = model_without(model_mask(layers, cells), Sig.own_bit(at))
 	for j in layers {
-		if j < at and model_bit(j).bitwise_and(reported) == 0 {
+		if j < at and model_and(model_bit(j), reported) == model_empty {
 			crash "stripping the own bit of layer ${at.to_str()} drops a read of layer ${j.to_str()}"
 		}
 	}
 	for c in cells {
-		if model_cell_bit(c).bitwise_and(reported) == 0 {
+		if model_and(model_cell_bit(c), reported) == model_empty {
 			crash "stripping the own bit of layer ${at.to_str()} drops a read of cell ${c.to_str()}"
 		}
 	}
@@ -200,16 +246,16 @@ test = |input| {
 	Fuzz.keep
 }
 
-## An index from one of five words, so indices 64 apart meet.
+## An index from one of six words, so indices 64 and 256 apart meet.
 index : Fuzz.Generator(U64)
-index = Fuzz.map2(Fuzz.u64_in(0, 4), Fuzz.u64_in(0, 63), |word, offset| word * 64 + offset)
+index = Fuzz.map2(Fuzz.u64_in(0, 5), Fuzz.u64_in(0, 63), |word, offset| word * 64 + offset)
 
 example : Str, Input -> Fuzz.Example(Input)
 example = |name, input| Fuzz.example({ name, revision: "1", make: || input })
 
 fuzz_target = Fuzz.target_with({
 	name: "masks",
-	generator: { layers: Fuzz.list(index, 24), others: Fuzz.list(index, 24), cells: Fuzz.list(index, 24), other_cells: Fuzz.list(index, 24), at_word: Fuzz.u64_in(0, 4), pick: Fuzz.u64_in(0, 63) }.Fuzz,
+	generator: { layers: Fuzz.list(index, 24), others: Fuzz.list(index, 24), cells: Fuzz.list(index, 24), other_cells: Fuzz.list(index, 24), at_word: Fuzz.u64_in(0, 5), pick: Fuzz.u64_in(0, 63) }.Fuzz,
 	test,
 	show: Str.inspect,
 	examples: [
@@ -220,10 +266,10 @@ fuzz_target = Fuzz.target_with({
 		example("own-bit-shared-above", { layers: [6, 3], others: [], cells: [6], other_cells: [], at_word: 1, pick: 0 }),
 		# A split inside the second word, with cells beside the layers.
 		example("split-in-a-later-word", { layers: [1, 64, 100, 140, 200], others: [1, 64, 100, 140], cells: [0, 70, 255], other_cells: [70], at_word: 1, pick: 3 }),
-		# Cells 6, 70 and 134 share a bit and are three cells.
-		example("cells-one-bit", { layers: [5], others: [5], cells: [134, 6, 70], other_cells: [6, 70, 134], at_word: 0, pick: 0 }),
+		# Cells 10, 74, 138 and 202 occupy distinct cell words; 266 wraps to 10.
+		example("cells-four-words", { layers: [5], others: [5], cells: [10, 74, 138, 202, 266], other_cells: [34, 98, 200], at_word: 0, pick: 0 }),
 		# Indices at the edges of every word.
-		example("word-edges", { layers: [0, 63, 64, 127, 128, 191, 192, 255, 256, 319], others: [], cells: [63, 64, 319], other_cells: [], at_word: 2, pick: 63 }),
+		example("word-edges", { layers: [0, 63, 64, 127, 128, 191, 192, 255, 256, 319], others: [], cells: [63, 64, 127, 128, 191, 192, 255, 256, 319, 383], other_cells: [], at_word: 2, pick: 63 }),
 	],
 })
 

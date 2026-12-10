@@ -111,7 +111,7 @@ Html := [].{
 			"reset" => Ok(Reset)
 			"button" => Ok(Button)
 			_ => {
-				words = Markup.Name.enumerated_values({ namespace: Uri("http://www.w3.org/1999/xhtml"), prefix: Unprefixed, local: "input" }, { attribute: { namespace: NoNamespace, prefix: Unprefixed, local: "type" } }) ?? crash "Html.InputType: parser must describe input type keywords"
+				words = Markup.Name.enumerated_values({ namespace: Uri("http://www.w3.org/1999/xhtml"), prefix: Unprefixed, local: "input" }, { attribute: { namespace: NoNamespace, prefix: Unprefixed, local: "type" } }) ?? crash "internal: Html.InputType: parser must describe input type keywords"
 				hint = Spelling.suggest(keyword, words)
 				advice = if (hint.is_empty()) " choose a listed HTML input keyword" else hint
 				Err(NotAnInputType("${Str.inspect(keyword)} is not an input type;${advice}"))
@@ -358,9 +358,10 @@ Html := [].{
 	Choices(a) := { key : a -> Str, label : a -> Str }
 
 	## A select whose keyed options follow `choices`. Change delivers the current
-	## choice with that key, or `NotOffered` if no current choice has it. Duplicate
-	## keys are the ordinary `each` contract error. Lookup is linear in choices.
-	select : Signal(ctx, Str), Signal(ctx, a), Signal(ctx, List(a)), Choices(a), List(Attr(ctx)), HandlerOf(ctx, [Chose(a), NotOffered]) -> Elem(ctx)
+	## choice with that key, or `NotOffered` if no current choice has it.
+	## Offered choices carry unique keys by construction (`Engine.Rows`).
+	## Lookup is linear in choices.
+	select : Signal(ctx, Str), Signal(ctx, a), Signal(ctx, Engine.Rows(a)), Choices(a), List(Attr(ctx)), HandlerOf(ctx, [Chose(a), NotOffered]) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool]
 	select = |name, value, choices, { key, label }, attrs, handler| Engine.element(
 		"select",
@@ -371,14 +372,14 @@ Html := [].{
 				"change",
 				handler.from_payload_by(
 					choices,
-					|offered, text| match offered.find_first(|choice| key(choice) == text) {
+					|offered, text| match offered.to_list().find_first(|choice| key(choice) == text) {
 						Ok(choice) => Chose(choice)
 						Err(_) => NotOffered
 					},
 				),
 			),
 		].concat(attrs),
-		[Engine.each(choices, key, |row| Engine.element("option", [Engine.prop_s(Engine.Prop.value, row.key())], [Engine.text_s(row.field(label))]))],
+		[Engine.each(choices, |row| Engine.element("option", [Engine.prop_s(Engine.Prop.value, row.key())], [Engine.text_s(row.field(label))]))],
 	)
 
 	# ------------------------------------------------------------ structure

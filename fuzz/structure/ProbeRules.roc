@@ -1,4 +1,5 @@
 import engine.Core
+import engine.Sig
 
 ## The rules the structure target checks on the engine's probe
 ## (`Core.probe_tree`, `Core.probe_take`): on what each site holds after a
@@ -19,7 +20,7 @@ ProbeRules := [].{
 	##   and not freed), and no id is held twice.
 	tree : List(Core.Fact) -> Try({}, Str)
 	tree = |facts| {
-		var $stack = [{ need: 0, own_layer: 0, row_layer: 0, reads: all_reads, what: "the root" }]
+		var $stack = [{ need: Sig.empty, own_layer: Sig.empty, row_layer: Sig.empty, reads: all_reads, what: "the root" }]
 		var $held = Dict.empty()
 		var $allocated = { next: 1.U32, free: [] }
 		var $sites = 0.U64
@@ -38,16 +39,16 @@ ProbeRules := [].{
 					}
 					own_layer = match kind {
 						State | Derive | Resource => layer_bit(depth)
-						_ => 0
+						_ => Sig.empty
 					}
 					row_layer = match kind {
 						Each | View => layer_bit(depth)
-						_ => 0
+						_ => Sig.empty
 					}
-					$stack = rest.append({ ..top, need: top.need.bitwise_or(own), own_layer, row_layer, what: "${top.what}, ${Str.inspect(kind)} site ${$sites.to_str()}" })
+					$stack = rest.append({ ..top, need: Sig.mask_or(top.need, own), own_layer, row_layer, what: "${top.what}, ${Str.inspect(kind)} site ${$sites.to_str()}" })
 				}
 				HoleHeld({ mask, .. }) => {
-					$stack = rest.append({ ..top, need: top.need.bitwise_or(mask) })
+					$stack = rest.append({ ..top, need: Sig.mask_or(top.need, mask) })
 				}
 				NodesHeld(ids) => {
 					for id in ids {
@@ -58,19 +59,19 @@ ProbeRules := [].{
 					}
 				}
 				ChildAt({ index, reads }) => {
-					$stack = $stack.append({ need: 0, own_layer: 0, row_layer: 0, reads, what: "${top.what}, child ${index.to_str()}" })
+					$stack = $stack.append({ need: Sig.empty, own_layer: Sig.empty, row_layer: Sig.empty, reads, what: "${top.what}, child ${index.to_str()}" })
 				}
 				RowAt({ slot, key, reads, .. }) => {
-					$stack = $stack.append({ need: 0, own_layer: top.row_layer, row_layer: 0, reads, what: "${top.what}, row ${slot.to_str()} (${key})" })
+					$stack = $stack.append({ need: Sig.empty, own_layer: top.row_layer, row_layer: Sig.empty, reads, what: "${top.what}, row ${slot.to_str()} (${key})" })
 				}
 				Close => {
-					above = top.need.bitwise_and(top.own_layer.bitwise_not())
-					if above.bitwise_and(top.reads) != above {
-						return Err("the probe found ${top.what} tested against reads ${top.reads.to_str()} while something below it reads ${above.to_str()}")
+					above = Sig.without(top.need, top.own_layer)
+					if Sig.mask_and(above, top.reads) != above {
+						return Err("the probe found ${top.what} tested against reads ${Str.inspect(top.reads)} while something below it reads ${Str.inspect(above)}")
 					}
 					parent : Frame
 					parent = rest.last() ?? crash "structure: the probe closed the root"
-					$stack = rest.drop_last(1).append({ ..parent, need: parent.need.bitwise_or(above) })
+					$stack = rest.drop_last(1).append({ ..parent, need: Sig.mask_or(parent.need, above) })
 				}
 				_ => {}
 			}
@@ -190,8 +191,8 @@ ProbeRules := [].{
 					$layers = $layers.append(depth)
 				}
 				Mounted({ kind, depth, reads, static, cap }) => {
-					if reads.bitwise_and(static.bitwise_or(cap)) != reads {
-						return Err("the probe found a ${Str.inspect(kind)} site at layer ${depth.to_str()} mounted reading ${reads.to_str()}, beyond its static reads ${static.to_str()} and its cap ${cap.to_str()}")
+					if Sig.mask_and(reads, Sig.mask_or(static, cap)) != reads {
+						return Err("the probe found a ${Str.inspect(kind)} site at layer ${depth.to_str()} mounted reading ${Str.inspect(reads)}, beyond its static reads ${Str.inspect(static)} and its cap ${Str.inspect(cap)}")
 					}
 				}
 				_ => {}
@@ -224,34 +225,39 @@ ProbeRules := [].{
 ## far, the layer bit its own site adds (never needed above it), the row bit
 ## of a site that draws rows, the reads its parent tests it against, and
 ## where it is, for a diagnostic.
-Frame : { need : U128, own_layer : U128, row_layer : U128, reads : U128, what : Str }
+Frame : { need : Sig.Mask, own_layer : Sig.Mask, row_layer : Sig.Mask, reads : Sig.Mask, what : Str }
 
 ## A place as `turns` keeps it (child `j` as `2j`, drawn row `slot` as
 ## `2 slot + 1`), as a diagnostic names it.
 path_text : List(U64) -> Str
 path_text = |path| Str.join_with(path.map(|at| if (at % 2 == 0) "/${(at // 2).to_str()}" else "/row ${(at // 2).to_str()}"), "")
 
-all_reads : U128
-all_reads = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF
+all_reads : Sig.Mask
+all_reads = Sig.every
 
 ## The signature bit of layer index `depth` (`Sig.bit`): bit `depth % 64`.
-layer_bit : U64 -> U128
-layer_bit = |depth| (1.U128).shl_wrap((depth % 64).to_u8_wrap())
+layer_bit : U64 -> Sig.Mask
+layer_bit = |depth| Sig.bit(depth)
 
 ## A child whose reads leave out a bit read below it breaks the rule; its
 ## own layer's bit is not needed above it.
 expect {
-	ok = [Ids({ next: 1, free: [] }), AtSite({ kind: Root, depth: 0, waiting: False, own: 0, cap: 0 }), ChildAt({ index: 0, reads: 2 }), AtSite({ kind: State, depth: 2, waiting: False, own: 0, cap: 0 }), HoleHeld({ node: 0, mask: 6, dirty: False, last: "" }), Close]
-	lost = [Ids({ next: 1, free: [] }), AtSite({ kind: Root, depth: 0, waiting: False, own: 0, cap: 0 }), ChildAt({ index: 0, reads: 4 }), AtSite({ kind: State, depth: 2, waiting: False, own: 0, cap: 0 }), HoleHeld({ node: 0, mask: 6, dirty: False, last: "" }), Close]
+	b1 = Sig.bit(1)
+	b2 = Sig.bit(2)
+	b12 = Sig.mask_or(b1, b2)
+	ok = [Ids({ next: 1, free: [] }), AtSite({ kind: Root, depth: 0, waiting: False, own: Sig.empty, cap: Sig.empty }), ChildAt({ index: 0, reads: b1 }), AtSite({ kind: State, depth: 2, waiting: False, own: Sig.empty, cap: Sig.empty }), HoleHeld({ node: 0, mask: b12, dirty: False, last: "" }), Close]
+	lost = [Ids({ next: 1, free: [] }), AtSite({ kind: Root, depth: 0, waiting: False, own: Sig.empty, cap: Sig.empty }), ChildAt({ index: 0, reads: b2 }), AtSite({ kind: State, depth: 2, waiting: False, own: Sig.empty, cap: Sig.empty }), HoleHeld({ node: 0, mask: b12, dirty: False, last: "" }), Close]
 	(ProbeRules.tree(ok), ProbeRules.tree(lost).is_err()) == (Ok({}), Bool.True)
 }
 
 ## Two passes in one turn, a hole read twice and a derive read after its
 ## reader each break a rule of `turns`.
 expect {
+	b1 = Sig.bit(1)
+	b12 = Sig.mask_or(Sig.bit(1), Sig.bit(2))
 	two = [TurnBegan, PassFrom(1), PassFrom(2)]
-	twice = [TurnBegan, Evaluated({ node: 3, hole: 0, carried: 2, kept: True }), Evaluated({ node: 3, hole: 0, carried: 2, kept: True })]
-	late = [TurnBegan, Entered(0), Entered(1), Evaluated({ node: 3, hole: 0, carried: 2, kept: True }), Left, Derived({ depth: 2, kept: False }), Left]
-	once = [TurnBegan, PassFrom(1), Joined(2), Evaluated({ node: 3, hole: 0, carried: 6, kept: False }), TurnBegan, Evaluated({ node: 3, hole: 0, carried: 2, kept: True })]
+	twice = [TurnBegan, Evaluated({ node: 3, hole: 0, carried: b1, kept: True }), Evaluated({ node: 3, hole: 0, carried: b1, kept: True })]
+	late = [TurnBegan, Entered(0), Entered(1), Evaluated({ node: 3, hole: 0, carried: b1, kept: True }), Left, Derived({ depth: 2, kept: False }), Left]
+	once = [TurnBegan, PassFrom(1), Joined(2), Evaluated({ node: 3, hole: 0, carried: b12, kept: False }), TurnBegan, Evaluated({ node: 3, hole: 0, carried: b1, kept: True })]
 	{ two: ProbeRules.turns(two).is_err(), twice: ProbeRules.turns(twice).is_err(), late: ProbeRules.turns(late).is_err(), once: ProbeRules.turns(once) } == { two: Bool.True, twice: Bool.True, late: Bool.True, once: Ok({}) }
 }

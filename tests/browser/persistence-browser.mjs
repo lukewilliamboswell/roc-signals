@@ -146,29 +146,31 @@ try {
       f.raw(f.join(new Uint8Array([0]), f.store(1, "cancelled", "a")));
       f.rt.cancel(1); f.rt.cancel(2);
       await new Promise(resolve => setTimeout(resolve, 0));
-      const cancelled = f.calls.length === 3;
+      const cancelled = f.calls.length === 2;
       f.end();
       const none = window.__fixture({ storage: blocked }); none.raw(none.join(new Uint8Array([0]), none.store(1, "no-sub", "x")));
       await new Promise(resolve => setTimeout(resolve, 0)); const unreported = none.calls.length === 0; none.end();
       return { before, failures, cancelled, unreported };
     });
-    check("write failures are next-task occurrences with captured recipients and typed reasons", result, { before: 0, failures: [[1, [25, 1, 1, ...new TextEncoder().encode("local")]], [1, [25, 2, 1, ...new TextEncoder().encode("session")]], [1, [25, 2, 2, ...new TextEncoder().encode("session")]]], cancelled: true, unreported: true });
-    const bounded = await page.evaluate(() => {
+    check("write failures are next-task coalesced reports per subscription, store and key", result, { before: 0, failures: [[1, [25, 1, 1, ...new TextEncoder().encode("local")]], [1, [25, 2, 2, ...new TextEncoder().encode("session")]]], cancelled: true, unreported: true });
+    const coalesced = await page.evaluate(async () => {
       const f = window.__fixture({ storage: { getItem: () => null, setItem: () => { throw Error("blocked"); } } });
       f.rt.perform({ op: "storagefailures", id: 1 });
       const warn = console.warn; console.warn = () => {};
-      try { for (let i = 0; i <= f.MAX_QUEUED; i++) f.rt.perform({ op: "set", key: "k", value: "v" }); }
+      try { for (let i = 0; i < f.MAX_QUEUED + 100; i++) f.rt.perform({ op: "set", key: "k", value: "v" }); }
       finally { console.warn = warn; }
-      const result = [f.rt.poisoned?.class, f.rt.storageFailureCount, f.rt.storageFailureTask]; f.end(); return result;
+      const pending = [f.rt.poisoned, f.rt.storageFailureCount, f.rt.storageFailureTask !== null];
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const result = [pending, f.calls.length, f.rt.storageFailureCount, f.rt.storageFailureTask, f.rt.poisoned]; f.end(); return result;
     });
-    check("nonlossy write failures have one bounded task and overflow is contained", bounded, ["resource_limit", 0, null]);
+    check("repeated write failures on the same key coalesce past MAX_QUEUED without poisoning", coalesced, [[null, 1, true], 1, 0, null, null]);
     const cancellation = await page.evaluate(async () => {
       const blocked = { getItem: () => null, setItem: () => { throw Error("blocked"); } };
       const f = window.__fixture({ storage: blocked });
       const warn = console.warn; console.warn = () => {};
       try {
         f.rt.perform({ op: "storagefailures", id: 1 });
-        for (let i = 0; i < f.MAX_QUEUED; i++) f.rt.perform({ op: "set", key: "old", value: "v" });
+        for (let i = 0; i < 4; i++) f.rt.perform({ op: "set", key: `old-${i}`, value: "v" });
         const filled = f.rt.storageFailureCount;
         f.rt.cancel(1);
         const freed = [f.rt.storageFailureCount, f.rt.storageFailureHead, f.rt.storageFailureTask];
@@ -178,21 +180,7 @@ try {
         const result = [filled, freed, f.calls.map(call => [call.handler, call.payload]), f.rt.poisoned]; f.end(); return result;
       } finally { console.warn = warn; }
     });
-    check("cancelled failure recipients immediately free capacity and never reach reused sites", cancellation, [4096, [0, null, null], [[2, [25, 1, 2, ...new TextEncoder().encode("new")]]], null]);
-    const combined = await page.evaluate(() => {
-      const f = window.__fixture({ storage: { getItem: () => null, setItem: () => { throw Error("blocked"); } } });
-      f.rt.perform({ op: "storagefailures", id: 1 });
-      const warn = console.warn; console.warn = () => {};
-      try { for (let i = 0; i < 4095; i++) f.rt.perform({ op: "set", key: "k", value: "v" }); }
-      finally { console.warn = warn; }
-      f.rt.perform({ op: "interval", id: 2, ms: 1000 });
-      f.rt.report(2, new Uint8Array([5,0,0,0,0,0,0,0,0]));
-      const atBound = [f.rt.queue.length, f.rt.storageFailureCount, f.rt.poisoned];
-      f.rt.perform({ op: "interval", id: 3, ms: 1001 });
-      f.rt.report(3, new Uint8Array([5,0,0,0,0,0,0,0,0]));
-      const overflow = f.rt.poisoned?.class; f.end(); return [atBound, overflow];
-    });
-    check("deferred failure recipients and ingress share the 4096-entry bound", combined, [[1, 4095, null], "resource_limit"]);
+    check("cancelled failure recipients immediately free capacity and never reach reused sites", cancellation, [4, [0, null, null], [[2, [25, 1, 2, ...new TextEncoder().encode("new")]]], null]);
     const chained = await page.evaluate(async () => {
       const f = window.__fixture({ storage: { getItem: () => null, setItem: () => { throw Error("blocked"); } } });
       f.rt.perform({ op: "storagefailures", id: 1 });

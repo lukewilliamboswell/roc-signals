@@ -7,6 +7,7 @@ import OrderedTableCore
 import EntryRoutes
 import SignalCore
 import Services
+import Sig
 
 ## The authoring API of the roc-signals web platform: the reactive engine as an
 ## app sees it.
@@ -576,27 +577,12 @@ Engine := [].{
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	ordered_table = |{ t }| { d: Core.ordered_table_of(t, ordered_outer, ordered_inner).map(wrap_cell) }
 
-	## The primitive form of a table-view plan: keep selects rows, sort gives
-	## their placement values, and compare orders those values. Prefer sort_by
-	## when the sort value and key have their own order. With an explicit
-	## comparator, Same must identify only one row, so include the key wherever
-	## a sorted field can tie, including between writes of one event.
+	## A table-view plan: `keep` selects rows, and `sort` gives the ordered
+	## value (`s.order_relative_to`) they are placed by. Ties where two rows
+	## have equal sort values keep the order their keys entered the table, so
+	## the view's order is total by construction and equal sort values never
+	## poison.
 	QueryPlan(k, v, s) : Core.QueryPlan(k, v, s)
-
-	## Build a plan from the sort value's own order, breaking ties by the key's
-	## own order. A table has no insertion order for ties to keep. The key's
-	## order must agree with its equality: Same exactly when the keys are equal.
-	## Use QueryPlan with an explicit compare for keys without an order.
-	sort_by : { keep : k, v -> Bool, sort : k, v -> s } -> QueryPlan(k, v, (s, k))
-		where [s.order_relative_to : s, s -> [Before, Same, After], k.order_relative_to : k, k -> [Before, Same, After]]
-	sort_by = |{ keep, sort }| {
-		keep,
-		sort: |key, row| (sort(key, row), key),
-		compare: |(left, left_key), (right, right_key)| match left.order_relative_to(right) {
-			Same => left_key.order_relative_to(right_key)
-			other => other
-		},
-	}
 
 	## The part of a view that is drawn: `count` rows from position
 	## `start` of the view's order. A window that reaches past the last row
@@ -658,11 +644,12 @@ Engine := [].{
 	##
 	## A change of `query` to an unequal value, or a whole rewrite of the
 	## table, rebuilds the view in the size of the table; a change of
-	## `window` costs the two windows. A row removed from the table must
-	## not be read again by the handler that removed it: that is a
+	## `window` costs the two windows. Reading a drawn row after a keyed
+	## removal in the same turn falls back to the earlier row recorded in the
+	## turn's changes; a whole rewrite leaves no earlier row and stays a
 	## contract error.
 	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view = |{ c }, { query, plan, window }, template| Core.table_view(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
 
 	## `table_view_counted(table, props, name, template)` is a `table_view`
@@ -690,7 +677,7 @@ Engine := [].{
 	## attribute belongs to the view: do not also set it on the element,
 	## or the two overwrite each other.
 	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view_counted = |{ c }, { query, plan, window }, name, template| Core.table_view_counted(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
 
 	## `ordered_view(table, { window }, template)` renders one row for each
@@ -855,14 +842,29 @@ Engine := [].{
 	## `sent` exposes the original request for pure request/answer tests.
 	Ask(output, error) : Core.Ask(output, error)
 
-	## Ask through a declared request/result protocol, retaining its reader once.
-	ask_of : asker, input -> Ask(output, error)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
-	ask_of = Core.ask_of
+	## A non-zero duration in milliseconds (1 to 4,294,967,295 ms). Numeric
+	## literals check this while compiling, so `Ms(0)` and `Engine.interval(0)`
+	## are compile errors; computed durations enter through `from_u32`.
+	Milliseconds :: U32.{
 
-	## Keep the whole Result union deliberately for a protocol-level reaction.
-	raw : Request -> Ask(Result, [])
-	raw = Core.raw
+		## Check a numeric literal while compiling: 1 to 4,294,967,295 ms.
+		from_numeral : Numeral -> Try(Milliseconds, [InvalidNumeral(Str)])
+		from_numeral = |numeral| {
+			value = U32.from_numeral(numeral)?
+			if (value == 0) Err(InvalidNumeral("Milliseconds must be at least 1; a timeout of Ms(0) is invalid (write Unlimited for none) and an interval period cannot be 0")) else Ok(Milliseconds.(value))
+		}
+
+		## Check a computed duration in milliseconds, refusing 0.
+		from_u32 : U32 -> Try(Milliseconds, [Zero])
+		from_u32 = |ms| if (ms == 0) Err(Zero) else Ok(Milliseconds.(ms))
+
+		## The positive millisecond count as a plain `U32`.
+		to_u32 : Milliseconds -> U32
+		to_u32 = |Milliseconds.(ms)| ms
+
+		## Structural equality on the millisecond count.
+		is_eq : _
+	}
 
 	## Issue a command, which has no result, alongside a plan's typed asks.
 	command : Command -> Ask(output, error)
@@ -1050,18 +1052,25 @@ Engine := [].{
 	state : s, (State(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
 	state = |init, body| Core.state(init, |s| body({ s: s }))
 
-	## `each(rows, key, template)` renders one row per item of `rows`, identified by
-	## `key(item)`. Rows are matched by key across updates: a surviving row is kept
+	## A list of items whose text keys are unique by construction, for `each`
+	## and `Html.select`. Build one from outside data with `Rows.from_list`
+	## (which answers `DuplicateKey(key)` rather than poisoning), keep the first
+	## item of each key with `Rows.distinct`, or key by 0-based position with
+	## `Rows.by_position`.
+	Rows(item) : Core.Rows(item)
+
+	## `each(rows, template)` renders one row per keyed item of `rows`.
+	## Rows are matched by key across updates: a surviving row is kept
 	## (and moved if needed) rather than rebuilt, a row whose item is unchanged does
 	## no work, and a changed item re-evaluates only that row's holes that read it.
 	##
 	## `template` runs once per site against a [RowRef] and must return a single
-	## element. A duplicate key is a contract error. A row may name an element
+	## element. Keys are unique by construction (`Rows`). A row may name an element
 	## with `ref_s`, usually from its key; reference names must be unique among
 	## live elements, and the empty name names nothing.
-	each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
+	each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 		where [item.is_eq : item, item -> Bool]
-	each = |rows, key, template| Core.each(core_signal(rows), key, |r| template({ r: r }))
+	each = |rows, template| Core.each(core_signal(rows), |r| template({ r: r }))
 
 	## `when(cond, yes, no)` builds only the branch `cond` selects, and rebuilds it
 	## when `cond` changes, disposing the old branch with everything it owns.
@@ -1312,21 +1321,20 @@ Engine := [].{
 	## question's answer meanwhile.
 	Gathered(output, error) : Core.Gathered(output, error)
 
-	## `gather(asker, inputs, body)` asks one request per input, all at
+	## `gather(ask, inputs, body)` asks `ask(input)` for each input, all at
 	## once, and gives `body` a signal gathering the answers (see
-	## [Gathered]): a worker task's jobs over shards of one question, or a
-	## port call per item. `asker` is anything with `request` and `result`
-	## (`Worker.gather` is this for tasks). An empty list is answered at
-	## once with `[]`.
+	## [Gathered]): a worker task's jobs over shards of one question, an HTTP
+	## request per URL, or a port call per item (`Worker.gather` adapts tasks
+	## directly). An empty list is answered at once with `[]`.
 	##
 	## A new, unequal list stops every request of the old one and asks
 	## again, as `resource` does; an equal list asks nothing. Each request
 	## takes a slot of the in-flight bound, and one refused there is its
 	## job's `Failed`, so split a question into no more parts than the bound
 	## allows (32 by default). Disposal follows `resource`.
-	gather : asker, Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error), input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
-	gather = |asker, inputs, body| Core.resource_at(core_signal(inputs), Core.gather(asker), |v| body(SignalCore.varying(v)))
+	gather : (input -> Ask(output, error)), Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
+		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather = |ask, inputs, body| Core.resource_at(core_signal(inputs), Core.gather(ask), |v| body(SignalCore.varying(v)))
 
 	## An outbox in the app's state: the latest thing a handler posted for
 	## an `on_post` site to send. A handler posts with `box.post(item)`,
@@ -1784,12 +1792,11 @@ inner_cell = |c| {
 	modify: |st, change| (c.modify)(st, |held| outer(change(inner(held)))),
 }
 
-## A table plan breaks equal scores by key, independently of input order.
+## A table plan selects rows with `keep` and orders them with `sort`.
 expect {
-	plan = Engine.sort_by({ keep: |_key, score| score >= 0.I64, sort: |_key, score| score })
-	rows = [{ key: 9.U64, score: 2.I64 }, { key: 3, score: 2 }, { key: 7, score: 1 }]
-	ordered = rows.sort_with(|left, right| (plan.compare)((plan.sort)(left.key, left.score), (plan.sort)(right.key, right.score))).map(|row| row.key)
-	{ keys: ordered, same: (plan.compare)((plan.sort)(3, 2), (plan.sort)(3, 2)), excluded: (plan.keep)(1, -1) } == { keys: [7, 3, 9], same: Same, excluded: False }
+	plan : Engine.QueryPlan(U64, I64, I64)
+	plan = { keep: |_key, score| score >= 0.I64, sort: |_key, score| score }
+	{ kept: (plan.keep)(1, 2), excluded: (plan.keep)(1, -1), placed: (plan.sort)(9, 2) } == { kept: True, excluded: False, placed: 2 }
 }
 
 ## Convert the public representation only at an engine boundary. Constants
@@ -1817,26 +1824,26 @@ expect {
 ## declared dependencies; explicit text conversion combines differing types.
 expect {
 	count : Engine.Signal(U64, U64)
-	count = SignalCore.varying({ mask: 1, read: |value| value, sel: NoSel })
+	count = SignalCore.varying({ mask: Sig.bit(0), read: |value| value, sel: NoSel })
 	caption : Engine.Signal(U64, Str)
 	caption = "count ${count}!"
 	mixed : Engine.Signal(U64, Str)
 	mixed = "${Engine.const("count")} ${count.to_text_signal()}"
 	value = core_signal(caption)
-	{ mask: value.mask, text: (value.read)(7), mixed: (core_signal(mixed).read)(7) } == { mask: 1.U128, text: "count 7!", mixed: "count 7" }
+	{ mask: value.mask, text: (value.read)(7), mixed: (core_signal(mixed).read)(7) } == { mask: Sig.bit(0), text: "count 7!", mixed: "count 7" }
 }
 
 ## map2 keeps a varying row's selection when its other input is truly fixed.
 expect {
 	row : Engine.Signal(Engine.Row(Core.Root({}), {}), Str)
-	row = Engine.keyed(SignalCore.varying({ mask: 8, read: |_| "A", sel: NoSel }), "yes", "no").select()
+	row = Engine.keyed(SignalCore.varying({ mask: Sig.bit(3), read: |_| "A", sel: NoSel }), "yes", "no").select()
 	joined = row.map2(Engine.const("!"), |seen, ending| "${seen}${ending}")
 	value = core_signal(joined)
 	selection = match value.sel {
 		Sel(mask, _) => mask
-		NoSel => 0
+		NoSel => Sig.empty
 	}
-	{ selection, mask: value.mask, text: (value.read)(Row.{ outer: Root.{ store: {} }, key: "A", item: {} }) } == { selection: 8.U128, mask: 0.U128, text: "yes!" }
+	{ selection, mask: value.mask, text: (value.read)(Row.{ outer: Root.{ store: Box.box({}) }, key: "A", item: {} }) } == { selection: Sig.bit(3), mask: Sig.empty, text: "yes!" }
 }
 
 ## Fixed text, ordinary attributes and block properties use their existing
@@ -1845,4 +1852,28 @@ expect {
 	page = Engine.element("div", [Engine.attr_s("title", "fixed"), Engine.class_s("fixed"), Engine.test_id_s("fixed"), Engine.ref_s("fixed"), Engine.attr_presence("data-empty", Engine.const(Present("")))], [Engine.text_s("fixed"), Engine.element("input", [Engine.prop_s(Engine.Prop.value, "fixed")], [])])
 	mounted = Core.mount(page)
 	Core.evals(mounted) == 2 and Core.settled(mounted).is_ok()
+}
+
+## Milliseconds accepts 1 through U32 max as literals and through from_u32,
+## and refuses 0 from computed U32 values.
+expect {
+	min_ms : Engine.Milliseconds
+	min_ms = 1
+	max_ms : Engine.Milliseconds
+	max_ms = 4294967295
+	{
+		min: min_ms.to_u32(),
+		max: max_ms.to_u32(),
+		zero: Engine.Milliseconds.from_u32(0),
+		one: Engine.Milliseconds.from_u32(1),
+		top: Engine.Milliseconds.from_u32(4294967295),
+		eq: Engine.Milliseconds.from_u32(500) == Ok(500),
+	} == {
+		min: 1,
+		max: 4294967295,
+		zero: Err(Zero),
+		one: Ok(min_ms),
+		top: Ok(max_ms),
+		eq: True,
+	}
 }

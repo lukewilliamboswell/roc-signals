@@ -22,16 +22,15 @@ import TableCore exposing [Table]
 ## now, which costs the two windows. A site that finds no write at or before
 ## its window's last row, and the same query and window, does not draw.
 ##
-## Engine.sort_by provides a total order using the key to break ties. A plan
-## with its own `compare` must never answer `Same` for two
-## different rows, so a sort value includes the key when the sorted field can
-## tie. Two rows comparing `Same` is a contract error.
+## Rows are ordered by `sort`'s own `order_relative_to`; ties where two sort
+## values compare `Same` are broken by the table's monotonic entry serial, so
+## the order is total by construction and two equal sort values never poison.
 View(k, v, s) :: {
 	site : Str,
-	query : { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] },
+	query : { keep : k, v -> Bool, sort : k, v -> s },
 	seq : Seq(k, s),
 	window : { start : U64, count : U64 },
-	shown : List({ sort : s, key : k }),
+	shown : List({ sort : s, serial : U64, key : k }),
 	version : U64,
 }.{
 
@@ -39,9 +38,10 @@ View(k, v, s) :: {
 	## and a sort of what is kept. `limit` is the chunk size of the ordered
 	## keys (see `Seq`). The construction site is retained only for contract
 	## diagnostics, so rebuilds and incremental insertions name the same site.
-	build : Table(k, v), { query : { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] }, window : { start : U64, count : U64 }, limit : U64, site : Str } -> View(k, v, s)
+	build : Table(k, v), { query : { keep : k, v -> Bool, sort : k, v -> s }, window : { start : U64, count : U64 }, limit : U64, site : Str } -> View(k, v, s)
+		where [s.order_relative_to : s, s -> [Before, Same, After]]
 	build = |table, { query, window, limit, site }| {
-		seq = scratch(table, query, limit, site)
+		seq = scratch(table, query, limit)
 		{ site, query, seq, window, shown: seq.slice(window), version: TableCore.version(table) }
 	}
 
@@ -70,15 +70,15 @@ View(k, v, s) :: {
 	## window's last row. The site then draws. When it does not, `touched`
 	## are the rows drawn whose row was written in place, which it marks.
 	## `wrote` is what `draw` needs of the changes: which rows were written.
-	follow : View(k, v, s), Table(k, v) -> { view : View(k, v, s), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] }
-		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	follow : View(k, v, s), Table(k, v) -> { view : View(k, v, s), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 	follow = |view, table|
 		if view.version == TableCore.version(table) {
 			{ view, how: Unchanged, placed: 0, reached: False, touched: [], wrote: NoRow }
 		} else if view.version != TableCore.changes_start(table) {
 			{ view: resorted(view, table), how: Rebuilt(Behind), placed: table.len(), reached: True, touched: [], wrote: EveryRow }
 		} else {
-			match table.changes() {
+			match TableCore.entry_changes(table) {
 				Rewritten => { view: resorted(view, table), how: Rebuilt(Rewritten), placed: table.len(), reached: True, touched: [], wrote: EveryRow }
 				Keyed(record) =>
 					if record.len() * rebuild_ratio > table.len() + rebuild_floor {
@@ -102,16 +102,16 @@ View(k, v, s) :: {
 	## keys are then built again, in the size of the table. The view must be
 	## up to date with the table first (`follow`). With the same query the
 	## cost is a pass over the chunk sizes and the two windows.
-	draw : View(k, v, s), Table(k, v), { query : [Same, New({ keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] })], window : { start : U64, count : U64 }, wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] } -> { view : View(k, v, s), changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]) }
-		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	draw : View(k, v, s), Table(k, v), { query : [Same, New({ keep : k, v -> Bool, sort : k, v -> s })], window : { start : U64, count : U64 }, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] } -> { view : View(k, v, s), changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]) }
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 	draw = |view, table, { query: asked, window, wrote }|
 		if view.version != TableCore.version(table) {
-			crash "View.draw: follow the table before drawing the view"
+			crash "internal: View.draw: follow the table before drawing the view"
 		} else {
 			{ site, query: held, seq: old_seq, shown, version: held_version, .. } = view
 			(query, seq) = match asked {
 				Same => (held, old_seq)
-				New(next) => (next, scratch(table, next, old_seq.limit_of(), site))
+				New(next) => (next, scratch(table, next, old_seq.limit_of()))
 			}
 			next_shown = seq.slice(window)
 			changes = match wrote {
@@ -122,22 +122,22 @@ View(k, v, s) :: {
 			{ view: { site, query, seq, window, shown: next_shown, version: held_version }, changes }
 		}
 
-	## The rows just before and just after `key` in the view, as their keys and
-	## sort values: what giving a row a place between two others needs. The
-	## view must be up to date with the table, and `key` must be in it. Costs a
-	## lookup and two binary searches.
-	neighbours : View(k, v, s), Table(k, v), k -> { before : Try({ sort : s, key : k }, [First]), after : Try({ sort : s, key : k }, [Last]) }
-		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	## The rows just before and just after `key` in the view, as their keys,
+	## sort values and serials: what giving a row a place between two others
+	## needs. The view must be up to date with the table, and `key` must be in
+	## it. Costs a lookup and two binary searches.
+	neighbours : View(k, v, s), Table(k, v), k -> { before : Try({ sort : s, serial : U64, key : k }, [First]), after : Try({ sort : s, serial : U64, key : k }, [Last]) }
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 	neighbours = |view, table, key| {
-		{ keep, sort, compare } = view.query
-		row = match table.get(key) {
-			Ok(r) => r
-			Err(Missing) => crash "View.neighbours: the key has no row"
+		{ keep, sort } = view.query
+		{ row, serial } = match TableCore.entry_get(table, key) {
+			Ok(entry) => entry
+			Err(Missing) => crash "internal: View.neighbours: the key has no row"
 		}
 		if view.version != TableCore.version(table) or !keep(key, row) {
-			crash "View.neighbours: the view is behind the table, or the row is not in it"
+			crash "internal: View.neighbours: the view is behind the table, or the row is not in it"
 		} else {
-			view.seq.neighbours(sort(key, row), compare)
+			view.seq.neighbours({ sort: sort(key, row), serial }, |a, b| a.order_relative_to(b))
 		}
 	}
 
@@ -206,49 +206,56 @@ place = |keys, key, before| match before {
 			Ok(at) =>
 				match keys.insert(at, key) {
 					Ok(placed) => placed
-					Err(_) => crash "View.place: index"
+					Err(_) => crash "internal: View.place: index"
 				}
-			Err(_) => crash "View.place: the anchor row is not in the window"
+			Err(_) => crash "internal: View.place: the anchor row is not in the window"
 		}
 }
 
-## The ordered entries of the rows that pass the query's filter.
-scratch : Table(k, v), { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] }, U64, Str -> Seq(k, s)
-scratch = |table, { keep, sort, compare }, limit, site| {
-	kept = table.fold(
-		List.with_capacity(table.len()),
-		|acc, key, row| if (keep(key, row)) acc.append({ sort: sort(key, row), key }) else acc,
-	)
-	sorted = kept.sort_with(|a, b| compare(a.sort, b.sort))
-	var $i = 1
-	while $i < sorted.len() {
-		tie = match (sorted.get($i - 1), sorted.get($i)) {
-			(Ok(a), Ok(b)) => compare(a.sort, b.sort) == Same
-			_ => crash "View.scratch: index"
-		}
-		if tie {
-			crash "contract: two rows of a table view compare Same; a table view's order must be total, so its sort value must break ties by key at site ${site}"
+## Compare two places by their sort value's `order_relative_to`, breaking ties
+## by table entry serial.
+compare_place : { sort : s, serial : U64 }, { sort : s, serial : U64 } -> [Before, Same, After]
+	where [s.order_relative_to : s, s -> [Before, Same, After]]
+compare_place = |left, right| match left.sort.order_relative_to(right.sort) {
+	Same =>
+		if left.serial < right.serial {
+			Before
+		} else if left.serial > right.serial {
+			After
 		} else {
-			{}
+			Same
 		}
-		$i = $i + 1
-	}
+	other => other
+}
+
+## The ordered entries of the rows that pass the query's filter.
+scratch : Table(k, v), { keep : k, v -> Bool, sort : k, v -> s }, U64 -> Seq(k, s)
+	where [s.order_relative_to : s, s -> [Before, Same, After]]
+scratch = |table, { keep, sort }, limit| {
+	kept = TableCore.fold_entries(
+		table,
+		List.with_capacity(table.len()),
+		|acc, key, { row, serial }| if (keep(key, row)) acc.append({ sort: sort(key, row), serial, key }) else acc,
+	)
+	sorted = kept.sort_with(|a, b| compare_place({ sort: a.sort, serial: a.serial }, { sort: b.sort, serial: b.serial }))
 	Seq.from_sorted(sorted, limit)
 }
 
 ## The view with its ordered keys built again from the table, at the table's
 ## version. The rows drawn are left as they were.
 resorted : View(k, v, s), Table(k, v) -> View(k, v, s)
+	where [s.order_relative_to : s, s -> [Before, Same, After]]
 resorted = |view, table| {
 	{ site, query, seq: old_seq, window, shown, .. } = view
-	{ site, query, seq: scratch(table, query, old_seq.limit_of(), site), window, shown, version: TableCore.version(table) }
+	{ site, query, seq: scratch(table, query, old_seq.limit_of()), window, shown, version: TableCore.version(table) }
 }
 
-absorb : View(k, v, s), Table(k, v), Dict(k, [Absent, Was(v)]) -> { view : View(k, v, s), reached : Bool, touched : List(k), placed : U64 }
-	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+absorb : View(k, v, s), Table(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]) -> { view : View(k, v, s), reached : Bool, touched : List(k), placed : U64 }
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 absorb = |view, table, record| {
 	{ site, query, seq, window, shown, .. } = view
-	{ keep, sort, compare } = query
+	{ keep, sort } = query
+	compare = |a, b| a.order_relative_to(b)
 	full = shown.len() >= window.count
 	first = shown.first()
 	last = shown.last()
@@ -256,16 +263,16 @@ absorb = |view, table, record| {
 	# window; one after it cannot, unless the window is not full.
 	reaches_window = |at| if (full)
 		match last {
-			Ok(boundary) => compare(at, boundary.sort) != After
+			Ok(boundary) => compare_place(at, { sort: boundary.sort, serial: boundary.serial }) != After
 			Err(_) => True
 		}
 	else
 		True
 	in_window = |at| match (first, last) {
-		(Ok(low), Ok(high)) => compare(low.sort, at) != After and compare(at, high.sort) != After
+		(Ok(low), Ok(high)) => compare_place({ sort: low.sort, serial: low.serial }, at) != After and compare_place(at, { sort: high.sort, serial: high.serial }) != After
 		_ => False
 	}
-	placed = |key, row| if (keep(key, row)) Placed(sort(key, row)) else Out
+	placed = |key, { row, serial }| if (keep(key, row)) Placed({ sort: sort(key, row), serial }) else Out
 	# A loop over the written keys, not a fold whose state was a record
 	# holding the ordered keys: under Boxy that state reached each step
 	# shared, so every placement copied the chunk it changed and the list
@@ -277,30 +284,30 @@ absorb = |view, table, record| {
 	var $placed = 0
 	for (key, before) in record.to_list() {
 		(old, was) = match before {
-			Was(row) => (placed(key, row), 1)
+			Was(entry) => (placed(key, entry), 1)
 			Absent => (Out, 0)
 		}
-		(new, is) = match table.get(key) {
-			Ok(row) => (placed(key, row), 1)
+		(new, is) = match TableCore.entry_get(table, key) {
+			Ok(entry) => (placed(key, entry), 1)
 			Err(Missing) => (Out, 0)
 		}
 		$placed = $placed + was + is
 		match (old, new) {
 			(Placed(a), Placed(b)) =>
-				if compare(a, b) == Same {
+				if compare_place(a, b) == Same {
 					if in_window(b) {
 						$touched = $touched.append(key)
 					}
 				} else {
-					$seq = $seq.remove(a, compare).insert({ sort: b, key }, compare, site)
+					$seq = $seq.remove(a, compare, site).insert({ sort: b.sort, serial: b.serial, key }, compare, site)
 					$moved = $moved or reaches_window(a) or reaches_window(b)
 				}
 			(Placed(a), Out) => {
-				$seq = $seq.remove(a, compare)
+				$seq = $seq.remove(a, compare, site)
 				$moved = $moved or reaches_window(a)
 			}
 			(Out, Placed(b)) => {
-				$seq = $seq.insert({ sort: b, key }, compare, site)
+				$seq = $seq.insert({ sort: b.sort, serial: b.serial, key }, compare, site)
 				$moved = $moved or reaches_window(b)
 			}
 			(Out, Out) => {}
@@ -338,7 +345,7 @@ window_changes = |old, new, is_changed| {
 	lefts = old.keep_if(|key| !new_at.contains(key)).map(|key| Left(key))
 	retained = old.keep_if(|key| new_at.contains(key))
 	# Each retained row's new position plus one: the run is of nonzero values.
-	marks = Reconcile.longest_run(retained.map(|key| (new_at.get(key) ?? crash "View.window_changes: a retained key has no position") + 1))
+	marks = Reconcile.longest_run(retained.map(|key| (new_at.get(key) ?? crash "internal: View.window_changes: a retained key has no position") + 1))
 	var $staying = Dict.with_capacity(retained.len())
 	var $r = 0
 	for key in retained {
@@ -356,7 +363,7 @@ window_changes = |old, new, is_changed| {
 	var $i = new.len()
 	while $i > 0 {
 		$i = $i - 1
-		key = new.get($i) ?? crash "View.window_changes: index"
+		key = new.get($i) ?? crash "internal: View.window_changes: index"
 		$anchors = $anchors.append($anchor)
 		if staying.contains(key) {
 			$anchor = Row(key)
@@ -365,8 +372,8 @@ window_changes = |old, new, is_changed| {
 	var $placed = List.with_capacity(if (new.len() > staying.len()) new.len() - staying.len() else 0)
 	var $j = 0
 	while $j < new.len() {
-		key = new.get($j) ?? crash "View.window_changes: index"
-		before = $anchors.get(new.len() - 1 - $j) ?? crash "View.window_changes: anchor"
+		key = new.get($j) ?? crash "internal: View.window_changes: index"
+		before = $anchors.get(new.len() - 1 - $j) ?? crash "internal: View.window_changes: anchor"
 		if !old_set.contains(key) {
 			$placed = $placed.append(Entered({ key, before }))
 		} else if !staying.contains(key) {
@@ -394,11 +401,10 @@ numbered = |lo, hi| {
 
 ## Every row, or the rows whose key is below `below`, in the order of their
 ## keys.
-by_key : U64 -> { keep : U64, U64 -> Bool, sort : U64, U64 -> U64, compare : U64, U64 -> [Before, Same, After] }
+by_key : U64 -> { keep : U64, U64 -> Bool, sort : U64, U64 -> U64 }
 by_key = |below| {
 	keep: |key, _| key < below,
 	sort: |key, _| key,
-	compare: |a, b| if (a < b) Before else if (a > b) After else Same,
 }
 
 ## Rows that enter together are placed from the first to the last, each
@@ -446,4 +452,66 @@ expect {
 		and absorbed.touched == numbered(0, 10).map(|e| e.key)
 		and rebuilt.how == Rebuilt(Many)
 		and rebuilt.placed == 200
+}
+
+## Rows with equal sort values never poison: ties keep the order their keys
+## entered the table, survive `put`/`update` in place, move to the end on
+## remove+reinsert (both across turns and within one turn), and always match
+## a view built from scratch.
+expect {
+	by_score = { keep: |_, _| True, sort: |_, score| score }
+	window = { start: 0.U64, count: 2.U64 }
+	t0 = TableCore.begin_changes(Table.from_list([{ key: "c", row: 10.U64 }, { key: "a", row: 10 }, { key: "b", row: 10 }])?)
+	v0 = View.build(t0, { query: by_score, window, limit: 4, site: "tie expect" })
+	# Put/update on existing keys keep entry serial order ("c", "a", "b").
+	t1 = TableCore.begin_changes(TableCore.finish_changes(t0)).put("a", 10).update("c", |n| n)
+	f1 = v0.follow(t1)
+	d1 = f1.view.draw(t1, { query: Same, window, wrote: f1.wrote })
+	# Inserting a tied row after a full window does not reach the window.
+	t2 = TableCore.begin_changes(TableCore.finish_changes(t1)).insert("d", 10)
+	f2 = d1.view.follow(t2)
+	# Same-turn remove + reinsert gives "c" a fresh serial, moving it after "d".
+	t3 = TableCore.begin_changes(TableCore.finish_changes(t2)).remove("c").insert("c", 10)
+	f3 = f2.view.follow(t3)
+	d3 = f3.view.draw(t3, { query: Same, window, wrote: f3.wrote })
+	fresh3 = View.build(t3, { query: by_score, window, limit: 4, site: "tie expect" })
+	# Across turns: remove "a", then reinsert "a" in the next turn.
+	t4 = TableCore.begin_changes(TableCore.finish_changes(t3)).remove("a")
+	f4 = d3.view.follow(t4)
+	d4 = f4.view.draw(t4, { query: Same, window, wrote: f4.wrote })
+	t5 = TableCore.begin_changes(TableCore.finish_changes(t4)).insert("a", 10)
+	f5 = d4.view.follow(t5)
+	d5 = f5.view.draw(t5, { query: Same, window, wrote: f5.wrote })
+	fresh5 = View.build(t5, { query: by_score, window, limit: 4, site: "tie expect" })
+	actual = {
+		initial: v0.keys(),
+		initial_shown: v0.shown_keys(),
+		edit_reached: f1.reached,
+		after_edit: d1.view.keys(),
+		insert_reached: f2.reached,
+		after_insert: f2.view.keys(),
+		cycle_reached: f3.reached,
+		after_cycle: d3.view.keys(),
+		cycle_matches_fresh: d3.view.keys() == fresh3.keys(),
+		cycle_shown: d3.view.shown_keys(),
+		after_reinsert: d5.view.keys(),
+		reinsert_matches_fresh: d5.view.keys() == fresh5.keys(),
+		reinsert_shown: d5.view.shown_keys(),
+	}
+	expected = {
+		initial: ["c", "a", "b"],
+		initial_shown: ["c", "a"],
+		edit_reached: False,
+		after_edit: ["c", "a", "b"],
+		insert_reached: False,
+		after_insert: ["c", "a", "b", "d"],
+		cycle_reached: True,
+		after_cycle: ["a", "b", "d", "c"],
+		cycle_matches_fresh: True,
+		cycle_shown: ["a", "b"],
+		after_reinsert: ["b", "d", "c", "a"],
+		reinsert_matches_fresh: True,
+		reinsert_shown: ["b", "d"],
+	}
+	actual == expected
 }

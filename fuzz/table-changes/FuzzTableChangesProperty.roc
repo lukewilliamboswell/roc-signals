@@ -221,32 +221,70 @@ op_bytes = |out, op| {
 
 # --------------------------------------------------------------- the model
 
-## What the model knows of a cell's last writing turn: the rows it began
-## with and the keys it wrote, or that it rewrote the table whole.
-Last : [Keyed(List((U64, U64)), List(U64)), Whole]
+## One row in the model with its monotonic table entry serial (`Exact` when
+## deterministic, or `FreshAfter(lo)` when an unordered multi-key inverse
+## re-inserted two or more removed keys in dictionary order).
+Serial : [Exact(U64), FreshAfter(U64)]
 
-## One cell as the model holds it.
-Held : { rows : List((U64, U64)), last : Last }
+Entry : { key : U64, row : U64, serial : Serial }
 
-## A cell's rows within a turn: the rows the turn began with, the keys it
-## has written and whether it has rewritten the table whole.
-Turn : { rows : List((U64, U64)), began : List((U64, U64)), whole : Bool, written : List(U64) }
+## What the model knows of a cell's last writing turn: the entries it began
+## with and the keys it wrote, or that it updated all rows (`UpdatedAll`,
+## preserving epoch) or replaced the table whole (`Replaced`, bumping epoch).
+Last : [Keyed(List(Entry), List(U64)), UpdatedAll, Replaced]
 
-rget : List((U64, U64)), U64 -> Try(U64, [Missing])
-rget = |rows, key| match rows.find_first(|(k, _)| k == key) {
-	Ok((_, row)) => Ok(row)
+## One cell as the model holds it, including monotonic entry serials, the
+## turn's starting serial watermark, and rewrite epoch.
+Held : { rows : List(Entry), next_serial : U64, start_serial : U64, epoch : U64, last : Last }
+
+## A cell's rows within a turn: the entries the turn began with, its next
+## entry serial, its starting serial watermark, its rewrite epoch, the keys it
+## has written and its rewrite kind.
+Turn : { rows : List(Entry), began : List(Entry), next_serial : U64, start_serial : U64, epoch : U64, whole : [Keyed, UpdatedAll, Replaced], written : List(U64) }
+
+serialised : List((U64, U64)) -> { rows : List(Entry), next_serial : U64 }
+serialised = |pairs| {
+	var $entries = List.with_capacity(pairs.len())
+	var $serial = 0.U64
+	for (key, row) in pairs {
+		$entries = $entries.append({ key, row, serial: Exact($serial) })
+		$serial = $serial + 1
+	}
+	{ rows: $entries.sort_with(by_entry_key), next_serial: $serial }
+}
+
+by_entry_key : Entry, Entry -> [Before, Same, After]
+by_entry_key = |a, b| if (a.key < b.key) Before else if (a.key > b.key) After else Same
+
+pairs_of : List(Entry) -> List((U64, U64))
+pairs_of = |entries| entries.map(|e| (e.key, e.row))
+
+eget : List(Entry), U64 -> Try(Entry, [Missing])
+eget = |rows, key| match rows.find_first(|e| e.key == key) {
+	Ok(entry) => Ok(entry)
 	Err(_) => Err(Missing)
+}
+
+rget : List(Entry), U64 -> Try(U64, [Missing])
+rget = |rows, key| match eget(rows, key) {
+	Ok(entry) => Ok(entry.row)
+	Err(Missing) => Err(Missing)
 }
 
 by_key : (U64, U64), (U64, U64) -> [Before, Same, After]
 by_key = |(a, _), (b, _)| if (a < b) Before else if (a > b) After else Same
 
-rset : List((U64, U64)), U64, Try(U64, [Missing]) -> List((U64, U64))
-rset = |rows, key, after| {
-	without = rows.drop_if(|(k, _)| k == key)
+eset : List(Entry), U64, U64, Try(U64, [Missing]) -> { rows : List(Entry), next_serial : U64 }
+eset = |rows, next_serial, key, after| {
+	existing = eget(rows, key)
+	without = rows.drop_if(|e| e.key == key)
 	match after {
-		Ok(row) => without.append((key, row)).sort_with(by_key)
-		Err(Missing) => without
+		Ok(row) =>
+			match existing {
+				Ok(old) => { rows: without.append({ key, row, serial: old.serial }).sort_with(by_entry_key), next_serial }
+				Err(Missing) => { rows: without.append({ key, row, serial: Exact(next_serial) }).sort_with(by_entry_key), next_serial: next_serial + 1 }
+			}
+		Err(Missing) => { rows: without, next_serial }
 	}
 }
 
@@ -256,7 +294,34 @@ sorted_keys = |keys| keys.sort_with(|a, b| if (a < b) Before else if (a > b) Aft
 note : Turn, U64, Try(U64, [Missing]) -> Turn
 note = |t, key, after| {
 	written = if (t.written.contains(key)) t.written else sorted_keys(t.written.append(key))
-	{ ..t, rows: rset(t.rows, key, after), written }
+	{ rows, next_serial } = eset(t.rows, t.next_serial, key, after)
+	{ ..t, rows, next_serial, written }
+}
+
+## Replay a list of inverse writes whose dictionary iteration order is
+## unspecified: if two or more writes re-insert currently absent keys, mark
+## those fresh serials `FreshAfter(t.next_serial)` rather than assuming order.
+apply_unordered_undo : Turn, List(Op) -> Turn
+apply_unordered_undo = |t, ops| {
+	base_serial = t.next_serial
+	reinserted = ops.keep_if(
+		|op| match op {
+			Put(k, _) => rget(t.rows, k).is_err()
+			_ => Bool.False
+		},
+	)
+	after = ops.fold(t, |acc, o| model_op(acc, o, []))
+	if reinserted.len() <= 1 {
+		after
+	} else {
+		rows = after.rows.map(
+			|entry| match entry.serial {
+				Exact(s) if s >= base_serial => { ..entry, serial: FreshAfter(base_serial) }
+				_ => entry
+			},
+		)
+		{ ..after, rows }
+	}
 }
 
 ## The undo of the base value's last writing turn, as the operations its
@@ -269,7 +334,7 @@ last_undo = |last| match last {
 			Err(Missing) => Remove(key)
 		},
 	)
-	Whole => []
+	UpdatedAll | Replaced => []
 }
 
 model_op : Turn, Op, List(Op) -> Turn
@@ -284,14 +349,20 @@ model_op = |t, op, undo_last| {
 			Err(Missing) => t
 		}
 		Remove(k) => if (present(k)) note(t, k, Err(Missing)) else t
-		All => { ..t, rows: t.rows.map(|(k, r)| (k, bump(r))), whole: Bool.True }
+		All => { ..t, rows: t.rows.map(|e| { ..e, row: bump(e.row) }), whole: if (t.whole == Replaced) Replaced else UpdatedAll }
 		Undo =>
-			if t.whole {
+			if t.whole != Keyed {
 				t
 			} else {
-				t.written.fold(t, |acc, key| { ..acc, rows: rset(acc.rows, key, rget(t.began, key)) })
+				ops = t.written.map(
+					|key| match rget(t.began, key) {
+						Ok(row) => Put(key, row)
+						Err(Missing) => Remove(key)
+					},
+				)
+				apply_unordered_undo(t, ops)
 			}
-		UndoLast => undo_last.fold(t, |acc, o| model_op(acc, o, []))
+		UndoLast => apply_unordered_undo(t, undo_last)
 	}
 }
 
@@ -299,20 +370,28 @@ model_op = |t, op, undo_last| {
 Expected : { rows : Held, spare : Held }
 
 model_start : Expected
-model_start = { rows: { rows: first_rows, last: Keyed(first_rows, []) }, spare: { rows: first_spare, last: Keyed(first_spare, []) } }
+model_start = {
+	r = serialised(first_rows)
+	s = serialised(first_spare)
+	{
+		rows: { rows: r.rows, next_serial: r.next_serial, start_serial: r.next_serial, epoch: 0, last: Keyed(r.rows, []) },
+		spare: { rows: s.rows, next_serial: s.next_serial, start_serial: s.next_serial, epoch: 0, last: Keyed(s.rows, []) },
+	}
+}
 
 ## The model after one turn from `base`, with `kept` the model values the
 ## turn's copies read from.
 model_turn : Expected, List(Expected), List(Write) -> Expected
 model_turn = |base, kept, writes| {
 	pick = |i| kept.get(i % kept.len()) ?? crash "table-changes: no kept value"
-	start = |held| { rows: held.rows, began: held.rows, whole: Bool.False, written: [] }
+	start = |held| { rows: held.rows, began: held.rows, next_serial: held.next_serial, start_serial: held.next_serial, epoch: held.epoch, whole: Keyed, written: [] }
 	# A copy carries its own last writing turn's changes, which its
 	# operations and an undo inside the modifier read until the cell stores
-	# it, as a whole rewrite.
+	# it, as a whole replacement (`Replaced`, incrementing epoch).
 	copied = |held| match held.last {
-		Keyed(began, written) => { rows: held.rows, began, whole: Bool.False, written }
-		Whole => { rows: held.rows, began: held.rows, whole: Bool.True, written: [] }
+		Keyed(began, written) => { rows: held.rows, began, next_serial: held.next_serial, start_serial: held.next_serial, epoch: held.epoch, whole: Keyed, written }
+		UpdatedAll => { rows: held.rows, began: held.rows, next_serial: held.next_serial, start_serial: held.next_serial, epoch: held.epoch, whole: UpdatedAll, written: [] }
+		Replaced => { rows: held.rows, began: held.rows, next_serial: held.next_serial, start_serial: held.next_serial, epoch: held.epoch, whole: Replaced, written: [] }
 	}
 	undo_last = last_undo(base.rows.last)
 	folded = writes.fold(
@@ -320,14 +399,17 @@ model_turn = |base, kept, writes| {
 		|acc, write| match write {
 			Rows(source, ops) => {
 				run = |t| ops.fold(t, |u, op| model_op(u, op, undo_last))
-				stored = |t| { ..acc.rows, rows: run(t).rows, whole: Bool.True }
+				stored = |t| {
+					ran = run(t)
+					{ ..acc.rows, rows: ran.rows, next_serial: ran.next_serial, start_serial: ran.next_serial, epoch: acc.rows.epoch + 1, whole: Replaced }
+				}
 				rows = match source {
 					Arg => run(acc.rows)
 					Copy(i) => stored(copied(pick(i).rows))
 					Other(i) => stored(copied(pick(i).spare))
 					Fresh(seed) => {
-						fresh = fresh_rows(seed).sort_with(by_key)
-						stored({ rows: fresh, began: fresh, whole: Bool.False, written: [] })
+						fresh = serialised(fresh_rows(seed))
+						stored({ rows: fresh.rows, began: fresh.rows, next_serial: fresh.next_serial, start_serial: fresh.next_serial, epoch: 0, whole: Keyed, written: [] })
 					}
 				}
 				{ ..acc, rows, wrote_rows: Bool.True }
@@ -337,7 +419,12 @@ model_turn = |base, kept, writes| {
 	)
 	close = |t, held, wrote|
 		if wrote {
-			{ rows: t.rows, last: if (t.whole) Whole else Keyed(t.began, t.written) }
+			last = match t.whole {
+				Keyed => Keyed(t.began, t.written)
+				UpdatedAll => UpdatedAll
+				Replaced => Replaced
+			}
+			{ rows: t.rows, next_serial: t.next_serial, start_serial: t.start_serial, epoch: t.epoch, last }
 		} else {
 			held
 		}
@@ -383,29 +470,134 @@ rows_of = |table| table.to_list().map(|{ key, row }| (key, row)).sort_with(by_ke
 
 ## A view of every row, by key, in chunks of four.
 view_of : Table(U64, U64) -> View(U64, U64, U64)
-view_of = |table| View.build(table, { query: { keep: |_, _| Bool.True, sort: |key, _| key, compare: |a, b| if (a < b) Before else if (a > b) After else Same }, window: { start: 0, count: 2 }, limit: 4, site: "table-changes" })
+view_of = |table| View.build(table, { query: { keep: |_, _| Bool.True, sort: |key, _| key }, window: { start: 0, count: 2 }, limit: 4, site: "table-changes" })
+
+## Check monotonic entry serials, rewrite epoch and `read_or_was` across the
+## full key space against the model cell.
+check_identity : Str, Table(U64, U64), Held -> Try({}, Str)
+check_identity = |name, table, held| {
+	var $seen = Set.empty()
+	var $k = 0.U64
+	while $k < key_space {
+		k = $k
+		match (TableCore.serial_of(table, k), TableCore.stamp_of(table, k), eget(held.rows, k)) {
+			(Ok(serial), Ok(stamp), Ok(entry)) => {
+				if stamp.epoch != held.epoch or stamp.serial != serial {
+					return Err("${name} key ${k.to_str()} stamp ${Str.inspect(stamp)}, expected epoch ${held.epoch.to_str()} serial ${serial.to_str()}")
+				}
+				if $seen.contains(serial) {
+					return Err("${name} repeated entry serial ${serial.to_str()} at key ${k.to_str()}")
+				}
+				$seen = $seen.insert(serial)
+				match entry.serial {
+					Exact(want) => if serial != want {
+						return Err("${name} key ${k.to_str()} serial ${serial.to_str()}, expected ${want.to_str()}")
+					}
+					FreshAfter(lo) => if serial < lo or serial >= held.next_serial {
+						return Err("${name} key ${k.to_str()} serial ${serial.to_str()} outside [${lo.to_str()}, ${held.next_serial.to_str()})")
+					}
+				}
+			}
+			(Err(Missing), Err(Missing), Err(Missing)) => {}
+			(got_s, _, want_e) => return Err("${name} key ${k.to_str()} serial_of ${Str.inspect(got_s)}, model ${Str.inspect(want_e)}")
+		}
+		want_read = match rget(held.rows, k) {
+			Ok(row) => Ok(row)
+			Err(Missing) =>
+				match held.last {
+					Keyed(began, written) if written.contains(k) => rget(began, k)
+					_ => Err(Missing)
+				}
+		}
+		if TableCore.read_or_was(table, k) != want_read {
+			return Err("${name} key ${k.to_str()} read_or_was ${Str.inspect(TableCore.read_or_was(table, k))}, expected ${Str.inspect(want_read)}")
+		}
+		if TableCore.orphan_stamp(table, k) != TableCore.stamp_of(table, k) {
+			return Err("${name} key ${k.to_str()} ready-phase orphan_stamp differs from stamp_of")
+		}
+		$k = $k + 1
+	}
+	Ok({})
+}
+
+## Replay the turn's writes on `rows` in `Writing` phase (before `finish_changes`)
+## and verify `TableCore.orphan_stamp` for every key in `0..<key_space`.
+check_orphan_writing : Table(U64, U64), List({ value : _, model : Expected }), List(Write), Held -> Try({}, Str)
+check_orphan_writing = |base_rows, kept, writes, model_rows| {
+	wrote_rows = writes.any(
+		|w| match w {
+			Rows(_, _) => Bool.True
+			Spare(_) => Bool.False
+		},
+	)
+	if !wrote_rows {
+		return Ok({})
+	}
+	pick = |i| kept.get(i % kept.len()) ?? crash "table-changes: no kept value"
+	undo_last = inverse_or_none(base_rows)
+	var $cur = TableCore.begin_changes(base_rows)
+	for write in writes {
+		match write {
+			Rows(source, ops) => {
+				mark = TableCore.mark($cur)
+				began = match source {
+					Arg => $cur
+					Copy(i) => pick(i).value.read(cells.rows)
+					Other(i) => pick(i).value.read(cells.spare)
+					Fresh(seed) => start_table(fresh_rows(seed))
+				}
+				after = ops.fold(began, |t, op| run_op(t, op, undo_last))
+				$cur = TableCore.kept(after, mark)
+			}
+			Spare(_) => {}
+		}
+	}
+	var $k = 0.U64
+	while $k < key_space {
+		k = $k
+		got = TableCore.orphan_stamp($cur, k)
+		want = match (model_rows.last, eget(model_rows.rows, k)) {
+			(Replaced, _) => Err(Missing)
+			(_, Err(Missing)) => Err(Missing)
+			(_, Ok(entry)) => {
+				preexisting = match entry.serial {
+					Exact(s) => s < model_rows.start_serial
+					FreshAfter(lo) => lo < model_rows.start_serial
+				}
+				if (preexisting) TableCore.stamp_of($cur, k) else Err(Missing)
+			}
+		}
+		if got != want {
+			return Err("rows key ${k.to_str()} writing-phase orphan_stamp ${Str.inspect(got)}, expected ${Str.inspect(want)}")
+		}
+		$k = $k + 1
+	}
+	Ok({})
+}
 
 ## What a table must hold and say, against the model's cell.
 check_cell : Str, Table(U64, U64), Held -> Try({}, Str)
 check_cell = |name, table, held| {
 	rows = rows_of(table)
-	if rows != held.rows {
-		return Err("${name} holds ${Str.inspect(rows)}, the model ${Str.inspect(held.rows)}")
+	want_rows = pairs_of(held.rows)
+	if rows != want_rows {
+		return Err("${name} holds ${Str.inspect(rows)}, the model ${Str.inspect(want_rows)}")
 	}
 	if !TableCore.is_ready(table) {
 		return Err("${name} was not rearmed when its writing turn ended")
 	}
+	check_identity(name, table, held)?
 	version = TableCore.version(table)
 	start = TableCore.changes_start(table)
 	match (table.changes(), held.last) {
-		(Rewritten, Whole) =>
+		(Rewritten, UpdatedAll) | (Rewritten, Replaced) =>
 			if version <= start {
 				Err("${name} was rewritten whole, but its count ${version.to_str()} is not past its start ${start.to_str()}")
 			} else {
 				Ok({})
 			}
 		(Rewritten, Keyed(_, written)) => Err("${name}'s changes say it was rewritten whole; its turn wrote the keys ${Str.inspect(written)} of the table its modifier was handed")
-		(Keyed(record), Whole) => Err("${name}'s changes name the keys ${Str.inspect(sorted_keys(record.fold([], |acc, key, _| acc.append(key))))}; its turn left another table, or replaced every row, which is a whole rewrite")
+		(Keyed(record), UpdatedAll) | (Keyed(record), Replaced) => Err("${name}'s changes name the keys ${Str.inspect(sorted_keys(record.fold([], |acc, key, _| acc.append(key))))}; its turn left another table, or replaced every row, which is a whole rewrite")
 		(Keyed(record), Keyed(began, written)) => {
 			keys = sorted_keys(record.fold([], |acc, key, _| acc.append(key)))
 			if keys != written {
@@ -422,11 +614,11 @@ check_cell = |name, table, held| {
 				return Err("${name}'s changes give ${Str.inspect(wrong)}, but the turn began with ${Str.inspect(began)}")
 			}
 			undone = rows_of(table.apply(inverse_or_none(table)))
-			if undone != began {
-				return Err("${name}'s inverse gives ${Str.inspect(undone)}; its turn began with ${Str.inspect(began)}")
+			if undone != pairs_of(began) {
+				return Err("${name}'s inverse gives ${Str.inspect(undone)}; its turn began with ${Str.inspect(pairs_of(began))}")
 			}
-			if version == start and rows != began {
-				return Err("${name}'s count ${version.to_str()} equals its start, but it holds ${Str.inspect(rows)} and its turn began with ${Str.inspect(began)}")
+			if version == start and rows != pairs_of(began) {
+				return Err("${name}'s count ${version.to_str()} equals its start, but it holds ${Str.inspect(rows)} and its turn began with ${Str.inspect(pairs_of(began))}")
 			}
 			Ok({})
 		}
@@ -494,6 +686,7 @@ advance = |kept, step| {
 	value = base.value.after(writes)
 	model = model_turn(base.model, kept.map(|k| k.model), step.writes)
 	check_turn(base.value.read(cells.rows), base.value.read(cells.spare), value.read(cells.rows), value.read(cells.spare), model)?
+	check_orphan_writing(base.value.read(cells.rows), kept, step.writes, model.rows)?
 	Ok(
 		if step.push and kept.len() < held_limit {
 			kept.append({ value, model })
@@ -581,9 +774,17 @@ small_machine = {
 	},
 	rules: [
 		Model.always("every turn leaves each cell's changes describing its turn", |session| session.broken.is_ok()),
-		Model.sometimes("a cell is rewritten whole", |session| session.kept.any(|k| k.model.rows.last == Whole)),
+		Model.sometimes("a cell is rewritten whole", |session| session.kept.any(|k| k.model.rows.last == UpdatedAll or k.model.rows.last == Replaced)),
 		Model.sometimes("two histories are kept", |session| session.kept.len() == 2),
-		Model.sometimes("a turn writes one key twice", |session| session.kept.any(|k| k.model.rows.rows != first_rows and k.model.rows.last == Keyed(first_rows, [0]))),
+		Model.sometimes(
+			"a turn writes one key twice",
+			|session| session.kept.any(
+				|k| match k.model.rows.last {
+					Keyed(began, [0]) => pairs_of(k.model.rows.rows) != first_rows and pairs_of(began) == first_rows
+					_ => Bool.False
+				},
+			),
+		),
 	],
 }
 
@@ -651,6 +852,17 @@ idle_copy_steps = [
 	w([Rows(Arg, [UndoLast])]),
 ]
 
+## Remove + reinsert followed by `update_all`, and whole replacement followed
+## by `update_all`, in one turn: exercises `orphan_stamp` with `start_serial`
+## and preserved `Replaced` state, plus `read_or_was` fallback.
+orphan_steps : List(Step)
+orphan_steps = [
+	w([Rows(Arg, [Remove(0), Insert(0, 3), All])]),
+	w([Rows(Fresh(3), []), Rows(Arg, [All])]),
+	w([Rows(Arg, [Remove(1)])]),
+	w([Rows(Arg, [Put(1, 2), Remove(1)])]),
+]
+
 ## Every named session must decode to the steps it is written as.
 written_cases : List({ name : Str, steps : List(Step) })
 written_cases = [
@@ -658,20 +870,27 @@ written_cases = [
 	{ name: "keyed", steps: keyed_steps },
 	{ name: "whole", steps: whole_steps },
 	{ name: "idle-copy", steps: idle_copy_steps },
+	{ name: "orphan-stamps", steps: orphan_steps },
 ]
 
 expect written_cases.all(|written| steps_of(bytes_of(written.steps)) == written.steps)
 
-## The model alone: a copy handed to a cell is a whole rewrite, and an undo
+## The model alone: a copy handed to a cell is a whole replacement, and an undo
 ## of the last writing turn writes back exactly the keys it wrote.
 expect {
 	copied = model_turn(model_start, [model_start], [Rows(Copy(0), [Put(1, 3)])])
 	edited = model_turn(model_start, [model_start], [Rows(Arg, [Put(0, 2), Remove(1)])])
 	undone = model_turn(edited, [edited], [Rows(Arg, [UndoLast])])
-	copied.rows.last == Whole
-		and edited.rows.last == Keyed(first_rows, [0, 1])
-		and undone.rows.rows == first_rows
-		and undone.rows.last == Keyed([(0, 2)], [0, 1])
+	copied.rows.last == Replaced
+		and match edited.rows.last {
+			Keyed(began, [0, 1]) => pairs_of(began) == first_rows
+			_ => Bool.False
+		}
+		and pairs_of(undone.rows.rows) == first_rows
+		and match undone.rows.last {
+			Keyed(began, [0, 1]) => pairs_of(began) == [(0, 2)]
+			_ => Bool.False
+		}
 }
 
 ## A seeded series of sessions, for fixed replays: varied, and long enough

@@ -122,7 +122,7 @@ SpecRunner := [].{
 
 	## What `run-effect` does for a pending request.
 	PendingKind : [
-		HttpRequest,
+		HttpRequest(U64),
 		TimerRequest,
 		ServiceRequest(Dom.ServiceAsk),
 		FileOperation({ request : SpecFiles.Pending, active : Bool }),
@@ -137,7 +137,7 @@ SpecRunner := [].{
 
 		## An HTTP request whose body is a file's range; `run-effect` answers
 		## it with the staged stub, as an HTTP request.
-		UploadRequest({ token : U64, start : U64, len : U64 }),
+		UploadRequest({ file : { token : U64, start : U64, len : U64 }, max_bytes : U64 }),
 
 		## A SHA-256 digest of a file's range, which the host computes.
 		DigestRequest({ token : U64, start : U64, len : U64 }),
@@ -236,7 +236,7 @@ SpecRunner := [].{
 		ui_tasks : List(UiTask),
 		ui_head : U64,
 		ui_exhausted : Bool,
-		cancel_allowed : Bool,
+		close_watchers : CloseWatchers,
 		scrolls : List(ScrollRecord),
 		scroll_count : U64,
 		scroll_exhausted : Bool,
@@ -266,6 +266,18 @@ SpecRunner := [].{
 
 	## Browser task-source entries keep only never-reused model lifetimes.
 	UiTask : [Toggle(U64), Close(U64), Cancelled]
+
+	## HTML's close watcher manager for modal dialogs in one document: active
+	## watcher groups, the allowed group count (initially 1), whether the next
+	## user interaction allows a new group (initially true, set when a modal
+	## dialog establishes a watcher), and history-action activation (set on user
+	## activation, consumed by a prevented close).
+	CloseWatchers : {
+		groups : List(List(U64)),
+		allowed_groups : U64,
+		next_allows_new_group : Bool,
+		history_action_activation : Bool,
+	}
 
 	## A performed scroll retains its monotonic ordinal and model lifetime.
 	## Reusing an engine id cannot make an older observation belong to a new node.
@@ -380,8 +392,8 @@ SpecRunner := [].{
 	## truncated one is the host's bug.
 	get_u64 : List(U8), U64 -> U64
 	get_u64 = |b, at| {
-		lo = SpecRunner.get_u32(b, at) ?? crash "SpecRunner.get_u64: a host record is truncated"
-		hi = SpecRunner.get_u32(b, at + 4) ?? crash "SpecRunner.get_u64: a host record is truncated"
+		lo = SpecRunner.get_u32(b, at) ?? crash "internal: SpecRunner.get_u64: a host record is truncated"
+		hi = SpecRunner.get_u32(b, at + 4) ?? crash "internal: SpecRunner.get_u64: a host record is truncated"
 		lo.to_u64() + hi.to_u64().shl_wrap(32)
 	}
 
@@ -389,8 +401,8 @@ SpecRunner := [].{
 	## wrote, and where it ends.
 	get_str : List(U8), U64 -> (Str, U64)
 	get_str = |b, at| {
-		len = (SpecRunner.get_u32(b, at) ?? crash "SpecRunner.get_str: a host record is truncated").to_u64()
-		text = Str.from_utf8(b.sublist({ start: at + 4, len })) ?? crash "SpecRunner.get_str: a host record's text is not UTF-8"
+		len = (SpecRunner.get_u32(b, at) ?? crash "internal: SpecRunner.get_str: a host record is truncated").to_u64()
+		text = Str.from_utf8(b.sublist({ start: at + 4, len })) ?? crash "internal: SpecRunner.get_str: a host record's text is not UTF-8"
 		(text, at + 4 + len)
 	}
 
@@ -485,7 +497,7 @@ SpecRunner := [].{
 				1 => Command
 				2 => Call
 				3 => Subscription
-				_ => crash "SpecRunner.decode_declarations: validated port kind is missing"
+				_ => crash "internal: SpecRunner.decode_declarations: validated port kind is missing"
 			}
 			$declared_ports = $declared_ports.append({ name, kind: port_kind })
 			if kind == 3 and delivery == 2 {
@@ -905,6 +917,7 @@ SpecRunner := [].{
 				ExpectFailed => 5
 				Unavailable => 6
 				Executor => 7
+				Internal => 8
 			},
 		]
 
@@ -926,7 +939,7 @@ SpecRunner := [].{
 		match p.kind {
 			WorkRequest({ timeout_ms, .. }) => Ok({ id, timeout_ms })
 			FetchRequest => Err("effect occurrence ${n.to_str()} is a fetch, not a worker job")
-			HttpRequest => Err("effect occurrence ${n.to_str()} is an HTTP request, not a worker job")
+			HttpRequest(_) => Err("effect occurrence ${n.to_str()} is an HTTP request, not a worker job")
 			TimerRequest => Err("effect occurrence ${n.to_str()} is a timer, not a worker job")
 			ReadRequest(_) => Err("effect occurrence ${n.to_str()} is a file read, not a worker job")
 			UploadRequest(_) => Err("effect occurrence ${n.to_str()} is an upload, not a worker job")
@@ -1020,11 +1033,11 @@ SpecRunner := [].{
 					}
 				}
 				b = $s.browser
-				$s = { ..$s, browser: { ..b, top_layer: b.top_layer.keep_if(|i| Dom.node($s.dom, i).shown == Modal or Dom.node($s.dom, i).shown == Popover) } }
+				$s = { ..$s, browser: { ..b, top_layer: b.top_layer.keep_if(|i| Dom.node($s.dom, i).shown == Modal or Dom.node($s.dom, i).shown == Popover), close_watchers: SpecRunner.prune_close_watchers(b.close_watchers, $s.dom) } }
 			}
 			# Detached top-layer lifetimes do not restore focus or invent close events.
 			b = $s.browser
-			$s = { ..$s, browser: { ..b, top_layer: b.top_layer.keep_if(|i| SpecRunner.attached($s.dom, i)) } }
+			$s = { ..$s, browser: { ..b, top_layer: b.top_layer.keep_if(|i| SpecRunner.attached($s.dom, i)), close_watchers: SpecRunner.prune_close_watchers(b.close_watchers, $s.dom) } }
 		}
 		if cmds.first() == Ok(1) {
 			# The browser starts non-node effects before the deferred DOM update.
@@ -1065,7 +1078,7 @@ SpecRunner := [].{
 			return { dom, deferred: s.deferred }
 		}
 		i = s.focused - 1
-		shown = Dom.live_value(Dom.node(s.dom, i), "value")
+		shown = SpecRunner.value_of(s.dom, i)
 		var $deferred = s.deferred
 		var $wrote = Bool.False
 		for (node, v) in values {
@@ -1133,7 +1146,7 @@ SpecRunner := [].{
 		ui_tasks: [],
 		ui_head: 0,
 		ui_exhausted: False,
-		cancel_allowed: Bool.False,
+		close_watchers: { groups: [], allowed_groups: 1, next_allows_new_group: True, history_action_activation: False },
 		scrolls: [],
 		scroll_count: 0,
 		scroll_exhausted: Bool.False,
@@ -1188,7 +1201,7 @@ SpecRunner := [].{
 				}
 				ServiceCommand(unknown) => { ..b, deferred_error: "no native executor for Web service command ${unknown.kind.to_str()}" }
 				Environment(id) => { ..b, gets: b.gets.append(EnvironmentRead(id)) }
-				Http(id, method, url, headers, body, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest }), issued: b.issued.append(id) }
+				Http(id, method, url, headers, body, _, options, max_bytes) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body, kind: HttpRequest(max_bytes) }), issued: b.issued.append(id) }
 				Guard(on) => { ..b, guard: on }
 				SessionGet(id, key) => { ..b, gets: b.gets.append(Read({ id, key, session: True })) }
 				StorageSub(id, key) => { ..b, subs: b.subs.append({ id, sub: StorageSub(key) }), report_sources: b.report_sources.insert(id, {}) }
@@ -1248,7 +1261,7 @@ SpecRunner := [].{
 				Title(t) => { ..b, title: t, title_writes: b.title_writes + 1 }
 				Ref(_) | Shown(_) => b
 				FileRead(id, mode, file, max_bytes) => { ..b, pending: b.pending.append({ id, url: "read", body: "", kind: ReadRequest({ mode, file, max_bytes }) }), issued: b.issued.append(id) }
-				Upload(id, method, url, headers, file, _, options) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest(file) }), issued: b.issued.append(id) }
+				Upload(id, method, url, headers, file, _, options, max_bytes) => { ..b, network: b.network.insert(id, { method, headers, options }), report_sources: if (options.progress_ms > 0) b.report_sources.insert(id, {}) else b.report_sources, pending: b.pending.append({ id, url, body: "", kind: UploadRequest({ file, max_bytes }) }), issued: b.issued.append(id) }
 				Crypto(id, request) => {
 					# Reserve when this FX performs, before later commands or turns can
 					# cancel its predecessors. Capture may wait for a native boundary;
@@ -1296,19 +1309,43 @@ SpecRunner := [].{
 	clear_callbacks : Browser -> Browser
 	clear_callbacks = |browser| { ..browser, gets: [], failure_queue: [], failure_scheduled: False, failure_active: False, opportunity: None }
 
-	## A write persists atomically or records an occurrence for each subscriber
-	## present at failure. Removal ignores quota, as the browser does.
+	## Coalesce a waiting (`ready == False`) storage failure per `(id, store, key)`,
+	## replacing its payload in place so newer failure reasons supersede older ones
+	## within the same task epoch without growing past distinct waiting keys.
+	coalesce_failure : List({ id : U32, payload : List(U8), ready : Bool }), U32, List(U8) -> List({ id : U32, payload : List(U8), ready : Bool })
+	coalesce_failure = |queue, id, payload| {
+		store = payload.get(1)
+		key_bytes = payload.drop_first(3)
+		var $replaced = False
+		var $out = []
+		for entry in queue {
+			if !$replaced and !entry.ready and entry.id == id and entry.payload.get(1) == store and entry.payload.drop_first(3) == key_bytes {
+				$replaced = True
+				$out = $out.append({ ..entry, payload })
+			} else {
+				$out = $out.append(entry)
+			}
+		}
+		if ($replaced) $out else $out.append({ id, payload, ready: False })
+	}
+
+	## A write persists atomically or records one waiting failure per
+	## `(subscriber, store, key)`, replacing an earlier waiting failure in place.
+	## Removal ignores quota, as the browser does.
 	storage_write : Browser, { capacity : U64, session : Bool, key : Str, value : [Absent, Present(Str)] } -> Browser
-	storage_write = |browser, { capacity, session, key, value }| {
+	storage_write = |browser, { capacity: _, session, key, value }| {
 		available = if (session) browser.env.session_available else browser.env.storage_available
 		full = if (session) browser.settings.session_full else browser.settings.local_full
 		fails = !available or (full and value != Absent)
 		if fails {
 			payload = [25, if (session) 2 else 1, if (available) 1 else 2].concat(key.to_utf8())
-			answers = browser.subs.keep_if(|sub| sub.sub == StorageFailures).map(|sub| { id: sub.id, payload, ready: False })
-			if SpecRunner.failure_tasks(browser) + answers.len() > capacity {
-				{ ..browser, deferred_error: "resource_limit: storage failure recipients and ingress exceed 4096" }
-			} else { ..browser, failure_queue: browser.failure_queue.concat(answers), gets: if (browser.failure_scheduled or answers.is_empty()) browser.gets else browser.gets.append(Failures), failure_scheduled: browser.failure_scheduled or !answers.is_empty() }
+			subs = browser.subs.keep_if(|sub| sub.sub == StorageFailures)
+			if subs.is_empty() {
+				browser
+			} else {
+				next_queue = subs.fold(browser.failure_queue, |acc, sub| SpecRunner.coalesce_failure(acc, sub.id, payload))
+				{ ..browser, failure_queue: next_queue, gets: if (browser.failure_scheduled) browser.gets else browser.gets.append(Failures), failure_scheduled: True }
+			}
 		} else {
 			pairs = if (session) browser.env.session else browser.env.storage
 			next = match value {
@@ -1709,7 +1746,7 @@ SpecRunner := [].{
 				$s = { ..$s, browser: { ..b, reports: { ..b.reports, epoch: b.reports.epoch + 1 } } }
 			}
 			while $s.fault == Healthy and !$s.after_batch.is_empty() {
-				command = $s.after_batch.first() ?? crash "SpecRunner.drain_focus: not empty"
+				command = $s.after_batch.first() ?? crash "internal: SpecRunner.drain_focus: not empty"
 				s = { ..$s, applying_focus: Bool.True, after_batch: $s.after_batch.drop_first(1) }
 				applied = match command {
 					Effect(StartupAck) => SpecRunner.send_now_in_loop(program, { state: s, node: SpecRunner.fx_node, handler: 0, payload: [254], raised: Bool.True })
@@ -1759,7 +1796,7 @@ SpecRunner := [].{
 	## names it. A later report from a pinned source has its own slot.
 	pop_input : S(state) -> { input : Input, rest : S(state) }
 	pop_input = |s| {
-		input = s.event_queue.first() ?? crash "SpecRunner.pop_input: queue is not empty"
+		input = s.event_queue.first() ?? crash "internal: SpecRunner.pop_input: queue is not empty"
 		b = s.browser
 		reports0 = b.reports
 		reports = if (SpecRunner.is_raised(s, input)) { ..reports0, raised: reports0.raised - 1 } else reports0
@@ -1839,8 +1876,8 @@ SpecRunner := [].{
 		match reports.index.get(source) {
 			Ok(position) if position.epoch == reports.epoch => {
 				at = position.slot - reports.head
-				prior = s.event_queue.get(at) ?? crash "SpecRunner.report: index names a queued report"
-				{ list, .. } = s.event_queue.replace(at, { ..prior, payload }) ?? crash "SpecRunner.report: queued slot exists"
+				prior = s.event_queue.get(at) ?? crash "internal: SpecRunner.report: index names a queued report"
+				{ list, .. } = s.event_queue.replace(at, { ..prior, payload }) ?? crash "internal: SpecRunner.report: queued slot exists"
 				return { ..s, event_queue: list, browser: { ..b, reports: { ..reports, replaced: reports.replaced + 1 } } }
 			}
 			_ => {}
@@ -1885,17 +1922,13 @@ SpecRunner := [].{
 	is_raised = |s, input| input.period != 0 and input.period == s.browser.reports.period
 
 	## Where the next input may go, as the runtime's `Ingress.admit` decides:
-	## failure callbacks share the bound; a busy runner admits raised inputs
-	## up to the bound and beyond it the loop poisons; an idle runner at a
-	## full waiting budget drains early (`Full`).
+	## a busy runner admits raised inputs up to the bound and beyond it the loop
+	## poisons; an idle runner at a full waiting budget drains early (`Full`).
 	ingress_room : S(state) -> [Refuse(Str), Room(Bool), Full]
 	ingress_room = |s| {
 		bound = s.browser.reports.bound
 		queued = s.event_queue.len()
-		failures = SpecRunner.failure_tasks(s.browser)
-		if failures > 0 and queued + failures >= bound {
-			Refuse("resource_limit: more than ${bound.to_str()} pending storage failures and ingress entries")
-		} else if SpecRunner.busy(s) {
+		if SpecRunner.busy(s) {
 			if (s.browser.reports.raised >= bound) Refuse("resource_limit: more than ${bound.to_str()} events raised since the runtime left idle are waiting (an event feedback loop)") else Room(Bool.True)
 		} else if queued >= bound {
 			Full
@@ -1962,7 +1995,7 @@ SpecRunner := [].{
 					}
 				}
 			} else {
-				task = b.gets.first() ?? crash "SpecRunner.answer_gets: a callback is pending"
+				task = b.gets.first() ?? crash "internal: SpecRunner.answer_gets: a callback is pending"
 				next = { ..$s, browser: { ..b, gets: b.gets.drop_first(1) } }
 				$s = match task {
 					EnvironmentRead(id) => {
@@ -2118,19 +2151,19 @@ SpecRunner := [].{
 		id = b.issued.get(n - 1) ? |_| "effect occurrence ${n.to_str()} was never issued (${b.issued.len().to_str()} issued)"
 		p = b.pending.find_first(|q| q.id == id) ? |_| "effect occurrence ${n.to_str()} is not pending (cancelled or done)"
 		rest = b.pending.keep_if(|q| q.id != id)
-		match p.kind {
+		max_bytes = match p.kind {
 			FileOperation(_) => return Err("run-effect needs the native file executor")
 			ServiceRequest(service) => return Err("run-effect needs the native executor for Web service ${service.kind.to_str()}")
 			TimerRequest => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.put_u64([5], b.env.now_ms.to_u64_wrap())))
 			WorkRequest(_) => return Err("run-effect ${n.to_str()} runs a worker job, which needs the spec command's host for its effects")
-			ReadRequest({ mode, file, max_bytes }) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.read_result(b, mode, file, max_bytes)))
+			ReadRequest({ mode, file, max_bytes: read_max }) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.read_result(b, mode, file, read_max)))
 			UrlRequest(file) => return Ok(SpecRunner.deliver(program, { ..s, browser: { ..b, pending: rest } }, id, SpecRunner.url_result(file)))
 			CryptoRequest(_) => return Err("run-effect needs the native crypto host")
 			DigestRequest(_) => return Err("run-effect ${n.to_str()} answers a digest, which the spec command's host computes")
 			PortRequest({ port, .. }) => return Err("effect occurrence ${n.to_str()} is a call on port ${JsonOut.quote(port)}; answer it with answer-port")
 			FetchRequest => return Err("run-effect ${n.to_str()} answers a fetch, whose body the spec command's host holds as a file")
-			HttpRequest => {}
-			UploadRequest(_) => {}
+			HttpRequest(limit) => limit
+			UploadRequest({ max_bytes: limit, .. }) => limit
 		}
 		stub = match b.stub {
 			Staged(st) => st
@@ -2141,7 +2174,11 @@ SpecRunner := [].{
 				if url != p.url {
 					return Err("no spec stub for ${p.url} (stub is for ${url})")
 				}
-				SpecRunner.encode_http(status, if (headers.is_empty()) [{ name: "content-type", value: "application/json" }] else headers, body)
+				if body.count_utf8_bytes() > max_bytes or body.count_utf8_bytes() > SpecRunner.max_fetch_bytes {
+					[13, 2]
+				} else {
+					SpecRunner.encode_http(status, if (headers.is_empty()) [{ name: "content-type", value: "application/json" }] else headers, body)
+				}
 			}
 			Reject({ kind, detail }) => SpecRunner.encode_reject(kind, detail)
 		}
@@ -2318,11 +2355,11 @@ SpecRunner := [].{
 	## says: Chrome's value setter would sanitize it into another value, or
 	## the oracle does not model how it would. A text control drops line
 	## breaks, an email or URL control trims white space, a number, date,
-	## month or time control drops a value of the wrong shape, a color
-	## control rewrites one that is not a lowercase `#rrggbb`, a textarea
-	## turns CR into LF, and a file input can only be cleared. A range
-	## control's value is modelled only where Chrome keeps it (`range_keeps`);
-	## a week or local date and time control's sanitization is not modelled.
+	## month, week, time or local date and time control drops or rewrites a
+	## value that is not retained verbatim, a color control rewrites one that
+	## is not a lowercase `#rrggbb`, a textarea turns CR into LF, and a file
+	## input can only be cleared. A range control's value is modelled only
+	## where Chrome keeps it (`range_keeps`).
 	change_refusal : Dom.DNode, Str -> Try({}, Str)
 	change_refusal = |n, v| {
 		line_break = v.to_utf8().any(|b| b == '\n' or b == '\r')
@@ -2341,18 +2378,8 @@ SpecRunner := [].{
 			Err("a URL control drops line breaks and trims white space")
 		} else if kind == "number" and v != "" and !SpecRunner.is_float(v) {
 			Err("a number control drops a value that is not a number")
-		} else if kind == "color" and !SpecRunner.is_simple_color(v) {
-			Err("a color control rewrites a value that is not a lowercase #rrggbb color")
-		} else if kind == "date" and v != "" and !SpecRunner.is_date(v) {
-			Err("a date control drops a value that is not a valid date")
-		} else if kind == "month" and v != "" and !SpecRunner.is_month(v) {
-			Err("a month control drops a value that is not a valid month")
-		} else if kind == "time" and v != "" and !SpecRunner.is_time(v) {
-			Err("a time control drops a value that is not a valid time")
-		} else if kind == "range" and !SpecRunner.range_keeps(n, v) {
-			Err("the native runner models a range control's value only as an integer within its integer min and max on its integer step, which this is not")
-		} else if (kind == "week" or kind == "datetime-local") and v != "" {
-			Err("the native runner does not model how a ${kind} control sanitizes its value")
+		} else if SpecRunner.assignable.contains(kind) {
+			SpecRunner.assign_value_refusal(n, v)
 		} else if kind == "file" and v != "" {
 			Err("a file input's value can only be cleared")
 		} else {
@@ -2360,16 +2387,73 @@ SpecRunner := [].{
 		}
 	}
 
+	## Whether Chrome's value setter retains `v` verbatim on an assignment
+	## control (`date`, `time`, `datetime-local`, `month`, `week`, `color`,
+	## `range`), without dropping, clamping or canonicalizing it.
+	assign_value_refusal : Dom.DNode, Str -> Try({}, Str)
+	assign_value_refusal = |n, v|
+		match Dom.input_type(n) {
+			"color" if !SpecRunner.is_simple_color(v) => Err("a color control rewrites a value that is not a lowercase #rrggbb color")
+			"date" if v != "" and !SpecRunner.is_date(v) => Err("a date control drops a value that is not a valid date")
+			"month" if v != "" and !SpecRunner.is_month(v) => Err("a month control drops a value that is not a valid month")
+			"week" if v != "" and !SpecRunner.is_week(v) => Err("a week control drops a value that is not a valid ISO week")
+			"time" if v != "" and !SpecRunner.is_time(v) => Err("a time control drops a value that is not a valid time")
+			"datetime-local" if v != "" and !SpecRunner.is_datetime_local(v) => Err("a datetime-local control rewrites or drops a value that is not a canonical local date and time")
+			"range" if !SpecRunner.range_keeps(n, v) => Err("the native runner models a range control's value only as an integer within its integer min and max on its integer step, which this is not")
+			_ => Ok({})
+		}
+
+	## Whether an assignment control at `i` can be filled with `v` right now.
+	assign_fill_refusal : Dom.Model, U64, Str -> Try({}, Str)
+	assign_fill_refusal = |dom, i, v| {
+		n = Dom.node(dom, i)
+		kind = Dom.input_type(n)
+		if !SpecRunner.is_assign_control(n) {
+			return Err("cannot be filled")
+		}
+		if SpecRunner.actually_disabled(dom, i) {
+			return Err("is disabled")
+		}
+		if SpecRunner.readonly_types.contains(kind) and Dom.has_attr(n, "readonly") {
+			return Err("is read-only")
+		}
+		SpecRunner.assign_value_refusal(n, v) ? |why| "cannot hold ${JsonOut.quote(v)}: ${why}"
+		Ok({})
+	}
+
 	## Whether a range control keeps `v` exactly as written (measured in
 	## Chrome 157): a canonical integer within the control's `min` and `max`
-	## (0 and 100 by default) on its `step` from `min` (1 by default), all of
-	## them canonical integers. Chrome clamps, rounds or rewrites anything
-	## else ("04" becomes "4"), and the oracle does not model how.
+	## (0 and 100 by default) on its `step` (1 by default, or `any`) from its
+	## step base (`min` if present, else the `value` attribute when it parses
+	## as a number, else 0), all canonical integers. Chrome clamps, rounds or
+	## rewrites anything else ("04" becomes "4"), and the oracle does not model
+	## non-integer arithmetic.
 	range_keeps : Dom.DNode, Str -> Bool
 	range_keeps = |n, v| {
 		bound = |name, default| if (Dom.has_attr(n, name)) SpecRunner.canonical_integer(Dom.attr_of(n, name)) else Ok(default)
-		match (SpecRunner.canonical_integer(v), bound("min", 0), bound("max", 100), bound("step", 1)) {
-			(Ok(x), Ok(low), Ok(high), Ok(step)) => step > 0 and low <= high and x >= low and x <= high and (x - low) % step == 0
+		low = bound("min", 0)
+		high = bound("max", 100)
+		base = if Dom.has_attr(n, "min") {
+			low
+		} else if Dom.has_attr(n, "value") {
+			raw = Dom.attr_of(n, "value")
+			match SpecRunner.canonical_integer(raw) {
+				Ok(value_base) => Ok(value_base)
+				Err(_) => if (SpecRunner.is_float(raw)) Err(NotCanonical) else Ok(0)
+			}
+		} else {
+			Ok(0)
+		}
+		step = if !Dom.has_attr(n, "step") {
+			Ok(Step(1))
+		} else if Dom.enum_attr(n, "step") == "any" {
+			Ok(Any)
+		} else {
+			SpecRunner.canonical_integer(Dom.attr_of(n, "step")).map_ok(|step_val| Step(step_val))
+		}
+		match (SpecRunner.canonical_integer(v), low, high, base, step) {
+			(Ok(x), Ok(lo), Ok(hi), Ok(_), Ok(Any)) => lo <= hi and x >= lo and x <= hi
+			(Ok(x), Ok(lo), Ok(hi), Ok(b), Ok(Step(s))) => s > 0 and lo <= hi and x >= lo and x <= hi and (x - b) % s == 0
 			_ => Bool.False
 		}
 	}
@@ -2407,38 +2491,87 @@ SpecRunner := [].{
 			Ok(bytes.fold(0, |acc, c| acc * 10 + (c - '0').to_u64()))
 		}
 
-	## A valid month string with a four-digit year from 0001: `YYYY-MM`.
-	## (Chrome accepts longer years too; a spec does not need them.)
+	## A year of at least four ASCII digits, from 1 through 275760 (Chrome's
+	## DateComponents upper bound), allowing arbitrary leading zeros without
+	## overflowing.
+	year_value : List(U8) -> Try(U64, [InvalidYear])
+	year_value = |bytes| {
+		if bytes.len() < 4 or !bytes.all(|c| c >= '0' and c <= '9') {
+			return Err(InvalidYear)
+		}
+		var $acc = 0.U64
+		for c in bytes {
+			$acc = $acc * 10 + (c - '0').to_u64()
+			if $acc > 275760 {
+				return Err(InvalidYear)
+			}
+		}
+		if ($acc == 0) Err(InvalidYear) else Ok($acc)
+	}
+
+	## Gregorian leap year rule.
+	is_leap_year : U64 -> Bool
+	is_leap_year = |year| (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+	## Number of ISO 8601 weeks in Gregorian year `year` (53 when Jan 1 is
+	## Thursday, or Wednesday in a leap year; otherwise 52).
+	iso_weeks_in_year : U64 -> U64
+	iso_weeks_in_year = |year| {
+		p = year - 1
+		# 0001-01-01 is Monday (1) in the proleptic Gregorian calendar; 365 ≡ 1 (mod 7).
+		jan1_dow = (1 + p + p // 4 - p // 100 + p // 400) % 7
+		if (jan1_dow == 4 or (SpecRunner.is_leap_year(year) and jan1_dow == 3)) 53 else 52
+	}
+
+	## A valid month string: at least four year digits from 0001 through
+	## 275760-09 (`YYYY-MM`, preserving leading zeros as Chrome does).
 	is_month : Str -> Bool
 	is_month = |v|
 		match v.split_on("-") {
 			[y, m] =>
-				match (SpecRunner.digits_value(y.to_utf8(), 4), SpecRunner.digits_value(m.to_utf8(), 2)) {
-					(Ok(year), Ok(month)) => year >= 1 and month >= 1 and month <= 12
+				match (SpecRunner.year_value(y.to_utf8()), SpecRunner.digits_value(m.to_utf8(), 2)) {
+					(Ok(year), Ok(month)) => month >= 1 and month <= 12 and (year < 275760 or month <= 9)
 					_ => Bool.False
 				}
 			_ => Bool.False
 		}
 
-	## A valid date string with a four-digit year from 0001: `YYYY-MM-DD`
-	## naming a day of that month, February 29 only in a leap year.
+	## A valid date string: at least four year digits from 0001-01-01 through
+	## 275760-09-13 (`YYYY-MM-DD`, preserving leading zeros as Chrome does),
+	## February 29 only in a leap year.
 	is_date : Str -> Bool
 	is_date = |v|
 		match v.split_on("-") {
 			[y, m, d] =>
-				match (SpecRunner.digits_value(y.to_utf8(), 4), SpecRunner.digits_value(m.to_utf8(), 2), SpecRunner.digits_value(d.to_utf8(), 2)) {
+				match (SpecRunner.year_value(y.to_utf8()), SpecRunner.digits_value(m.to_utf8(), 2), SpecRunner.digits_value(d.to_utf8(), 2)) {
 					(Ok(year), Ok(month), Ok(day)) => {
-						leap = (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
-						days = if (month == 2) (if (leap) 29 else 28) else if ([4, 6, 9, 11].contains(month)) 30 else 31
-						year >= 1 and month >= 1 and month <= 12 and day >= 1 and day <= days
+						days = if (month == 2) (if (SpecRunner.is_leap_year(year)) 29 else 28) else if ([4, 6, 9, 11].contains(month)) 30 else 31
+						month >= 1 and month <= 12 and day >= 1 and day <= days and (year < 275760 or month < 9 or (month == 9 and day <= 13))
 					}
 					_ => Bool.False
 				}
 			_ => Bool.False
 		}
 
+	## A valid ISO week string: at least four year digits from 0001-W01
+	## through 275760-W37 (`YYYY-Www`), honoring 52- vs 53-week years.
+	is_week : Str -> Bool
+	is_week = |v|
+		match v.split_on("-") {
+			[y, w] =>
+				match (SpecRunner.year_value(y.to_utf8()), w.to_utf8()) {
+					(Ok(year), ['W', d1, d2]) =>
+						match SpecRunner.digits_value([d1, d2], 2) {
+							Ok(week) => week >= 1 and week <= SpecRunner.iso_weeks_in_year(year) and (year < 275760 or week <= 37)
+							_ => Bool.False
+						}
+					_ => Bool.False
+				}
+			_ => Bool.False
+		}
+
 	## A valid time string: `HH:MM`, optionally `:SS` and a fraction of one
-	## to three digits.
+	## to three digits. A `time` control preserves `:00` and trailing zeros.
 	is_time : Str -> Bool
 	is_time = |v| {
 		two = |p| SpecRunner.digits_value(p.to_utf8(), 2)
@@ -2453,6 +2586,37 @@ SpecRunner := [].{
 			_ => Bool.False
 		}
 	}
+
+	## A canonical local date and time string that Chrome's `datetime-local`
+	## keeps verbatim: uppercase `T` separator, canonical year (4 digits for
+	## 0001..9999, no extra leading zeros for 10000..275760), valid date and
+	## time with `:00` omitted when unfractionated and no trailing zeros in
+	## the fractional seconds, bounded by `275760-09-13T00:00`.
+	is_datetime_local : Str -> Bool
+	is_datetime_local = |v|
+		match v.split_on("T") {
+			[date_part, time_part] => {
+				year_canonical = match date_part.split_on("-") {
+					[y, _, _] => {
+						yb = y.to_utf8()
+						yb.len() == 4 or (yb.len() > 4 and yb.first() != Ok('0'))
+					}
+					_ => Bool.False
+				}
+				time_canonical = match time_part.split_on(".") {
+					[clock] => match clock.split_on(":") {
+						[_, _] => Bool.True
+						[_, _, sec] => sec != "00"
+						_ => Bool.False
+					}
+					[_, frac] => frac.to_utf8().last() != Ok('0')
+					_ => Bool.False
+				}
+				within_upper = date_part != "275760-09-13" or time_part == "00:00"
+				year_canonical and time_canonical and within_upper and SpecRunner.is_date(date_part) and SpecRunner.is_time(time_part)
+			}
+			_ => Bool.False
+		}
 
 	## Why `fill` cannot give control `n` exactly `v`, as Chrome's typing
 	## would not: it is read-only, `v` is longer than its `maxlength`, a
@@ -2607,13 +2771,23 @@ SpecRunner := [].{
 		}
 	}
 
-	## A control whose edits fire `change` when it loses focus.
+	## A control whose edits fire `change` when it loses focus. Assignment
+	## controls (`assignable`) commit immediately and do not belong here.
 	text_control : Dom.DNode -> Bool
 	text_control = |n| Dom.html_tag(n, "textarea") or (Dom.html_tag(n, "input") and SpecRunner.fillable.contains(Dom.input_type(n)))
 
-	## The input types `fill` types into, as Playwright's `fill` allows.
+	## The input types `fill` types into (`insertText`), committing on blur.
 	fillable : List(Str)
 	fillable = ["text", "password", "email", "search", "tel", "url", "number"]
+
+	## The input types `fill` assigns directly, firing `input` then `change`
+	## with no user activation and no later blur `change`.
+	assignable : List(Str)
+	assignable = ["date", "time", "datetime-local", "month", "week", "color", "range"]
+
+	## Whether `n` is an HTML input whose `fill` takes the assignment path.
+	is_assign_control : Dom.DNode -> Bool
+	is_assign_control = |n| Dom.html_tag(n, "input") and SpecRunner.assignable.contains(Dom.input_type(n))
 
 	## Move focus to node index `to` (+1; 0 blurs). The control losing focus
 	## first gets `change` if the user changed its value since it gained focus,
@@ -2806,7 +2980,7 @@ SpecRunner := [].{
 			return { ..s, browser: { ..b, ui_exhausted: True } }
 		}
 		slot = b.ui_head + b.ui_tasks.len()
-		tasks = if (n.pending_toggle) b.ui_tasks.set(n.toggle_slot - b.ui_head, Cancelled) ?? crash "native toggle task slot" else b.ui_tasks
+		tasks = if (n.pending_toggle) b.ui_tasks.set(n.toggle_slot - b.ui_head, Cancelled) ?? crash "internal: SpecRunner.queue_toggle: native toggle task slot" else b.ui_tasks
 		marked = { ..s, dom: Dom.modify(s.dom, i, |element| { ..element, pending_toggle: True, toggle_slot: slot }), browser: { ..b, ui_tasks: tasks } }
 		SpecRunner.queue_ui(marked, Toggle(i))
 	}
@@ -2846,7 +3020,8 @@ SpecRunner := [].{
 			if (value == Hidden) n.attrs.keep_if(|(key, _)| !key.namespace.is_empty() or key.local != "open") else n.attrs.keep_if(|(key, _)| !key.namespace.is_empty() or key.local != "open").append((Dom.unqualified("open"), ""))
 		} else n.attrs
 		dom = Dom.modify(s.dom, i, |current| { ..current, shown: value, attrs })
-		changed = { ..s, dom, browser: { ..b, top_layer: if (value == Modal or value == Popover) b.top_layer.keep_if(|other| other != i).append(i) else b.top_layer.keep_if(|other| other != i), openers: if (value == Hidden) b.openers.remove(i) else b.openers.insert(i, s.focused) } }
+		close_watchers = if (value == Modal) SpecRunner.establish_close_watcher(b.close_watchers, i) else if (old == Modal) SpecRunner.drop_close_watcher(b.close_watchers, i) else b.close_watchers
+		changed = { ..s, dom, browser: { ..b, close_watchers, top_layer: if (value == Modal or value == Popover) b.top_layer.keep_if(|other| other != i).append(i) else b.top_layer.keep_if(|other| other != i), openers: if (value == Hidden) b.openers.remove(i) else b.openers.insert(i, s.focused) } }
 		queued = SpecRunner.queue_toggle(changed, i)
 		if value == Hidden {
 			opener = b.openers.get(i) ?? 0
@@ -2874,7 +3049,7 @@ SpecRunner := [].{
 	## UI tasks read live state at delivery, then enter the ordinary event path.
 	deliver_ui : Program(state), S(state) -> S(state)
 	deliver_ui = |program, s| {
-		task = s.browser.ui_tasks.first() ?? crash "SpecRunner.deliver_ui: pending task"
+		task = s.browser.ui_tasks.first() ?? crash "internal: SpecRunner.deliver_ui: pending task"
 		b = s.browser
 		rest = b.ui_tasks.drop_first(1)
 		next = { ..s, browser: { ..b, ui_tasks: rest, ui_head: if (rest.is_empty()) 0 else b.ui_head + 1 } }
@@ -2884,12 +3059,12 @@ SpecRunner := [].{
 		(index, event) = match task {
 			Toggle(i) => (i, "toggle")
 			Close(i) => (i, "close")
-			Cancelled => crash "native UI task was already skipped"
+			Cancelled => crash "internal: SpecRunner.deliver_ui: native UI task was already skipped"
 		}
 		cleared = match task {
 			Toggle(_) => { ..next, dom: Dom.modify(next.dom, index, |n| { ..n, pending_toggle: False }) }
 			Close(_) => next
-			Cancelled => crash "native UI task was already skipped"
+			Cancelled => crash "internal: SpecRunner.deliver_ui: native UI task was already skipped"
 		}
 		if !SpecRunner.attached(cleared.dom, index) {
 			return cleared
@@ -2903,7 +3078,41 @@ SpecRunner := [].{
 		}
 	}
 
-	## Escape consumes the newest close watcher; cancellation needs fresh activation.
+	## Establish a close watcher for modal dialog `i`, starting a new group
+	## when `groups.len() < allowed_groups` and otherwise joining the last
+	## group, and arming the next user interaction to allow a new group.
+	establish_close_watcher : CloseWatchers, U64 -> CloseWatchers
+	establish_close_watcher = |cw0, target| {
+		cw = SpecRunner.drop_close_watcher(cw0, target)
+		groups = if cw.groups.len() < cw.allowed_groups {
+			cw.groups.append([target])
+		} else {
+			match cw.groups.last() {
+				Ok(last) => cw.groups.drop_last(1).append(last.append(target))
+				Err(_) => [[target]]
+			}
+		}
+		{ ..cw, groups, next_allows_new_group: True }
+	}
+
+	## Remove a closed dialog's watcher from its group, dropping empty groups.
+	drop_close_watcher : CloseWatchers, U64 -> CloseWatchers
+	drop_close_watcher = |cw, target| {
+		groups = cw.groups.map(|group| group.keep_if(|w| w != target)).keep_if(|group| !group.is_empty())
+		{ ..cw, groups }
+	}
+
+	## Drop watchers whose dialogs were detached or moved out of the top layer.
+	prune_close_watchers : CloseWatchers, Dom.Model -> CloseWatchers
+	prune_close_watchers = |cw, dom| {
+		groups = cw.groups.map(|group| group.keep_if(|w| SpecRunner.attached(dom, w) and Dom.node(dom, w).shown == Modal)).keep_if(|group| !group.is_empty())
+		{ ..cw, groups }
+	}
+
+	## Escape processes the newest close watcher group (for a modal dialog) or
+	## hides the topmost auto popover; preventing a modal `cancel` requires
+	## both group room (`groups.len() < allowed_groups`) and history-action
+	## activation.
 	dismiss_ui : Program(state), S(state) -> S(state)
 	dismiss_ui = |program, s| {
 		i = s.browser.top_layer.find_last(|target| Dom.node(s.dom, target).shown == Modal or (Dom.node(s.dom, target).shown == Popover and Dom.enum_attr(Dom.node(s.dom, target), "popover") == "auto")) ?? return s
@@ -2911,13 +3120,32 @@ SpecRunner := [].{
 		if n.shown == Popover {
 			if (Dom.enum_attr(n, "popover") == "auto") SpecRunner.change_shown(s, i, Hidden) else s
 		} else if n.shown == Modal {
-			prevent = s.browser.cancel_allowed and (Dom.target(s.dom, i, "cancel", False).map_ok(|target| target.policies.bitwise_and(1) != 0) ?? False)
-			next = match Dom.target(s.dom, i, "cancel", False) {
-				Ok(target) => SpecRunner.send(program, s, target.node, target.handler, [])
-				Err(_) => s
+			cw = s.browser.close_watchers
+			can_prevent = cw.groups.len() < cw.allowed_groups and cw.history_action_activation
+			group = cw.groups.last() ?? [i]
+			var $s = s
+			var $k = group.len()
+			while $k > 0 {
+				$k = $k - 1
+				target_node = group.get($k) ?? crash "internal: SpecRunner.dismiss_ui: close watcher index"
+				if SpecRunner.attached($s.dom, target_node) and Dom.node($s.dom, target_node).shown == Modal {
+					prevent = can_prevent and (Dom.target($s.dom, target_node, "cancel", False).map_ok(|target| target.policies.bitwise_and(1) != 0) ?? False)
+					$s = match Dom.target($s.dom, target_node, "cancel", False) {
+						Ok(target) => SpecRunner.send(program, $s, target.node, target.handler, [])
+						Err(_) => $s
+					}
+					if prevent {
+						cw_after = $s.browser.close_watchers
+						$s = { ..$s, browser: { ..$s.browser, close_watchers: { ..cw_after, history_action_activation: False } } }
+						break
+					} else if SpecRunner.attached($s.dom, target_node) and Dom.node($s.dom, target_node).shown == Modal {
+						$s = SpecRunner.change_shown($s, target_node, Hidden)
+					}
+				}
 			}
-			used = { ..next, browser: { ..next.browser, cancel_allowed: False } }
-			if (prevent) used else SpecRunner.change_shown(used, i, Hidden)
+			cw_done = $s.browser.close_watchers
+			next_allowed = if (cw_done.allowed_groups > 1) cw_done.allowed_groups - 1 else cw_done.allowed_groups
+			{ ..$s, browser: { ..$s.browser, close_watchers: { ..cw_done, allowed_groups: next_allowed } } }
 		} else s
 	}
 
@@ -2986,7 +3214,7 @@ SpecRunner := [].{
 					Keep => prior_offset
 					Start => 0
 					Px(pixels) => pixels
-					End => crash "SpecRunner.perform_scroll: End refused"
+					End => crash "internal: SpecRunner.perform_scroll: End refused"
 				}
 				SpecRunner.set_scroll_in_loop(program, recorded, { target: i, top: edge(top, prior.top), left: edge(left, prior.left) })
 			}
@@ -3000,7 +3228,7 @@ SpecRunner := [].{
 				}
 				recorded
 			}
-			Focus(_) => crash "SpecRunner.perform_scroll: focus is not scrolling"
+			Focus(_) => crash "internal: SpecRunner.perform_scroll: focus is not scrolling"
 		}
 	}
 
@@ -3042,7 +3270,7 @@ SpecRunner := [].{
 	accessible_name = |dom, n| {
 		l = Dom.attr_of(n, "aria-label")
 		if (l != "") l else if Dom.is_opaque(n) {
-			crash "unsupported observation: unsafe HTML accessible name requires an explicit aria-label"
+			crash "internal: SpecRunner.accessible_name: unsupported observation: unsafe HTML accessible name requires an explicit aria-label"
 		} else Str.join_with(n.kids.map(|k| Dom.text_of(dom, k)), "")
 	}
 
@@ -3123,6 +3351,10 @@ SpecRunner := [].{
 			""
 		} else if Dom.html_tag(n, "input") and ["checkbox", "radio"].contains(Dom.input_type(n)) and !Dom.has_attr(n, "value") {
 			"on"
+		} else if Dom.html_tag(n, "input") and Dom.input_type(n) == "color" and v == "" {
+			"#000000"
+		} else if Dom.html_tag(n, "input") and Dom.input_type(n) == "range" and v == "" {
+			"50"
 		} else v
 	}
 
@@ -3242,7 +3474,7 @@ SpecRunner := [].{
 						was = if (el < s.dom.nodes.len()) SpecRunner.render_diagnostic(s.dom, el) else "(new)"
 						"; first write: ${was} -> ${SpecRunner.render_diagnostic(r.dom, el)}${SpecRunner.landmark(r.dom, el)}"
 					}
-					Err(_) => if (r.fx.is_empty()) "" else "; first effect: ${Str.inspect(r.fx.first() ?? crash "not empty")}"
+					Err(_) => if (r.fx.is_empty()) "" else "; first effect: ${Str.inspect(r.fx.first() ?? crash "internal: SpecRunner.check_settled: not empty")}"
 				}
 				effects = if (note.is_empty()) "" else "; effect channel: ${note}"
 				Err("a reader was left stale: a settle pass over every layer emitted ${Dom.describe(r.ops)}${first}${effects}")
@@ -3301,26 +3533,35 @@ SpecRunner := [].{
 				Click(loc) => SpecRunner.find(s.dom, loc).map_ok(|i| !SpecRunner.actually_disabled(s.dom, i)) ?? False
 				Check(loc) => SpecRunner.find(s.dom, loc).map_ok(|i| Dom.live_value(Dom.node(s.dom, i), "checked") != "true") ?? False
 				Uncheck(loc) => SpecRunner.find(s.dom, loc).map_ok(|i| Dom.live_value(Dom.node(s.dom, i), "checked") == "true") ?? False
-				_ => crash "activation table: clicked policy requires check or uncheck"
+				_ => crash "internal: SpecRunner.activate_step: activation table: clicked policy requires check or uncheck"
 			}
 			WhenTyped => match op {
-				Fill(_, value) => value != ""
-				_ => crash "activation table: typed policy requires fill"
+				Fill(loc, value) => value != "" and (SpecRunner.find(s.dom, loc).map_ok(|i| SpecRunner.text_control(Dom.node(s.dom, i))) ?? False)
+				_ => crash "internal: SpecRunner.activate_step: activation table: typed policy requires fill"
 			}
 			KeyboardPress => match op {
 				Press(press) => press.key.key != "Escape"
-				_ => crash "activation table: keyboard policy requires press"
+				_ => crash "internal: SpecRunner.activate_step: activation table: keyboard policy requires press"
 			}
 			PointerPress => match op {
 				PointerDown(press) => press.kind != Touch
-				_ => crash "activation table: pointer-down policy requires pointer-down"
+				_ => crash "internal: SpecRunner.activate_step: activation table: pointer-down policy requires pointer-down"
 			}
 			PointerRelease => match op {
 				PointerUp(place) => s.browser.pointers.get(place.id).map_ok(|pointer| pointer.kind == Touch) ?? False
-				_ => crash "activation table: pointer-up policy requires pointer-up"
+				_ => crash "internal: SpecRunner.activate_step: activation table: pointer-up policy requires pointer-up"
 			}
 		}
-		if (grant) { ..s, browser: { ..s.browser, cancel_allowed: True, sticky_activation: True, transient_activation: True } } else s
+		if grant {
+			cw = s.browser.close_watchers
+			next_cw = {
+				..cw,
+				allowed_groups: if (cw.next_allows_new_group) cw.allowed_groups + 1 else cw.allowed_groups,
+				next_allows_new_group: False,
+				history_action_activation: True,
+			}
+			{ ..s, browser: { ..s.browser, close_watchers: next_cw, sticky_activation: True, transient_activation: True } }
+		} else s
 	}
 
 	## Classify only declarations and step meanings. Assertions and fixtures
@@ -3331,7 +3572,7 @@ SpecRunner := [].{
 			Staged(Reject({ kind: Timeout, .. })) if n > 0 => match s.browser.issued.get(n - 1) {
 				Ok(id) => match s.browser.pending.find_first(|request| request.id == id) {
 					Ok(request) => match request.kind {
-						HttpRequest | UploadRequest(_) | FetchRequest => False
+						HttpRequest(_) | UploadRequest(_) | FetchRequest => False
 						_ => True
 					}
 					Err(_) => True
@@ -3461,7 +3702,7 @@ SpecRunner := [].{
 				actual = match record.action {
 					IntoView(_) => IntoView
 					To(_) => To
-					Focus(_) => crash "scroll history contains focus"
+					Focus(_) => crash "internal: SpecRunner.one_ready: scroll history contains focus"
 				}
 				check(record.target == i and actual == kind, "scroll ordinal ${ordinal.to_str()} does not name ${Scm.show_loc(target)} with ${Str.inspect(kind)}")
 			}
@@ -3656,7 +3897,7 @@ SpecRunner := [].{
 						"cache" => network.options.cache
 						"credentials" => network.options.credentials
 						"body" => SpecRunner.sent_body({ n, method: network.method, kind: request.kind, body: request.body })?
-						_ => crash "SpecRunner: parser supplied unknown request field"
+						_ => crash "internal: SpecRunner: parser supplied unknown request field"
 					}
 					if actual != field.value {
 						return Err("request ${n.to_str()} ${field.key}: expected ${JsonOut.quote(field.value)}, got ${JsonOut.quote(actual)}")
@@ -3694,7 +3935,7 @@ SpecRunner := [].{
 				entry = active.get(n - 1) ? |_| "active subscription ${n.to_str()} does not exist for ${port}"
 				actual = match entry.sub {
 					PortSub(_, value) => value
-					_ => crash "SpecRunner: selected port subscription changed kind"
+					_ => crash "internal: SpecRunner: selected port subscription changed kind"
 				}
 				check(actual == json, "active subscription ${n.to_str()} argument differs: ${JsonOut.quote(actual)}")
 			}
@@ -3826,7 +4067,7 @@ SpecRunner := [].{
 				id = b.issued.get(occurrence - 1) ? |_| "effect occurrence ${occurrence.to_str()} was never issued (${b.issued.len().to_str()} issued)"
 				p = b.pending.find_first(|q| q.id == id) ? |_| "effect occurrence ${occurrence.to_str()} is not pending (cancelled or done)"
 				body = match p.kind {
-					UploadRequest(r) => r
+					UploadRequest({ file: r, .. }) => r
 					_ => return Err("effect occurrence ${occurrence.to_str()} is not an upload")
 				}
 				name = (b.given.find_first(|g| g.token == body.token) ?? { token: body.token, name: "" }).name
@@ -3915,8 +4156,8 @@ SpecRunner := [].{
 	## so the step fails on each rather than compare text no request sends. `replay.mjs` refuses the same requests with the same messages.
 	sent_body : { n : U64, method : Str, kind : PendingKind, body : Str } -> Try(Str, Str)
 	sent_body = |{ n, method, kind, body }| match kind {
-		HttpRequest if method == "GET" or method == "HEAD" => Err("request ${n.to_str()} is a ${method}, which sends no body")
-		HttpRequest => Ok(body)
+		HttpRequest(_) if method == "GET" or method == "HEAD" => Err("request ${n.to_str()} is a ${method}, which sends no body")
+		HttpRequest(_) => Ok(body)
 		UploadRequest(_) => Err("request ${n.to_str()} is an upload, whose body is a file; check it with expect-upload")
 		FetchRequest => Err("request ${n.to_str()} is a fetch, which sends no body")
 		_ => Err("pending request ${n.to_str()} is not HTTP, upload or fetch")
@@ -3980,17 +4221,21 @@ SpecRunner := [].{
 		Ok($s)
 	}
 
-	## `fill`, as Playwright's: the control must be an enabled text input or
-	## textarea that can hold the value (an `<input type=number>` holds only a
-	## valid floating-point number or ""). Focus moves to it, and the whole
-	## value arrives as one `input` event; filling an empty control with ""
-	## deletes nothing and sends none.
+	## `fill`: typing controls (`text`, `password`, `email`, `search`, `tel`,
+	## `url`, `number`, `<textarea>`) focus and deliver one `input` event
+	## (empty-to-empty deletes nothing and sends none); assignment controls
+	## (`date`, `time`, `datetime-local`, `month`, `week`, `color`, `range`)
+	## validate exact retained value, focus, assign, and dispatch `input` then
+	## `change` from live state (even for same-value or empty-to-empty fills).
 	fill : Program(state), S(state), Scm.Loc, Str -> Try(S(state), Str)
 	fill = |program, s, loc, v| {
 		i = SpecRunner.need(s.dom, loc)?
 		n = Dom.node(s.dom, i)
+		if SpecRunner.is_assign_control(n) {
+			return SpecRunner.assign_fill(program, s, { loc, index: i, value: v })
+		}
 		kind = Dom.input_type(n)
-		if !(Dom.html_tag(n, "textarea") or (Dom.html_tag(n, "input") and SpecRunner.fillable.contains(kind))) {
+		if !SpecRunner.text_control(n) {
 			return Err("${Scm.show_loc(loc)} cannot be filled")
 		}
 		if SpecRunner.actually_disabled(s.dom, i) {
@@ -4005,6 +4250,27 @@ SpecRunner := [].{
 			return Ok(s1)
 		}
 		Ok(SpecRunner.type_value(program, s1, i, v))
+	}
+
+	## Assignment-control `fill` path: validate before focus, move focus,
+	## re-validate live state if still attached, assign, dispatch `input`,
+	## then dispatch `change` reading live value and route after `input`.
+	assign_fill : Program(state), S(state), { loc : Scm.Loc, index : U64, value : Str } -> Try(S(state), Str)
+	assign_fill = |program, s, { loc, index: i, value: v }| {
+		SpecRunner.assign_fill_refusal(s.dom, i, v) ? |why| "${Scm.show_loc(loc)} ${why}"
+		s1 = SpecRunner.move_focus(program, s, i + 1)
+		if !SpecRunner.attached(s1.dom, i) {
+			return Ok(s1)
+		}
+		SpecRunner.assign_fill_refusal(s1.dom, i, v) ? |why| "${Scm.show_loc(loc)} ${why}"
+		s2 = if (s1.deferred == Held(v)) { ..s1, deferred: NoValue } else s1
+		assigned = SpecRunner.set_attr(s2, i, "value", v)
+		s3 = if (assigned.focused == i + 1) { ..assigned, focus_value: v } else assigned
+		s4 = SpecRunner.fire_if(program, s3, i, "input", SpecRunner.value_of(s3.dom, i))
+		if !SpecRunner.attached(s4.dom, i) {
+			return Ok(s4)
+		}
+		Ok(SpecRunner.fire_if(program, s4, i, "change", SpecRunner.value_of(s4.dom, i)))
 	}
 
 	## The focused control `i` now holds `v`, typed by the user: one `input`
@@ -4061,10 +4327,10 @@ SpecRunner := [].{
 							key.key.to_utf8().len() == 1 and !key.ctrl and !key.meta
 						}
 						else if rule.starts_with("modified:") {
-							(key.ctrl or key.alt or key.shift or key.meta) and key.key == (Str.from_utf8(rule.to_utf8().drop_first(9)) ?? crash "SpecRunner.key_unmodelled: ASCII rule")
+							(key.ctrl or key.alt or key.shift or key.meta) and key.key == (Str.from_utf8(rule.to_utf8().drop_first(9)) ?? crash "internal: SpecRunner.key_unmodelled: ASCII rule")
 						}
 						else if rule.starts_with("primary:") {
-							(key.ctrl or key.meta) and Dom.key_label(key.key) == Dom.key_label(Str.from_utf8(rule.to_utf8().drop_first(8)) ?? crash "SpecRunner.key_unmodelled: ASCII rule")
+							(key.ctrl or key.meta) and Dom.key_label(key.key) == Dom.key_label(Str.from_utf8(rule.to_utf8().drop_first(8)) ?? crash "internal: SpecRunner.key_unmodelled: ASCII rule")
 						}
 						else rule == key.key
 					},
@@ -4778,13 +5044,13 @@ SpecRunner := [].{
 					Fragment => ['"', '<', '>', '`'].contains(byte)
 				}
 				if encoded {
-					$bytes = $bytes.append('%').append(hex.get((byte / 16).to_u64()) ?? crash "URL high nibble").append(hex.get((byte % 16).to_u64()) ?? crash "URL low nibble")
+					$bytes = $bytes.append('%').append(hex.get((byte / 16).to_u64()) ?? crash "internal: SpecRunner.serialize_reference: URL high nibble").append(hex.get((byte % 16).to_u64()) ?? crash "internal: SpecRunner.serialize_reference: URL low nibble")
 				} else {
 					$bytes = $bytes.append(byte)
 				}
 			}
 		}
-		Str.from_utf8($bytes) ?? crash "URL serialization produces ASCII"
+		Str.from_utf8($bytes) ?? crash "internal: SpecRunner.serialize_reference: URL serialization produces ASCII"
 	}
 
 	## `url` resolved against `base`, both path-absolute: a fragment, a query or
@@ -4977,7 +5243,7 @@ SpecRunner := [].{
 		var $given = s.browser.given
 		var $k = 0
 		for handle in handles {
-			f = $files.get($k) ?? crash "SpecRunner.give_files: more handles than files"
+			f = $files.get($k) ?? crash "internal: SpecRunner.give_files: more handles than files"
 			$record = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u64($record, f.bytes.len()), f.name), f.mime)
 			$given = $given.append({ token: Box.unbox(handle), name: f.name })
 			$k = $k + 1
@@ -5085,7 +5351,7 @@ SpecRunner := [].{
 				var $given = rest.browser.given
 				var $k = 0
 				for meta in $metas {
-					handle = handles.get($k) ?? crash "SpecRunner.deliver_work!: minted"
+					handle = handles.get($k) ?? crash "internal: SpecRunner.deliver_work!: minted"
 					bytes = record.sublist({ start: $at, len: meta.size })
 					$at = $at + meta.size
 					key = "#${(rest.browser.files.len() + $k).to_str()}"
@@ -5264,16 +5530,16 @@ SpecRunner := [].{
 	drive! = |program, host, spec, { begin, after }| {
 		var $s = match SpecRunner.start(program, spec) {
 			Ok(s) => s
-			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })
+			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message })
 		}
 		if !spec.steps.any(|step| step.op == RunHandoffStart) and $s.browser.initial_handoff != Delivered {
-			$s = SpecRunner.initial_handoff!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
+			$s = SpecRunner.initial_handoff!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message })?
 		}
 		$s = SpecRunner.capture_crypto!(program, host, $s)
-		$s = SpecRunner.pump_ui!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message })?
+		$s = SpecRunner.pump_ui!(program, host, $s).map_err(|message| { step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message })?
 		match SpecRunner.check_settled!(program, { host, inst: $s }) {
 			Ok(_) => {}
-			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "a parsed spec has steps", message: "after mount, ${message}" })
+			Err(message) => return Err({ step: 0, at: spec.steps.first() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message: "after mount, ${message}" })
 		}
 		$s = begin($s)
 		var $i = 0.U64
@@ -5294,7 +5560,7 @@ SpecRunner := [].{
 			$i = $i + 1
 		}
 		if $s.browser.reports.held {
-			return Err({ step: spec.steps.len() - 1, at: spec.steps.last() ?? crash "a parsed spec has steps", message: "spec ended while reports were held" })
+			return Err({ step: spec.steps.len() - 1, at: spec.steps.last() ?? crash "internal: SpecRunner.drive!: a parsed spec has steps", message: "spec ended while reports were held" })
 		}
 		Ok($s)
 	}
@@ -5715,7 +5981,7 @@ SpecRunner := [].{
 		var $stack = [dom.root]
 		var $out = []
 		while !$stack.is_empty() {
-			i = $stack.last() ?? crash "SpecRunner.pointer_places: stack has a node"
+			i = $stack.last() ?? crash "internal: SpecRunner.pointer_places: stack has a node"
 			$stack = $stack.drop_last(1)
 			n = Dom.node(dom, i)
 			has_zone = !Dom.live_value(n, "pointer_zone").is_empty()
@@ -5750,7 +6016,7 @@ SpecRunner := [].{
 			if places.is_empty() {
 				break
 			}
-			place = places.get((choice + $count) % places.len()) ?? crash "SpecRunner.walk_pointer: place index is bounded"
+			place = places.get((choice + $count) % places.len()) ?? crash "internal: SpecRunner.walk_pointer: place index is bounded"
 			$last = { target: place.target, at: Percent({ x: if ($count % 2 == 0) 25 else 75, y: 50 }), id }
 			$s = SpecRunner.one(program, $s, PointerMove($last))?
 			SpecRunner.check_settled!(program, { host, inst: $s })?
@@ -5773,7 +6039,7 @@ SpecRunner := [].{
 	## The fault classes a walk loses a worker job to, in the order a byte
 	## picks them.
 	faults : List(Scm.WorkFault)
-	faults = [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
+	faults = [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor, Internal]
 
 	## What the browser around the app can do next, besides the user: answer
 	## a pending request, tick a live interval, change visibility or
@@ -5788,7 +6054,7 @@ SpecRunner := [].{
 		var $stack = [dom.root]
 		var $out = []
 		while !$stack.is_empty() {
-			i = $stack.last() ?? crash "SpecRunner.layout_reports: nonempty stack"
+			i = $stack.last() ?? crash "internal: SpecRunner.layout_reports: nonempty stack"
 			$stack = $stack.drop_last(1)
 			n = Dom.node(dom, i)
 			test_id = Dom.attr_of(n, "data-testid")
@@ -5893,7 +6159,7 @@ SpecRunner := [].{
 					6 => Scroll({ target, top: ((v % 20) * 20).to_u32_wrap(), left: 0 })
 					7 => ReportSize({ target, width: (160 * (1 + v % 4)).to_u32_wrap(), height: (80 * (1 + v % 6)).to_u32_wrap() })
 					8 => ReportSeen({ target, intersecting: v % 2 == 0, ratio_permille: if (v % 2 == 0) 500 else 0 })
-					_ => crash "SpecRunner.serve!: layout service kind"
+					_ => crash "internal: SpecRunner.serve!: layout service kind"
 				}
 				Ok((SpecRunner.one(program, s, op)?, { what: Scm.op_name(op), kind: Service }))
 			}
@@ -5915,7 +6181,7 @@ SpecRunner := [].{
 							message = messages.get((v + $count) % messages.len().max(1)) ?? { port, json: "null", blobs: [] }
 							EmitPort(message)
 						}
-						_ => crash "SpecRunner.serve!: a burst service"
+						_ => crash "internal: SpecRunner.serve!: a burst service"
 					}
 					$s = SpecRunner.one(program, $s, op)?
 					$count = $count + 1
@@ -5936,7 +6202,7 @@ SpecRunner := [].{
 						} else {
 							(RunEffect(n), s)
 						}
-					HttpRequest | UploadRequest(_) | FetchRequest => (RunEffect(n), staged(SpecRunner.http_answer(bk, p.url, v)))
+					HttpRequest(_) | UploadRequest(_) | FetchRequest => (RunEffect(n), staged(SpecRunner.http_answer(bk, p.url, v)))
 					PortRequest({ port, timeout_ms, .. }) => (AnswerPort({ occurrence: n, answer: SpecRunner.port_answer(bk, port, timeout_ms, v) }), s)
 					FileOperation({ request: Open(_), .. }) => (AnswerOpen({ occurrence: n, selection: Canceled }), s)
 					FileOperation({ request: SaveAs(_), .. }) => (AnswerSaveAs({ occurrence: n, selection: if (s.browser.settings.save_in_place) Canceled else Downloaded }), s)
@@ -5985,12 +6251,12 @@ SpecRunner := [].{
 		cs = SpecRunner.walk_candidates(s)
 		if pick >= 0xC0 and !offered.is_empty() {
 			x = b.to_u64()
-			service = offered.get(x % offered.len()) ?? crash "SpecRunner.walk_step!: a service"
+			service = offered.get(x % offered.len()) ?? crash "internal: SpecRunner.walk_step!: a service"
 			SpecRunner.serve!(program, host, bk, s, service, x / offered.len())
 		} else if cs.is_empty() {
 			Ok((s, { what: "nothing to do", kind: Idle }))
 		} else {
-			(i, ev) = cs.get(pick.to_u64() % cs.len()) ?? crash "SpecRunner.walk_step!: a candidate"
+			(i, ev) = cs.get(pick.to_u64() % cs.len()) ?? crash "internal: SpecRunner.walk_step!: a candidate"
 			payload = SpecRunner.payload_for(bk, s.dom, i, ev, b)
 			s1 = if ev == "input" or ev == "change" {
 				name = if (Dom.input_type(Dom.node(s.dom, i)) == "checkbox") "checked" else "value"
@@ -6173,7 +6439,7 @@ SpecRunner := [].{
 				(inst, cmds, w) = (program.handles)(recorded.inst, buf, wbuf, node, handler, payload, handles)
 				after = SpecRunner.round_trip_work(w)
 				staged = if payload.get(2) == Ok(27) and !handles.is_empty() {
-					ServiceKey(recorded.crypto_recipes.get(handler) ?? crash "SpecRunner.recording: service key result has no derivation recipe")
+					ServiceKey(recorded.crypto_recipes.get(handler) ?? crash "internal: SpecRunner.recording: service key result has no derivation recipe")
 				} else ServiceHandles(handles.map(|handle| Box.unbox(handle).shr_wrap(16).to_u8_wrap()))
 				next = { ..recorded, inst, calls: recorded.calls.append({ target, payload, files: staged, work: SpecRunner.work_between(recorded.counted, after) }), counted: after, crypto_recipes: recorded.crypto_recipes.remove(handler) }
 				(SpecRunner.recorded_commands(next, cmds), cmds, w)
@@ -6271,7 +6537,7 @@ SpecRunner := [].{
 		}
 		var $stack = [if (node == 0) dom.root else bound - 1]
 		while !$stack.is_empty() {
-			at = $stack.last() ?? crash "SpecRunner.listener_place: a nonempty stack has a last node"
+			at = $stack.last() ?? crash "internal: SpecRunner.listener_place: a nonempty stack has a last node"
 			$stack = $stack.drop_last(1)
 			n = dom.nodes.get(at) ? |_| Unplaced
 			for listener in n.hs {
@@ -6473,7 +6739,7 @@ SpecRunner := [].{
 					},
 			},
 		)?
-		last = spec.steps.last() ?? crash "a parsed spec has steps"
+		last = spec.steps.last() ?? crash "internal: SpecRunner.soak!: a parsed spec has steps"
 		failed = |message| { step: spec.steps.len() - 1, at: last, message: "soak: ${message}" }
 		if ran.inst.calls.is_empty() {
 			return Err(failed("the steps after the last mark-metrics call nothing in the engine, so there is no round trip to repeat"))
@@ -6868,7 +7134,7 @@ SpecRunner := [].{
 		var $valid_index = 0.U64
 		var $failed = Bool.False
 		for (path, index) in files.map_with_index(|path, index| (path, index)) {
-			answer = parsed.get(index) ?? crash "suite parse count"
+			answer = parsed.get(index) ?? crash "internal: SpecRunner.check_suite!: suite parse count"
 			(name, problem) = match answer {
 				Err(error) => ("", Err(error))
 				Ok(spec) => {
@@ -7171,7 +7437,38 @@ expect {
 }
 
 ## A lost job carries its fault class as the runtime numbers it.
-expect [AppCrash, Unavailable, Executor].map(SpecRunner.encode_lost) == [[11, 4], [11, 6], [11, 7]]
+expect [AppCrash, Unavailable, Executor, Internal].map(SpecRunner.encode_lost) == [[11, 4], [11, 6], [11, 7], [11, 8]]
+
+## Stubbed HTTP and Upload responses exceeding max_bytes deliver FileFailed(TooLarge) ([13, 2]).
+expect {
+	program : SpecRunner.Program(List(U8))
+	program = {
+		version: Dom.protocol_version,
+		keys: || [],
+		init: |_| ([], [0], List.repeat(0.U8, 8)),
+		event: |_, _, _, _, _, payload| (payload, [0], List.repeat(0.U8, 8)),
+		handles: |_, _, _, _, _, record, _| (record, [0], List.repeat(0.U8, 8)),
+		ingress: |_, _, _, _, _, _| ([], [0], List.repeat(0.U8, 8)),
+		settled: |_| Ok({}),
+		live: |_| [],
+	}
+	answer_for = |kind, body| {
+		b0 = SpecRunner.fresh_browser({})
+		stub = Reply({ url: "/api", status: 200, headers: [], body })
+		b1 = { ..b0, stub: Staged(stub), issued: [1], pending: [{ id: 1, url: "/api", body: "", kind }] }
+		s0 = SpecRunner.fresh([], b1)
+		match SpecRunner.run_effect(program, s0, 1) {
+			Ok(s1) => s1.inst
+			Err(_) => []
+		}
+	}
+	too_large = [13, 2]
+	upload_kind = UploadRequest({ file: { token: 1, start: 0, len: 2 }, max_bytes: 4 })
+	answer_for(HttpRequest(4), "12345") == too_large
+		and answer_for(HttpRequest(4), "1234").first() == Ok(1)
+		and answer_for(upload_kind, "12345") == too_large
+		and answer_for(upload_kind, "1234").first() == Ok(1)
+}
 
 ## An answer with no files is result tag 10, a zero file count, then the
 ## answer's bytes.
@@ -7191,8 +7488,8 @@ expect {
 			(next, cmds, List.repeat(0, 8))
 		},
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	base = Dom.new({})
@@ -7215,8 +7512,8 @@ expect {
 		init: |_| ([], [], []),
 		event: |seen, _buf, _work, node, _handler, _payload| (seen.append(node), if (node == 1) SpecRunner.put_u32([0, 18, 1], 3) else [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7239,8 +7536,8 @@ expect {
 		init: |_| (0, [], []),
 		event: |count, _buf, _work, node, _handler, _payload| (count + 1, SpecRunner.put_u32([0, 18, 1], if (node == 1) 2 else 1), List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7268,8 +7565,8 @@ expect {
 			(seen.append(id), [0].concat(cmds), List.repeat(0, 8))
 		},
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7296,8 +7593,8 @@ expect {
 		init: |_| (0, [], []),
 		event: |seen, _buf, _work, _node, _handler, _payload| (seen + 1, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	var $dom = Dom.new({})
@@ -7422,11 +7719,12 @@ expect {
 		refused(input("time", []), "25:00"),
 		refused(input("month", []), "2026-13"),
 		refused(input("week", []), "2026-W53"),
+		refused(input("week", []), "2025-W53"),
 		refused(input("hidden", []), " a\nb "),
 		refused({ ..Dom.empty_node, tag: "textarea" }, "a\r\nb"),
 		refused({ ..Dom.empty_node, tag: "textarea" }, "a\nb"),
 	]
-	actual == [True, False, True, True, False, True, True, False, True, False, False, False, True, True, True, True, False, True, False, True, True, True, False, True, False]
+	actual == [True, False, True, True, False, True, True, False, True, False, False, False, True, True, True, True, False, True, False, True, True, False, True, False, True, False]
 }
 
 ## `fill` refuses what Chrome's typing would not leave in the control as
@@ -7626,10 +7924,10 @@ expect {
 		version: Dom.protocol_version,
 		keys: || [],
 		init: |_| ([], [], []),
-		event: |seen, _buf, _work, _node, _handler, payload| (seen.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8"), [], List.repeat(0, 8)),
+		event: |seen, _buf, _work, _node, _handler, payload| (seen.append(Str.from_utf8(payload) ?? crash "internal: SpecRunner.expect: test payload is UTF-8"), [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
-		handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no service handles",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, checkbox) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "checkbox"), ("aria-label", "Raw checkbox")]), hs: [{ event: "change", handler: 0, kind: 1, policies: 0 }] })
@@ -7657,10 +7955,10 @@ expect {
 		version: Dom.protocol_version,
 		keys: || [],
 		init: |_| ({ events: [], files: 0 }, [], []),
-		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "test payload is UTF-8") }, [], List.repeat(0, 8)),
+		event: |seen, _buf, _work, _node, _handler, payload| ({ ..seen, events: seen.events.append(Str.from_utf8(payload) ?? crash "internal: SpecRunner.expect: test payload is UTF-8") }, [], List.repeat(0, 8)),
 		settled: |_| Ok({}),
 		handles: |seen, _buf, _work, _node, _handler, _payload, _handles| ({ ..seen, files: seen.files + 1 }, [], List.repeat(0, 8)),
-		ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+		ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.expect: the fixture has no root ingress",
 		live: |_| [],
 	}
 	(d1, input) = Dom.add_node(Dom.new({}), { ..Dom.empty_node, tag: "input", rn: 1, attrs: Dom.attributes([("type", "FILE"), ("aria-label", "Choice")]), hs: [{ event: "change", handler: 0, kind: 2, policies: 0 }] })
@@ -7707,8 +8005,8 @@ report_probe = |_| {
 	init: |_| ([], [0].concat(probe_ask(1, 6, [])).concat(probe_ask(2, 7, [])), List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, id, payload| (seen.append({ id, payload }), [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
-	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+	handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.report_probe: the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.report_probe: the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -7936,7 +8234,7 @@ ingress_replay = |script| {
 			"c2" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(2)]) }
 			"c3" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(3)]) }
 			"c4" => { ..$s, browser: SpecRunner.absorb($s.browser, [Cancel(4)]) }
-			_ => crash "ingress_replay: unknown step ${op}"
+			_ => crash "internal: SpecRunner.ingress_replay: unknown step ${op}"
 		}
 	}
 	delivered = $s.inst.map(
@@ -8058,8 +8356,8 @@ pointer_probe = |_props| {
 	init: |_| ([], [], List.repeat(0, 8)),
 	event: |seen, _buf, _work, _node, handler, payload| (seen.append({ handler, payload }), [], List.repeat(0, 8)),
 	settled: |_| Ok({}),
-	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
+	handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.pointer_probe: the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.pointer_probe: the fixture has no root ingress",
 	live: |_| [],
 }
 
@@ -8546,16 +8844,16 @@ expect {
 	{ seen: advanced.inst, now: advanced.browser.env.now_ms, overflow: SpecRunner.one(program, advanced, AdvanceTime(1)).is_err() } == { seen: [], now: 9223372036854775807, overflow: True }
 }
 
-## Failed writes share one bounded task FIFO; no subscriber means no retained work.
+## Failed writes coalesce in place per `(subscriber, store, key)` without
+## poisoning past 4,096 refused writes; no subscriber means no retained work.
 expect {
-	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: False, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root } }
+	initial = { ..SpecRunner.fresh_browser({}), settings: { local_full: True, session_full: True, clipboard_denied: False, max_paste: 4194304, max_crypto_bytes: 8388608, max_crypto_iterations: 1000000, save_in_place: True, max_save_bytes: 8388608, mount_root: Scm.default_mount_root } }
 	subscribed = SpecRunner.absorb(initial, [StorageFailures(1)])
-	full = SpecRunner.absorb(subscribed, List.repeat(Set("draft", "value"), 4096))
-	overflow = SpecRunner.absorb(full, [Set("draft", "another")])
-	canceled = SpecRunner.absorb(full, [Cancel(1), StorageFailures(2), Set("draft", "new")])
-	combined = SpecRunner.absorb_limit(subscribed, List.repeat(Set("draft", "value"), 4096), 4095)
+	many = SpecRunner.absorb(subscribed, List.repeat(Set("draft", "value"), 5000))
+	distinct_keys = SpecRunner.absorb(many, [Set("other", "v"), SessionSet("draft", "v")])
+	canceled = SpecRunner.absorb(distinct_keys, [Cancel(1), StorageFailures(2), Set("draft", "new")])
 	silent = SpecRunner.absorb(initial, [Set("draft", "value")])
-	{ full: SpecRunner.failure_tasks(full), fits: full.deferred_error.is_empty(), overflow: !overflow.deferred_error.is_empty(), retained: SpecRunner.failure_tasks(overflow), freed: SpecRunner.failure_tasks(canceled), successor: canceled.deferred_error.is_empty(), combined: !combined.deferred_error.is_empty(), silent: silent.gets.is_empty() } == { full: 4096, fits: True, overflow: True, retained: 4096, freed: 1, successor: True, combined: True, silent: True }
+	{ many: SpecRunner.failure_tasks(many), healthy: many.deferred_error.is_empty(), distinct: SpecRunner.failure_tasks(distinct_keys), freed: SpecRunner.failure_tasks(canceled), successor: canceled.deferred_error.is_empty(), silent: silent.gets.is_empty() } == { many: 1, healthy: True, distinct: 3, freed: 1, successor: True, silent: True }
 }
 
 ## The clipboard's observation ordinal can exhaust without refusing the actual copy.
@@ -8580,7 +8878,7 @@ expect {
 	program = report_probe({})
 	initial = SpecRunner.mount_in(program, {})
 	activated = SpecRunner.activate_step(initial, Press({ target: Focused, key: { key: "Enter", code: "Enter", ctrl: False, alt: False, shift: False, meta: False } }))
-	consumed = { ..activated, browser: { ..activated.browser, cancel_allowed: False, guard: True } }
+	consumed = { ..activated, browser: { ..activated.browser, close_watchers: { ..activated.browser.close_watchers, history_action_activation: False }, guard: True } }
 	{ stays: SpecRunner.one(program, consumed, LeavePage({ url: "/next", outcome: Stay })).is_ok(), ordinary: SpecRunner.one(program, consumed, Navigate("/next")).is_err(), no_question: SpecRunner.one(program, consumed, LeavePage({ url: "/next", outcome: Unasked })).is_err() } == { stays: True, ordinary: True, no_question: True }
 }
 
@@ -8593,7 +8891,7 @@ expect {
 	next = SpecRunner.one(program, activated, Navigate("/next"))?
 	guarded = { ..next, browser: { ..next.browser, guard: True } }
 	held = SpecRunner.one(program, guarded, HoldReports)?
-	{ fresh: initial.browser.sticky_activation, inherited: next.browser.sticky_activation, close_allowance: next.browser.cancel_allowed, document: next.browser.doc, asks: SpecRunner.one(program, guarded, LeavePage({ url: "/later", outcome: Stay })).is_ok(), held_refused: SpecRunner.one(program, held, LeavePage({ url: "/later", outcome: Stay })).is_err() } == { fresh: False, inherited: True, close_allowance: False, document: 1, asks: True, held_refused: True }
+	{ fresh: initial.browser.sticky_activation, inherited: next.browser.sticky_activation, close_allowance: next.browser.close_watchers.history_action_activation, allowed_groups: next.browser.close_watchers.allowed_groups, document: next.browser.doc, asks: SpecRunner.one(program, guarded, LeavePage({ url: "/later", outcome: Stay })).is_ok(), held_refused: SpecRunner.one(program, held, LeavePage({ url: "/later", outcome: Stay })).is_err() } == { fresh: False, inherited: True, close_allowance: False, allowed_groups: 1, document: 1, asks: True, held_refused: True }
 }
 
 ## A scripted guarded stay still rejects a physical press in progress before
@@ -8657,7 +8955,7 @@ expect {
 expect {
 	browser = SpecRunner.fresh_browser({})
 	timer = SpecRunner.fresh({}, { ..browser, stub: Staged(Reject({ kind: Timeout, detail: "" })), issued: [1], pending: [{ id: 1, url: "timer", body: "", kind: TimerRequest }] })
-	network = { ..timer, browser: { ..timer.browser, pending: [{ id: 1, url: "/request", body: "", kind: HttpRequest }] } }
+	network = { ..timer, browser: { ..timer.browser, pending: [{ id: 1, url: "/request", body: "", kind: HttpRequest(8388608) }] } }
 	{ timer: SpecRunner.is_occurrence(timer, RunEffect(1)), network: SpecRunner.is_occurrence(network, RunEffect(1)), unissued: SpecRunner.is_occurrence(network, RunEffect(2)) } == { timer: True, network: False, unissued: True }
 }
 
@@ -8914,12 +9212,12 @@ declaration_probe = |_| {
 			{ tag: 17, body: ["task", "owner", "prepared-task", "empty-owner"].fold(SpecRunner.put_u32([], 4), SpecRunner.put_str) },
 		].fold([], SpecRunner.put_section)
 	},
-	init: |_| crash "declaration probe unexpectedly initialized",
-	event: |_, _, _, _, _, _| crash "declaration probe unexpectedly entered an event",
-	settled: |_| crash "declaration probe unexpectedly inspected state",
-	handles: |_, _, _, _, _, _, _| crash "the fixture has no service handles",
-	ingress: |_, _, _, _, _, _| crash "the fixture has no root ingress",
-	live: |_| crash "declaration probe unexpectedly inspected requests",
+	init: |_| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly initialized",
+	event: |_, _, _, _, _, _| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly entered an event",
+	settled: |_| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly inspected state",
+	handles: |_, _, _, _, _, _, _| crash "internal: SpecRunner.declaration_probe: the fixture has no service handles",
+	ingress: |_, _, _, _, _, _| crash "internal: SpecRunner.declaration_probe: the fixture has no root ingress",
+	live: |_| crash "internal: SpecRunner.declaration_probe: declaration probe unexpectedly inspected requests",
 }
 
 ## All declared port shapes, media, storage and worker catalogue names pass
@@ -9154,10 +9452,248 @@ expect ["counter.scm", "specs/round-trip-search-on-the-timeline.scm", "rép/λ-l
 ## HEAD, an upload's file or a fetch.
 expect {
 	body = |method, kind| SpecRunner.sent_body({ n: 1, method, kind, body: "{}" })
-	body("POST", HttpRequest) == Ok("{}")
-		and body("DELETE", HttpRequest) == Ok("{}")
-		and body("GET", HttpRequest) == Err("request 1 is a GET, which sends no body")
-		and body("HEAD", HttpRequest) == Err("request 1 is a HEAD, which sends no body")
-		and body("POST", UploadRequest({ token: 1, start: 0, len: 2 })) == Err("request 1 is an upload, whose body is a file; check it with expect-upload")
+	body("POST", HttpRequest(8388608)) == Ok("{}")
+		and body("DELETE", HttpRequest(8388608)) == Ok("{}")
+		and body("GET", HttpRequest(8388608)) == Err("request 1 is a GET, which sends no body")
+		and body("HEAD", HttpRequest(8388608)) == Err("request 1 is a HEAD, which sends no body")
+		and body("POST", UploadRequest({ file: { token: 1, start: 0, len: 2 }, max_bytes: 8388608 })) == Err("request 1 is an upload, whose body is a file; check it with expect-upload")
 		and body("GET", FetchRequest) == Err("request 1 is a fetch, which sends no body")
+}
+
+## Close watcher manager matches all five Chrome 157 sequences on a modal
+## dialog whose cancel handler always prevents:
+## 1. click-open, Esc, F2, Esc, F2, Esc => hold, hold, close
+## 2. click-open, Esc, click, Esc, click, Esc => hold, hold, close
+## 3. script-open, F2, Esc, F2, Esc => hold, close
+## 4. click-open, Esc, F2, Esc, close, click-open, Esc => hold, hold, close
+## 5. click-open, Esc, F2, Esc, wait 6 s, F2, Esc => hold, hold, close
+expect {
+	base_program = pointer_probe({})
+	# Handler 1 opens the dialog as modal; handler 2 closes it; handler 3 is cancel (prevent); handler 4 is an inside button.
+	prop = |value| SpecRunner.put_str(SpecRunner.put_u32([21], 1).append(6), value)
+	program = {
+		..base_program,
+		event: |seen, _buf, _work, _node, handler, payload| {
+			cmds = match handler {
+				1 => [0].concat(prop("modal"))
+				2 => [0].concat(prop("hidden"))
+				_ => []
+			}
+			(seen.append({ handler, payload }), cmds, List.repeat(0.U8, 8))
+		},
+	}
+	fresh_scene = |_| {
+		mounted = SpecRunner.mount_in(program, {})
+		(d1, open_btn) = Dom.add_node(mounted.dom, { ..Dom.empty_node, tag: "button", rn: 2, attrs: Dom.attributes([("aria-label", "Open")]), hs: [{ event: "click", handler: 1, kind: 1, policies: 0 }] })
+		(d2, dialog) = Dom.add_node(d1, { ..Dom.empty_node, tag: "dialog", rn: 1, attrs: Dom.attributes([("aria-label", "Prevented")]), hs: [{ event: "cancel", handler: 3, kind: 1, policies: 1 }] })
+		(d3, inside_btn) = Dom.add_node(d2, { ..Dom.empty_node, tag: "button", rn: 3, attrs: Dom.attributes([("aria-label", "Inside")]), hs: [{ event: "click", handler: 4, kind: 1, policies: 0 }] })
+		(d4, close_btn) = Dom.add_node(d3, { ..Dom.empty_node, tag: "button", rn: 4, attrs: Dom.attributes([("aria-label", "Close")]), hs: [{ event: "click", handler: 2, kind: 1, policies: 0 }] })
+		placed = Dom.insert(Dom.insert(Dom.insert(Dom.insert(d4, d4.root, open_btn, Err(End)), d4.root, dialog, Err(End)), dialog, inside_btn, Err(End)), dialog, close_btn, Err(End))
+		dom = Dom.bind(Dom.bind(Dom.bind(Dom.bind(placed, 1, dialog), 2, open_btn), 3, inside_btn), 4, close_btn)
+		({ ..mounted, dom }, dialog)
+	}
+	f2 = Press({ target: Focused, key: { key: "F2", code: "F2", ctrl: False, alt: False, shift: False, meta: False } })
+	shown_of = |s, dialog| Dom.node(s.dom, dialog).shown
+	# Sequence 1: click-open, Esc, F2, Esc, F2, Esc
+	(s1_0, d1) = fresh_scene({})
+	s1_1 = SpecRunner.one(program, s1_0, Click(Label("Open")))?
+	s1_2 = SpecRunner.one(program, s1_1, Dismiss)?
+	s1_3 = SpecRunner.one(program, SpecRunner.one(program, s1_2, f2)?, Dismiss)?
+	s1_4 = SpecRunner.one(program, SpecRunner.one(program, s1_3, f2)?, Dismiss)?
+	seq1 = [shown_of(s1_2, d1), shown_of(s1_3, d1), shown_of(s1_4, d1)]
+	# Sequence 2: click-open, Esc, click, Esc, click, Esc
+	(s2_0, d2) = fresh_scene({})
+	s2_1 = SpecRunner.one(program, s2_0, Click(Label("Open")))?
+	s2_2 = SpecRunner.one(program, s2_1, Dismiss)?
+	s2_3 = SpecRunner.one(program, SpecRunner.one(program, s2_2, Click(Label("Inside")))?, Dismiss)?
+	s2_4 = SpecRunner.one(program, SpecRunner.one(program, s2_3, Click(Label("Inside")))?, Dismiss)?
+	seq2 = [shown_of(s2_2, d2), shown_of(s2_3, d2), shown_of(s2_4, d2)]
+	# Sequence 3: script-open, F2, Esc, F2, Esc
+	(s3_0, d3) = fresh_scene({})
+	s3_open = SpecRunner.change_shown(s3_0, d3, Modal)
+	s3_1 = SpecRunner.one(program, SpecRunner.one(program, s3_open, f2)?, Dismiss)?
+	s3_2 = SpecRunner.one(program, SpecRunner.one(program, s3_1, f2)?, Dismiss)?
+	seq3 = [shown_of(s3_1, d3), shown_of(s3_2, d3)]
+	# Sequence 4: click-open, Esc, F2, Esc, close, click-open, Esc
+	(s4_0, d4) = fresh_scene({})
+	s4_1 = SpecRunner.one(program, s4_0, Click(Label("Open")))?
+	s4_2 = SpecRunner.one(program, s4_1, Dismiss)?
+	s4_3 = SpecRunner.one(program, SpecRunner.one(program, s4_2, f2)?, Dismiss)?
+	s4_closed = SpecRunner.one(program, s4_3, Click(Label("Close")))?
+	s4_reopened = SpecRunner.one(program, s4_closed, Click(Label("Open")))?
+	s4_4 = SpecRunner.one(program, s4_reopened, Dismiss)?
+	seq4 = [shown_of(s4_2, d4), shown_of(s4_3, d4), shown_of(s4_4, d4)]
+	# Sequence 5: click-open, Esc, F2, Esc, wait 6 s, F2, Esc
+	(s5_0, d5) = fresh_scene({})
+	s5_1 = SpecRunner.one(program, s5_0, Click(Label("Open")))?
+	s5_2 = SpecRunner.one(program, s5_1, Dismiss)?
+	s5_3 = SpecRunner.one(program, SpecRunner.one(program, s5_2, f2)?, Dismiss)?
+	s5_waited = SpecRunner.one(program, s5_3, AdvanceTime(6000))?
+	s5_4 = SpecRunner.one(program, SpecRunner.one(program, s5_waited, f2)?, Dismiss)?
+	seq5 = [shown_of(s5_2, d5), shown_of(s5_3, d5), shown_of(s5_4, d5)]
+	{ seq1, seq2, seq3, seq4, seq5 } == {
+		seq1: [Modal, Modal, Hidden],
+		seq2: [Modal, Modal, Hidden],
+		seq3: [Modal, Hidden],
+		seq4: [Modal, Modal, Hidden],
+		seq5: [Modal, Modal, Hidden],
+	}
+}
+
+## Exact date, month, week, time, datetime-local, color and range validation
+## honors leap years, ISO week 53, multi-digit years, upper bounds, local
+## datetime canonicalization, time preservation and range step-base fallback.
+expect {
+	input = |kind, attrs| { ..Dom.empty_node, tag: "input", attrs: Dom.attributes([("type", kind)].concat(attrs)) }
+	keeps = |kind, attrs, v| SpecRunner.assign_value_refusal(input(kind, attrs), v).is_ok()
+	dates = ["", "0001-01-01", "00001-01-01", "02026-01-02", "10000-01-01", "2024-02-29", "2000-02-29", "275760-09-13", "275760-09-14", "2025-02-29", "1900-02-29", "0000-01-01", "999-01-01"].map(|v| keeps("date", [], v))
+	months = ["", "0001-01", "00001-01", "10000-01", "275760-09", "275760-10", "0000-01", "2026-13"].map(|v| keeps("month", [], v))
+	weeks = ["", "0001-W01", "00001-W01", "10000-W01", "2026-W53", "2020-W53", "2015-W53", "2004-W53", "275760-W37", "2025-W53", "2021-W53", "275760-W38", "2026-w53", "2026-W00", "2026-W54"].map(|v| keeps("week", [], v))
+	times = ["", "00:00", "23:59", "12:34:00", "12:34:00.0", "12:34:00.500", "24:00", "12:60", "12:34:60", "12:34:56.1234"].map(|v| keeps("time", [], v))
+	dtls = ["", "0001-01-01T00:00", "10000-01-01T00:00", "2026-01-02T03:04", "2026-01-02T03:04:05", "2026-01-02T03:04:00.1", "2026-01-02T03:04:05.123", "275760-09-13T00:00", "2026-01-02 03:04", "2026-01-02t03:04", "2026-01-02T03:04:00", "2026-01-02T03:04:00.0", "2026-01-02T03:04:05.50", "00001-01-01T00:00", "02026-01-02T03:04", "275760-09-13T00:01"].map(|v| keeps("datetime-local", [], v))
+	colors = ["#000000", "#abcdef", "", "#ABCDEF", "#abc", "red"].map(|v| keeps("color", [], v))
+	# Range step base: when min is absent, falls back to value attribute (3), not 0.
+	range_step_base = ["0", "1", "2", "3", "4", "5"].map(|v| keeps("range", [("value", "3"), ("step", "2")], v))
+	range_min_wins = ["2", "3", "4", "5"].map(|v| keeps("range", [("min", "0"), ("value", "3"), ("step", "2")], v))
+	range_bad_val = ["0", "1", "2"].map(|v| keeps("range", [("value", "abc"), ("step", "2")], v))
+	range_float_val = ["0", "2", "3", "4"].map(|v| keeps("range", [("value", "3.5"), ("step", "2")], v))
+	range_any = ["0", "3", "10", "11", "-1"].map(|v| keeps("range", [("min", "0"), ("max", "10"), ("step", "Any")], v))
+	range_neg = ["-10", "-7", "-1", "0", "2", "8", "9", "10"].map(|v| keeps("range", [("min", "-10"), ("max", "10"), ("step", "3")], v))
+	{ dates, months, weeks, times, dtls, colors, range_step_base, range_min_wins, range_bad_val, range_float_val, range_any, range_neg } == {
+		dates: [True, True, True, True, True, True, True, True, False, False, False, False, False],
+		months: [True, True, True, True, True, False, False, False],
+		weeks: [True, True, True, True, True, True, True, True, True, False, False, False, False, False, False],
+		times: [True, True, True, True, True, True, False, False, False, False],
+		dtls: [True, True, True, True, True, True, True, True, False, False, False, False, False, False, False, False],
+		colors: [True, True, False, False, False, False],
+		range_step_base: [False, True, False, True, False, True],
+		range_min_wins: [True, False, True, False],
+		range_bad_val: [True, False, True],
+		range_float_val: [False, False, False, False],
+		range_any: [True, True, True, False, False],
+		range_neg: [True, True, True, False, True, True, False, False],
+	}
+}
+
+## Assignment controls expose browser defaults (#000000 for color, 50 for
+## range), stay excluded from text_control (so blur emits no duplicate change),
+## ignore maxlength, honor readonly only on date/time types, grant no user
+## activation, and dispatch input then change even on same-value or empty fills.
+expect {
+	program = pointer_probe({})
+	base = SpecRunner.mount_in(program, {})
+	hs = [
+		{ event: "focus", handler: 1, kind: 1, policies: 0 },
+		{ event: "input", handler: 2, kind: 1, policies: 0 },
+		{ event: "change", handler: 3, kind: 1, policies: 0 },
+		{ event: "blur", handler: 4, kind: 1, policies: 0 },
+	]
+	add = |dom, rn, attrs| {
+		(d, i) = Dom.add_node(dom, { ..Dom.empty_node, tag: "input", rn, attrs: Dom.attributes(attrs), hs })
+		(Dom.bind(Dom.insert(d, d.root, i, Err(End)), rn, i), i)
+	}
+	(d1, date_i) = add(base.dom, 1, [("type", "date"), ("aria-label", "Date"), ("maxlength", "3")])
+	(d2, color_i) = add(d1, 2, [("type", "color"), ("aria-label", "Color"), ("readonly", "")])
+	(d3, range_i) = add(d2, 3, [("type", "range"), ("aria-label", "Range"), ("readonly", "")])
+	(d4, ro_date_i) = add(d3, 4, [("type", "date"), ("aria-label", "RO Date"), ("readonly", "")])
+	(d5, text_i) = add(d4, 5, [("type", "text"), ("aria-label", "Text")])
+	s0 = { ..base, dom: d5 }
+	defaults = (SpecRunner.value_of(s0.dom, color_i), SpecRunner.value_of(s0.dom, range_i))
+	not_text = SpecRunner.assignable.all(|kind| !SpecRunner.text_control({ ..Dom.empty_node, tag: "input", attrs: Dom.attributes([("type", kind)]) }))
+	# Empty-to-empty on date still dispatches focus, input, change; grants no activation.
+	s1 = SpecRunner.one(program, s0, Fill(Label("Date"), ""))?
+	# Filling date with a valid value (ignoring maxlength=3) dispatches input then change.
+	s2 = SpecRunner.one(program, s1, Fill(Label("Date"), "2026-01-02"))?
+	# Same-value fill still dispatches input then change.
+	s3 = SpecRunner.one(program, s2, Fill(Label("Date"), "2026-01-02"))?
+	# Blurring date emits blur ONLY — never a duplicate change.
+	s4 = SpecRunner.one(program, s3, Blur(Label("Date")))?
+	# Color and range ignore readonly; ro_date refuses readonly; malformed refuses before focus.
+	s5 = SpecRunner.one(program, s4, Fill(Label("Color"), "#123456"))?
+	s6 = SpecRunner.one(program, s5, Fill(Label("Range"), "75"))?
+	ro_refused = SpecRunner.one(program, s6, Fill(Label("RO Date"), "2026-01-02")).is_err()
+	bad_refused = SpecRunner.one(program, s6, Fill(Label("Date"), "2025-02-29")).is_err()
+	# None of the assignment fills granted any user activation; typing fill still does.
+	no_act = !s6.browser.sticky_activation and !s6.browser.close_watchers.history_action_activation
+	s7 = SpecRunner.one(program, s6, Fill(Label("Text"), "hi"))?
+	text_act = s7.browser.sticky_activation and s7.browser.close_watchers.history_action_activation
+	events_until_blur = s4.inst.map(|e| (e.handler, Str.from_utf8(e.payload) ?? "?"))
+	{
+		defaults,
+		not_text,
+		events_until_blur,
+		ro_refused,
+		bad_refused,
+		no_act,
+		text_act,
+		date_val: SpecRunner.value_of(s6.dom, date_i),
+		color_val: SpecRunner.value_of(s6.dom, color_i),
+		range_val: SpecRunner.value_of(s6.dom, range_i),
+		text_val: SpecRunner.value_of(s7.dom, text_i),
+		ro_unfocused: ro_date_i != 0,
+	} == {
+		defaults: ("#000000", "50"),
+		not_text: True,
+		events_until_blur: [(1, ""), (2, ""), (3, ""), (2, "2026-01-02"), (3, "2026-01-02"), (2, "2026-01-02"), (3, "2026-01-02"), (4, "2026-01-02")],
+		ro_refused: True,
+		bad_refused: True,
+		no_act: True,
+		text_act: True,
+		date_val: "2026-01-02",
+		color_val: "#123456",
+		range_val: "75",
+		text_val: "hi",
+		ro_unfocused: True,
+	}
+}
+
+## Assignment fill reads live state after focus and input handlers: removing
+## the control during focus or input stops subsequent events, retyping it
+## during focus refuses assignment, and mutating its value after blur during
+## input delivers the live value to change.
+expect {
+	base_program = pointer_probe({})
+	# Handler 10: focus removes node 1. Handler 11: focus retypes node 2 to text.
+	# Handler 20: input removes node 3. Handler 21: input blurs node 4 and sets its value to "2026-01-09".
+	remove_cmd = |id| SpecRunner.put_u32([0, 5], id)
+	retype_text_cmd = |id| SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_u32([0, 9], id).append(3), ""), "type").append(1), "text")
+	blur_and_write = [0].concat(SpecRunner.put_u32([18, 2], 4)).concat(SpecRunner.put_str(SpecRunner.put_u32([21], 4).append(1), "2026-01-09"))
+	program = {
+		..base_program,
+		event: |seen, _buf, _work, _node, handler, payload| {
+			cmds = match handler {
+				10 => remove_cmd(1)
+				11 => retype_text_cmd(2)
+				20 => remove_cmd(3)
+				21 => blur_and_write
+				_ => []
+			}
+			(seen.append({ handler, payload }), cmds, List.repeat(0.U8, 8))
+		},
+	}
+	base = SpecRunner.mount_in(program, {})
+	add = |dom, rn, label, hs| {
+		(d, i) = Dom.add_node(dom, { ..Dom.empty_node, tag: "input", rn, attrs: Dom.attributes([("type", "date"), ("aria-label", label)]), hs })
+		Dom.bind(Dom.insert(d, d.root, i, Err(End)), rn, i)
+	}
+	d1 = add(base.dom, 1, "FocusRemove", [{ event: "focus", handler: 10, kind: 1, policies: 0 }, { event: "input", handler: 99, kind: 1, policies: 0 }, { event: "change", handler: 98, kind: 1, policies: 0 }])
+	d2 = add(d1, 2, "FocusRetype", [{ event: "focus", handler: 11, kind: 1, policies: 0 }, { event: "input", handler: 97, kind: 1, policies: 0 }])
+	d3 = add(d2, 3, "InputRemove", [{ event: "input", handler: 20, kind: 1, policies: 0 }, { event: "change", handler: 96, kind: 1, policies: 0 }])
+	d4 = add(d3, 4, "InputMutate", [{ event: "input", handler: 21, kind: 1, policies: 0 }, { event: "change", handler: 22, kind: 1, policies: 0 }])
+	s0 = { ..base, dom: d4 }
+	r1 = SpecRunner.one(program, s0, Fill(Label("FocusRemove"), "2026-01-02"))?
+	r2_err = SpecRunner.one(program, s0, Fill(Label("FocusRetype"), "2026-01-02")).is_err()
+	r3 = SpecRunner.one(program, s0, Fill(Label("InputRemove"), "2026-01-02"))?
+	r4 = SpecRunner.one(program, s0, Fill(Label("InputMutate"), "2026-01-02"))?
+	{
+		focus_remove: r1.inst.map(|e| e.handler),
+		focus_retype_refused: r2_err,
+		input_remove: r3.inst.map(|e| e.handler),
+		input_mutate: r4.inst.map(|e| (e.handler, Str.from_utf8(e.payload) ?? "?")),
+	} == {
+		focus_remove: [10],
+		focus_retype_refused: True,
+		input_remove: [20],
+		input_mutate: [(21, "2026-01-02"), (22, "2026-01-09")],
+	}
 }

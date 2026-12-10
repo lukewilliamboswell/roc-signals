@@ -94,8 +94,7 @@ WritesApp := [Writes].{
 						[],
 						[
 							Engine.each(
-								Engine.const(["r1", "r2"]),
-								|k| k,
+								Engine.const(Engine.Rows.distinct(["r1", "r2"], |k| k)),
 								|row| Engine.element(
 									"li",
 									[],

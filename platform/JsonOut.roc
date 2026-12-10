@@ -31,7 +31,7 @@ JsonOut := [].{
 			}
 		}
 		$out = $out.append('"')
-		Str.from_utf8($out) ?? crash "JsonOut.quote produced invalid UTF-8 from valid UTF-8"
+		Str.from_utf8($out) ?? crash "internal: JsonOut.quote produced invalid UTF-8 from valid UTF-8"
 	}
 
 	## Escape one control-byte nibble as a lowercase JSON hexadecimal digit.

@@ -270,13 +270,37 @@ Release := [].{
 	notes = |version, bundle_url, { compiler, tooling }|
 		\\# Roc Signals ${version}
 		\\
+		\\## Breaking: typed safety upgrades across views, tables, timers and requests
+		\\
+		\\Runtime data can no longer poison an app on duplicate `each` keys, tied table-view sort keys, zero timer/interval periods, oversized HTTP/upload/worker responses, repeated storage-write failures, or malformed synthetic pointer events. Rebuild modules with this release's protocol 26 runtime, startup helper and worker.
+		\\
+		\\- **Keyed `Engine.Rows` for `each` and `Html.select`:** `Engine.each` and `Html.select` now take `Signal(ctx, Engine.Rows(item))` instead of a plain list and key function. Construct rows with `Engine.Rows.from_list` (returning `Err(DuplicateKey(key))` at the door), `Engine.Rows.distinct` (keeping the first item per key), or `Engine.Rows.by_position`.
+		\\- **Total-order table views:** A table assigns each key a monotonic entry serial when it enters (preserved by `put` and `update`, renewed on remove+reinsert). `Engine.QueryPlan` is now `{ keep : k, v -> Bool, sort : k, v -> s }` ordered by `s.order_relative_to`, breaking equal-sort ties by entry serial so tied sort values never poison. `QueryPlan.compare` and `Engine.sort_by` are removed.
+		\\- **Removed-row reads and stale orphans:** Reading a drawn row removed by a keyed operation in the same turn (`also` chains, `on_cleanup`) falls back to the turn's recorded earlier row instead of poisoning. Orphaned row reactions carry the row's `{ epoch, serial }` stamp and are skipped if the key left the table, was removed and re-inserted, or was replaced by a whole table rewrite.
+		\\- **Non-zero `Engine.Milliseconds` and chunked long timers:** Timeouts (`Ms(Milliseconds)`) and `Engine.interval` now require `Engine.Milliseconds`, rejecting `0` while compiling and validating computed values with `Engine.Milliseconds.from_u32`. Timers and intervals longer than 2,147,483,647 ms are scheduled in bounded chunks in the browser runtime instead of crashing.
+		\\- **Bounded HTTP, upload and worker responses:** `HttpProps` and `UploadProps` gain `max_bytes : U64 ?? 8388608` (capped by `maxFileBytes`); `HttpFailure` and `HttpError` gain `TooLarge`, answered by a streaming reader without exhausting Wasm memory. Worker answers exceeding `maxOutputBytes` fail as `WorkLost(ResourceLimit)`.
+		\\- **Typed request builders:** `Engine.raw` and `Engine.ask_of` leave the public API; `Engine.gather` now takes `(input -> Ask(output, error))`.
+		\\- **Internal fault class (class 8):** Protocol 26 appends `"internal"` as fault class 8 (`WorkFault.Internal`), distinguishing platform invariant bugs from `app_crash`. Every crash literal in `engine/` and `platform/` carries a host fault prefix, enforced by `check`.
+		\\
+		\\## Engine performance and non-terminal service frames
+		\\
+		\\- **256-cell exact read signatures and zero-copy `Engine.state`:** Store-cell read signatures widen from 64 bits to 256 exact bits (4 inline words, zero heap allocation), eliminating mod-64 false-positive wakeups for medium and large stores. `Root(store)` is transiently boxed across turns so nested `Engine.state` / `Row` / `ViewRow` traversals never copy large stores by value, and layer sites skip passes that do not intersect their reads.
+		\\- **Platform-defined non-terminal service frames:** `Services.Outcome` delivers non-final frames as `Update({ tag, payload, handles })` beside `Answered`. Downstream platforms can fold non-final updates into custom `resource` and `gather` layers via `EngineHost.follow_with`, `follow_when_with`, `resource_with_updates`, `resource_at_with_updates`, `gather_with` and `with_updates`, preserving previous answers while newer requests run and discarding superseded updates. Existing `Engine.Remote`, `JobState` and HTTP `Transfer` callers are unchanged.
+		\\
+		\\## Runtime containment, spec runner conformance and dev servers
+		\\
+		\\- **Call-stack exhaustion containment:** Stack exhaustion in the browser (`RangeError` / shadow-stack traps) and in native worker child processes (`sigaltstack` on POSIX, `EXCEPTION_STACK_OVERFLOW` on Windows) is classified as `resource_limit` (`WorkLost(ResourceLimit)`) rather than `executor`.
+		\\- **Coalesced storage-write failures and synthetic pointer safety:** Storage-write failures coalesce in place per `(subscription, store, key)` in both the browser runtime and native spec runner instead of poisoning past 4,096 refused writes. Malformed script-dispatched pointer events (such as `new Event("pointerdown")`) are ignored cleanly and counted (`page.pointerRefused`).
+		\\- **Spec runner assignment `fill` and close watcher manager:** `fill` now supports `date`, `time`, `datetime-local`, `month`, `week`, `color` and `range` inputs in both runners with exact calendar, canonicalization and range step-base validation, separate `input` and `change` turns, no duplicate blur `change` and no user activation. Modal dialog `Escape` cancellation follows HTML's close watcher manager model in both runners.
+		\\- **HTTP byte ranges in development servers:** `www/serve.mjs` and `signals.roc serve` support single byte-range requests (`206 Partial Content`, `416 Range Not Satisfiable`, `Accept-Ranges: bytes`, `Content-Range`, body-free `HEAD`) and native media MIME types including `video/webm`.
+		\\
 		\\## Standalone Roc engine and Web platform
 		\\
 		\\The pure Roc engine ships as a separate package. Web apps continue to import `pf.Engine` and the other Web modules from the platform bundle. The Web bundle resolves its engine from this same release. Other platforms can depend on the engine package directly.
 		\\
 		\\## Keyed selections and ordered tables
 		\\
-		\\Use `Engine.keyed`, `Engine.keyed_maybe` and `Engine.keyed_table` to read selections by row key. A table view's row callbacks now use `Engine.ViewRow` for their context. Update explicit row type annotations when migrating.
+		\\Use `Engine.keyed`, `Engine.keyed_maybe` and `Engine.keyed_table` to read selections by row key. A table view's row callbacks use `Engine.ViewRow` for their context.
 		\\
 		\\`Engine.OrderedTable` keeps an explicit order. Use `Engine.ordered_table` for the store cell and `Engine.ordered_view` or `Engine.ordered_view_where` to draw a window of its rows. Its inverse operations restore both rows and their order.
 		\\
@@ -298,17 +322,17 @@ Release := [].{
 		\\
 		\\Checked markup uses published roc-parser 6.0.0-rc.5. Contributor fuzz checks use roc-star 0.9.0 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
 		\\
-		\\## Breaking: checked links and typed clicks
+		\\## Checked links and typed clicks
 		\\
-		\\`Html.link` now requires `Web.Link`. Literal destinations are checked during compilation; computed destinations use `Web.Link.from_str` and explicitly handle `UnsupportedScheme`. `Html.href` and `Html.href_s` support custom layouts and explicit absence. Raw attributes keep their semantics.
+		\\`Html.link` requires `Web.Link`. Literal destinations are checked during compilation; computed destinations use `Web.Link.from_str` and explicitly handle `UnsupportedScheme`. `Html.href` and `Html.href_s` support custom layouts and explicit absence. Raw attributes keep their semantics.
 		\\
-		\\`Engine.on_click` and button helpers receive `Engine.Click`, carrying modifiers and nearest-link authored href, target and download presence. Use `on_click_with` for synchronous policies. Generic `on("click", ...)` retains its text payload. Rebuild modules with this release's protocol 24 runtime, startup helper and worker.
+		\\`Engine.on_click` and button helpers receive `Engine.Click`, carrying modifiers and nearest-link authored href, target and download presence. Use `on_click_with` for synchronous policies. Generic `on("click", ...)` retains its text payload.
 		\\
 		\\`Html.unsafe_html` imports HTML into a stable wrapper without escaping, validation or sanitization. Imported descendants are opaque to specs and receive no engine lifecycle. Pictures containing the wrapper are refused, including empty initial content.
 		\\
 		\\## Debug output
 		\\
-		\\A deployed app containing `dbg` now prints its values on the browser console. Remove each `dbg` before deploying; optimized builds retain it and warn. Mount with `dbg: "off"` to silence values and keep them off faults, but formatting still costs work.
+		\\A deployed app containing `dbg` prints its values on the browser console. Remove each `dbg` before deploying; optimized builds retain it and warn. Mount with `dbg: "off"` to silence values and keep them off faults, but formatting still costs work.
 		\\
 		\\## Upgrading specs
 		\\

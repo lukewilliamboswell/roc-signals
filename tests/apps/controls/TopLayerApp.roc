@@ -30,8 +30,11 @@ TopLayerApp := [].{
 	guard_events = |g| "${g.keys.to_str()}|${g.cancels.to_str()}|${g.closes.to_str()}"
 
 	view : {} -> Elem(Root)
-	view = |_| Engine.state(
-		{ modal: { open: False, closes: 0.U64, toggles: 0.U64 }, inline: False, ignored: False, prevent: False, pop_a: False, pop_b: False, manual: False, initial: True, rows: ["a", "b"], row_open: False, row_modal: False, dismissable: [], requests: Engine.outbox({}), log: "", guard: { open: False, blocks: False, keys: 0.U64, cancels: 0.U64, closes: 0.U64 }, ticked: False, typed: "", choice: "one" },
+	view = |_| TopLayerApp.view_with({ script_open: False })
+
+	view_with : { script_open : Bool } -> Elem(Root)
+	view_with = |props| Engine.state(
+		{ modal: { open: False, closes: 0.U64, toggles: 0.U64 }, inline: False, ignored: False, prevent: props.script_open, pop_a: False, pop_b: False, manual: False, initial: True, rows: ["a", "b"], row_open: False, row_modal: False, dismissable: [], requests: Engine.outbox({}), log: "", guard: { open: False, blocks: False, keys: 0.U64, cancels: 0.U64, closes: 0.U64 }, ticked: False, typed: "", dated: "", choice: "one" },
 		|st| Engine.element(
 			"section",
 			[],
@@ -86,10 +89,11 @@ TopLayerApp := [].{
 						Html.button("Prevented disabled", [Html.disabled(Engine.const(True))], Engine.does([])),
 						Html.checkbox(Engine.const("Prevented box"), st.signal().map(|s| s.ticked), [], st.set_value(|s, ticked| { ..s, ticked })),
 						Html.text_input(Engine.const("Prevented text"), "text", st.signal().map(|s| s.typed), [], st.set_value(|s, typed| { ..s, typed })),
+						Html.text_input(Engine.const("Prevented date"), "date", st.signal().map(|s| s.dated), [], st.set_value(|s, dated| { ..s, dated })),
 						Html.select(
 							Engine.const("Prevented choice"),
 							st.signal().map(|s| s.choice),
-							Engine.const(["one", "two"]),
+							Engine.const(Engine.Rows.distinct(["one", "two"], |c| c)),
 							{ key: |c| c, label: |c| c },
 							[],
 							st.set_value(
@@ -141,8 +145,7 @@ TopLayerApp := [].{
 				Html.button("Remove shown rows", [], st.update(|s| { ..s, rows: [], row_open: False })),
 				Html.button("Restore shown rows", [], st.update(|s| { ..s, rows: ["a", "b"] })),
 				Engine.each(
-					st.signal().map(|s| s.rows),
-					|key| key,
+					st.signal().map(|s| Engine.Rows.distinct(s.rows, |key| key)),
 					|row| Engine.element(
 						"div",
 						[],
@@ -155,8 +158,7 @@ TopLayerApp := [].{
 				# itself: dismissing the popover deletes its row in the same turn.
 				Html.button("Show dismissable rows", [], st.update(|s| { ..s, dismissable: ["x"] })),
 				Engine.each(
-					st.signal().map(|s| s.dismissable),
-					|key| key,
+					st.signal().map(|s| Engine.Rows.distinct(s.dismissable, |key| key)),
 					|row| Engine.element(
 						"div",
 						[],
@@ -167,8 +169,7 @@ TopLayerApp := [].{
 				),
 				Html.button("Open row modal", [], st.update(|s| { ..s, row_modal: True })),
 				Engine.each(
-					st.signal().map(|s| s.rows),
-					|key| key,
+					st.signal().map(|s| Engine.Rows.distinct(s.rows, |key| key)),
 					|row| Engine.element(
 						"div",
 						[],

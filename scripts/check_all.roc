@@ -122,6 +122,7 @@ main! = |raw_args| {
 	$run = stage!(plan, $run, "spec lists", || SpecSuite.listing!())?
 	$run = stage!(plan, $run, "platform JavaScript sizes", || Sizes.check_runtime!({ root: o.root, node: o.node }))?
 	$run = stage!(plan, $run, "platform packages", || platform_packages!(o.root))?
+	$run = stage!(plan, $run, "crash prefixes", || Checks.crash_prefixes!(o))?
 	$run = stage!(
 		plan,
 		$run,

@@ -22,7 +22,8 @@ CompilerProfile :: [].{
 	build_cache = |compiler| build_cache_in(rows, compiler)
 
 	## Lowering flags for an affected app on this exact compiler: an
-	## `app-lowering` row applies to every build of the app, and a
+	## `app-lowering` row applies to every build of the app, a
+	## `native-lowering` row to its native builds, and a
 	## `wasm-dev-lowering` row only to its development Wasm build.
 	app_lowering : Str, Str, { target : Str, opt : Str } -> List(Str)
 	app_lowering = |compiler, main, profile| app_lowering_in(rows, compiler, main, profile)
@@ -55,8 +56,9 @@ build_cache_in = |table, compiler| match table.find_first(|row| row.compiler == 
 
 app_lowering_in : List(Row), Str, Str, { target : Str, opt : Str } -> List(Str)
 app_lowering_in = |table, compiler, main, profile| {
+	is_native = profile.target != "wasm32"
 	wasm_dev = profile.target == "wasm32" and profile.opt == "dev"
-	match table.find_first(|row| row.compiler == compiler and row.requested == main and (row.target == "app-lowering" or (wasm_dev and row.target == "wasm-dev-lowering"))) {
+	match table.find_first(|row| row.compiler == compiler and row.requested == main and (row.target == "app-lowering" or (is_native and row.target == "native-lowering") or (wasm_dev and row.target == "wasm-dev-lowering"))) {
 		Ok(row) => [row.effective]
 		Err(_) => []
 	}
@@ -97,6 +99,7 @@ fixture = read_rows(
 			"nightly-old\tnative-walk\tspeed\tsize\tissue-walk",
 			"nightly-old\tapp-build\tcache\t--no-cache\tissue-cache",
 			"nightly-old\tapp-lowering\texamples/log-explorer/main.roc\t--specialize=yes\tissue-lowering",
+			"nightly-old\tnative-lowering\ttests/apps/native-only/main.roc\t--specialize=yes\tissue-native",
 			"nightly-old\twasm-dev-lowering\ttests/apps/workers/main.roc\t--specialize=yes\tissue-stack",
 		],
 		"\n",
@@ -105,7 +108,7 @@ fixture = read_rows(
 
 ## The checked-in table parses, and each row names a purpose a lookup reads.
 expect {
-	purposes = ["wasm32", "native-fuzz", "native-walk", "app-build", "app-lowering", "wasm-dev-lowering"]
+	purposes = ["wasm32", "native-fuzz", "native-walk", "app-build", "app-lowering", "native-lowering", "wasm-dev-lowering"]
 	read_rows(profile_data).is_ok() and rows.all(|row| purposes.contains(row.target))
 }
 
@@ -152,18 +155,22 @@ expect {
 expect build_cache_in(fixture, "nightly-old") == { flags: ["--no-cache"], notice: "SKIP cached app builds on nightly-old: issue-cache; using --no-cache." }
 	and build_cache_in(fixture, "nightly-next") == { flags: [], notice: "" }
 
-## An app-lowering row reaches every build of its app; a development-Wasm
-## row keeps the app's native and shipping build flags.
+## An app-lowering row reaches every build of its app; a native-lowering row
+## reaches only native builds; a development-Wasm row keeps the app's native
+## and shipping build flags.
 expect {
 	log = "examples/log-explorer/main.roc"
+	native_only = "tests/apps/native-only/main.roc"
 	workers = "tests/apps/workers/main.roc"
 	[
 		app_lowering_in(fixture, "nightly-old", log, { target: "wasm32", opt: "size" }),
 		app_lowering_in(fixture, "nightly-old", log, { target: "arm64mac", opt: "dev" }),
+		app_lowering_in(fixture, "nightly-old", native_only, { target: "wasm32", opt: "size" }),
+		app_lowering_in(fixture, "nightly-old", native_only, { target: "arm64mac", opt: "dev" }),
 		app_lowering_in(fixture, "nightly-old", "examples/counter/main.roc", { target: "wasm32", opt: "dev" }),
 		app_lowering_in(fixture, "nightly-old", workers, { target: "wasm32", opt: "dev" }),
 		app_lowering_in(fixture, "nightly-old", workers, { target: "wasm32", opt: "size" }),
 		app_lowering_in(fixture, "nightly-old", workers, { target: "arm64mac", opt: "dev" }),
 		app_lowering_in(fixture, "nightly-next", workers, { target: "wasm32", opt: "dev" }),
-	] == [["--specialize=yes"], ["--specialize=yes"], [], ["--specialize=yes"], [], [], []]
+	] == [["--specialize=yes"], ["--specialize=yes"], [], ["--specialize=yes"], [], ["--specialize=yes"], [], [], []]
 }

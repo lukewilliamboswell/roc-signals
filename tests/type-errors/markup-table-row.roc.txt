@@ -13,7 +13,7 @@ row = |item| {
 }
 
 main : Engine.Program
-main = Engine.program(|| Engine.element("table", [], [Engine.element("tbody", [], [Engine.each(Engine.const(["a", "b"]), |name| name, row)])]))
+main = Engine.program(|| Engine.element("table", [], [Engine.element("tbody", [], [Engine.each(Engine.const(Engine.Rows.distinct(["a", "b"], |name| name)), row)])]))
 
 ## The default mount constructs the row template and draws both rows.
 mounted : U64

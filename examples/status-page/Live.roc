@@ -116,7 +116,7 @@ Live :: {
 	}
 
 	## How often the chart is redrawn from the window while following.
-	redraw_ms : U32
+	redraw_ms : Engine.Milliseconds
 	redraw_ms = 250
 
 	## The chart catches up with the window.

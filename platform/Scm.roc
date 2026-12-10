@@ -199,7 +199,7 @@ Scm := [].{
 						return Err(Scm.bad(form, "press repeats ${modifier}"))
 					}
 					$mods = $mods.append(modifier)
-					$rest = Str.from_utf8($rest.to_utf8().drop_first(modifier.count_utf8_bytes() + 1)) ?? crash "Scm.key_press: ASCII prefix"
+					$rest = Str.from_utf8($rest.to_utf8().drop_first(modifier.count_utf8_bytes() + 1)) ?? crash "internal: Scm.key_press: ASCII prefix"
 				}
 			}
 		}
@@ -209,7 +209,7 @@ Scm := [].{
 			wanted = if entry.needs_shift {
 				"Shift+${entry.name}"
 			} else {
-				partner = Scm.key_table.find_first(|k| k.code == entry.code and k.needs_shift) ?? crash "Scm.key_press: shifted US partner"
+				partner = Scm.key_table.find_first(|k| k.code == entry.code and k.needs_shift) ?? crash "internal: Scm.key_press: shifted US partner"
 				"Shift+${partner.name}"
 			}
 			return Err(Scm.bad(form, "press ${chord}: write ${wanted}"))
@@ -282,7 +282,7 @@ Scm := [].{
 	## script failing (`executor`), as `Engine.WorkFault` has them (design.md,
 	## Appendix B, result tag 11). Spelled as design.md and the runtime spell
 	## the classes.
-	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
+	WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor, Internal]
 
 	## A named file handoff through the program's installed catalogue.
 	FileHandoff : { kind : Str, file : Str, access : [Designated, Data, Unreadable], count : U64 }
@@ -577,7 +577,7 @@ Scm := [].{
 		var $button = Main
 		var $modifiers = 0.U8
 		while !$rest.is_empty() {
-			key = $rest.first() ?? crash "Scm.pointer_place: options remain"
+			key = $rest.first() ?? crash "internal: Scm.pointer_place: options remain"
 			name = match key {
 				Sym(value, _) => value
 				_ => return Err(Scm.bad(key, "pointer options start with :at, :id, :button, :pointer or :modifiers"))
@@ -648,8 +648,7 @@ Scm := [].{
 	}
 
 	## An interval's period, as the engine can issue one: at least 1 ms, and
-	## at most 2147483647 ms, the longest a browser timer holds, past which
-	## the engine refuses an interval (`max_browser_timer_ms` in `Core.roc`), so a
+	## at most 4294967295 ms (`U32` max, the full `Milliseconds` range), so a
 	## step names exactly a period an interval can have and never one that
 	## wraps onto another. A period no live interval has fails at run time
 	## in both runners; one no interval can have fails here, at its position.
@@ -659,8 +658,8 @@ Scm := [].{
 		if n == 0 {
 			return Err(Scm.bad(sx, "the period must be at least 1 ms: no interval has a period of 0"))
 		}
-		if n > 2147483647 {
-			return Err(Scm.bad(sx, "the period must be at most 2147483647 ms, the longest an interval can have"))
+		if n > 4294967295 {
+			return Err(Scm.bad(sx, "the period must be at most 4294967295 ms, the longest an interval can have"))
 		}
 		Ok(n.to_u32_wrap())
 	}
@@ -1189,7 +1188,7 @@ Scm := [].{
 		Attribute(name) => { marker: ":never-written", name: Str.inspect(name), description: "an attribute", shows: "shows present", remedy: "show its name with expect-attr or expect-has-attr where the story writes it" }
 		Cleanup(name) => { marker: ":never-runs", name: Str.inspect(name), description: "a cleanup", shows: "shows running", remedy: "show its name with an expect-cleanup count of at least one" }
 		Interval(period) => { marker: ":never-started", name: period.to_str(), description: "an interval period", shows: "shows live", remedy: "show its period with tick-interval or an expect-interval count of at least one" }
-		Storage(_) => crash "Scm.story_facts: storage is checked against declarations and storage evidence"
+		Storage(_) => crash "internal: Scm.story_facts: storage is checked against declarations and storage evidence"
 	}
 
 	## Strip only the marker admitted by this family and arity. Positive
@@ -1569,7 +1568,7 @@ Scm := [].{
 	## position. A missing entry here is a parser implementation error and crashes
 	## instead of supplying a guessed argument.
 	arg : List(Sx), U64 -> Sx
-	arg = |args, i| args.get(i) ?? crash "Scm.arg: arity was checked first"
+	arg = |args, i| args.get(i) ?? crash "internal: Scm.arg: arity was checked first"
 
 	## Validate the visible/hidden keywords before environment resolution or
 	## report delivery. A misspelt state remains a source error rather than
@@ -1814,7 +1813,7 @@ Scm := [].{
 		while $end > $first and (bytes.get($end - 1) ?? ' ') <= ' ' {
 			$end = $end - 1
 		}
-		Str.from_utf8(bytes.sublist({ start: $first, len: $end - $first }).keep_if(|byte| !['\t', '\n', '\r'].contains(byte))) ?? crash "URL input preprocessing preserves UTF-8"
+		Str.from_utf8(bytes.sublist({ start: $first, len: $end - $first }).keep_if(|byte| !['\t', '\n', '\r'].contains(byte))) ?? crash "internal: Scm.location_input: URL input preprocessing preserves UTF-8"
 	}
 
 	## Whether a preprocessed reference starts with a URL scheme (`mailto:`,
@@ -2624,7 +2623,7 @@ Scm := [].{
 
 	## Every work fault by its spelling.
 	work_faults : List((Str, WorkFault))
-	work_faults = [("contract", Contract), ("resource_limit", ResourceLimit), ("out_of_memory", OutOfMemory), ("app_crash", AppCrash), ("expect_failed", ExpectFailed), ("unavailable", Unavailable), ("executor", Executor)]
+	work_faults = [("contract", Contract), ("resource_limit", ResourceLimit), ("out_of_memory", OutOfMemory), ("app_crash", AppCrash), ("expect_failed", ExpectFailed), ("unavailable", Unavailable), ("executor", Executor), ("internal", Internal)]
 
 	## Accept only the declared loss-of-worker fault vocabulary. A task's own
 	## failure remains its answer, so an invented failure spelling cannot be
@@ -2640,7 +2639,7 @@ Scm := [].{
 
 	## A work fault as a spec spells it.
 	work_fault_name : WorkFault -> Str
-	work_fault_name = |fault| Scm.work_faults.find_first(|(_, f)| f == fault).map_ok(|(n, _)| n) ?? crash "Scm.work_faults names every fault"
+	work_fault_name = |fault| Scm.work_faults.find_first(|(_, f)| f == fault).map_ok(|(n, _)| n) ?? crash "internal: Scm.work_faults names every fault"
 
 	## Assertions accept an attribute name as a bare word or quoted text and
 	## preserve it for the runner. This parser checks the argument kind without
@@ -2841,7 +2840,7 @@ Scm := [].{
 	activation_for : Op -> Activation
 	activation_for = |op| {
 		name = Scm.op_name(op)
-		(Scm.activation_table.find_first(|row| row.op == name) ?? crash "Scm.activation_for: missing activation row ${name}").grant
+		(Scm.activation_table.find_first(|row| row.op == name) ?? crash "internal: Scm.activation_for: missing activation row ${name}").grant
 	}
 
 	## The emitted vocabulary keeps replay from restating the step table.
@@ -2994,7 +2993,7 @@ Scm := [].{
 	to_json = |id, spec| {
 		fields = match Scm.spec_fields(id, spec) {
 			Object(items) => items
-			_ => crash "Scm.to_json: spec fields are an object"
+			_ => crash "internal: Scm.to_json: spec fields are an object"
 		}
 		Object(
 			fields.concat([
@@ -3454,7 +3453,7 @@ expect {
 		\\${problem_of("(test \"t\" (steps (expect-pending-work \"\" 1)))")}
 		\\${problem_of("(test \"t\" (steps (expect-pending-work filter 1)))")}
 	expected =
-		\\x.scm:1:31: unknown work fault crashed; a job is lost to contract, resource_limit, out_of_memory, app_crash, expect_failed, unavailable, executor
+		\\x.scm:1:31: unknown work fault crashed; a job is lost to contract, resource_limit, out_of_memory, app_crash, expect_failed, unavailable, executor, internal
 		\\x.scm:1:31: the work fault must be a bare word, got "app_crash"
 		\\x.scm:1:18: lose-work takes 2 argument(s), got 1
 		\\x.scm:1:33: the effect occurrence must be a non-negative integer, got -1
@@ -3474,23 +3473,21 @@ expect problem_of("(test \"t\"\n  (steps\n    (click (label \"a\"))\n    (frobni
 expect {
 	actual = [
 		problem_of("(test \"t\" (steps (tick-interval 4294968296)))"),
-		problem_of("(test \"t\" (steps (tick-interval 2147483648)))"),
 		problem_of("(test \"t\" (steps (tick-interval 0)))"),
 		problem_of("(test \"t\" (steps (expect-interval 4294967296 1)))"),
 		problem_of("(test \"t\" (steps (tick-interval 7) (tick-interval-if-active 0)))"),
 	]
 	expected = [
-		"x.scm:1:33: the period must be at most 2147483647 ms, the longest an interval can have",
-		"x.scm:1:33: the period must be at most 2147483647 ms, the longest an interval can have",
+		"x.scm:1:33: the period must be at most 4294967295 ms, the longest an interval can have",
 		"x.scm:1:33: the period must be at least 1 ms: no interval has a period of 0",
-		"x.scm:1:35: the period must be at most 2147483647 ms, the longest an interval can have",
+		"x.scm:1:35: the period must be at most 4294967295 ms, the longest an interval can have",
 		"x.scm:1:61: the period must be at least 1 ms: no interval has a period of 0",
 	]
 	actual == expected
 }
 
 ## The longest period parses as itself, and so does the shortest.
-expect Scm.parse("(test \"t\" (steps (tick-interval 2147483647) (expect-interval 1 0 :never-started)))").map_ok(|spec| spec.steps.map(|st| st.op)) == Ok([TickInterval(2147483647), ExpectInterval({ period_ms: 1, count: 0 })])
+expect Scm.parse("(test \"t\" (steps (tick-interval 4294967295) (expect-interval 1 0 :never-started)))").map_ok(|spec| spec.steps.map(|st| st.op)) == Ok([TickInterval(4294967295), ExpectInterval({ period_ms: 1, count: 0 })])
 
 ## A setup file the browser runner could not give the app exactly is refused
 ## where it is declared: a name that cannot be written to disk for
@@ -3837,7 +3834,7 @@ expect {
 	keys = spec.steps.map(
 		|step| match step.op {
 			Press(p) => p.key
-			_ => crash "space test contains only press steps"
+			_ => crash "internal: Scm.expect: space test contains only press steps"
 		},
 	)
 	{ plain: keys.get(0) == keys.get(1), shifted: keys.get(2) == keys.get(3), shift: (keys.get(2)?).shift } == { plain: Bool.True, shifted: Bool.True, shift: Bool.True }
@@ -4306,10 +4303,10 @@ expect {
 	]
 	families.all(
 		|family| {
-			negative = Scm.parse("(test \"negative\"\n (steps\n  ${family.negative}))") ?? crash "negative fixture"
-			positive = Scm.parse("(test \"positive\" (steps ${family.positive}))") ?? crash "positive fixture"
+			negative = Scm.parse("(test \"negative\"\n (steps\n  ${family.negative}))") ?? crash "internal: Scm.expect: negative fixture"
+			positive = Scm.parse("(test \"positive\" (steps ${family.positive}))") ?? crash "internal: Scm.expect: positive fixture"
 			missing = Scm.suite_problems([negative])
-			Scm.suite_problems([negative, positive]).is_empty() and Scm.suite_problems([positive, negative]).is_empty() and missing.len() == 1 and (missing.first() ?? crash "missing problem").problem.pos == { line: 3, column: 3 }
+			Scm.suite_problems([negative, positive]).is_empty() and Scm.suite_problems([positive, negative]).is_empty() and missing.len() == 1 and (missing.first() ?? crash "internal: Scm.expect: missing problem").problem.pos == { line: 3, column: 3 }
 		},
 	) and {
 		typo = Scm.parse("(test \"typo\" (steps (expect-absent (role button :name \"Delte\") :never-drawn)))")?

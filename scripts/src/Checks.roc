@@ -143,6 +143,9 @@ Checks := [].{
 			{ name: "link-scheme", expectation: Rejected(["unsupported link scheme", "javascript"]) },
 			{ name: "link-override", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["Html.link destination cannot be overridden", "Checked"] }) },
 			{ name: "timeout-zero", expectation: Rejected(["a timeout of Ms(0)"]) },
+			{ name: "interval-zero", expectation: Rejected(["Milliseconds must be at least 1"]) },
+			{ name: "raw-removed", expectation: Rejected(["raw"]) },
+			{ name: "ask-of-removed", expectation: Rejected(["ask_of"]) },
 			{ name: "port-float-key", expectation: Rejected(["parse_key_f64"]) },
 			{ name: "checkbox-text-payload", expectation: Rejected(["This string literal is being used where a non-string type is needed", "Bool"]) },
 			{ name: "select-text-payload", expectation: Rejected(["type mismatch", "[Chose(Str), NotOffered"]) },
@@ -159,7 +162,7 @@ Checks := [].{
 			{ name: "port-record-duplicate", expectation: ConstantCrash({ at: "registrations = Port.registrations(ports)", rules: ["port \"test/duplicate\" is declared twice"] }) },
 			{ name: "port-module-duplicate", expectation: ConstantCrash({ at: "main = program", rules: ["port \"test/across-modules\" is declared twice"] }) },
 			{ name: "port-record-data", expectation: ConstantCrash({ at: "registrations = Port.registrations(ports)", rules: ["Port.registrations: field \"actions.label\" is not a port"] }) },
-			{ name: "mount-table-order-same", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["two rows of a table view compare Same", "site /0"] }) },
+			{ name: "mount-table-order-same", expectation: Compiles },
 			{ name: "mount-table-key", expectation: ConstantCrash({ at: "Err(DuplicateKey(key)) => crash \"rows lists the key \${key.to_str()} twice\"", rules: ["rows lists the key 1 twice"] }) },
 			{ name: "mount-two-handlers", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"click\" event on one <button> at site /0 (element /, \"Save\")"] }) },
 			{ name: "mount-empty-row-handlers", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["two handlers", "row template", "site /0"] }) },
@@ -319,18 +322,16 @@ Checks := [].{
 			{ name: "popover-duplicate", rejection: "one static popover", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "popover-dynamic-popover", rejection: "one static popover", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "media-undeclared", rejection: "missing-media", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "table-order-same", rejection: "two rows of a table view compare Same", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "table-order-same", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "signal-text-manual-arity", rejection: "Signal.from_interpolation", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "keep-current-subscription", rejection: "keep_current cannot issue a subscription", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-latest", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-current", rejection: "service request forbids keep_current at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-resource", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "save-name", rejection: "File.save_as name must be a nonempty leaf name of at most 255 UTF-8 bytes (site /0)", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "interval-zero", rejection: "Interval(0) has no period", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "timer-overflow", rejection: "Timer(3000000000) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "interval-overflow", rejection: "Interval(2147483648) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "timer-overflow-boundary", rejection: "Timer(2147483648) exceeds 2147483647 ms", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "timeout-zero", rejection: "a timeout of Ms(0)", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "timer-overflow", rejection: "", prefix: "", code: 0, program: Contracts },
+			{ name: "interval-overflow", rejection: "", prefix: "", code: 0, program: Contracts },
+			{ name: "timer-overflow-boundary", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "raw-controlled-attributes", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "oracle-namespace", rejection: "unknown namespace kind", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "oracle-content-container", rejection: "invalid child container", prefix: "executor:", code: 70, program: Oracle },
@@ -690,6 +691,22 @@ Checks := [].{
 		if (code == 0) Ok([]) else Ok(["choose-files: a chosen file is not read from disk (see above)"])
 	}
 
+	## Every `crash "..."` literal in `engine/*.roc` and `platform/*.roc` must
+	## start with `contract:`, `resource_limit:`, or `internal:` (and `executor:`
+	## in the native command oracle `platform/Dom.roc`). Unprefixed crashes are
+	## misclassified by the host as `app_crash` instead of platform bugs.
+	crash_prefixes! : SpecSuite.Options => Try(List(Str), _)
+	crash_prefixes! = |o| {
+		var $files = []
+		for dir in ["engine", "platform"] {
+			for path in SpecSuite.roc_files!("${o.root}/${dir}")? {
+				rel = path.drop_prefix("${o.root}/")
+				$files = $files.append({ path: rel, text: Path.read_utf8!(Path.utf8(path))? })
+			}
+		}
+		Ok(crash_prefix_problems($files))
+	}
+
 	## Add a stage's problems to those a gate has collected. A stage that
 	## cannot run (a tool that will not start, a build that will not link)
 	## aborts the gate with its error instead; the problems collected before
@@ -831,4 +848,148 @@ declaration_failure = |{ bytes, id, expected }| {
 		return Err("the fixture initialized before refusing its declaration")
 	}
 	Ok(record.failure.message)
+}
+
+## Scan `engine/*.roc` and `platform/*.roc` source texts and refuse any
+## `crash "..."` literal lacking a host fault prefix (`contract:`,
+## `resource_limit:`, `internal:`, or `executor:` in `platform/Dom.roc`).
+crash_prefix_problems : List({ path : Str, text : Str }) -> List(Str)
+crash_prefix_problems = |files| {
+	var $problems = []
+	for { path, text } in files {
+		allow_executor = path == "platform/Dom.roc"
+		lines = text.split_on("\n")
+		var $line_no = 1.U64
+		for line in lines {
+			for message in line_crash_literals(line) {
+				valid =
+					message.starts_with("contract:")
+						or message.starts_with("resource_limit:")
+						or message.starts_with("internal:")
+						or (allow_executor and message.starts_with("executor:"))
+				if !valid {
+					$problems = $problems.append("${path}:${$line_no.to_str()}: unprefixed crash literal ${Str.inspect(message)}; prefix with contract:, resource_limit:, or internal:")
+				}
+			}
+			$line_no = $line_no + 1
+		}
+	}
+	$problems
+}
+
+## Extract the string body of every `crash "..."` expression on one source line,
+## ignoring `#` comments and plain string contents while still scanning `${...}`
+## interpolations.
+line_crash_literals : Str -> List(Str)
+line_crash_literals = |line| {
+	bytes = line.to_utf8()
+	length = bytes.len()
+	is_ident = |byte| (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or (byte >= '0' and byte <= '9') or byte == '_'
+	var $literals = []
+	var $index = 0.U64
+	# Stack of open interpolation brace depths; empty means top-level code.
+	var $brace_depths = []
+	var $in_string = False
+	while $index < length {
+		byte = bytes.get($index) ?? 0
+		if $in_string {
+			if byte == '\\' {
+				$index = $index + 2
+			} else if byte == '$' and (bytes.get($index + 1) ?? 0) == '{' {
+				$brace_depths = $brace_depths.append(1.U64)
+				$in_string = False
+				$index = $index + 2
+			} else if byte == '"' {
+				$in_string = False
+				$index = $index + 1
+			} else {
+				$index = $index + 1
+			}
+		} else if byte == '#' {
+			break
+		} else if byte == '"' {
+			$in_string = True
+			$index = $index + 1
+		} else if byte == '{' and !$brace_depths.is_empty() {
+			top = $brace_depths.last() ?? 1
+			$brace_depths = $brace_depths.drop_last(1).append(top + 1)
+			$index = $index + 1
+		} else if byte == '}' and !$brace_depths.is_empty() {
+			top = $brace_depths.last() ?? 1
+			if top <= 1 {
+				$brace_depths = $brace_depths.drop_last(1)
+				$in_string = True
+			} else {
+				$brace_depths = $brace_depths.drop_last(1).append(top - 1)
+			}
+			$index = $index + 1
+		} else if byte == 'c'
+			and ($index == 0 or !is_ident(bytes.get($index - 1) ?? 0))
+			and $index + 6 < length
+			and (bytes.get($index + 1) ?? 0) == 'r'
+			and (bytes.get($index + 2) ?? 0) == 'a'
+			and (bytes.get($index + 3) ?? 0) == 's'
+			and (bytes.get($index + 4) ?? 0) == 'h'
+			and ((bytes.get($index + 5) ?? 0) == ' ' or (bytes.get($index + 5) ?? 0) == '\t')
+			{
+				var $quote = $index + 5
+				while $quote < length and ((bytes.get($quote) ?? 0) == ' ' or (bytes.get($quote) ?? 0) == '\t') {
+					$quote = $quote + 1
+				}
+				if (bytes.get($quote) ?? 0) == '"' {
+					start = $quote + 1
+					var $scan = start
+					var $inner_depth = 0.U64
+					while $scan < length {
+						char_byte = bytes.get($scan) ?? 0
+						if $inner_depth > 0 {
+							if char_byte == '{' {
+								$inner_depth = $inner_depth + 1
+								$scan = $scan + 1
+							} else if char_byte == '}' {
+								$inner_depth = $inner_depth - 1
+								$scan = $scan + 1
+							} else if char_byte == '\\' {
+								$scan = $scan + 2
+							} else {
+								$scan = $scan + 1
+							}
+						} else if char_byte == '\\' {
+							$scan = $scan + 2
+						} else if char_byte == '$' and (bytes.get($scan + 1) ?? 0) == '{' {
+							$inner_depth = 1
+							$scan = $scan + 2
+						} else if char_byte == '"' {
+							break
+						} else {
+							$scan = $scan + 1
+						}
+					}
+					literal = Str.from_utf8_lossy(bytes.sublist({ start, len: $scan - start }))
+					$literals = $literals.append(literal)
+					$index = if ($scan < length) $scan + 1 else length
+				} else {
+					$index = $index + 5
+				}
+			} else {
+			$index = $index + 1
+		}
+	}
+	$literals
+}
+
+## Every crash literal in engine/ and platform/ requires a host fault prefix;
+## comments and plain strings are ignored, interpolations are scanned, and
+## platform/Dom.roc alone may also use executor:.
+expect {
+	good = { path: "engine/Core.roc", text: "# crash \"comment\"\nx = \"crash \\\"in string\\\"\"\na = crash \"contract: bad\"\nb = crash \"resource_limit: cap\"\nc = crash \"internal: Core.f: inv\"\n" }
+	bad = { path: "platform/Foo.roc", text: "a = crash \"bare\"\nb = \"x\${y ?? crash \"interp\"}\"\nc = crash \"executor: not dom\"\n" }
+	dom = { path: "platform/Dom.roc", text: "a = crash \"executor: wire\"\nb = crash \"bare dom\"\n" }
+	crash_prefix_problems([good, bad, dom])
+		== [
+			"platform/Foo.roc:1: unprefixed crash literal \"bare\"; prefix with contract:, resource_limit:, or internal:",
+			"platform/Foo.roc:2: unprefixed crash literal \"interp\"; prefix with contract:, resource_limit:, or internal:",
+			"platform/Foo.roc:3: unprefixed crash literal \"executor: not dom\"; prefix with contract:, resource_limit:, or internal:",
+			"platform/Dom.roc:2: unprefixed crash literal \"bare dom\"; prefix with contract:, resource_limit:, or internal:",
+		]
 }

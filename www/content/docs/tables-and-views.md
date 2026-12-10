@@ -72,32 +72,26 @@ What a write costs depends on the rows written, not on the size of the table.
 
 `query` is a value the site can compare: the filter and the order the user
 chose, the kind of thing a URL or a saved setting holds. `plan` turns it
-into a `QueryPlan(k, v, s)`, the three functions a table view needs:
+into a `QueryPlan(k, v, s)`, the two functions a table view needs:
 
 {{ sample(file="scores/Scores.roc", region="plan") }}
 
-`Engine.sort_by` takes `keep`, which selects rows, and `sort`, which gives a
-row's sort value. It compares that value by its type's `order_relative_to`,
-then breaks a tie by the key's own order. A table has no insertion order for
-ties to keep. The key's order must agree with its equality: `Same` exactly
-when the keys are equal.
+`keep` selects rows, and `sort` gives a row's sort value, compared by its
+type's `order_relative_to`. Ties where two sort values compare `Same` keep the
+order their keys entered the table, so the view's order is total by
+construction and two equal sort values never poison. A table has no display
+order of its own; it remembers only the order keys entered it, which breaks a
+view's ties. Keys need no order of their own.
 
 `Order.asc`, `Order.desc` and `Order.directed(value, descending)` keep both
 directions in one type. `Order.pair(first, second)` compares two priorities;
-nest pairs for more. `Order.utf8(text)` gives identifiers an explicit UTF-8
-byte order, with no allocation during comparison. It is not a reader's
-language-sensitive order: uppercase ASCII precedes lowercase, and different
-normalization forms stay different. Normalize at input when the app requires
-it, and give names an application-defined order when byte order is unsuitable.
-A nominal sort value can provide its own `order_relative_to`, just like a
-number does.
-
-The primitive `QueryPlan` also accepts an explicit `compare`, like
-`List.sort_with` beside `List.sort_by`. Use it for a key without its own order,
-such as `Str`. Its order must be total: `Same` identifies only a row's own
-sort value. Include the key wherever the sorted field can tie. Two rows can
-tie between the keyed writes of one event even when they do not tie before
-or after it; two different rows comparing `Same` are a contract error.
+nest pairs for more (for example, to break ties by key instead of entry order).
+`Order.utf8(text)` gives identifiers an explicit UTF-8 byte order, with no
+allocation during comparison. It is not a reader's language-sensitive order:
+uppercase ASCII precedes lowercase, and different normalization forms stay
+different. Normalize at input when the app requires it, and give names an
+application-defined order when byte order is unsuitable. A nominal sort value
+can provide its own `order_relative_to`, just like a number does.
 
 The query is data rather than the functions themselves because functions
 cannot be compared: given a record of functions, the site could not tell a

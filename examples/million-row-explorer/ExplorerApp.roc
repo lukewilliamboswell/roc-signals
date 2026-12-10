@@ -148,7 +148,7 @@ ExplorerApp := [].{
 						Html.select(
 							Engine.const("Live orders a second"),
 							cells.rate.signal(),
-							Engine.const(Explorer.rates),
+							Engine.const(Engine.Rows.distinct(Explorer.rates, |rate| rate.to_str())),
 							{ key: |rate| rate.to_str(), label: |rate| "${Explorer.grouped(rate.to_u64())} a second" },
 							[Engine.class("input")],
 							Engine.handle(Explorer.paced),

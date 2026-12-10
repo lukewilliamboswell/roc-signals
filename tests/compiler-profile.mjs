@@ -33,8 +33,9 @@ export function buildCache(compiler, table = rows) {
 }
 
 export function appLowering(compiler, main, { target, opt } = {}, table = rows) {
+  const isNative = target !== "wasm32";
   const wasmDev = target === "wasm32" && opt === "dev";
   const row = table.find(row => row.compiler === compiler && row.requested === main &&
-    (row.target === "app-lowering" || wasmDev && row.target === "wasm-dev-lowering"));
+    (row.target === "app-lowering" || isNative && row.target === "native-lowering" || wasmDev && row.target === "wasm-dev-lowering"));
   return row ? [row.effective] : [];
 }

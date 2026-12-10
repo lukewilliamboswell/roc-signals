@@ -232,20 +232,12 @@ Engine := [].{
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	table = SharedEngine.table
 
-	## The primitive form of a table-view plan: keep selects rows, sort gives
-	## their placement values, and compare orders those values. Prefer sort_by
-	## when the sort value and key have their own order. With an explicit
-	## comparator, Same must identify only one row, so include the key wherever
-	## a sorted field can tie, including between writes of one event.
+	## A table-view plan: `keep` selects rows, and `sort` gives the ordered
+	## value (`s.order_relative_to`) they are placed by. Ties where two rows
+	## have equal sort values keep the order their keys entered the table, so
+	## the view's order is total by construction and equal sort values never
+	## poison.
 	QueryPlan(k, v, s) : SharedEngine.QueryPlan(k, v, s)
-
-	## Build a plan from the sort value's own order, breaking ties by the key's
-	## own order. A table has no insertion order for ties to keep. The key's
-	## order must agree with its equality: Same exactly when the keys are equal.
-	## Use QueryPlan with an explicit compare for keys without an order.
-	sort_by : { keep : k, v -> Bool, sort : k, v -> s } -> QueryPlan(k, v, (s, k))
-		where [s.order_relative_to : s, s -> [Before, Same, After], k.order_relative_to : k, k -> [Before, Same, After]]
-	sort_by = SharedEngine.sort_by
 
 	## The part of a view that is drawn: `count` rows from position
 	## `start` of the view's order. A window that reaches past the last row
@@ -307,11 +299,12 @@ Engine := [].{
 	##
 	## A change of `query` to an unequal value, or a whole rewrite of the
 	## table, rebuilds the view in the size of the table; a change of
-	## `window` costs the two windows. A row removed from the table must
-	## not be read again by the handler that removed it: that is a
+	## `window` costs the two windows. Reading a drawn row after a keyed
+	## removal in the same turn falls back to the earlier row recorded in the
+	## turn's changes; a whole rewrite leaves no earlier row and stays a
 	## contract error.
 	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view = SharedEngine.table_view
 
 	## `table_view_counted(table, props, name, template)` is a `table_view`
@@ -339,7 +332,7 @@ Engine := [].{
 	## attribute belongs to the view: do not also set it on the element,
 	## or the two overwrite each other.
 	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view_counted = SharedEngine.table_view_counted
 
 	## Where a row goes in an [OrderedTable]: first, last, or just before or
@@ -566,14 +559,10 @@ Engine := [].{
 	## and keeps only a 2xx file body. File.fetch itself returns every status.
 	FetchError : FileInternal.FetchError
 
-	## Ask through a declared request/result protocol, retaining its reader once.
-	ask_of : asker, input -> Ask(output, error)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
-	ask_of = SharedEngine.ask_of
-
-	## Keep the whole Result union deliberately for a protocol-level reaction.
-	raw : Request -> Ask(Result, [])
-	raw = SharedEngine.raw
+	## A non-zero duration in milliseconds (1 to 4,294,967,295 ms). Numeric
+	## literals check this while compiling, so `Ms(0)` and `Engine.interval(0)`
+	## are compile errors; computed durations enter through `from_u32`.
+	Milliseconds : SharedEngine.Milliseconds
 
 	## Issue a command, which has no result, alongside a plan's typed asks.
 	command : Command -> Ask(output, error)
@@ -601,7 +590,7 @@ Engine := [].{
 	timer = WebEffects.timer
 
 	## Sample the wall clock on each interval tick until its site is disposed.
-	interval : U32 -> Ask(I64, [Refused])
+	interval : Milliseconds -> Ask(I64, [Refused])
 	interval = WebEffects.interval
 
 	## Queue a follow-up in this turn, answered with an empty value.
@@ -785,16 +774,23 @@ Engine := [].{
 	state : s, (State(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
 	state = SharedEngine.state
 
-	## `each(rows, key, template)` renders one row per item of `rows`, identified by
-	## `key(item)`. Rows are matched by key across updates: a surviving row is kept
+	## A list of items whose text keys are unique by construction, for `each`
+	## and `Html.select`. Build one from outside data with `Rows.from_list`
+	## (which answers `DuplicateKey(key)` rather than poisoning), keep the first
+	## item of each key with `Rows.distinct`, or key by 0-based position with
+	## `Rows.by_position`.
+	Rows(item) : SharedEngine.Rows(item)
+
+	## `each(rows, template)` renders one row per keyed item of `rows`.
+	## Rows are matched by key across updates: a surviving row is kept
 	## (and moved if needed) rather than rebuilt, a row whose item is unchanged does
 	## no work, and a changed item re-evaluates only that row's holes that read it.
 	##
 	## `template` runs once per site against a [RowRef] and must return a single
-	## element. A duplicate key is a contract error. A row may name an element
+	## element. Keys are unique by construction (`Rows`). A row may name an element
 	## with `ref_s`, usually from its key; reference names must be unique among
 	## live elements, and the empty name names nothing.
-	each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
+	each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 		where [item.is_eq : item, item -> Bool]
 	each = SharedEngine.each
 
@@ -966,9 +962,10 @@ Engine := [].{
 	FileError : FileInternal.FileError
 
 	## Why a `Work` request produced no answer: the worker's instance faulted
-	## running the job (`Contract`, `ResourceLimit`, `OutOfMemory`, `AppCrash`
-	## and `ExpectFailed`, the fault classes of an instance; `ResourceLimit`
-	## also when the page has no room for the files of an answer), the
+	## running the job (`Contract`, `ResourceLimit`, `OutOfMemory`, `AppCrash`,
+	## `ExpectFailed` and `Internal`, the fault classes of an instance;
+	## `ResourceLimit` also when the answer exceeded `maxOutputBytes` or the
+	## page has no room for the files of an answer), the
 	## browser has no workers or a job running on the page's thread reached a
 	## worker-only effect (`Unavailable`), or the worker itself failed
 	## (`Executor`). The diagnostic goes to the page's console, never into the
@@ -978,9 +975,10 @@ Engine := [].{
 	## Why an HTTP request did not produce a successful response, as `http_body`
 	## reports it: the browser could not reach the server (`Network`, with the
 	## browser's message), the request's `timeout_ms` expired (`Timeout`), the
-	## server answered outside 2xx (`Status`), or the in-flight bound refused the
-	## request (`Refused`).
-	HttpError : [Network(Str), Timeout, Status(U16), Refused]
+	## server answered outside 2xx (`Status`), the response body exceeded the
+	## request's `max_bytes` or the mount's `maxFileBytes` (`TooLarge`), or the
+	## in-flight bound refused the request (`Refused`).
+	HttpError : [Network(Str), Timeout, Status(U16), TooLarge, Refused]
 
 	## A file a task's job is writing: make one with `Files.build!`, append
 	## to it with `append!` and `append_file!`, and `finish!` it into a
@@ -1136,20 +1134,19 @@ Engine := [].{
 	## question's answer meanwhile.
 	Gathered(output, error) : SharedEngine.Gathered(output, error)
 
-	## `gather(asker, inputs, body)` asks one request per input, all at
+	## `gather(ask, inputs, body)` asks `ask(input)` for each input, all at
 	## once, and gives `body` a signal gathering the answers (see
-	## [Gathered]): a worker task's jobs over shards of one question, or a
-	## port call per item. `asker` is anything with `request` and `result`
-	## (`Worker.gather` is this for tasks). An empty list is answered at
-	## once with `[]`.
+	## [Gathered]): a worker task's jobs over shards of one question, an HTTP
+	## request per URL, or a port call per item (`Worker.gather` adapts tasks
+	## directly). An empty list is answered at once with `[]`.
 	##
 	## A new, unequal list stops every request of the old one and asks
 	## again, as `resource` does; an equal list asks nothing. Each request
 	## takes a slot of the in-flight bound, and one refused there is its
 	## job's `Failed`, so split a question into no more parts than the bound
 	## allows (32 by default). Disposal follows `resource`.
-	gather : asker, Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error), input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather : (input -> Ask(output, error)), Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
+		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
 	gather = SharedEngine.gather
 
 	## An outbox in the app's state: the latest thing a handler posted for

@@ -15,14 +15,53 @@ Http :: [].{
 	## - `Unsupported`: a method other than `GET` or `HEAD`, or no request.
 	Route : [Page, Runtime(Str), Module, Events, File(Str), Refused, Unsupported]
 
+	## The request method the development server accepts.
+	Method : [Get, Head]
+
+	## The state of the `Range` header across a request's header lines.
+	## More than one `Range` header is treated as multi-range and ignored.
+	RangeHeader : [Absent, Present(Str), Ignored]
+
+	## One parsed single byte range (`bytes=start-end`, `bytes=start-`,
+	## `bytes=-suffix`).
+	ByteRange : [
+		Closed({ start : U64, end : U64 }),
+		Open(U64),
+		Suffix(U64),
+	]
+
+	## The outcome of bounded single byte range parsing.
+	ParsedRange : [NoRange, Single(ByteRange), Ignored]
+
+	## How a static file response should be sent for a resource length.
+	RangeResolution : [
+		Full,
+		Partial({ start : U64, end : U64 }),
+		Unsatisfiable,
+	]
+
+	## The maximum length of a `Range` header value considered for single-range
+	## parsing. Longer values are ignored cleanly without retaining them.
+	max_range_header_bytes : U64
+	max_range_header_bytes = 64
+
 	## The path of the event stream the reload script listens to.
 	events_path = "/__signals/events"
+
+	## The method on a request line, when it is `GET` or `HEAD`.
+	method : Str -> Try(Method, [Unsupported])
+	method = |line|
+		match line.split_on(" ") {
+			["GET", ..] => Ok(Get)
+			["HEAD", ..] => Ok(Head)
+			_ => Err(Unsupported)
+		}
 
 	## Route a request line such as `GET /index.html HTTP/1.1`.
 	route : Str, List(Str) -> Route
 	route = |line, runtime_names|
 		match line.split_on(" ") {
-			[method, target, ..] if method == "GET" or method == "HEAD" => {
+			[request_method, target, ..] if request_method == "GET" or request_method == "HEAD" => {
 				path = target.split_on("?").first() ?? target
 				if path == "/" or path == "/index.html" {
 					Page
@@ -41,20 +80,191 @@ Http :: [].{
 			_ => Unsupported
 		}
 
+	## Record one request header line if its name is `Range` (ASCII
+	## case-insensitive). Over-bound or repeated `Range` headers are ignored.
+	collect_range_header : RangeHeader, Str -> RangeHeader
+	collect_range_header = |current, raw_line| {
+		line = raw_line.drop_suffix("\r")
+		bytes = line.to_utf8()
+		var $colon = bytes.len()
+		var $index = 0
+		while $index < bytes.len() and $colon == bytes.len() {
+			if (bytes.get($index) ?? 0) == ':' {
+				$colon = $index
+			}
+			$index = $index + 1
+		}
+		if $colon != 5 or !is_ascii_lower_eq(bytes.sublist({ start: 0, len: 5 }), "range") {
+			current
+		} else {
+			match current {
+				Absent => {
+					trimmed = trim_ows(bytes.sublist({ start: 6, len: bytes.len() - 6 }))
+					if trimmed.len() > Http.max_range_header_bytes {
+						Ignored
+					} else {
+						match Str.from_utf8(trimmed) {
+							Ok(value) => Present(value)
+							Err(_) => Ignored
+						}
+					}
+				}
+				Present(_) | Ignored => Ignored
+			}
+		}
+	}
+
+	## Bounded parser for a single HTTP byte range (`bytes=start-end`,
+	## `bytes=start-`, `bytes=-suffix`). Malformed, multi-range, reversed,
+	## unknown-unit or over-bound headers are ignored per RFC 9110.
+	parse_range : Str -> ParsedRange
+	parse_range = |raw| {
+		trimmed = trim_ows(raw.to_utf8())
+		if trimmed.len() < 7 or trimmed.len() > Http.max_range_header_bytes {
+			return Ignored
+		}
+		if !is_ascii_lower_eq(trimmed.sublist({ start: 0, len: 6 }), "bytes=") {
+			return Ignored
+		}
+		spec = trimmed.sublist({ start: 6, len: trimmed.len() - 6 })
+		var $dash = spec.len()
+		var $index = 0
+		while $index < spec.len() {
+			byte = spec.get($index) ?? 0
+			if byte == '-' {
+				if $dash != spec.len() {
+					return Ignored
+				}
+				$dash = $index
+			} else if byte < '0' or byte > '9' {
+				return Ignored
+			}
+			$index = $index + 1
+		}
+		if $dash == spec.len() {
+			return Ignored
+		}
+		first_bytes = spec.sublist({ start: 0, len: $dash })
+		last_bytes = spec.sublist({ start: $dash + 1, len: spec.len() - $dash - 1 })
+		if first_bytes.is_empty() and last_bytes.is_empty() {
+			Ignored
+		} else if first_bytes.is_empty() {
+			match parse_u64_digits(last_bytes) {
+				Ok(suffix) => Single(Suffix(suffix))
+				Err(_) => Ignored
+			}
+		} else if last_bytes.is_empty() {
+			match parse_u64_digits(first_bytes) {
+				Ok(start) => Single(Open(start))
+				Err(_) => Ignored
+			}
+		} else {
+			match (parse_u64_digits(first_bytes), parse_u64_digits(last_bytes)) {
+				(Ok(start), Ok(end)) if start <= end => Single(Closed({ start, end }))
+				_ => Ignored
+			}
+		}
+	}
+
+	## Parse the collected `Range` header state of a request.
+	parse_range_header : RangeHeader -> ParsedRange
+	parse_range_header = |header|
+		match header {
+			Absent => NoRange
+			Present(value) => Http.parse_range(value)
+			Ignored => Ignored
+		}
+
+	## Resolve a parsed byte range against the total byte length of a file.
+	resolve_range : ParsedRange, U64 -> RangeResolution
+	resolve_range = |parsed, total|
+		match parsed {
+			NoRange | Ignored => Full
+			Single(range) =>
+				if total == 0 {
+					Unsatisfiable
+				} else {
+					last_byte = total - 1
+					match range {
+						Closed({ start, end }) =>
+							if start >= total {
+								Unsatisfiable
+							} else {
+								clamped = if (end > last_byte) last_byte else end
+								Partial({ start, end: clamped })
+							}
+						Open(start) =>
+							if start >= total {
+								Unsatisfiable
+							} else {
+								Partial({ start, end: last_byte })
+							}
+						Suffix(suffix) =>
+							if suffix == 0 {
+								Unsatisfiable
+							} else {
+								start = if (suffix >= total) 0 else total - suffix
+								Partial({ start, end: last_byte })
+							}
+					}
+				}
+		}
+
 	## A complete response that closes the connection.
 	response : { status : [Found, Missing, NotAllowed], content_type : Str, body : List(U8) } -> List(U8)
-	response = |{ status, content_type: body_type, body }| {
+	response = |{ status, content_type: body_type, body }|
+		Http.response_for({ method: Get, status, content_type: body_type, body })
+
+	## A response for `GET` or `HEAD` that closes the connection. `HEAD` keeps
+	## the exact status and `content-length` with an empty body.
+	response_for : { method : Method, status : [Found, Missing, NotAllowed], content_type : Str, body : List(U8) } -> List(U8)
+	response_for = |{ method: request_method, status, content_type: body_type, body }| {
 		line = match status {
 			Found => "200 OK"
 			Missing => "404 Not Found"
 			NotAllowed => "405 Method Not Allowed"
 		}
 		head = "HTTP/1.1 ${line}\r\ncontent-type: ${body_type}\r\ncontent-length: ${body.len().to_str()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
-		head.to_utf8().concat(body)
+		match request_method {
+			Get => head.to_utf8().concat(body)
+			Head => head.to_utf8()
+		}
+	}
+
+	## A static file response for `GET` or `HEAD`, advertising `accept-ranges:
+	## bytes` and serving `206 Partial Content` or `416 Range Not Satisfiable`
+	## for a parsed single byte range.
+	file_response : { method : Method, content_type : Str, body : List(U8), range : ParsedRange } -> List(U8)
+	file_response = |{ method: request_method, content_type: body_type, body, range }| {
+		total = body.len()
+		match Http.resolve_range(range, total) {
+			Full => {
+				head = "HTTP/1.1 200 OK\r\ncontent-type: ${body_type}\r\naccept-ranges: bytes\r\ncontent-length: ${total.to_str()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
+				match request_method {
+					Get => head.to_utf8().concat(body)
+					Head => head.to_utf8()
+				}
+			}
+			Partial({ start, end }) => {
+				length = end - start + 1
+				head = "HTTP/1.1 206 Partial Content\r\ncontent-type: ${body_type}\r\naccept-ranges: bytes\r\ncontent-range: bytes ${start.to_str()}-${end.to_str()}/${total.to_str()}\r\ncontent-length: ${length.to_str()}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
+				match request_method {
+					Get => head.to_utf8().concat(body.sublist({ start, len: length }))
+					Head => head.to_utf8()
+				}
+			}
+			Unsatisfiable => {
+				head = "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-type: ${body_type}\r\naccept-ranges: bytes\r\ncontent-range: bytes */${total.to_str()}\r\ncontent-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
+				head.to_utf8()
+			}
+		}
 	}
 
 	## The head of the event stream; events follow as the app is rebuilt.
 	stream_head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\nconnection: keep-alive\r\n\r\nretry: 500\n\n"
+
+	## The head of the event stream for a `HEAD` request, closing immediately.
+	stream_head_close = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\nconnection: close\r\n\r\n"
 
 	## One server-sent event. Every line of `data` becomes a `data:` line, so
 	## a multi-line compiler report arrives whole.
@@ -68,7 +278,13 @@ Http :: [].{
 	## `text/javascript`, or the browser refuses to run them.
 	content_type : Str -> Str
 	content_type = |path| {
-		extension = path.split_on(".").last() ?? ""
+		base = path.split_on("/").last() ?? path
+		extension =
+			if base.contains(".") {
+				ascii_lower_str(base.split_on(".").last() ?? "")
+			} else {
+				""
+			}
 		match extension {
 			"html" => "text/html; charset=utf-8"
 			"mjs" => "text/javascript; charset=utf-8"
@@ -87,7 +303,18 @@ Http :: [].{
 			"ico" => "image/x-icon"
 			"txt" => "text/plain; charset=utf-8"
 			"csv" => "text/csv; charset=utf-8"
+			"md" => "text/markdown; charset=utf-8"
+			"pdf" => "application/pdf"
+			"ttf" => "font/ttf"
 			"woff2" => "font/woff2"
+			"webm" => "video/webm"
+			"mp4" => "video/mp4"
+			"m4a" => "audio/mp4"
+			"mp3" => "audio/mpeg"
+			"ogg" => "audio/ogg"
+			"ogv" => "video/ogg"
+			"oga" => "audio/ogg"
+			"wav" => "audio/wav"
 			_ => "application/octet-stream"
 		}
 	}
@@ -144,6 +371,63 @@ hex_value = |byte|
 		Err(Malformed)
 	}
 
+ascii_lower_byte : U8 -> U8
+ascii_lower_byte = |byte|
+	if byte >= 'A' and byte <= 'Z' {
+		byte + 32
+	} else {
+		byte
+	}
+
+ascii_lower_str : Str -> Str
+ascii_lower_str = |text|
+	Str.from_utf8_lossy(text.to_utf8().map(ascii_lower_byte))
+
+is_ascii_lower_eq : List(U8), Str -> Bool
+is_ascii_lower_eq = |bytes, expected| {
+	target = expected.to_utf8()
+	if bytes.len() != target.len() {
+		return False
+	}
+	var $index = 0
+	while $index < bytes.len() {
+		if ascii_lower_byte(bytes.get($index) ?? 0) != (target.get($index) ?? 0) {
+			return False
+		}
+		$index = $index + 1
+	}
+	True
+}
+
+is_ows : U8 -> Bool
+is_ows = |byte| byte == ' ' or byte == '\t'
+
+trim_ows : List(U8) -> List(U8)
+trim_ows = |bytes| {
+	var $start = 0
+	var $end = bytes.len()
+	while $start < $end and is_ows(bytes.get($start) ?? 0) {
+		$start = $start + 1
+	}
+	while $end > $start and is_ows(bytes.get($end - 1) ?? 0) {
+		$end = $end - 1
+	}
+	bytes.sublist({ start: $start, len: $end - $start })
+}
+
+parse_u64_digits : List(U8) -> Try(U64, [Overflow])
+parse_u64_digits = |bytes| {
+	var $total = 0
+	for byte in bytes {
+		digit = (byte - '0').to_u64()
+		if $total > 1844674407370955161 or ($total == 1844674407370955161 and digit > 5) {
+			return Err(Overflow)
+		}
+		$total = $total * 10 + digit
+	}
+	Ok($total)
+}
+
 ## Requests are routed to the page, the runtime, the module, the event
 ## stream and the app's files, and nothing outside the app is served.
 expect {
@@ -188,4 +472,174 @@ expect {
 	Http.route("GET /parent/long-visible-directory-with-more-than-24-bytes/file.txt HTTP/1.1", []) == File("parent/long-visible-directory-with-more-than-24-bytes/file.txt")
 		and Http.route("GET /parent/.hidden-directory-with-more-than-24-bytes/file.txt HTTP/1.1", []) == Refused
 		and Http.event("error", "the first lengthy compiler report line — λ\nthe second lengthy compiler report line — ñ\n") == "event: error\ndata: the first lengthy compiler report line — λ\ndata: the second lengthy compiler report line — ñ\ndata: \n\n"
+}
+
+## Request methods distinguish GET, HEAD and unsupported verbs.
+expect {
+	[
+		Http.method("GET /startup.webm HTTP/1.1"),
+		Http.method("HEAD /startup.webm HTTP/1.1"),
+		Http.method("POST /startup.webm HTTP/1.1"),
+		Http.method(""),
+	] == [Ok(Get), Ok(Head), Err(Unsupported), Err(Unsupported)]
+}
+
+## Native media extensions resolve to their browser MIME types, case-insensitively,
+## and a dot in a parent directory is not treated as a file extension.
+expect {
+	[
+		"public/startup.webm",
+		"public/CLIP.WEBM",
+		"media/movie.mp4",
+		"media/audio.m4a",
+		"media/song.mp3",
+		"media/sound.ogg",
+		"media/video.ogv",
+		"media/voice.oga",
+		"media/sample.wav",
+		"dir.webm/noext",
+	].map(Http.content_type)
+		== [
+			"video/webm",
+			"video/webm",
+			"video/mp4",
+			"audio/mp4",
+			"audio/mpeg",
+			"audio/ogg",
+			"video/ogg",
+			"audio/ogg",
+			"audio/wav",
+			"application/octet-stream",
+		]
+}
+
+## Single Range headers are collected case-insensitively; duplicates and
+## over-bound values are ignored.
+expect {
+	single = [
+		"Host: 127.0.0.1:8000\r",
+		"X-Range: bytes=0-1\r",
+		"rAnGe:  bytes=470- \t\r",
+	].fold(Absent, Http.collect_range_header)
+	duplicate = [
+		"Range: bytes=0-9\r",
+		"Range: bytes=10-19\r",
+	].fold(Absent, Http.collect_range_header)
+	over_bound = Http.collect_range_header(
+		Absent,
+		"Range: bytes=00000000000000000000000000000000000000000000000000000000000000001-2\r",
+	)
+	[single, duplicate, over_bound] == [Present("bytes=470-"), Ignored, Ignored]
+}
+
+## Bounded single byte range parsing accepts closed, open and suffix ranges
+## and ignores malformed, reversed, multi-range, unknown-unit and overflowing headers.
+expect {
+	valid = [
+		"bytes=0-99",
+		"bytes=470-",
+		"BYTES=-100",
+		"  bytes=0-0\t",
+		"bytes=-0",
+	].map(Http.parse_range)
+	ignored = [
+		"",
+		"bytes=",
+		"bytes=-",
+		"bytes=abc",
+		"bytes=0-abc",
+		"bytes=1-2-3",
+		"bytes=50-10",
+		"bytes=0-9, 10-19",
+		"items=0-9",
+		"bytes=999999999999999999999-",
+		"bytes=0000000000000000000000000000000000000000000000000000000000000000-1",
+	].map(Http.parse_range)
+	valid == [
+		Single(Closed({ start: 0, end: 99 })),
+		Single(Open(470)),
+		Single(Suffix(100)),
+		Single(Closed({ start: 0, end: 0 })),
+		Single(Suffix(0)),
+	]
+		and ignored.all(|parsed| parsed == Ignored)
+}
+
+## Range resolution computes exact inclusive bounds, clamps ends and suffixes,
+## and marks out-of-bounds, zero-suffix and empty-file ranges unsatisfiable.
+expect {
+	actual = [
+		Http.resolve_range(NoRange, 1600),
+		Http.resolve_range(Ignored, 1600),
+		Http.resolve_range(Http.parse_range("bytes=0-99"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=470-"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=1500-9999"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=-100"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=-5000"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=1600-"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=2000-2100"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=-0"), 1600),
+		Http.resolve_range(Http.parse_range("bytes=0-0"), 0),
+		Http.resolve_range(Http.parse_range("bytes=0-"), 0),
+		Http.resolve_range(Http.parse_range("bytes=-1"), 0),
+		Http.resolve_range(NoRange, 0),
+	]
+	actual
+		== [
+			Full,
+			Full,
+			Partial({ start: 0, end: 99 }),
+			Partial({ start: 470, end: 1599 }),
+			Partial({ start: 1500, end: 1599 }),
+			Partial({ start: 1500, end: 1599 }),
+			Partial({ start: 0, end: 1599 }),
+			Unsatisfiable,
+			Unsatisfiable,
+			Unsatisfiable,
+			Unsatisfiable,
+			Unsatisfiable,
+			Unsatisfiable,
+			Full,
+		]
+}
+
+## Static file responses format 200, 206, 416 and body-free HEAD responses
+## byte-for-byte, and ignore malformed or multi-range headers cleanly.
+expect {
+	body = "0123456789".to_utf8()
+	full_get = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body, range: NoRange }))
+	full_head = Str.from_utf8_lossy(Http.file_response({ method: Head, content_type: "video/webm", body, range: NoRange }))
+	partial_get = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body, range: Http.parse_range("bytes=3-6") }))
+	partial_head = Str.from_utf8_lossy(Http.file_response({ method: Head, content_type: "video/webm", body, range: Http.parse_range("bytes=3-6") }))
+	open_get = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body, range: Http.parse_range("bytes=7-") }))
+	suffix_get = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body, range: Http.parse_range("bytes=-3") }))
+	unsatisfiable = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body, range: Http.parse_range("bytes=10-") }))
+	empty_ranged = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body: [], range: Http.parse_range("bytes=0-0") }))
+	multi_ignored = Str.from_utf8_lossy(Http.file_response({ method: Get, content_type: "video/webm", body, range: Http.parse_range("bytes=0-1, 2-3") }))
+	missing_head = Str.from_utf8_lossy(Http.response_for({ method: Head, status: Missing, content_type: "text/plain", body: "gone".to_utf8() }))
+	actual = {
+		full_get,
+		full_head,
+		partial_get,
+		partial_head,
+		open_get,
+		suffix_get,
+		unsatisfiable,
+		empty_ranged,
+		multi_ignored,
+		missing_head,
+	}
+	expected = {
+		full_get: "HTTP/1.1 200 OK\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-length: 10\r\ncache-control: no-store\r\nconnection: close\r\n\r\n0123456789",
+		full_head: "HTTP/1.1 200 OK\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-length: 10\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		partial_get: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 3-6/10\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n3456",
+		partial_head: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 3-6/10\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		open_get: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 7-9/10\r\ncontent-length: 3\r\ncache-control: no-store\r\nconnection: close\r\n\r\n789",
+		suffix_get: "HTTP/1.1 206 Partial Content\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes 7-9/10\r\ncontent-length: 3\r\ncache-control: no-store\r\nconnection: close\r\n\r\n789",
+		unsatisfiable: "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes */10\r\ncontent-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		empty_ranged: "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-type: video/webm\r\naccept-ranges: bytes\r\ncontent-range: bytes */0\r\ncontent-length: 0\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+		multi_ignored: full_get,
+		missing_head: "HTTP/1.1 404 Not Found\r\ncontent-type: text/plain\r\ncontent-length: 4\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+	}
+	actual == expected
 }

@@ -749,14 +749,15 @@ expect SpecSuite.selection_problems("nothing*", 0).len() == 1 and SpecSuite.sele
 ## specialized where a compiler crashes lowering it with Boxy, Boxy on any
 ## other compiler.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-12-05-6dcdf8d", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
-	main = "examples/log-explorer/main.roc"
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-12-08-e7b92d0", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	main = "tests/apps/runtime-scaling/main.roc"
 	[
 		SpecSuite.lowering_of(o, main, "dev"),
 		SpecSuite.lowering_of(o, main, "size"),
+		SpecSuite.lowering_of(o, "examples/log-explorer/main.roc", "size"),
 		SpecSuite.lowering_of(o, "tests/apps/table/main.roc", "dev"),
 		SpecSuite.lowering_of({ ..o, nightly: "0.1.0" }, main, "dev"),
-	] == ["specialized", "specialized", "boxy", "boxy"]
+	] == ["specialized", "specialized", "boxy", "boxy", "boxy"]
 }
 
 ## With no development-Wasm substitution for the compiler, the allocation

@@ -346,11 +346,11 @@ Port := [].{
 	## - `timeout`: `Ms(ms)` answers `Timeout` when the JavaScript has not
 	##   answered `ms` milliseconds after the request was performed, and
 	##   aborts its `AbortSignal`; the platform caps it at ten minutes.
-	##   `Unlimited`, the default, waits for the JavaScript. `Ms(0)` is a
-	##   contract error; a finite timeout is at least one millisecond.
+	##   `Unlimited`, the default, waits for the JavaScript. `Ms(0)` does not
+	##   compile; a finite timeout is an `Engine.Milliseconds`.
 	CallProps := {
 		name : Str,
-		timeout : [Unlimited, Ms(U32)] ?? Unlimited,
+		timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited,
 	}
 
 	## The call port a props record describes:
@@ -363,8 +363,7 @@ Port := [].{
 		name,
 		timeout_ms: match timeout {
 			Unlimited => 0
-			Ms(0) => crash "contract: a timeout of Ms(0) would be read as no timeout; write Unlimited for none"
-			Ms(value) => value.min(600000)
+			Ms(value) => value.to_u32().min(600000)
 		},
 		encode: |value| PortJson.encode(value),
 		decode: |message| PortJson.decode(message).map_err(PortJson.describe),
@@ -478,7 +477,7 @@ expect {
 		events: Port.subscription({ name: "test/events", delivery: Every(4) }),
 	}
 	declarations = PortRegistry.collect(ports, Port.Registering.Records)?
-	encoded = |entries| (PortRegistry.registry(entries) ?? crash "fixture port catalogue").bytes
+	encoded = |entries| (PortRegistry.registry(entries) ?? crash "internal: Port.expect: fixture port catalogue").bytes
 	{
 		declarations: encoded(declarations),
 		names: [ports.load.name(), ports.commands.put.name(), ports.events.name()],

@@ -3714,7 +3714,7 @@ bound and a declared behaviour at the bound:
 | Live observations | One registration per observed element and kind; follows live nodes | Node resource bound; no fixed data-sized cap |
 | Leave guards | Live sites contribute a count; one runtime flag and at most one listener | No in-flight slot or refusal; unmount/recovery clear the flag, poisoning retains it |
 | Storage-change reports | One replaceable waiting entry per live subscription | New event value replaces the old entry in place |
-| Deferred storage-write failures | Pending recipient occurrences plus ingress entries at most 4096; one FIFO and scheduled task | `resource_limit` on overflow; cancel drops its pending identities, poison/unmount clear the queue |
+| Deferred storage-write failures | One replaceable waiting entry per `(subscription, store, key)` per task epoch; one scheduled task | Newer failure replaces the waiting entry in place without poisoning past 4,096 refused writes; cancel drops its pending identities, poison/unmount clear the queue |
 | Manual clipboard observation | Last successful text and HTML plus a U64 count per document | Remount resets observation; count exhaustion fails observation only, never the write |
 | Paste text | `maxPasteBytes`, 4 MiB by default | `TooLarge`, without staging the string into Wasm |
 | Manual scroll history | Newest 4096 performed records per document, weak target identities, cumulative U64 ordinal | Older assertions fail retained-history diagnostics; ordinal exhaustion disables observation, never scrolling |
@@ -3914,21 +3914,27 @@ oracle and never defines a meaning of its own. In particular:
   the batch and raise the same focus events as programmatic focus in
   Chrome, each as a turn. `expect-focused LOC` checks the active element,
   and `expect-no-focus` checks that focus is on the document body;
-- `fill` is Playwright's: it refuses a control that cannot hold the value.
-  Both runners refuse, with one message, what Chrome's typing would not
-  leave as given: a disabled control (its own `disabled`, or a disabled
-  field set's outside its first legend, which the oracle models as HTML
-  does), a read-only one, text longer than `maxlength` in UTF-16 code
-  units, a line break in a single-line control (Chrome types a space), CR
-  in a textarea (Chrome types LF) and white space around an email address.
-  A scripted `change` fails when the control's value setter would rewrite
-  the value (a line break in a text control, white space in an email or URL
-  control, a malformed number, date, month or time, a color that is not
-  lowercase `#rrggbb`, CR in a textarea): Chrome compares what the control
-  holds, and the native runner refuses the values it knows the setter
-  changes and those it does not model (a range value that is not an
-  integer Chrome keeps on its integer step and bounds, and any week or local
-  date and time value). A form submits after the oracle's constraint validation,
+- `fill` distinguishes typing controls (`text`, `password`, `email`, `search`,
+  `tel`, `url`, `number`, `<textarea>`) from assignment controls (`date`,
+  `time`, `datetime-local`, `month`, `week`, `color`, `range`). Both runners
+  refuse, with one message, a control that cannot hold the exact value:
+  a disabled control (its own `disabled`, or a disabled field set's outside its
+  first legend, which the oracle models as HTML does), a read-only control
+  (typing controls and the five date/time assignment types), and any value the
+  browser would reject, rewrite or clamp (not Playwright's browser
+  sanitization). On typing controls this rejects text longer than `maxlength`
+  in UTF-16 code units, a line break in a single-line control (Chrome types a
+  space), CR in a textarea (Chrome types LF) and white space around an email
+  address; edits commit `change` on blur. On assignment controls `fill` ignores
+  `maxlength`, focuses, assigns, and dispatches `input` then `change` in
+  separate turns reading live state (even for same-value or empty-to-empty
+  fills), with no duplicate `change` on blur and no user activation; exact
+  validators cover calendar/leap-year/ISO-week-53 rules, multi-digit years up
+  to `275760-09-13`, `datetime-local` canonicalization, lowercase `#rrggbb`
+  (default `#000000`), and `range` canonical integers on the `min`/`value`/`0`
+  step base (default `50`). A scripted `change` fails when the control's value
+  setter would rewrite the value, using the same exact validators including
+  `week` and `datetime-local`. A form submits after the oracle's constraint validation,
   which models `required`, an email control's address and a number
   control's integer value within `min` and `max`, and bars disabled,
   read-only, hidden and button controls as HTML does; natively, a submit
@@ -4066,11 +4072,18 @@ precision. No geometry, final offset or animation completion is asserted.
 
 `Scm` supplies one explicit activation classification for every step, shared
 by both runners. Actual clicks (including check/uncheck only when clicking),
-nonempty fill, press except Escape, mouse/pen down and touch up grant
-activation. Disabled/no-op clicks, empty fill, pointer move/cancel,
-mouse/pen up and scripted change/select/submit/focus do not. A new document
-starts without the CloseWatcher cancellation allowance; a prevented cancel
-consumes that opportunity until the next actual activation. Sticky activation
+nonempty fill on typing controls, press except Escape, mouse/pen down and touch
+up grant activation. Disabled/no-op clicks, empty fill, assignment-control fill,
+pointer move/cancel, mouse/pen up and scripted change/select/submit/focus do
+not. Close cancellation follows HTML's close watcher manager: a new document
+starts with `allowed_groups = 1`, `next_interaction_allows_new_group = False`
+and `history_action_activation = False`; opening a modal dialog establishes a
+close watcher and arms `next_interaction_allows_new_group`; an activating step
+increments `allowed_groups` only while armed (disarming it) and grants
+`history_action_activation`; Escape honors a prevented `cancel` only while
+`groups.len() < allowed_groups` and `history_action_activation` holds,
+decrementing `allowed_groups` (down to 1) and consuming
+`history_action_activation`. Sticky activation
 for a leave guard is separate: it starts false in a fresh tab and is retained
 across the supported same-origin document navigations and reloads. Existing
 same-document history traversal preserves it too; cross-document history
@@ -4918,10 +4931,10 @@ of them is platform semantics.
 
 | Issue | Defect | Effect on the engine |
 |---|---|---|
-| [roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572) | On `nightly-2026-12-05-6dcdf8d` (and `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), the cached compiler path segfaults on some app builds and tests, including the Files app with an empty cache | Repository app builds and tests and the tool’s app builds use `--no-cache` on that exact nightly, through `cli/compiler-profiles.tsv`. All requested targets, optimizer modes, specs and expectations still run. |
-| [roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619) | On `nightly-2026-12-05-6dcdf8d` (and `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), Boxy crashes lowering apps that pass an unqualified open tag into `Engine.store`: the runtime-scaling fixture, the description-preparation fixture and Log Explorer (CSV Converter, which crashed intermittently on 2026-11-30, passes since 2026-12-04; qualifying `WriteScaling.Rows` as a closed nominal tag also lets `write-scaling` lower under Boxy) | The repository build profiles select `--specialize=yes` for these three apps on that nightly. Roc 0.1.0 builds them with Boxy. The write-scaling allocation guard uses `WriteScaling.Rows` and runs in Boxy development and shipping modes on `nightly-2026-12-05-6dcdf8d` (where `keyed`, `small` and `cell` are flat). |
-| [roc-lang/roc#13725](https://github.com/roc-lang/roc/issues/13725) | Regression on `nightly-2026-12-05-6dcdf8d` (since `nightly-2026-12-04-d94aa74`) in optimized builds (`--opt=speed`, `--opt=size`; passes under `--opt=dev` and on Roc 0.1.0 and `nightly-2026-11-30-67e986d`): pre-ARC `ScopedGvn` extends refcounted projections/borrows across calls so in-place list and table updates copy on every turn (`Dom.apply` `TemplateRows`/`ContentRows` quadratic at 8.24 GiB, `write-scaling` `keyed` copy in `--opt=size --specialize=yes`, 12 specialized `--opt=speed` engine scaling gates, and `oracle-scaling Picture` / `MarkupHtml.parse_source` quadratic at 19.8 GiB in `--opt=size` and `--opt=speed --specialize=no`) | `Dom.decode_commands` (`op == 1`) and `Dom.forget_subtree` re-read `tpl` / `ids` after the recursive call so `Dom.apply` avoids the copy (restore the single bindings once `#13725` is fixed). `cli/compiler-profiles.tsv` adds `native-fuzz speed -> size` for `nightly-2026-12-05-6dcdf8d` (which `fuzz-smoke` and `Targets.lowered_replays!` honour with an explicit `SKIP`, while running all three Boxy lowerings `size`, `dev` and `speed-specialize-no`), and `Scaling.known_defects` declares `oracle-scaling Picture` in `size` and `speed-specialize-no` on `nightly-2026-12-05-6dcdf8d`. Remove all three once the pinned nightly fixes `#13725`. |
-| [Related Boxy stack overflow report, roc-lang/roc#12778](https://github.com/roc-lang/roc/issues/12778) | On `nightly-2026-12-05-6dcdf8d` (and `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), Boxy development Wasm can exhaust V8’s call stack while encoding recursive worker answers before the payload depth bound: in Chrome on macOS arm64 the `workers` deep spec and three `deep-payload` specs see the job lost, while Linux CI's Chrome passes them | The repository selects `--specialize=yes` for development Wasm builds of the `workers` and `deep-payload` fixtures. Both suites retain their full depth and result assertions. |
+| [roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572) | On `nightly-2026-12-08-e7b92d0` (and `nightly-2026-12-05-6dcdf8d`, `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), the cached compiler path segfaults on some app builds and tests, including the Files app with an empty cache | Repository app builds and tests and the tool’s app builds use `--no-cache` on that exact nightly, through `cli/compiler-profiles.tsv`. All requested targets, optimizer modes, specs and expectations still run. |
+| [roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619) | On `nightly-2026-12-08-e7b92d0` (and `nightly-2026-12-05-6dcdf8d`, `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), Boxy crashes lowering apps that pass an unqualified open tag into `Engine.store`: the runtime-scaling fixture, the description-preparation fixture and Log Explorer’s native spec runner (Log Explorer’s Wasm builds lower cleanly under Boxy in both `dev` and `size`, while `--opt=size --target=wasm32 --specialize=yes` segfaults in `lambda_solve`; CSV Converter uses nominal `Csv.Format.Tsv`; qualifying `WriteScaling.Rows` lets `write-scaling` lower under Boxy) | The repository build profiles select `--specialize=yes` for `runtime-scaling` and `description-preparation` (`app-lowering`) and for Log Explorer’s native build only (`native-lowering`, leaving its `dev` and `size` Wasm builds on Boxy) on that nightly. Roc 0.1.0 builds them with Boxy. The write-scaling allocation guard uses `WriteScaling.Rows` and runs in Boxy development and shipping modes on `nightly-2026-12-08-e7b92d0` (where `keyed`, `small` and `cell` are flat). |
+| [roc-lang/roc#13725](https://github.com/roc-lang/roc/issues/13725) | Regression on `nightly-2026-12-08-e7b92d0` (since `nightly-2026-12-04-d94aa74`) in optimized builds (`--opt=speed`, `--opt=size`; passes under `--opt=dev` and on Roc 0.1.0 and `nightly-2026-11-30-67e986d`): pre-ARC `ScopedGvn` extends refcounted projections/borrows across calls so in-place list and table updates copy on every turn (`Dom.apply` `TemplateRows`/`ContentRows` quadratic at 8.24 GiB, `write-scaling` `keyed` copy in `--opt=size --specialize=yes`, 12 specialized `--opt=speed` engine scaling gates, and `oracle-scaling Picture` / `MarkupHtml.parse_source` quadratic at 19.8 GiB in `--opt=size` and `--opt=speed --specialize=no`) | `Dom.decode_commands` (`op == 1`) and `Dom.forget_subtree` re-read `tpl` / `ids` after the recursive call so `Dom.apply` avoids the copy (restore the single bindings once `#13725` is fixed). `cli/compiler-profiles.tsv` adds `native-fuzz speed -> size` for `nightly-2026-12-08-e7b92d0` (which `fuzz-smoke` and `Targets.lowered_replays!` honour with an explicit `SKIP`, while running all three Boxy lowerings `size`, `dev` and `speed-specialize-no`), and `Scaling.known_defects` declares `oracle-scaling Picture` in `size` and `speed-specialize-no` on `nightly-2026-12-08-e7b92d0`. Remove all three once the pinned nightly fixes `#13725`. |
+| [Related Boxy stack overflow report, roc-lang/roc#12778](https://github.com/roc-lang/roc/issues/12778) | On `nightly-2026-12-08-e7b92d0` (and `nightly-2026-12-05-6dcdf8d`, `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), Boxy development Wasm can exhaust V8’s call stack while encoding recursive worker answers before the payload depth bound: in Chrome on macOS arm64 the `workers` deep spec and three `deep-payload` specs see the job lost, while Linux CI's Chrome passes them | The repository selects `--specialize=yes` for development Wasm builds of the `workers` and `deep-payload` fixtures. Both suites retain their full depth and result assertions. |
 | [roc-lang/roc#13195](https://github.com/roc-lang/roc/issues/13195), still in Roc 0.1.0: development Wasm imports an unreached entry's effects | A Roc 0.1.0 `--opt=dev` Wasm build under Boxy (its default lowering) keeps every function the platform provides, so the spec runner's entry (`roc_spec_main`), which the Wasm host never calls, stays in the module with the native runner's hosted functions as imports (`env.roc_test_read_file` and the other `roc_test_*`). Removing that entry from `provides`, building with `--specialize=yes` or with `--opt=size`, or using `nightly-2026-11-30-67e986d` leaves only the `env.js_*` imports. A worker instantiates a module only with the imports the platform defines (`worker.mjs`), so every job of such a build is lost (`lost Executor` in the `files` and `workers` Chrome specs); the page's own instance stubs every import, so mounting works | Repository builds and the tool's builds substitute `--opt=size` for development Wasm on 0.1.0, through the `wasm32` row of `cli/compiler-profiles.tsv`, and print the `SKIP`; every story and contract still runs. The release's `roc-stable` check is unaffected: it mounts each archived app's development build on the page alone. Fixed upstream after 0.1.0 (`nightly-2026-11-30-67e986d` imports nothing); the row goes when `roc-stable` moves past 0.1.0. |
 | [roc-lang/roc#13620](https://github.com/roc-lang/roc/issues/13620) | On `nightly-2026-11-27-f79ae91`, checking the table fixture can crash with visibility tags inferred from initialization and later cell writes | The table fixture declares the full union when it creates its visibility cells. The fixture runs the same expectations and specs. |
 | [roc-lang/roc#13618](https://github.com/roc-lang/roc/issues/13618) | On `nightly-2026-11-27-f79ae91`, an aggregate constant can substitute another same-length list of records for a referenced list literal | `Protocol` initializes the credential and namespace constants through calls so the aggregate retains both vocabularies. Their contents and the encoded metadata stay identical; remove the calls when the existing canonical round trip passes with literal initializers. |
@@ -4947,7 +4960,7 @@ of them is platform semantics.
 | [roc-lang/roc#13674](https://github.com/roc-lang/roc/issues/13674): a bound record field keeps its parent alive (Roc 0.1.0, `nightly-2026-11-30-67e986d`) | Binding a field of a record whose value holds a refcounted part (`props = state.props`, where the props hold a `Str`), then passing the record on and reading the binding afterwards, keeps the record alive across the call under `--opt=dev` and Boxy (`--opt=size`, `--opt=speed --specialize=no`): the callee's first write to any list of the record copies it. Binding only a scalar of the field, or last reading the binding before the record moves, is in place, as is a specialized build | `Dom.render_element` keeps only scalars of the render props (its mode, startup and scripting), taken out of the state with `match` at entry (see roc-lang/roc#13624 above); binding the props whole made every element of a render copy the state's lists under `--opt=dev`. The oracle-scaling gate's `Diagnostic` and `Picture` sites hold it in every lowering. Restore the whole-props binding once a compiler the repository uses contains the fix. |
 | Not filed: Boxy copies a sparse write of a large value (Roc 0.1.0 only) | Under Boxy, the default lowering of `--opt=dev` and `--opt=size`, Roc 0.1.0 copies the value written by a keyed write of a table (its rows), by a write of one element of a list in a store cell and by one in a local state, on every write; the same source built with `--specialize=yes` makes all three in place, in development and size builds alike, as do `nightly-2026-11-30-67e986d`'s specialized builds. The nightlies since 2026-11-27 cannot lower the fixture with Boxy at all (roc-lang/roc#13619). The reductions of roc-lang/roc#12957 and roc-lang/roc#13012, which first showed the keyed-write and local-state copies, are fixed upstream | No workaround in code. The allocation guard (`tests/runtime/write-scaling.mjs`) is told each build's lowering: a specialized build asserts all four writes in place, and a Boxy build asserts the small write and measures and prints the three copies beside this defect (see [In-place ownership](engine/design.md#in-place-ownership)). The keyed-turn scaling gate shows the same copy in a native engine turn: every keyed write retains and requests 16 bytes per row of the table under Roc 0.1.0's `--opt=size`, `--opt=dev` and `--opt=speed --specialize=no`, and is declared known there (`Scaling.known_defects`); `nightly-2026-11-30-67e986d`'s Boxy builds make all five in place. The ordered-turn scaling gate shows the same in the same builds and declares it the same way: every keyed write of an ordered table drawn by an `ordered_view` or `ordered_view_where` copies its rows (16 to 108 bytes a row of the table), a move inside one chunk copies the order's chunk list (24 bytes a chunk), and a change of a filtered view's query retains a copy of the rows; the nightly's Boxy builds make them in place. The cell-turn scaling gate shows it in more turns under the same three builds of Roc 0.1.0: a turn copies, and retains, the hole and child lists of each block on the event's path and of the root block its pass refreshes (linear in their width: unrelated readers in the root block, sibling sites beside the path, a written state's child sites) and the list a decision writes one element of, and these are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The table-view scaling gates (`view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`) show the same in the same three builds of Roc 0.1.0 (copying and retaining the table rows, drawn columns or ordered keys) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The effects scaling gate (`effects-scaling` and its in-flight `admit`, `deliver`, `cancel` and `tick` workloads) shows the same in the same three builds of Roc 0.1.0 (copying and retaining the in-flight request table) and is declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The list and disposal scaling gates (`each-turn-scaling` across all five ops, `dispose-scaling` `when-hide`, `each-row`, `view-row` and `view-row-windowed`, and the `dispose view-row-windowed` workload) show the same in the same three builds of Roc 0.1.0 (copying and retaining the cell list, row columns, free-id list or table rows) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. In Wasm, the runtime scaling guard (`tests/runtime/runtime-scaling.mjs`) shows the same 0.1.0 Boxy sparse-write copy on `remove` and `restore` (~85 B per page row when `free_id`/`set_row_route` updates `routes`) while DOM, runtime-table, work-counter, command-byte, allocation and all other turns stay flat, and declares those two turns `XFAIL` (`XPASS` fails) in Boxy builds; specialized Wasm builds on both Roc 0.1.0 and `nightly-2026-11-30-67e986d` are flat across all six turns (and `nightly-2026-11-30-67e986d` builds `tests/apps/runtime-scaling/main.roc` specialized under roc-lang/roc#13619). Not filed: a standalone reduction of the engine's cell and keyed-write shapes copies on Roc 0.1.0 and writes in place on `nightly-2026-11-30-67e986d`'s Boxy builds, so it is fixed upstream after 0.1.0. Assert the three writes in place in Boxy builds once `roc-stable` moves past 0.1.0 and roc-lang/roc#13619 lets the nightly lower the fixture. |
 | [roc-lang/roc#13081](https://github.com/roc-lang/roc/issues/13081) | On nightlies `2026-11-13-03dce41` and `2026-11-14-a87808d`, an opaque nominal record (`::`) with a function anywhere in its fields loses its unique hold on the list beside that field under `--opt=speed` and `--opt=size`, so every write of it copies the whole list. The issue's fix (roc-lang/roc#13129) is in Roc 0.1.0 and `nightly-2026-11-30-67e986d`, but the same shape still copies in Roc 0.1.0: with every body put back into its opaque type, the write-scaling fixture's `--opt=size --specialize=yes` build on 0.1.0 copies a local state's list on every write (12,782 B at 1,000 elements and 84,782 B at 10,000, against a flat 2,806 B with the bodies), while 0.1.0's development build and the nightly's specialized development and size builds stay flat. With only `WireCodec`'s and `PortJson`'s bodies put back, that build stays flat at 2,806 B, and the wire, port-json and wire-encode-scaling fuzz targets and the worker and port specs pass on both compilers, so the copy comes from `Core.App` and `Core.Sites`. Roc 0.1.0 only: the nightly's specialized builds stay flat, and a standalone reduction does not reproduce it, so it is not filed | One place holds such a record: `Core.App` and `Core.Sites` hold the root site beside the store. Each stays opaque, so an application cannot build or open it, and wraps a transparent body (`AppBody`, `SitesBody`) that only `Core` names, so a write of a store cell's list is in place in a shipping build. `WireCodec`'s `Enc`, `Items` and `State` and `PortJson`'s `Out` and `Entries`, which hold each `Engine.File`'s job effects, are opaque records themselves again. Each body goes back into its opaque type once the compiler is fixed |
-| [roc-lang/roc#13667](https://github.com/roc-lang/roc/issues/13667) | Under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`; and `--opt=dev`), a lambda that a generic function calls with a record and a refcounted value, and that hands the record to a function of another module, hands it on shared, so an append to a list inside it copies the list. Every derived encoder has this shape: `List.encoder_for` folds over its items and the codec glue calls each item's encoder with the format's state. Encoding a payload of refcounted items (texts, lists, records holding them) copies the whole output at every item: 15,000 records of five short texts (1 MB) take 12 s to encode natively under `--opt=size` on Roc 0.1.0 and on `nightly-2026-11-30-67e986d`, against 65 ms with `--opt=size --specialize=yes` and 39 ms with `--opt=speed`; decoding is linear in every build. Plain roc-cbor 0.6.3 is affected the same way | No workaround in code: boxing `WireCodec`'s encoder state, and boxing roc-cbor's carried writer and container as well, both leave the copy in place, since the state arrives shared at the format's `encode_str` whatever it holds. A worker input or answer of refcounted items is quadratic to encode in a shipping build, on the page's thread for a job's input. The `wire-encode-scaling` and `port-json-scaling` gates measure the encode and decode of each container shape at n and 8n items in `FuzzScaling`'s lowered builds: decoding and specialized `--opt=speed` encoding pass on both compilers, while the affected Boxy encodes (`wire-encode-scaling` `Records`, `Tuples`, `Tags`, `Lists`, `Dict` in `size`, `dev` and `speed-specialize-no` and `port-json-scaling` `Records` and `Texts` in `size` and `speed-specialize-no` on Roc 0.1.0; `wire-encode-scaling` `Records` in `size`, `dev` and `speed-specialize-no` on `nightly-2026-12-05-6dcdf8d`, where `Tuples`, `Tags`, `Lists`, `Dict` and `port-json-scaling` now pass in every lowering) are declared known (`Scaling.known_defects`) on Roc 0.1.0 and `nightly-2026-12-05-6dcdf8d` until the compiler is fixed |
+| [roc-lang/roc#13667](https://github.com/roc-lang/roc/issues/13667) | Under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`; and `--opt=dev`), a lambda that a generic function calls with a record and a refcounted value, and that hands the record to a function of another module, hands it on shared, so an append to a list inside it copies the list. Every derived encoder has this shape: `List.encoder_for` folds over its items and the codec glue calls each item's encoder with the format's state. Encoding a payload of refcounted items (texts, lists, records holding them) copies the whole output at every item: 15,000 records of five short texts (1 MB) take 12 s to encode natively under `--opt=size` on Roc 0.1.0 and on `nightly-2026-11-30-67e986d`, against 65 ms with `--opt=size --specialize=yes` and 39 ms with `--opt=speed`; decoding is linear in every build. Plain roc-cbor 0.6.3 is affected the same way | No workaround in code: boxing `WireCodec`'s encoder state, and boxing roc-cbor's carried writer and container as well, both leave the copy in place, since the state arrives shared at the format's `encode_str` whatever it holds. A worker input or answer of refcounted items is quadratic to encode in a shipping build, on the page's thread for a job's input. The `wire-encode-scaling` and `port-json-scaling` gates measure the encode and decode of each container shape at n and 8n items in `FuzzScaling`'s lowered builds: decoding and specialized `--opt=speed` encoding pass on both compilers, while the affected Boxy encodes (`wire-encode-scaling` `Records`, `Tuples`, `Tags`, `Lists`, `Dict` in `size`, `dev` and `speed-specialize-no` and `port-json-scaling` `Records` and `Texts` in `size` and `speed-specialize-no` on Roc 0.1.0; `wire-encode-scaling` `Records` in `size`, `dev` and `speed-specialize-no` on `nightly-2026-12-08-e7b92d0`, where `Tuples`, `Tags`, `Lists`, `Dict` and `port-json-scaling` now pass in every lowering) are declared known (`Scaling.known_defects`) on Roc 0.1.0 and `nightly-2026-12-08-e7b92d0` until the compiler is fixed |
 | [roc-lang/roc#13022](https://github.com/roc-lang/roc/issues/13022) | Format derivation cannot resolve inherited hooks through a public format alias | Port.Registering declares its safe format hooks directly; catalogue accumulation remains in the unexposed PortRegistry module. Web's `Wire.Sendable` names the canonical `WireCodec.Format` in its constraint. `Wire` gives handwritten codecs names for that format and its opaque cursor and attachment types |
 | [roc-lang/roc#13057](https://github.com/roc-lang/roc/issues/13057) | A derived `Dict` parser inserts each decoded entry without a format hook that sees the key under its type's equality, so two encoded keys that the type equates silently become one entry | `WireCodec` admits only keys with the builtin equality (numbers, `Bool`, `Str`, tags without payloads) and notes, for each open dictionary, the zero signs of its `F32` and `F64` keys, refusing a dictionary holding both: under the strict reader that is the only collision such a key can have |
 | [roc-lang/roc#12919](https://github.com/roc-lang/roc/issues/12919) | A format with `encode_key_start` crashes monotype lowering when a derived encoder writes a `Dict` key that is a tuple, a record or a nominal type (even one over `U64` with derived codecs); `roc check` passes. Reproduced on `nightly-2026-11-13-03dce41` and `nightly-2026-11-14-a87808d` | `WireCodec` declares no `encode_key_start` or `parse_key_start`, so such a key in a payload is a `roc check` error naming the missing method (fixtures `wire-record-key`, `wire-nominal-key`). Restoring the hooks once #12919 and #13057 are fixed lets these keys cross |
@@ -5301,7 +5314,7 @@ Selection.lift : Selection(ctx, k, v) -> Selection(In(ctx, s), k, v)
 Selection.lift_row : Selection(ctx, k, v) -> Selection(row, k, v) where [row.row_key : () -> KeyReach(row, ctx, j)]
 TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
 table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),
-            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq
+            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq, s has order_relative_to
 table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName,
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) },
@@ -5310,9 +5323,7 @@ ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Wind
 ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) },
             (template as above) -> Elem(ctx)                                                        # q has is_eq
 ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query, keep, window } as above, AttrName, (template as above) -> Elem(ctx)
-QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s, compare : s, s -> [Before, Same, After] }
-sort_by : { keep : k, v -> Bool, sort : k, v -> s } -> QueryPlan(k, v, (s, k))
-    where [s.order_relative_to : s, s -> [Before, Same, After], k.order_relative_to : k, k -> [Before, Same, After]]
+QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s }        # ties broken by table entry serial
 Order.Pair(a, b), Order.Direction(a), Order.Utf8
 Order.pair : a, b -> Pair(a, b)
 Order.asc, Order.desc : a -> Direction(a)
@@ -5386,7 +5397,8 @@ File.read_utf8 : File, ReadProps -> Ask(Str, FileError)
 ReadProps := { max_bytes : U64 ?? 8388608 }    # under the page's maxFileBytes
 File.upload : File, UploadProps -> Ask(Response, HttpFailure)        # the file as an HTTP body
 UploadProps := { url : Str, method : UploadMethod ?? "POST", headers : List((Str, Str)) ?? [],
-                 timeout : [Unlimited, Ms(U32)] ?? Unlimited, credentials : Credentials ?? SameOrigin }
+                 timeout : [Unlimited, Ms(Milliseconds)] ?? Unlimited, credentials : Credentials ?? SameOrigin,
+                 max_bytes : U64 ?? 8388608 }
 File.sha256 : File -> Ask(List(U8), FileError)      # 32 digest bytes
 File.object_url : File -> Ask(Str, FileError)       # URL valid while the handle lives
 File.download : File, { name : [Same, Named(Str)] ?? Same } -> Command
@@ -5423,7 +5435,8 @@ on_files : [Change, Drop, Paste], FilesHandler(ctx) -> Attr(ctx)
 Cache : [Default, NoStore, Reload, NoCache, ForceCache]
 Credentials : [SameOrigin, Include]
 HttpProps := { url : Str, method : Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "",
-               timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
+               timeout : [Unlimited, Ms(Milliseconds)] ?? Unlimited, cache : Cache ?? Default,
+               credentials : Credentials ?? SameOrigin, max_bytes : U64 ?? 8388608 }
 Ask(output, error)                             # opaque: request and retained reader
 Ask.map_ok : Ask(a, e), (a -> b) -> Ask(b, e)
 Ask.map_err : Ask(o, a), (a -> b) -> Ask(o, b)
@@ -5433,7 +5446,7 @@ ask_of : asker, input -> Ask(output, error)     # request/result protocol, adapt
 raw : Request -> Ask(Result, [])
 command : Command -> Ask(output, error)
 Response : { status : U16, headers : List((Str, Str)), body : Str }
-HttpFailure : [Network(Str), Timeout, Refused]
+HttpFailure : [Network(Str), Timeout, TooLarge, Refused]
 http : HttpProps -> Ask(Response, HttpFailure)
 http_body : HttpProps -> Ask(Str, HttpError)
 timer, interval : U32 -> Ask(I64, [Refused])
@@ -5479,8 +5492,8 @@ FileError : [Unreadable, TooLarge, InvalidUtf8, Unavailable, Refused, OutsideFil
 PortMessage : { json : Str, blobs : List(List(U8)), files : List(File) }
 PortFailure : [Threw(Str), TooLarge, Closed]
 PortDelivery : [Latest, Every(U32)]
-WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor]
-HttpError : [Network(Str), Timeout, Status(U16), Refused]
+WorkFault : [Contract, ResourceLimit, OutOfMemory, AppCrash, ExpectFailed, Unavailable, Executor, Internal]
+HttpError : [Network(Str), Timeout, Status(U16), TooLarge, Refused]
 ```
 
 `Clipboard` builds one clipboard item with its plain-text representation:
@@ -5685,7 +5698,7 @@ a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **25**. The engine declares it
+This appendix is protocol version **26**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5712,7 +5725,7 @@ roc-lang/roc#12953 workaround (see [Compiler Limitations](#compiler-limitations)
 
 | Symbol | Signature | Meaning |
 |---|---|---|
-| `roc_engine_version` | `() -> u32` | The protocol version (23) |
+| `roc_engine_version` | `() -> u32` | The protocol version (26) |
 | `roc_engine_keys` | `() -> List(U8)` | The program's declaration sections, described under Boot below. An invalid port catalogue is a `contract` crash |
 | `roc_engine_init` | `List(U8) -> { cmds, state, work }` | Mount with the boot bytes |
 | `roc_engine_event` | `Handle, List(U8), List(U8), u32, u32, List(U8) -> { cmds, state, work }` | One turn: state, recycled command buffer, recycled work buffer, node, handler, payload |
@@ -5776,7 +5789,7 @@ warm-up neither allocates.
 | `cmd_ptr()`, `cmd_len()` | The current command batch (in a worker instance, the last job's answer), valid until the next call of `boot_keys`, `init`, `event`, `event_handles`, `event_service`, `ingress`, `work`, `prepare`, `ask`, `forget` or `drop` |
 | `work_ptr()`, `work_len()` | The work record returned with the last call, valid until the next `event`, `event_handles`, `event_service`, `ingress` or `drop` |
 | `drop()` | Teardown; no-op when poisoned or already dropped |
-| `fault() -> u32` | `0` healthy, `1` contract, `2` resource_limit, `3` out_of_memory, `4` app_crash, `5` expect_failed |
+| `fault() -> u32` | `0` healthy, `1` contract, `2` resource_limit, `3` out_of_memory, `4` app_crash, `5` expect_failed, `8` internal |
 | `err_ptr()`, `err_len()` | Diagnostic text (≤ 512 bytes), independent of debug output |
 | `dbg_ptr()`, `dbg_len()` | The last call’s debug buffer: `dropped:u32 (len:u32 kept:u32 text:kept)*`; 0 bytes when no entry. Entries occupy at most 4096 bytes, each text at most 1024; `len` retains its full byte length. Valid until the next call or payload/handle staging, including after a trap; answers when poisoned |
 | `metric(i) -> u64` | Allocator counters: `0` allocations, `1` deallocations, `2` requested bytes, `3` reallocations, `4` live allocations, `5` live bytes; `6` live file handles and `7` live key handles (retired ones included until drained); `8` whether a prepared state is kept (`1` or `0`), and `9` live save targets. `16 + k`: counter `k` of the work record (0 past its end) |
@@ -6120,9 +6133,9 @@ An event is `event(node, handler)` with the payload staged first:
 | 8 | `online:u8` | `Online(Bool)` (connectivity change) |
 | 9 | `visible:u8` | `Visible(Bool)` (visibility change) |
 | 10 | `n:u32 (size:u64 name:str type:str)*n output:rest` | A worker answer. One Blob box per attachment follows record order. The task's Wire body ends in byte `0` for success or `1` for the task's error. A lone byte `2`, `3` or `4` reports TooDeep, TooManyFiles or NanKeys |
-| 11 | `class:u8` | `WorkLost(fault)`: `1` contract, `2` resource_limit (the worker instance's, or the page had no slots for an answer's files), `3` out_of_memory, `4` app_crash, `5` expect_failed (the worker instance's fault class), `6` unavailable (no `Worker`, or an inline job reached a worker effect), `7` executor (the worker script failed) |
+| 11 | `class:u8` | `WorkLost(fault)`: `1` contract, `2` resource_limit (the worker instance's, a job's answer bytes past `maxOutputBytes`, or the page had no slots for an answer's files), `3` out_of_memory, `4` app_crash, `5` expect_failed (the worker instance's fault class), `6` unavailable (no `Worker`, or an inline job reached a worker effect), `7` executor (the worker script failed), `8` internal (a platform or engine invariant crash in the worker instance) |
 | 12 | — | Reserved |
-| 13 | `reason:u8` | `FileFailed(reason)`, for an operation on a file on the page (never a job): `1` unreadable (a file the request named could not be read), `2` too_large (more bytes than the operation reads, or a 17th range given a URL), `3` unavailable (the browser cannot perform the operation) |
+| 13 | `reason:u8` | `FileFailed(reason)`, for an operation on a file on the page (never a job) or an oversized HTTP/upload/fetch response body: `1` unreadable (a file the request named could not be read), `2` too_large (more bytes than the operation's `max_bytes` or `maxFileBytes`, or a 17th range given a URL), `3` unavailable (the browser cannot perform the operation) |
 | 14 | `json:str nblobs:u32 (len:u32 bytes)* nfiles:u32 (size:u64 name:str type:str)*` | A port answer or message. Its Blob boxes follow record order |
 | 15 | `class:u8 [detail:rest]` | `PortFailed(failure)`: `1` threw (`detail` is the message), `2` too_large, `3` closed |
 | 16 | `bytes` (the rest, raw) | `FileBytes(List(U8))`: a file's range read into the page |
@@ -6143,7 +6156,7 @@ An event is `event(node, handler)` with the payload staged first:
 | 31 | Environment sections 1–4 and 6–11, in ordinary boot framing | `Environment(Boot)` from FX kind 22; no mount-root or startup section |
 
 A result payload that does not follow this table (unknown tag, bytes after a
-bare tag, a flag other than `0`/`1`, a fault class outside `1`–`7`, a file
+bare tag, a flag other than `0`/`1`, a fault class outside `1`–`8`, a file
 failure other than `1`–`3`, a digest that is not 32 bytes, a port failure other
 than `1`–`3`, a port answer, job answer or fetched body whose file count is not
 the handles staged with it, a truncated HTTP record, text that is not UTF-8) is
@@ -6285,7 +6298,7 @@ The service envelope carries progress frequency, with zero or at least 16 ms.
 
 | Kind | Payload | Request |
 |---|---|---|
-| 1 | HTTP with `body:str`; a nonempty body on a `GET` or `HEAD` (any ASCII case) is a contract fault | HTTP text response |
+| 1 | HTTP with `body:str` followed by `max_bytes:u64`; a nonempty body on a `GET` or `HEAD` (any ASCII case) is a contract fault | HTTP text response |
 | 2 | `key:str` | Local storage read |
 | 3 | `ms:u32` | Timer, 0 to 2,147,483,647 ms |
 | 4 | `ms:u32` | Interval subscription, 1 to 2,147,483,647 ms |
@@ -6294,7 +6307,7 @@ The service envelope carries progress frequency, with zero or at least 16 ms.
 | 9 | `port:str message timeout_ms:u32` | Port call |
 | 10 | `port:str message` | Port subscription |
 | 11 | `mode:u8 start:u64 len:u64 max_bytes:u64` | Read a file range into the page as bytes (1) or text (2) |
-| 12 | HTTP with a Blob range for its body | File upload |
+| 12 | HTTP with a Blob range for its body followed by `max_bytes:u64` | File upload |
 | 13 | `algorithm:u8 start:u64 len:u64` | File digest. Algorithm 1 is SHA-256 |
 | 14 | `start:u64 len:u64` | Object URL for a file range |
 | 15 | HTTP with no request body | HTTP response body as a file |

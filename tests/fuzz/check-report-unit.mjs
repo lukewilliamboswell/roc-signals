@@ -173,8 +173,8 @@ try {
   // at speed, so a size build recorded for it fails.
   for (const [compilerVersion, optimizer, cacheFlags, expected] of [
     ["nightly-next", "size", [], 1],
-    ["nightly-2026-12-05-6dcdf8d", "size", ["--no-cache"], 0],
-    ["nightly-2026-12-05-6dcdf8d", "size", [], 1],
+    ["nightly-2026-12-08-e7b92d0", "size", ["--no-cache"], 0],
+    ["nightly-2026-12-08-e7b92d0", "size", [], 1],
   ]) {
     const test = fixture({ profile: "fixed-examples-plain-size" });
     const result = cli(test, { compilerVersion, optimizer, cacheFlags });

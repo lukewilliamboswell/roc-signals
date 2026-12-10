@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const c = std.c;
 
 const darwin = builtin.os.tag.isDarwin();
 
@@ -35,6 +36,14 @@ extern fn posix_spawn_file_actions_adddup2(actions: *SpawnActions, fd: c_int, ne
 extern fn posix_spawn_file_actions_destroy(actions: *SpawnActions) c_int;
 extern fn _NSGetExecutablePath(buf: [*]u8, size: *u32) c_int;
 extern fn _NSGetEnviron() *[*:null]const ?[*:0]const u8;
+extern fn _exit(code: c_int) noreturn;
+extern fn raise(sig: c_int) c_int;
+extern fn sigaltstack(ss: ?*const c.stack_t, old_ss: ?*c.stack_t) c_int;
+extern fn sigaction(sig: c.SIG, act: ?*const c.Sigaction, oact: ?*c.Sigaction) c_int;
+extern fn getrlimit(resource: c.rlimit_resource, rlim: *c.rlimit) c_int;
+extern fn pthread_self() ?*anyopaque;
+extern fn pthread_get_stackaddr_np(thread: ?*anyopaque) ?*anyopaque;
+extern fn pthread_get_stacksize_np(thread: ?*anyopaque) usize;
 extern var environ: [*:null]const ?[*:0]const u8;
 
 const Timespec = extern struct { sec: isize, nsec: isize };
@@ -149,9 +158,103 @@ pub const Ended = union(enum) {
     exited: u32,
     /// It was ended by a signal: a crash the host did not classify.
     died,
+    /// It overflowed its call stack (resource_limit).
+    stack_overflow,
     /// It ran past the bound and was killed.
     timed_out,
 };
+
+// ---------------------------------------------------------------------------
+// Stack overflow detection for worker job children.
+//
+// Installs an alternate signal stack (`sigaltstack`) and `SA_ONSTACK |
+// SA_SIGINFO` handlers for `SIGSEGV` and `SIGBUS` so a job that exhausts its
+// native call stack reports `resource_limit` instead of dying unclassified.
+// Faults outside the main stack's guard window (e.g. null-pointer dereference
+// or heap corruption) restore `SIG_DFL` and re-raise so they stay `.died`.
+
+var alt_stack_mem: [64 * 1024]u8 align(16) = undefined;
+var stack_low: usize = 0;
+var stack_high: usize = 0;
+var stack_overflow_code: u8 = 82;
+
+const stack_guard_margin: usize = 1024 * 1024;
+const stack_overflow_msg = "roc worker fault [resource_limit]: call stack exhausted\n";
+
+const LinuxUContext = extern struct {
+    flags: u64,
+    link: ?*anyopaque,
+    stack: c.stack_t,
+    gregs: [23]u64,
+
+    const reg_rsp: usize = 15;
+};
+
+fn isStackOverflowAddr(addr: usize, ctx: ?*anyopaque) bool {
+    if (addr < 65536) return false;
+    if (stack_low != 0) {
+        if (addr >= (stack_low -| stack_guard_margin) and addr <= (stack_low +| 65536)) return true;
+    } else if (!darwin) {
+        // Unlimited RLIMIT_STACK on Linux x86_64: compare against faulting RSP.
+        comptime {
+            std.debug.assert(@sizeOf(c.stack_t) == 24);
+            std.debug.assert(@offsetOf(LinuxUContext, "gregs") == 40);
+        }
+        if (ctx) |raw| {
+            const uc: *const LinuxUContext = @ptrCast(@alignCast(raw));
+            const rsp: usize = @intCast(uc.gregs[LinuxUContext.reg_rsp]);
+            if (addr < stack_high and addr >= (rsp -| stack_guard_margin) and addr <= (rsp +| 4096)) return true;
+        }
+    }
+    return false;
+}
+
+fn handleStackSignal(sig: c.SIG, info: *const c.siginfo_t, ctx: ?*anyopaque) callconv(.c) void {
+    const addr = if (darwin) @intFromPtr(info.addr) else @intFromPtr(info.fields.sigfault.addr);
+    if (isStackOverflowAddr(addr, ctx)) {
+        _ = write(2, stack_overflow_msg.ptr, stack_overflow_msg.len);
+        _exit(stack_overflow_code);
+    }
+    const sig_num: c_int = @intCast(@intFromEnum(sig));
+    _ = signal(sig_num, 0);
+    _ = raise(sig_num);
+}
+
+/// In a job's child: install an alternate signal stack and guard handlers so
+/// call-stack exhaustion exits cleanly with `exit_code` (`resource_limit`).
+pub fn installStackGuard(exit_code: u8) void {
+    stack_overflow_code = exit_code;
+    if (darwin) {
+        const self = pthread_self();
+        const high = @intFromPtr(pthread_get_stackaddr_np(self));
+        const size = pthread_get_stacksize_np(self);
+        stack_high = high;
+        stack_low = high -| size;
+    } else {
+        var anchor: u8 = 0;
+        const sp = @intFromPtr(&anchor);
+        stack_high = sp +| 65536;
+        var lim: c.rlimit = undefined;
+        if (getrlimit(c.rlimit_resource.STACK, &lim) == 0 and lim.cur > 0 and lim.cur != c.RLIM.INFINITY and lim.cur <= 256 * 1024 * 1024) {
+            stack_low = sp -| @as(usize, @intCast(lim.cur));
+        } else {
+            stack_low = 0;
+        }
+    }
+    var ss: c.stack_t = .{
+        .sp = &alt_stack_mem,
+        .flags = 0,
+        .size = alt_stack_mem.len,
+    };
+    if (sigaltstack(&ss, null) != 0) return;
+    const act: c.Sigaction = .{
+        .handler = .{ .sigaction = handleStackSignal },
+        .mask = std.mem.zeroes(c.sigset_t),
+        .flags = c.SA.ONSTACK | c.SA.SIGINFO,
+    };
+    _ = sigaction(c.SIG.SEGV, &act, null);
+    _ = sigaction(c.SIG.BUS, &act, null);
+}
 
 /// The path of the running executable, for starting a job's child from it.
 fn selfPath(buf: *[4096]u8) ?[*:0]const u8 {

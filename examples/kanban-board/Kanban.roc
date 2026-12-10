@@ -168,10 +168,10 @@ Kanban := [].{
 	## when nothing is filtered out.
 	lane : Kanban.Listing, Kanban.Column -> List(Str)
 	lane = |cards, column| {
-		{ keep, sort, compare } = Kanban.plan({ column, filter: "" })
+		{ keep, sort } = Kanban.plan({ column, filter: "" })
 		cards
 			.keep_if(|held| keep(held.key, held.row))
-			.sort_with(|a, b| compare(sort(a.key, a.row), sort(b.key, b.row)))
+			.sort_with(|a, b| sort(a.key, a.row).order_relative_to(sort(b.key, b.row)))
 			.map(|held| held.key)
 	}
 
@@ -310,11 +310,10 @@ Kanban := [].{
 	}
 
 	## How a column's view selects and orders the board's cards.
-	plan : Kanban.Showing -> { keep : Str, Kanban.Card -> Bool, sort : Str, Kanban.Card -> Kanban.Rank, compare : Kanban.Rank, Kanban.Rank -> [Before, Same, After] }
+	plan : Kanban.Showing -> { keep : Str, Kanban.Card -> Bool, sort : Str, Kanban.Card -> Kanban.Rank }
 	plan = |{ column, filter }| {
 		keep: |title, card| card.column == column and Kanban.is_match({ title, filter }),
 		sort: |title, card| { place: card.place, title },
-		compare: Kanban.Rank.order_relative_to,
 	}
 
 	## Whether a title passes a filter: an empty filter passes every title.
@@ -571,7 +570,7 @@ expect {
 
 ## Two cards at one place are ordered by title, and a card is `Same` only as itself.
 expect {
-	{ compare, .. } = Kanban.plan({ column: Backlog, filter: "" })
+	compare = Kanban.Rank.order_relative_to
 	orders = [
 		compare({ place: 0, title: "b" }, { place: 1, title: "a" }),
 		compare({ place: 1, title: "a" }, { place: 1, title: "ab" }),

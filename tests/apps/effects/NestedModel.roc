@@ -307,7 +307,7 @@ issue = |m0, scope| {
 			$refusals = $refusals.append(req)
 		} else {
 			cmd = match kind {
-				Kept => Http(id, "GET", url_of(scope, v, $at), [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 })
+				Kept => Http(id, "GET", url_of(scope, v, $at), [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608)
 				Scoped => Timer(id, 10)
 				Sub => Interval(id, 50)
 			}

@@ -30,7 +30,7 @@ Preview := [].{
 						|| Engine.element(
 							"div",
 							[Engine.attr("data-panel", "preview-body"), Engine.class("prose-signals")],
-							[Engine.each(blocks, |b| b.key, |row| Engine.element("div", [], [Engine.switch(row.field(|b| b.kind), kinds, |kind| block_view(row, kind))]))],
+							[Engine.each(blocks.map(|list| Engine.Rows.distinct(list, |b| b.key)), |row| Engine.element("div", [], [Engine.switch(row.field(|b| b.kind), kinds, |kind| block_view(row, kind))]))],
 						),
 					),
 				],
@@ -38,12 +38,6 @@ Preview := [].{
 		],
 	)
 }
-
-## A list item's child, keyed by its place among its siblings.
-Child : { key : Str, text : Str }
-
-keyed_children : List(Str) -> List(Child)
-keyed_children = |texts| texts.map_with_index(|text, i| { key: "c:${i.to_str()}", text })
 
 ## Every inline style, for the `switch` in a segment's row.
 styles : List(Markdown.Style)
@@ -88,8 +82,7 @@ inline_view = |source| Engine.element(
 	[],
 	[
 		Engine.each(
-			source.map(Markdown.inline_segments),
-			|s| s.key,
+			source.map(|text| Engine.Rows.distinct(Markdown.inline_segments(text), |s| s.key)),
 			|row| Engine.element("span", [], [Engine.switch(row.field(|s| s.kind), styles, |style| segment_view(row, style))]),
 		),
 	],
@@ -105,7 +98,7 @@ item_view = |row| Engine.element(
 		Engine.when(
 			row.field(|i| i.children.is_empty()),
 			|| Engine.text(""),
-			|| Engine.element("ul", [], [Engine.each(row.field(|i| keyed_children(i.children)), |c| c.key, |child| Engine.element("li", [], [inline_view(child.field(|c| c.text))]))]),
+			|| Engine.element("ul", [], [Engine.each(row.field(|i| Engine.Rows.by_position(i.children)), |child| Engine.element("li", [], [inline_view(child.item())]))]),
 		),
 	],
 )
@@ -128,14 +121,10 @@ block_view = |row, kind| {
 		Heading(level) => Engine.element(heading_tag(level), [Engine.class(if (level <= 3) "" else "mt-6 text-base font-semibold text-zinc-950")], [inline_view(text)])
 		Quote => Engine.element("blockquote", [], [inline_view(text)])
 		CodeBlock => Engine.element("pre", [Engine.attr("tabindex", "0")], [Engine.element("code", [], [Engine.text_s(text)])])
-		ListBlock => Engine.element("ul", [], [Engine.each(row.field(|b| b.items), |i| i.key, item_view)])
+		ListBlock => Engine.element("ul", [], [Engine.each(row.field(|b| Engine.Rows.distinct(b.items, |i| i.key)), item_view)])
 		Paragraph => Engine.element("p", [], [inline_view(text)])
 	}
 }
-
-## A list item's children are keyed by position, so a child keeps its row
-## while the text before it changes.
-expect keyed_children(["a", "b"]) == [{ key: "c:0", text: "a" }, { key: "c:1", text: "b" }]
 
 ## Levels past six draw as the deepest heading the page has.
 expect [1, 3, 6, 9].map(heading_tag) == ["h1", "h3", "h6", "h6"]

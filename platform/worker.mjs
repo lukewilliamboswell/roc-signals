@@ -277,12 +277,18 @@ function runJob(x, m) {
     if (entry === undefined || entry.blob === undefined) throw new Error("a job's answer names a handle that is not a file");
     out.push({ blob: entry.blob, name: entry.name, type: entry.type });
   }
+  const outputLen = answer.byteLength - (4 + 8 * count);
+  if (outputLen > outputLeft) {
+    drainReleased(x);
+    throw { code: 2, message: `resource_limit: a job's answer (${outputLen} bytes) exceeded maxOutputBytes (${m.maxOutputBytes ?? 0})` };
+  }
+  outputLeft -= outputLen;
   const output = answer.slice(4 + 8 * count);
   drainReleased(x);
   return { output, objects: out, call, ret, prepareMs, dbg: jobDbg };
 }
 
-const PROTOCOL_VERSION = 25;
+const PROTOCOL_VERSION = 26;
 
 async function start(module, version) {
   if (version !== PROTOCOL_VERSION) throw new Error(`page runtime protocol ${version} is not the protocol ${PROTOCOL_VERSION} this worker implements`);
@@ -323,6 +329,22 @@ function measure(task, start, end) {
   measures += 1;
 }
 
+const STACK_EXHAUSTED_MESSAGE = "resource_limit: call stack exhausted";
+const STACK_EXHAUSTED_RE = /maximum call stack|call stack size exceeded|too much recursion|stack overflow/i;
+
+function isStackExhausted(error, x) {
+  if ((error instanceof RangeError || error?.name === "RangeError") && typeof error.message === "string" && STACK_EXHAUSTED_RE.test(error.message)) {
+    return true;
+  }
+  if (error instanceof WebAssembly.RuntimeError && x && typeof x.__stack_pointer?.value === "number") {
+    const sp = x.__stack_pointer.value;
+    const low = typeof x.__stack_low?.value === "number" ? x.__stack_low.value : 0;
+    const high = typeof x.__stack_high?.value === "number" ? x.__stack_high.value : undefined;
+    if (sp < low || (high !== undefined && sp > high)) return true;
+  }
+  return false;
+}
+
 function faultOf(x, error) {
   const classified = error && typeof error.code === "number" && typeof error.message === "string";
   let code = classified ? error.code : 0;
@@ -332,6 +354,10 @@ function faultOf(x, error) {
       code = x ? x.fault() : 0;
       if (code !== 0) message = new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.err_ptr(), x.err_len()));
     } catch (_) { code = 0; }
+    if (code === 0 && isStackExhausted(error, x)) {
+      code = 2;
+      message = STACK_EXHAUSTED_MESSAGE;
+    }
   }
   // A resource refusal while staging a task still retains its preparation's
   // output. Observation cannot alter the independently classified fault.

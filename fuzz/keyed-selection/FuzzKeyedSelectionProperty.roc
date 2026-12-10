@@ -179,14 +179,14 @@ page = |{}| {
 					[
 						Engine.table_view(
 							cells.items,
-							{ query: Engine.const({}), plan: |_| Engine.sort_by({ keep: |_, _| True, sort: |key, _| key }), window: cells.window.signal() },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| True, sort: |key, _| key }, window: cells.window.signal() },
 							|key, _row| Engine.element("li", [Engine.test_id_s(key.map(|k| k.to_str())), Engine.class_s(picked.select()), Engine.attr_s("data-focus", focused.select())], []),
 						),
 					],
 				),
 				|| Engine.text(""),
 			),
-			Engine.element("ol", [Engine.test_id("names")], [Engine.each(Engine.const(name_keys), |key| key, |row| Engine.element("li", [Engine.test_id_s(row.key()), Engine.attr_s("data-focus", row.select(named))], []))]),
+			Engine.element("ol", [Engine.test_id("names")], [Engine.each(Engine.const(Engine.Rows.distinct(name_keys, |key| key)), |row| Engine.element("li", [Engine.test_id_s(row.key()), Engine.attr_s("data-focus", row.select(named))], []))]),
 		],
 	)
 }

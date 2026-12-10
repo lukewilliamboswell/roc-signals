@@ -660,18 +660,20 @@ var job_name_buf: [256]u8 = undefined;
 var job_name: []const u8 = "";
 
 /// The exit status a child uses for fault class `class` (1 contract,
-/// 2 resource_limit, 3 out_of_memory, 4 app_crash, 5 expect_failed, and
-/// 7 executor when the child's own process failed the job).
+/// 2 resource_limit, 3 out_of_memory, 4 app_crash, 5 expect_failed,
+/// 7 executor when the child's own process failed the job, and
+/// 8 internal for a platform/engine invariant bug).
 const job_fault_base: u8 = 80;
 
-const fault_names = [_][]const u8{ "", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed" };
+const fault_names = [_][]const u8{ "", "contract", "resource_limit", "out_of_memory", "app_crash", "expect_failed", "unavailable", "executor", "internal" };
 
 /// The class of a Roc crash message, as the Wasm host classifies it
-/// (`host.zig`, `roc_crashed`): the engine's `contract:` and
-/// `resource_limit:` messages, and anything else is an app crash.
+/// (`host.zig`, `roc_crashed`): the engine's `contract:`, `resource_limit:`
+/// and `internal:` messages, and anything else is an app crash.
 fn crashClass(msg: []const u8) u8 {
     if (std.mem.startsWith(u8, msg, "contract:")) return 1;
     if (std.mem.startsWith(u8, msg, "resource_limit:")) return 2;
+    if (std.mem.startsWith(u8, msg, "internal:")) return 8;
     return 4;
 }
 
@@ -1056,9 +1058,13 @@ fn hostedWork(payload: RocList, files: RocList, prepare: RocList, prepare_files:
     const ended = os.runJob(job_flag, in.bytes(), job_bound_ms, &out) orelse fail("cannot run a worker job in a child process", "");
     const class: u8 = switch (ended) {
         .timed_out => return .{ .elements = null, .length = 0, .capacity_or_alloc_ptr = 0 },
+        .stack_overflow => {
+            writeErr("roc worker fault [resource_limit]: call stack exhausted\n");
+            return bytesList(&[_]u8{ 11, 2 });
+        },
         .exited => |code| if (code == 0)
             return bytesList(out.bytes())
-        else if (code > job_fault_base and code <= job_fault_base + 5)
+        else if ((code > job_fault_base and code <= job_fault_base + 5) or code == job_fault_base + 8)
             @intCast(code - job_fault_base)
         else
             7,
@@ -1083,6 +1089,7 @@ fn hostedWork(payload: RocList, files: RocList, prepare: RocList, prepare_files:
 /// with its class (`jobFault`).
 fn jobMain() noreturn {
     in_job = true;
+    os.installStackGuard(job_fault_base + 2);
     var input: Growing = .{};
     if (!os.readJobInput(&input)) jobLost("cannot read the job from the runner");
     var job: JobInput = .{ .rest = input.bytes() };
@@ -1133,6 +1140,8 @@ fn jobMain() noreturn {
         childStr(h.mime);
     }
     const output = answer[4 + 8 * @as(usize, n) ..];
+    if (output.len > output_left) jobFault(2, "resource_limit: a job's answer exceeded maxOutputBytes");
+    output_left -= output.len;
     var size: [8]u8 = undefined;
     std.mem.writeInt(u64, &size, output.len, .little);
     childWrite(&size);

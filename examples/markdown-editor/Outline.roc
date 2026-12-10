@@ -171,7 +171,7 @@ Outline := {}.{
 							Engine.when(
 								found.map(|l| l.is_empty()),
 								|| Html.p("No headings yet: add a line that starts with a hash.", "empty-state"),
-								|| Engine.element("ul", [Engine.attr("data-panel", "outline-body"), Engine.class("grid gap-0.5")], [Engine.each(found.map2(numbered.signal(), Outline.rows), |r| r.key, row_view)]),
+								|| Engine.element("ul", [Engine.attr("data-panel", "outline-body"), Engine.class("grid gap-0.5")], [Engine.each(found.map2(numbered.signal(), |f, n| Engine.Rows.distinct(Outline.rows(f, n), |r| r.key)), row_view)]),
 							),
 						],
 					),

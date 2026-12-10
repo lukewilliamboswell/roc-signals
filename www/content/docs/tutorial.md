@@ -162,16 +162,16 @@ draft and adds no row, just as the decision says.
 
 ## The list: a table view
 
-A table has no order of its own. A *table view* draws the rows a query keeps, in
+A table has no display order of its own. A *table view* draws the rows a query keeps, in
 the query's order. The query is plain data, here which to-dos to show, and
-`plan` turns it into the three functions a table view needs:
+`plan` turns it into the two functions a table view needs:
 
 {{ sample(file="todos/Todos.roc", region="plan") }}
 
-`keep` chooses the rows and `sort` gives the value a row is ordered by.
-`Engine.sort_by` uses that value's own order and then the key's order for a
-tie. Keys are handed out in order, so sorting by key is the order the to-dos
-were added in.
+`keep` chooses the rows and `sort` gives the value a row is ordered by, using
+that value's own `order_relative_to` and breaking ties by the order keys
+entered the table. Keys are handed out in order, so sorting by key is the order
+the to-dos were added in.
 
 {{ sample(file="todos/Todos.roc", region="list") }}
 

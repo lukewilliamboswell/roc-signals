@@ -1,4 +1,5 @@
 import PosSeq
+import TableCore
 import View
 import OrderedTableCore exposing [OrderedTable]
 
@@ -57,7 +58,7 @@ OrderedView(k, v) :: {
 	## table build the kept keys again.
 	##
 	## `drawn` says whether the site draws a row of a key.
-	follow : OrderedView(k, v), OrderedTable(k, v), (k -> Bool) -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] }
+	follow : OrderedView(k, v), OrderedTable(k, v), (k -> Bool) -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	follow = |view, table, drawn|
 		if view.version == OrderedTableCore.version(table) {
@@ -66,7 +67,7 @@ OrderedView(k, v) :: {
 			again = rebuilt(view, table)
 			{ view: again.view, how: Rebuilt(Behind), placed: again.placed, reached: True, touched: [], wrote: EveryRow }
 		} else {
-			match table.changes() {
+			match OrderedTableCore.entry_changes(table) {
 				Rewritten => {
 					again = rebuilt(view, table)
 					{ view: again.view, how: Rebuilt(Rewritten), placed: again.placed, reached: True, touched: [], wrote: EveryRow }
@@ -89,11 +90,11 @@ OrderedView(k, v) :: {
 	## keys are built again, in the size of the table, and `placed` counts
 	## the rows `keep` was asked of. The view must be up to date with the
 	## table first (`follow`).
-	draw : OrderedView(k, v), OrderedTable(k, v), { query : [Same, New([Every, Kept((k, v -> Bool))])], window : { start : U64, count : U64 }, wrote : [NoRow, Rows(Dict(k, [Absent, Was(v)])), EveryRow] } -> { view : OrderedView(k, v), changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }
+	draw : OrderedView(k, v), OrderedTable(k, v), { query : [Same, New([Every, Kept((k, v -> Bool))])], window : { start : U64, count : U64 }, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] } -> { view : OrderedView(k, v), changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	draw = |view, table, { query, window, wrote }|
 		if view.version != OrderedTableCore.version(table) {
-			crash "OrderedView.draw: follow the table before drawing the view"
+			crash "internal: OrderedView.draw: follow the table before drawing the view"
 		} else {
 			{ site, filter, shown, version: at_version, .. } = view
 			{ held, placed } = match query {
@@ -224,7 +225,7 @@ rebuilt = |view, table| {
 	{ view: { site, filter: held, window, shown, count: kept_count(held, table), version: OrderedTableCore.version(table) }, placed }
 }
 
-absorb : OrderedView(k, v), OrderedTable(k, v), Dict(k, [Absent, Was(v)]), List(k), (k -> Bool) -> { view : OrderedView(k, v), reached : Bool, touched : List(k), placed : U64 }
+absorb : OrderedView(k, v), OrderedTable(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]), List(k), (k -> Bool) -> { view : OrderedView(k, v), reached : Bool, touched : List(k), placed : U64 }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 absorb = |view, table, record, placed_keys, drawn| match view {
 	# Taken apart by `match`, so the kept keys stay uniquely held and change

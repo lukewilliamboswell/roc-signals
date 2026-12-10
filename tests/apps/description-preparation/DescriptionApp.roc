@@ -23,8 +23,7 @@ prepared_page = Engine.element(
 		Html.button("Toggle", [], Engine.does([DescriptionApp.cells.shown.update(Bool.not)])),
 		Engine.when(DescriptionApp.cells.shown.signal(), || region({}), || Engine.text("")),
 		Engine.each(
-			DescriptionApp.cells.rows.signal(),
-			|key| key,
+			DescriptionApp.cells.rows.signal().map(|list| Engine.Rows.distinct(list, |key| key)),
 			|row| Engine.element(
 				"div",
 				[],

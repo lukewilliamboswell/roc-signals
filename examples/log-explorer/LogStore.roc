@@ -38,9 +38,31 @@ LogStore := [Explorer].{
 	## answers, a requested line remains intent and has no proportional offset.
 	Geometry : [Awaiting, Ready(Log.ScrollMap)]
 
-	## Close the initial union before it is stored (https://github.com/roc-lang/roc/issues/13011).
+	## The open log, if any.
+	OpenLog : [NoLog, Chosen(File)]
+
+	## Whether a sample log is being generated.
+	SampleState : [Idle, Generating(U64)]
+
+	## Close initial union types before storing them (https://github.com/roc-lang/roc/issues/13011,
+	## https://github.com/roc-lang/roc/issues/13619).
+	no_log : OpenLog
+	no_log = NoLog
+
+	initial_tab : Tab
+	initial_tab = Overview
+
+	initial_query : Query
+	initial_query = { text: "", filter: Everything }
+
 	awaiting_geometry : Geometry
 	awaiting_geometry = Awaiting
+
+	idle_sample : SampleState
+	idle_sample = Idle
+
+	no_note : Note
+	no_note = NoNote
 
 	## The most entries the sample generator writes.
 	most_entries : U64
@@ -49,9 +71,9 @@ LogStore := [Explorer].{
 	store = Engine.store(
 		LogStore.Explorer,
 		{
-			log: Engine.cell(NoLog),
-			tab: Engine.cell(Overview),
-			query: Engine.cell({ text: "", filter: Everything }),
+			log: Engine.cell(LogStore.no_log),
+			tab: Engine.cell(LogStore.initial_tab),
+			query: Engine.cell(LogStore.initial_query),
 			place: {
 				page: Engine.cell(0.U64),
 				first: Engine.cell(0.U64),
@@ -64,8 +86,8 @@ LogStore := [Explorer].{
 			# across store tests (https://github.com/roc-lang/roc/issues/13011).
 			theme: Engine.cell(TimelineChart.preferred_theme(Bool.False)),
 			theme_ready: Engine.cell(Bool.False),
-			generating: Engine.cell(Idle),
-			note: Engine.cell(NoNote),
+			generating: Engine.cell(LogStore.idle_sample),
+			note: Engine.cell(LogStore.no_note),
 		}.Engine.Cells,
 	)
 

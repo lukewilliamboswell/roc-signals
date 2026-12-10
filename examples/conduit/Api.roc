@@ -255,7 +255,7 @@ Api := {}.{
 	failure = |err| { status: 0, body: "", error: Str.inspect(err), ready: True }
 
 	## Per-request HTTP timeout (a typed Timeout result when it fires).
-	timeout_ms : U32
+	timeout_ms : Engine.Milliseconds
 	timeout_ms = 30000
 
 	auth_headers : Str -> List((Str, Str))

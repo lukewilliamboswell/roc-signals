@@ -48,8 +48,11 @@ back by the engine.
 
 A site's environment is a typed context:
 
-- `Root(st)` — the top of the tree. It carries the program's store, whose
-  store type is `st` (`{}` for a program without one).
+- `Root(st)` — the top of the tree. It carries a boxed handle (`Box(st)`) to
+  the program's store, whose store type is `st` (`{}` for a program without
+  one), so nested `In`, `Row` and `ViewRow` environments carry a pointer-sized
+  reference rather than copying the store struct by value across site
+  traversals.
 - `In(outer, s)` — inside a state, derived or asynchronous layer of type `s`.
 - `Row(outer, item)` — inside one row of an `each` site: its text key and
   its item.
@@ -96,14 +99,16 @@ selections remain varying.
 
 A varying `Core.Signal(ctx, a)` is `{ mask, read, sel }`: a signature of
 what it reads, a reader from the environment, and an optional keyed selector.
-A signature has two words. The layers' word has a bit for each layer index
-and the cells' word a bit for each cell's position in the store, each taken
-modulo the width of its word. A signature can only over-approximate: two
-layers far enough apart on one path, or two cells far enough apart in the
-store, share a bit, and a shared bit costs an evaluation that equality
-pruning then discards. A reader of something that changed is never skipped.
-A cell never shares a bit with a layer, so a store of any size leaves the
-precision of local state as it was, and layers nest without a limit.
+A signature is a fixed-width inline bitset of five 64-bit words (no heap
+allocation): one 64-bit word for layer indices (modulo 64) and four 64-bit
+words (256 bits) for store cell positions (modulo 256). The first 256 cells of
+a store each have a distinct signature bit, so medium and large stores suffer
+no mod-64 false-positive wakeups. A signature can only over-approximate: two
+layers 64 apart on one path, or two cells 256 apart in the store, share a bit,
+and a shared bit costs an evaluation that equality pruning then discards. A
+reader of something that changed is never skipped. A cell never shares a bit
+with a layer, so a store of any size leaves the precision of local state as it
+was, and layers nest without a limit.
 
 Text literals produce constant text signals. Interpolation parts provide
 `to_text_signal`; one literal has one part type, with explicit conversion for
@@ -124,12 +129,14 @@ retain their required machinery. Constant recognition invents no reference or
 absence representation and changes no wire counter's meaning.
 
 **Write sets.** What an event wrote is kept exactly wherever exactness
-decides something. A write set names the layers written by index, without
-wrapping, and carries the cells' word beside them. Which site settles a
-written layer, what a site hands up, and what a reparented reaction may still
-touch are all read from the set, never from a signature. Only the root
-settles cells, so for them the word is enough: a write to one cell also
-visits the readers of a cell that shares its bit, and they prune.
+decides something. A write set names both the layers written by index and the
+store cells written by position, without wrapping. Which site settles a
+written layer, what a site hands up, what a reparented reaction may still
+touch, and which table cells rearm at end of turn are all read from the exact
+set, never from a signature. Only the root settles cells, refreshing their
+readers through the 256-bit cell signature: a write to one cell can also
+visit the readers of a cell 256 positions away that shares its bit, and they
+prune.
 
 A `State(ctx, s)` is a piece of state as one context sees it, local or
 shared. It is a lens (`get`, `modify`) with what a read of it listens to
@@ -189,8 +196,9 @@ to carry it.
   write: a table started this way has no changes.
 - **Held beside the sites.** The instance is the store's one holder. It holds
   the store as plain data beside its site tree, never inside a site's closure.
-  Each root call moves it into the root context and returns it with the write
-  set, so a write at any depth receives its cell's value uniquely owned. The
+  Each turn moves it into one `Root` box (`Box(st)`) for its root calls and
+  unboxes it back at turn end, so nested scopes stay pointer-sized while a
+  write at any depth still receives its cell's value uniquely owned. The
   platform's `Program(st)` carries that storage type through mount and
   events without exposing engine state. The platform's `requires` clause
   binds `Store` to the type inferred from the app's `main`; no separate
@@ -227,9 +235,11 @@ value differs from the last one, and
 descends only into children whose signature intersects `m`. A site's reads
 are computed statically (`elem_reads`) without mounting it, including the
 reads of branches that are not currently mounted, so a conditional listens to
-everything it could need. A layer site's reads include its own layer and the
-layers below it: a pass from above reaches a changed layer only through the
-signatures of the sites above it.
+everything it could need. A layer site (`state`, `derive`, `resource`) strips
+its own layer's bit below depth 64 from the reads it reports above it, because
+no pass from above carries that layer's bit; below depth 64 a local-only state
+reports an empty signature upward, and layer sites skip reconstructing `In` on
+turn passes that do not intersect their block's reads.
 
 An element takes one handler per event type, whatever its policies or payload
 kind. Two handlers for one event type on one
@@ -374,8 +384,12 @@ names the rows it touches.
   `from_list` and crashes on `Err` is evaluated by the compiler, so a
   repeated key is a compile error naming it. `get`,
   `contains` and `len` read, and so do `fold` and `to_list`, which visit
-  every row in no particular order. A table has no order of its own: an
-  order the user chooses is a field of the row that a view sorts by.
+  every row in no particular order. A table has no display order of its own;
+  it remembers only the order keys entered it (a monotonic `U64` entry serial
+  assigned when a key enters, preserved by `put`/`replace`/`update`/`update_all`,
+  assigned anew if removed and re-inserted, and assigned in list order by
+  `from_list`), which breaks a view's ties. An order the user chooses is a
+  field of the row that a view sorts by (or an `OrderedTable`).
 - **The last writing turn's changes.** Beside its rows a table keeps, for
   every key its last writing turn wrote, the row as it was before that turn's
   first write of the key, or the fact that it was absent. A key written twice keeps its first entry, so the
@@ -426,32 +440,28 @@ keeps, in the query's order, and of those only the rows inside a window.
 
 - **The query is data.** `query` is a value the site can compare: the filter and
   order the user chose, the kind of thing a URL or a saved filter holds. `plan`
-  turns it into a `QueryPlan(k, v, s)`, the three functions a view needs: `keep`
-  (is this row in the view), `sort` (the value it is ordered by) and `compare`
-  (the order of two sort values). A record of functions cannot be compared, so
-  with the functions as the query the site could not tell a changed query from
-  the same one.
-- **The order is total.** `Engine.sort_by({ keep, sort })` builds a plan by
-  the sort value's own `order_relative_to`, then the key's own order. A table
-  has no insertion order for ties to keep. The key's order must agree with its
-  equality: `Same` exactly when equal. Lookup still uses its equality and hash.
-  `Order` supplies paired priorities, ascending or descending values in one
-  type, and explicit UTF-8 text order; application types can provide their own
-  order without importing the platform. `Order.utf8` is not locale collation
-  or normalization and allocates no encoded key. The plan stores `(sort, key)`,
-  so it retains the key both there and in the ordered entry.
-  `QueryPlan` with its own `compare` is the primitive, like `List.sort_with`
-  beside `List.sort_by`. With that form, `Same` must identify only one row's
-  sort value. Two different rows comparing `Same` are a contract error at
-  mount, after a write and between keyed writes of one event. The site absorbs
-  changes one key at a time, so two rows trading places can tie between the
-  writes. That form's sort value includes the key wherever its field can tie.
+  turns it into a `QueryPlan(k, v, s)`, the two functions a view needs: `keep`
+  (is this row in the view) and `sort` (the ordered value it is placed by). A
+  record of functions cannot be compared, so with the functions as the query
+  the site could not tell a changed query from the same one.
+- **The order is total.** A view orders rows by the sort value's own
+  `order_relative_to`, breaking ties where two sort values compare `Same` by
+  the table's monotonic entry serial (the order keys entered the table). View
+  entries carry that serial, so a view rebuilt from scratch gives the exact
+  same tie-broken order and `Core.settled` keeps its meaning; two rows with
+  equal sort values never poison. Lookup still uses the key's equality and
+  hash, so keys need no order of their own. `Order` supplies paired
+  priorities, ascending or descending values in one type, and explicit UTF-8
+  text order; application types can provide their own `order_relative_to`
+  without importing the platform. `Order.utf8` is not locale collation or
+  normalization and allocates no encoded key. An `order_relative_to` that is
+  not a consistent order stays a contract error naming the site.
 - **The view's storage.** The site owns the ordered keys of every row the
-  query keeps, each with the sort value it was placed by, the window, and the
-  keys the window shows. The ordered keys are held in chunks, so placing a
-  row moves at most one chunk's entries and finding the chunk is a binary
-  search; because an entry carries its sort value, a search never reads a
-  row.
+  query keeps, each with the sort value and entry serial it was placed by, the
+  window, and the keys the window shows. The ordered keys are held in chunks,
+  so placing a row moves at most one chunk's entries and finding the chunk is
+  a binary search; because an entry carries its sort value and serial, a
+  search never reads a row.
 - **The window.** `window` is `{ start, count }`. The site keeps the place of
   every row the query keeps but creates nodes only for the `count` rows from
   position `start`. Scrolling is a write of the window. A window that
@@ -529,20 +539,25 @@ keeps, in the query's order, and of those only the rows inside a window.
   table's cell. A component drawn over a `State` therefore draws a table's row
   unchanged, and a write through the row's `State` can reach no other row and no
   other table. Any other write (remove, insert, a write of several rows) goes
-  through the table's cell. A row read after its key left the table in the same
-  event is a `contract` error naming the site.
+  through the table's cell. Reading a drawn row after a keyed removal in the
+  same turn (for example in an `also` handler chain after removing the row, or
+  in an `on_cleanup` over the row's signal) falls back to the earlier row
+  already recorded in the turn's changes (`Was(row)`). A whole rewrite
+  (`cell.set(table)`) that drops the key leaves no earlier row, so reading the
+  row afterwards stays a `contract` error naming the site.
 - **A drawn row's orphans read the table.** The row's context holds its key,
   not its row, so a request admitted below a drawn row that reparents to the
-  table view site reads the row as the table holds it when its result or a
-  progress report arrives: a row that only left the window reads its current
-  row, and a key removed and inserted again reads the new row. When the
-  table no longer holds the key, the orphan's reaction or progress decision
+  table view site captures the key's table lifetime stamp (rewrite epoch and
+  entry serial) when its row is disposed. When its result or a progress report
+  arrives, the orphan runs only if the table still holds the key at that exact
+  stamp, reading the row as the table holds it then: a row that only left the
+  window and was updated in place keeps its stamp and runs. When the key has
+  left the table, or was removed and inserted again with a new entry serial
+  (or the table was replaced whole), the orphan's reaction or progress decision
   does not run: the result counts as delivered and the run counts once as
-  `skipped`. Its writes to store cells are skipped with it, because the
-  decision that would make them cannot take its reading of the row. This is
-  one lookup of the key per result. No earlier row is kept for it: a whole
-  rewrite leaves none to keep, and a copy held by the site would be a second
-  holder of every drawn row.
+  `skipped`. Its writes to store cells are skipped with it, and it never
+  overwrites a newly inserted row of the same key. This costs one lookup of
+  the key per result, and retains no earlier row.
 - **Up to date before anything else.** On every `Changed`, whatever it names,
   a view site first brings its view up to date with its table, which is a
   comparison of two counts when nothing was written. The root's pass
@@ -1204,7 +1219,7 @@ Pruning happens at observation points:
   the browser value an open-state event echoed;
 - `each` compares a kept row's new item to its old item;
 - `derive` compares its recomputation to its last value;
-- `resource` compares its layer after each `pending` and `resolve` to its
+- `resource` compares its layer after each `pending`, `update` and `resolve` to its
   previous value;
 - `when`/`switch` compare the selected branch, and `remount_on` its key;
 - a table view site and an ordered view site compare their query and their
@@ -1480,9 +1495,24 @@ issued-for value with the owning scope. A kept request reparents with both.
 ### Admission and result delivery
 
 A service declares disposal, supersession, eligibility for `keep_current`,
-delivery and an optional exclusive key. A one-shot may produce progress until
-its terminal result. A subscription retains its route through nonterminal
-results. Cancelling a route releases the engine’s ownership immediately.
+delivery and an optional exclusive key. A one-shot with `OneShotWithProgress`
+delivery may produce non-final service frames (`Services.Update`, carrying the
+platform's tag, payload bytes and owned handles, beside `Answered` in
+`Services.Outcome`) until its terminal result. A non-final frame keeps its
+request live, bumps the progress-report counter rather than the final-delivery
+counter, and is discarded as stale when its request was superseded or retired.
+A site opts in at a sampling interval (`every_ms`, defaulting to 100 ms and
+clamped to at least 16 ms), which the engine emits on the service command so the
+host bounds reporting rate. `EngineHost.resource_with_updates`,
+`EngineHost.follow_with`, `EngineHost.follow_when_with` and
+`EngineHost.gather_with` fold non-final frames into a platform-chosen layer or
+per-job state type while leaving `Engine.Remote`, `Engine.JobState`,
+`Engine.resource` and `Engine.gather` unchanged for callers that do not opt in;
+`EngineHost.with_updates` attaches a frame reaction to `watch`, `watch_latest`,
+`keep_current` or `on_post`. A kept request on an updating resource reparents
+both its update fold and its final resolve on disposal, skipping writes to the
+retired layer. A subscription retains its route through nonterminal results.
+Cancelling a route releases the engine’s ownership immediately.
 
 The engine checks site restrictions before admission, including the ban on
 subscriptions in `keep_current`. It then checks local and deployment refusal,

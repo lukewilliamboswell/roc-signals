@@ -1711,7 +1711,7 @@ expect {
 ## entries still resolve their handles, and invalid distinct markers keep
 ## their ordinary error rather than borrowing another dictionary's names.
 expect {
-	file = FileInternal.placed_file(FileInternal.held_file(Box.box(0x10001.U64)), { name: "a.txt", mime: "text/plain", size: 2, start: 0, len: 2 }) ?? crash "invalid test file"
+	file = FileInternal.placed_file(FileInternal.held_file(Box.box(0x10001.U64)), { name: "a.txt", mime: "text/plain", size: 2, start: 0, len: 2 }) ?? crash "internal: PortJson.expect: invalid test file"
 	files : Try(Dict(Str, FileInternal.File), PortJson.Error)
 	files = PortJson.decode({ json: "{\"a\":{\"$file\":0},\"a\":{\"$file\":3}}", blobs: [], files: [file] })
 	bytes : Try(Dict(Str, Wire.Bytes), PortJson.Error)
@@ -1839,7 +1839,7 @@ expect {
 expect {
 	file = match FileInternal.placed_file(FileInternal.held_file(Box.box(0x10001.U64)), { name: "a.txt", mime: "text/plain", size: 2, start: 0, len: 2 }) {
 		Ok(f) => f
-		Err(_) => crash "a range outside its file"
+		Err(_) => crash "internal: PortJson.expect: a range outside its file"
 	}
 	message = message_of({ doc: file, name: "a" })
 	back : Try({ doc : FileInternal.File, name : Str }, PortJson.Error)

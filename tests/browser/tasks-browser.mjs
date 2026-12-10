@@ -200,9 +200,9 @@ async function open(options = {}) {
 }
 
 // The output bound: an append past maxOutputBytes is refused, the job sees
-// TooLarge, and nothing reaches the page.
+// TooLarge, and nothing reaches the page (leaving room for the typed answer).
 {
-  const { page, ctx } = await open({ maxOutputBytes: 2000 });
+  const { page, ctx } = await open({ maxOutputBytes: 2100 });
   const r = await page.evaluate(async () => {
     window.__choose("k.txt", 1000);
     window.__click("Overflow");

@@ -7,32 +7,82 @@
 ## memory.
 ##
 ## Two representations meet. A *read signature* (`Signal.mask`, a hole's
-## mask, a block's reads, the mask of a `Changed` pass) is 128 bits. Its
-## low 64 bits are the layers': index `i` at bit `i % 64`. It can only
-## over-approximate: two layers on one path share a bit only when their
-## indices differ by a multiple of 64, and a shared bit costs an evaluation
-## that equality pruning then discards; a reader of a changed layer is never
-## skipped. While every index on every path is below 64 the low word has
-## one bit for each layer.
+## mask, a block's reads, the mask of a `Changed` pass) is five `U64` words
+## (no heap allocation): one 64-bit word for layers and four 64-bit words
+## (256 bits) for store cells. The `layers` word holds index `i` at bit
+## `i % 64`. It can only over-approximate: two layers on one path share a
+## bit only when their indices differ by a multiple of 64, and a shared bit
+## costs an evaluation that equality pruning then discards; a reader of a
+## changed layer is never skipped. While every index on every path is below
+## 64 `layers` has one bit for each layer.
 ##
-## Its high 64 bits are the root store's cells': cell `c` at bit
-## `64 + c % 64` (`cell_bit`). A cell is not a layer on any path: it has no
-## depth, every scope reaches it, and it never shares a bit with a layer,
-## so a store of any size leaves the layers' precision as it was. Cells
-## 64 apart in the store share a bit, at the cost of a pruned evaluation.
+## The four cell words (`c0`..`c3`) hold the root store's cells: cell `c`
+## at word `(c / 64) % 4`, bit `c % 64` (`cell_bit`). A cell is not a layer
+## on any path: it has no depth, every scope reaches it, and it never shares
+## a bit with a layer, so a store of any size leaves the layers' precision
+## as it was. The first 256 cells of a store each have a distinct signature
+## bit; cells 256 apart share a bit, at the cost of a pruned evaluation.
 ##
 ## A *write set* ([Wrote]) names the layers and the cells an event wrote
 ## exactly. Every decision that must be exact reads it: which site settles
 ## a written layer, what a site hands up, what an orphan's write may still
 ## touch, which tables' turns end. A refresh pass is then driven by the
-## signature of what a site settles, and costs one 128-bit test per hole.
+## signature of what a site settles, and costs one fixed-width bitwise test
+## per hole.
 ##
 ## Everything here is pure and shares nothing with the sites, so the
 ## `fuzz/masks` target checks it directly against exact sets.
 Sig :: [].{
 
-	## A read signature: the layers' word low, the cells' word high.
-	Mask : U128
+	## A read signature: one 64-bit layer word and four 64-bit cell words
+	## (256 exact cell bits), stored inline with zero heap allocation.
+	Mask : { layers : U64, c0 : U64, c1 : U64, c2 : U64, c3 : U64 }
+
+	## Number of distinct cell signature bits before modulo folding.
+	cell_capacity : U64
+	cell_capacity = 256
+
+	## An empty read signature: no layers and no cells.
+	empty : Mask
+	empty = { layers: 0, c0: 0, c1: 0, c2: 0, c3: 0 }
+
+	## Whether a read signature names at least one layer or cell bit.
+	any_bit : Mask -> Bool
+	any_bit = |a| a.layers.bitwise_or(a.c0).bitwise_or(a.c1).bitwise_or(a.c2).bitwise_or(a.c3) != 0
+
+	## Whether two read signatures share at least one bit.
+	intersects : Mask, Mask -> Bool
+	intersects = |a, b| a.layers.bitwise_and(b.layers).bitwise_or(a.c0.bitwise_and(b.c0)).bitwise_or(a.c1.bitwise_and(b.c1)).bitwise_or(a.c2.bitwise_and(b.c2)).bitwise_or(a.c3.bitwise_and(b.c3)) != 0
+
+	## The bitwise union of two read signatures.
+	mask_or : Mask, Mask -> Mask
+	mask_or = |a, b| {
+		layers: a.layers.bitwise_or(b.layers),
+		c0: a.c0.bitwise_or(b.c0),
+		c1: a.c1.bitwise_or(b.c1),
+		c2: a.c2.bitwise_or(b.c2),
+		c3: a.c3.bitwise_or(b.c3),
+	}
+
+	## The bitwise intersection of two read signatures.
+	mask_and : Mask, Mask -> Mask
+	mask_and = |a, b| {
+		layers: a.layers.bitwise_and(b.layers),
+		c0: a.c0.bitwise_and(b.c0),
+		c1: a.c1.bitwise_and(b.c1),
+		c2: a.c2.bitwise_and(b.c2),
+		c3: a.c3.bitwise_and(b.c3),
+	}
+
+	## The bits of `a` that are not set in `b`.
+	without : Mask, Mask -> Mask
+	without = |a, b| {
+		layers: a.layers.bitwise_and(b.layers.bitwise_not()),
+		c0: a.c0.bitwise_and(b.c0.bitwise_not()),
+		c1: a.c1.bitwise_and(b.c1.bitwise_not()),
+		c2: a.c2.bitwise_and(b.c2.bitwise_not()),
+		c3: a.c3.bitwise_and(b.c3.bitwise_not()),
+	}
 
 	## An exact set of layer indices and of store cells: what an event wrote.
 	## Layer index `i` is bit `i % 64` of `lo` when `i < 64`, else of
@@ -43,7 +93,7 @@ Sig :: [].{
 	##
 	## Only the root settles cells, so every site hands them up untouched. The
 	## root refreshes their readers by the signature (`mask_of`), in which
-	## cells 64 apart share a bit, and rearms each table's next writing turn
+	## cells 256 apart share a bit, and rearms each table's next writing turn
 	## by the exact cells.
 	Wrote : { lo : U64, hi : List(U64), cells : U64, more : List(U64) }
 
@@ -64,8 +114,8 @@ Sig :: [].{
 	## shares a bit with them, the check whenever they are not empty.
 	meets : Pass, Mask -> Bool
 	meets = |pass, reads| match pass {
-		Turn(mask) => mask.bitwise_and(reads) != 0
-		Check => reads != 0
+		Turn(mask) => Sig.intersects(mask, reads)
+		Check => Sig.any_bit(reads)
 	}
 
 	## A pass that also carries `bits` from here down: what a layer's site
@@ -74,32 +124,40 @@ Sig :: [].{
 	## already carries everything.
 	joined : Pass, Mask -> Pass
 	joined = |pass, bits| match pass {
-		Turn(mask) => Turn(mask.bitwise_or(bits))
+		Turn(mask) => Turn(Sig.mask_or(mask, bits))
 		Check => Check
 	}
 
 	## The read-signature bit of layer index `index`.
 	bit : U64 -> Mask
-	bit = |index| (1.U128).shl_wrap(index.bitwise_and(63).to_u8_wrap())
+	bit = |index| { layers: wbit(index), c0: 0, c1: 0, c2: 0, c3: 0 }
 
 	## The read-signature bit of store cell `cell` (see above).
 	cell_bit : U64 -> Mask
-	cell_bit = |cell| (1.U128).shl_wrap(64 + cell.bitwise_and(63).to_u8_wrap())
+	cell_bit = |cell| {
+		b = wbit(cell)
+		match cell.shr_zf_wrap(6).bitwise_and(3) {
+			0 => { layers: 0, c0: b, c1: 0, c2: 0, c3: 0 }
+			1 => { layers: 0, c0: 0, c1: b, c2: 0, c3: 0 }
+			2 => { layers: 0, c0: 0, c1: 0, c2: b, c3: 0 }
+			_ => { layers: 0, c0: 0, c1: 0, c2: 0, c3: b }
+		}
+	}
 
 	## Every store cell's signature bit.
 	all_cells : Mask
-	all_cells = 0xFFFF_FFFF_FFFF_FFFF_0000_0000_0000_0000
+	all_cells = { layers: 0, c0: all_u64, c1: all_u64, c2: all_u64, c3: all_u64 }
 
 	## Every layer's signature bit, and no cell's.
 	all_layer_bits : Mask
-	all_layer_bits = 0xFFFF_FFFF_FFFF_FFFF
+	all_layer_bits = { layers: all_u64, c0: 0, c1: 0, c2: 0, c3: 0 }
 
 	## The index of a new layer below the layer at `depth`.
 	layer : U64 -> U64
 	layer = |depth| depth + 1
 
 	## The bit of layer index `index` that a site may strip from the reads it
-	## reports above it, or 0. A site strips its own layer's bit because no
+	## reports above it, or empty. A site strips its own layer's bit because no
 	## pass from above carries it, but a bit is shared by every index congruent
 	## modulo 64: stripping it would also hide a read of an ancestor that
 	## shares it, and the parent would not descend when that ancestor changes.
@@ -107,24 +165,24 @@ Sig :: [].{
 	## it and pays an extra visit, pruned by equality, when the other layer
 	## changes.
 	own_bit : U64 -> Mask
-	own_bit = |index| if (index < 64) Sig.bit(index) else 0
+	own_bit = |index| if (index < 64) Sig.bit(index) else Sig.empty
 
 	## The signature bits of every layer strictly above index `index` on a
 	## path, for a site that keeps only those (an `each` site, of its rows'
 	## reads): exact below 64, every bit from 64 on (any bit may then belong to
 	## an ancestor). A store cell is above every layer.
 	above_bits : U64 -> Mask
-	above_bits = |index| if (index < 64) (Sig.bit(index) - 1).bitwise_or(Sig.all_cells) else Sig.every
+	above_bits = |index| if (index < 64) { layers: wbit(index) - 1, c0: all_u64, c1: all_u64, c2: all_u64, c3: all_u64 } else Sig.every
 
 	## Every layer bit and every cell bit. It is an ordinary mask: a turn may
 	## carry it, and the settle check is `Check`, not this.
 	every : Mask
-	every = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF
+	every = { layers: all_u64, c0: all_u64, c1: all_u64, c2: all_u64, c3: all_u64 }
 
 	## The signature bits of every index from 0 to `depth`, both included
 	## (every layer bit once `depth` reaches 63).
 	upto : U64 -> Mask
-	upto = |depth| if (depth >= 63) Sig.all_layer_bits else Sig.bit(depth).shl_wrap(1) - 1
+	upto = |depth| if (depth >= 63) Sig.all_layer_bits else { layers: wbit(depth).shl_wrap(1) - 1, c0: 0, c1: 0, c2: 0, c3: 0 }
 
 	## No layer and no cell.
 	none : Wrote
@@ -219,9 +277,35 @@ Sig :: [].{
 	}
 
 	## The read signature of a write set: what a refresh pass for it tests
-	## holes and children against. Its cells go to the high word.
+	## holes and children against. Its cells fold across the four cell words
+	## (exact up to 256 cells, modulo 256 beyond).
 	mask_of : Wrote -> Mask
-	mask_of = |a| a.hi.fold(a.lo, |acc, w| acc.bitwise_or(w)).to_u128().bitwise_or(a.more.fold(a.cells, |acc, w| acc.bitwise_or(w)).to_u128().shl_wrap(64))
+	mask_of = |a| {
+		layers = a.hi.fold(a.lo, |acc, w| acc.bitwise_or(w))
+		var $c0 = a.cells
+		var $c1 = 0.U64
+		var $c2 = 0.U64
+		var $c3 = 0.U64
+		var $word = 1.U64
+		for w in a.more {
+			match $word.bitwise_and(3) {
+				0 => {
+					$c0 = $c0.bitwise_or(w)
+				}
+				1 => {
+					$c1 = $c1.bitwise_or(w)
+				}
+				2 => {
+					$c2 = $c2.bitwise_or(w)
+				}
+				_ => {
+					$c3 = $c3.bitwise_or(w)
+				}
+			}
+			$word = $word + 1
+		}
+		{ layers, c0: $c0, c1: $c1, c2: $c2, c3: $c3 }
+	}
 
 	## Fold `step` over the store cells a set names, in increasing order of
 	## position. A word that names no cell costs one test; one that does costs
@@ -317,6 +401,9 @@ fold_word = |start, { bits, base }, step| {
 	$state
 }
 
+all_u64 : U64
+all_u64 = 0xFFFF_FFFF_FFFF_FFFF
+
 ## The bit of layer index `index` in its word of a write set.
 wbit : U64 -> U64
 wbit = |index| (1.U64).shl_wrap(index.bitwise_and(63).to_u8_wrap())
@@ -396,14 +483,15 @@ expect {
 		holds: (Bool.True, Bool.False, Bool.False),
 		below: Sig.one_layer(3),
 		from: (Sig.one_layer(130), Sig.one_layer(130), Sig.none),
-		sig: Sig.bit(3).bitwise_or(Sig.bit(130)),
+		sig: Sig.mask_or(Sig.bit(3), Sig.bit(130)),
 		count: 2,
 	}
 	actual == expected
 }
 
-## A write set names cells exactly too: cell 70 is not cell 6, though they
-## share a signature bit. A group's cells are named one by one, cells stay
+## A write set names cells exactly too, and the read signature keeps the first
+## 256 cells distinct: cell 70 does not share a signature bit with cell 6, while
+## cell 262 (256 apart) does. A group's cells are named one by one, cells stay
 ## with the layers above an index and never with those below it.
 expect {
 	a = Sig.union(Sig.one_layer(3), Sig.union(Sig.one_cell(70), Sig.cells_span(4, 3)))
@@ -420,17 +508,45 @@ expect {
 		layer: (Bool.True, Bool.False),
 		above: Bool.True,
 		below: Sig.one_layer(3),
-		sig: Sig.bit(3).bitwise_or(Sig.cell_bit(4)).bitwise_or(Sig.cell_bit(5)).bitwise_or(Sig.cell_bit(6)),
+		sig: Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.bit(3), Sig.cell_bit(4)), Sig.mask_or(Sig.cell_bit(5), Sig.cell_bit(6))), Sig.cell_bit(70)),
 		count: 5,
 	}
 	actual == expected
+}
+
+## Cells across all four 64-bit cell words (0..255) never collide in read
+## signatures: e.g. cell 10 vs 74, cell 34 vs 98, cell 200 vs 8/72/136.
+## Only cells 256 apart share a signature bit.
+expect {
+	pairs_disjoint = [
+		(10.U64, 74.U64),
+		(34, 98),
+		(10, 138),
+		(10, 202),
+		(200, 8),
+		(200, 72),
+		(200, 136),
+		(0, 64),
+		(63, 127),
+		(128, 192),
+		(191, 255),
+	].all(
+		|(a, b)| !Sig.meets(Turn(Sig.mask_of(Sig.one_cell(a))), Sig.cell_bit(b))
+			and !Sig.meets(Turn(Sig.mask_of(Sig.one_cell(b))), Sig.cell_bit(a))
+			and Sig.meets(Turn(Sig.mask_of(Sig.one_cell(a))), Sig.cell_bit(a))
+			and Sig.meets(Turn(Sig.mask_of(Sig.one_cell(b))), Sig.cell_bit(b)),
+	)
+	wrapped_256 = Sig.meets(Turn(Sig.mask_of(Sig.one_cell(10))), Sig.cell_bit(266))
+		and Sig.meets(Turn(Sig.mask_of(Sig.one_cell(200))), Sig.cell_bit(456))
+		and !Sig.meets(Turn(Sig.mask_of(Sig.one_cell(200))), Sig.cell_bit(201))
+	pairs_disjoint and wrapped_256
 }
 
 ## A site strips its own signature bits from the reads it reports only below
 ## index 64, where no layer above it can share them.
 expect {
 	actual = (Sig.own_bit(36), Sig.own_bit(100), Sig.above_bits(40), Sig.above_bits(104))
-	actual == (Sig.bit(36), 0, (Sig.bit(40) - 1).bitwise_or(Sig.all_cells), Sig.every)
+	actual == (Sig.bit(36), Sig.empty, Sig.mask_or({ layers: wbit(40) - 1, c0: 0, c1: 0, c2: 0, c3: 0 }, Sig.all_cells), Sig.every)
 }
 
 ## The check reaches every reader that reads anything and carries every
@@ -438,24 +554,24 @@ expect {
 ## even when that mask has every bit set.
 expect {
 	actual = {
-		check: (Sig.meets(Check, 0), Sig.meets(Check, Sig.bit(5)), Sig.joined(Check, Sig.bit(5))),
+		check: (Sig.meets(Check, Sig.empty), Sig.meets(Check, Sig.bit(5)), Sig.meets(Check, Sig.cell_bit(200)), Sig.joined(Check, Sig.bit(5))),
 		turn: (Sig.meets(Turn(Sig.bit(3)), Sig.bit(5)), Sig.meets(Turn(Sig.bit(3)), Sig.bit(67)), Sig.joined(Turn(Sig.bit(3)), Sig.bit(5))),
-		every: (Sig.meets(Turn(Sig.every), 0), Sig.joined(Turn(Sig.every), Sig.bit(5)) == Check),
+		every: (Sig.meets(Turn(Sig.every), Sig.empty), Sig.joined(Turn(Sig.every), Sig.bit(5)) == Check),
 	}
 	actual == {
-		check: (Bool.False, Bool.True, Check),
-		turn: (Bool.False, Bool.True, Turn(Sig.bit(3).bitwise_or(Sig.bit(5)))),
+		check: (Bool.False, Bool.True, Bool.True, Check),
+		turn: (Bool.False, Bool.True, Turn(Sig.mask_or(Sig.bit(3), Sig.bit(5)))),
 		every: (Bool.False, Bool.False),
 	}
 }
 
 ## A fold over a set's cells visits exactly the cells it names, in order,
-## across words: cells 6, 70 and 134 share a signature bit and are three
-## visits, and the set's layers are none of them.
+## across words: cells 6, 70, 134 and 262 are four visits, and the set's
+## layers are none of them.
 expect {
-	a = Sig.union(Sig.union(Sig.one_cell(134), Sig.one_cell(6)), Sig.union(Sig.one_cell(70), Sig.one_layer(6)))
+	a = Sig.union(Sig.union(Sig.one_cell(262), Sig.one_cell(134)), Sig.union(Sig.one_cell(6), Sig.union(Sig.one_cell(70), Sig.one_layer(6))))
 	actual = (Sig.fold_cells(a, [], |cells, cell| cells.append(cell)), Sig.fold_cells(Sig.one_layer(9), [], |cells, cell| cells.append(cell)))
-	actual == ([6, 70, 134], [])
+	actual == ([6, 70, 134, 262], [])
 }
 
 ## Every write set of layers 0 to 3, with and without cell 0: the layers it

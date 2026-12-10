@@ -219,54 +219,146 @@ is_idle = |build|
 		Running(_) => False
 	}
 
+max_request_headers : U64
+max_request_headers = 128
+
 ## Answer one request.
 answer! : Tcp.Connection, [Clean, Failed(Str)] => Try([Subscribed, Answered], _)
 answer! = |connection, failure| {
 	line = connection.read_line!()?
 	var $header = line
-	while !$header.is_empty() and $header != "\r" {
+	var $range_header = Absent
+	var $header_count = 0
+	while !$header.is_empty() and $header != "\r" and $header_count < max_request_headers {
 		$header = connection.read_line!()?
-	}
-	match Http.route(line.drop_suffix("\r"), Bundle.runtime_files.map(|f| f.path)) {
-		Events => {
-			connection.write_utf8!(Http.stream_head)?
-			match failure {
-				Failed(text) => connection.write_utf8!(Http.event("failed", text))?
-				Clean => {}
-			}
-			Ok(Subscribed)
+		if !$header.is_empty() and $header != "\r" {
+			$header_count = $header_count + 1
+			$range_header = Http.collect_range_header($range_header, $header)
 		}
+	}
+	if $header_count == max_request_headers and !$header.is_empty() and $header != "\r" {
+		$range_header = Ignored
+	}
+	request_line = line.drop_suffix("\r")
+	request_method = Http.method(request_line) ?? Get
+	range = Http.parse_range_header($range_header)
+	match Http.route(request_line, Bundle.runtime_files.map(|f| f.path)) {
+		Events =>
+			match request_method {
+				Head => {
+					connection.write_utf8!(Http.stream_head_close)?
+					Ok(Answered)
+				}
+				Get => {
+					connection.write_utf8!(Http.stream_head)?
+					match failure {
+						Failed(text) => connection.write_utf8!(Http.event("failed", text))?
+						Clean => {}
+					}
+					Ok(Subscribed)
+				}
+			}
 		Page => {
 			page = Path.read_utf8!(Path.utf8("index.html")) ?? missing_page
-			send!(connection, { status: Found, name: "index.html", body: Http.inject(page, "<script>\n${dev_client}</script>\n").to_utf8() })
+			send!(
+				connection,
+				{
+					method: request_method,
+					status: Found,
+					name: "index.html",
+					body: Http.inject(page, "<script>\n${dev_client}</script>\n").to_utf8(),
+				},
+			)
 		}
 		Runtime(name) => {
 			text = Bundle.runtime_files.find_first(|f| f.path == name).map_ok(|f| f.text) ?? ""
-			send!(connection, { status: Found, name: name, body: text.to_utf8() })
+			send_file!(
+				connection,
+				{
+					method: request_method,
+					name,
+					body: text.to_utf8(),
+					range,
+				},
+			)
 		}
 		Module =>
 			match Path.read_bytes!(Path.utf8(dev_build.output)) {
-				Ok(bytes) => send!(connection, { status: Found, name: "app.wasm", body: bytes })
-				Err(_) => send!(connection, { status: Missing, name: "x.txt", body: "The app has not built yet: the terminal running `roc signals.roc serve` shows why.\n".to_utf8() })
+				Ok(bytes) => send_file!(
+					connection,
+					{
+						method: request_method,
+						name: "app.wasm",
+						body: bytes,
+						range,
+					},
+				)
+				Err(_) => send!(
+					connection,
+					{
+						method: request_method,
+						status: Missing,
+						name: "x.txt",
+						body: "The app has not built yet: the terminal running `roc signals.roc serve` shows why.\n".to_utf8(),
+					},
+				)
 			}
 		File(path) => {
 			public = "public/${path}"
 			found = if (Path.is_file!(Path.utf8(public)) ?? False) public else path
 			match Path.read_bytes!(Path.utf8(found)) {
-				Ok(bytes) => send!(connection, { status: Found, name: found, body: bytes })
-				Err(_) => send!(connection, { status: Missing, name: "x.txt", body: "There is no file ${path} in the app's directory.\n".to_utf8() })
+				Ok(bytes) => send_file!(
+					connection,
+					{
+						method: request_method,
+						name: found,
+						body: bytes,
+						range,
+					},
+				)
+				Err(_) => send!(
+					connection,
+					{
+						method: request_method,
+						status: Missing,
+						name: "x.txt",
+						body: "There is no file ${path} in the app's directory.\n".to_utf8(),
+					},
+				)
 			}
 		}
-		Refused => send!(connection, { status: Missing, name: "x.txt", body: "Only files inside the app's directory are served.\n".to_utf8() })
-		Unsupported => send!(connection, { status: NotAllowed, name: "x.txt", body: "The development server answers only GET and HEAD.\n".to_utf8() })
+		Refused => send!(
+			connection,
+			{
+				method: request_method,
+				status: Missing,
+				name: "x.txt",
+				body: "Only files inside the app's directory are served.\n".to_utf8(),
+			},
+		)
+		Unsupported => send!(
+			connection,
+			{
+				method: Get,
+				status: NotAllowed,
+				name: "x.txt",
+				body: "The development server answers only GET and HEAD.\n".to_utf8(),
+			},
+		)
 	}
 }
 
 missing_page = "<!doctype html><title>No index.html</title><p>There is no <code>index.html</code> in the app's directory, so there is no page to show. Restore it, or create an app with <code>roc signals.roc init</code> to see one.</p>"
 
-send! : Tcp.Connection, { status : [Found, Missing, NotAllowed], name : Str, body : List(U8) } => Try([Subscribed, Answered], _)
-send! = |connection, { status, name, body }| {
-	connection.write_bytes!(Http.response({ status, content_type: Http.content_type(name), body }))?
+send! : Tcp.Connection, { method : Http.Method, status : [Found, Missing, NotAllowed], name : Str, body : List(U8) } => Try([Subscribed, Answered], _)
+send! = |connection, { method: request_method, status, name, body }| {
+	connection.write_bytes!(Http.response_for({ method: request_method, status, content_type: Http.content_type(name), body }))?
+	Ok(Answered)
+}
+
+send_file! : Tcp.Connection, { method : Http.Method, name : Str, body : List(U8), range : Http.ParsedRange } => Try([Subscribed, Answered], _)
+send_file! = |connection, { method: request_method, name, body, range }| {
+	connection.write_bytes!(Http.file_response({ method: request_method, content_type: Http.content_type(name), body, range }))?
 	Ok(Answered)
 }
 

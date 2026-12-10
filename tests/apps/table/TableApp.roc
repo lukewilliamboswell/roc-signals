@@ -110,8 +110,8 @@ TableApp := [Todos].{
 	}
 
 	## How a listing selects and orders rows: the `plan` of every view.
-	plan : Listing -> Engine.QueryPlan(U64, Todo, (Order.Direction(I64), U64))
-	plan = |{ show, order }| Engine.sort_by({
+	plan : Listing -> Engine.QueryPlan(U64, Todo, Order.Direction(I64))
+	plan = |{ show, order }| {
 		keep: |_, todo| match show {
 			All => True
 			Open => todo.status == Open
@@ -123,7 +123,7 @@ TableApp := [Todos].{
 			ByKey => Order.asc(key.to_i64_wrap())
 			ByKeyDown => Order.desc(key.to_i64_wrap())
 		},
-	})
+	}
 
 	raised : Todo, I64 -> Todo
 	raised = |todo, by| { ..todo, qty: todo.qty + by }
@@ -379,7 +379,7 @@ TableApp := [Todos].{
 										TableApp.cells.items.todos,
 										{
 											query: TableApp.cells.scroll_loaded.signal(),
-											plan: |loaded| { keep: |key, _| key < loaded, sort: |key, _| key, compare: |left, right| if (left < right) Before else if (left > right) After else Same },
+											plan: |loaded| { keep: |key, _| key < loaded, sort: |key, _| key },
 											window: TableApp.cells.scroll_window.signal(),
 										},
 										|key, todo| Html.li([Engine.attr("style", "height:20px;line-height:20px;box-sizing:border-box")], [Html.span_s(key.map2(todo.signal(), |number, todo_row| "${number.to_str()}=${todo_row.title} "), [])]),
@@ -407,8 +407,7 @@ TableApp := [Todos].{
 		[Engine.test_id("observed-rows")],
 		[
 			Engine.each(
-				TableApp.cells.observed_rows.signal(),
-				|key| key.to_str(),
+				TableApp.cells.observed_rows.signal().map(|observed| Engine.Rows.distinct(observed, |key| key.to_str())),
 				|accessor| Engine.element(
 					"section",
 					[Html.aria_label_s(accessor.key().map(|key| "Observed row ${key}")), Html.on_seen({}, Engine.does([])), Html.on_size(Engine.does([]))],

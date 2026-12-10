@@ -12,20 +12,31 @@ WebEffects := [].{
 	## Whether the browser may send credentials across origins.
 	Credentials : WebServiceWire.Credentials
 
-	## Configure a text HTTP request. Method literals are checked and timeouts are per request.
-	HttpProps := { url : Str, method : Web.Method ?? "GET", headers : List((Str, Str)) ?? [], body : Str ?? "", timeout : [Unlimited, Ms(U32)] ?? Unlimited, cache : Cache ?? Default, credentials : Credentials ?? SameOrigin }
+	## Configure a text HTTP request. Method literals are checked, timeouts are
+	## per request, and `max_bytes` caps the accepted response body (8 MiB by
+	## default, further capped by the mount's `maxFileBytes`).
+	HttpProps := {
+		url : Str,
+		method : Web.Method ?? "GET",
+		headers : List((Str, Str)) ?? [],
+		body : Str ?? "",
+		timeout : [Unlimited, Ms(Engine.Milliseconds)] ?? Unlimited,
+		cache : Cache ?? Default,
+		credentials : Credentials ?? SameOrigin,
+		max_bytes : U64 ?? 8388608,
+	}
 
 	## Send an HTTP request. The app classifies every returned status. A
 	## `GET` or `HEAD` request carries no body: one given a nonempty `body`
 	## is a contract error, never sent without it.
 	http : HttpProps -> Engine.Ask(WebServiceWire.Response, WebServiceWire.HttpFailure)
-	http = |HttpProps.({ method, url, headers, body, timeout, cache, credentials })| {
+	http = |HttpProps.({ method, url, headers, body, timeout, cache, credentials, max_bytes })| {
 		match body_problem(method.text(), body) {
 			Ok({}) => {}
 			Err(BodyWithoutRoom(problem)) => crash "contract: ${problem}"
 		}
 		head = WebServiceWire.request_head({ method: method.text(), url, headers })
-		payload = WebServiceWire.request_policy(WebServiceWire.put_str(head, body), { timeout, cache, credentials })
+		payload = WebServiceWire.put_u64(WebServiceWire.request_policy(WebServiceWire.put_str(head, body), { timeout, cache, credentials }), max_bytes)
 		ask(1, payload, { disposal: Keep, delivery: OneShotWithProgress }, WebServiceWire.http_answer)
 	}
 
@@ -34,8 +45,8 @@ WebEffects := [].{
 	timer = |delay| clock(3, delay, OneShot)
 
 	## Sample the wall clock each time the live interval fires.
-	interval : U32 -> Engine.Ask(I64, [Refused])
-	interval = |delay| clock(4, delay, Subscription)
+	interval : Engine.Milliseconds -> Engine.Ask(I64, [Refused])
+	interval = |delay| clock(4, delay.to_u32(), Subscription)
 
 	## Receive the new location from the browser's history traversal.
 	popstate : {} -> Engine.Ask(Str, [Refused])
@@ -128,10 +139,6 @@ clock = |kind, delay, delivery| {
 	if delivery == Subscription and delay == 0 {
 		crash "contract: Interval(0) has no period"
 	}
-	if delay > 2147483647 {
-		label = if (delivery == Subscription) "Interval" else "Timer"
-		crash "contract: ${label}(${delay.to_str()}) exceeds 2147483647 ms"
-	}
 	ask(kind, WebServiceWire.put_u32([], delay), { disposal: Cancel, delivery }, read_clock)
 }
 
@@ -195,4 +202,11 @@ expect {
 		read_storage(Answered({ tag: 4, payload: [], handles: [] })),
 		read_storage(Refused),
 	] == [Ok(""), Err(Missing), Err(Refused)]
+}
+
+## HttpProps defaults max_bytes to 8 MiB and encodes explicit bounds as little-endian U64.
+expect {
+	default_request = WebEffects.http({ url: "/a" }).sent()
+	bounded_request = WebEffects.http({ url: "/a", max_bytes: 16 }).sent()
+	default_request != bounded_request
 }

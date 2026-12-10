@@ -37,7 +37,7 @@ cells = store.cells()
 rows : U64 -> Engine.Table(U64, U64)
 rows = |n| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, key| acc.append({ key, row: 0 }))) ?? crash "row-mount-scaling: distinct keys refused"
 
-plain = |_query| Engine.sort_by({ keep: |_, _| Bool.True, sort: |key, _| key })
+plain = |_query| { keep: |_, _| Bool.True, sort: |key, _| key }
 
 table_view_program = |table, hole| Engine.program_store(
 	{},
@@ -133,7 +133,7 @@ measured_turn! = |input, label| {
 key_text : U64 -> Str
 key_text = |k| (1000000 + k).to_str()
 
-each_program = |n| Engine.program(|| Engine.element("ul", [], [Engine.each(Engine.const((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(key_text(k)))), |s| s, |row| Engine.element("li", [], [Engine.text_s(row.key())]))]))
+each_program = |n| Engine.program(|| Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.distinct((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(key_text(k))), |s| s)), |row| Engine.element("li", [], [Engine.text_s(row.key())]))]))
 
 children_program = |n, handler| Engine.program(
 	|| Engine.element(

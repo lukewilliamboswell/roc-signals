@@ -1,6 +1,7 @@
 import star.Fuzz
 import engine.Core
 import engine.Engine
+import engine.Sig
 import engine.SignalCore
 
 ## The algebra of keyed selections in signals, and the rows one key's
@@ -25,7 +26,7 @@ import engine.SignalCore
 ## the key it selects, and none when the key is the same.
 
 ## A part of a combination.
-Part : [Constant, Reading(U128), Chosen(U128)]
+Part : [Constant, Reading(Sig.Mask), Chosen(Sig.Mask)]
 
 ## How two parts are combined.
 Combinator : [Map, Map2, Interpolate, Lift, LiftRow]
@@ -45,15 +46,15 @@ signal_of = |part| match part {
 }
 
 ## The bits a part reads, ordinary or through its selection.
-bits_of : Part -> U128
+bits_of : Part -> Sig.Mask
 bits_of = |part| match part {
-	Constant => 0
+	Constant => Sig.empty
 	Reading(bits) | Chosen(bits) => bits
 }
 
 ## What the model says a combination keeps: its ordinary mask and its
 ## selection's, or `Fixed` for a constant.
-Shape : [Fixed, Varying({ mask : U128, selection : U128 })]
+Shape : [Fixed, Varying({ mask : Sig.Mask, selection : Sig.Mask })]
 
 shape_of : Engine.Signal(c, a) -> Shape
 shape_of = |signal| match SignalCore.representation(signal) {
@@ -62,7 +63,7 @@ shape_of = |signal| match SignalCore.representation(signal) {
 		mask: value.mask,
 		selection: match value.sel {
 			Sel(bits, _) => bits
-			NoSel => 0
+			NoSel => Sig.empty
 		},
 	})
 }
@@ -71,8 +72,8 @@ shape_of = |signal| match SignalCore.representation(signal) {
 part_shape : Part -> Shape
 part_shape = |part| match part {
 	Constant => Fixed
-	Reading(bits) => Varying({ mask: bits, selection: 0 })
-	Chosen(bits) => Varying({ mask: 0, selection: bits })
+	Reading(bits) => Varying({ mask: bits, selection: Sig.empty })
+	Chosen(bits) => Varying({ mask: Sig.empty, selection: bits })
 }
 
 ## The model's shape of two parts joined by `map2` or an interpolation.
@@ -80,14 +81,14 @@ joined : Part, Part -> Shape
 joined = |lhs, rhs| match (part_shape(lhs), part_shape(rhs)) {
 	(Fixed, Fixed) => Fixed
 	(Fixed, Varying(one)) | (Varying(one), Fixed) => Varying(one)
-	(Varying(_), Varying(_)) => Varying({ mask: bits_of(lhs).bitwise_or(bits_of(rhs)), selection: 0 })
+	(Varying(_), Varying(_)) => Varying({ mask: Sig.mask_or(bits_of(lhs), bits_of(rhs)), selection: Sig.empty })
 }
 
 ## The model's shape of a part lifted below its context.
 lifted : Part -> Shape
 lifted = |part| match part_shape(part) {
 	Fixed => Fixed
-	Varying(_) => Varying({ mask: bits_of(part), selection: 0 })
+	Varying(_) => Varying({ mask: bits_of(part), selection: Sig.empty })
 }
 
 ## Check the algebra for one combination.
@@ -110,15 +111,15 @@ check_algebra = |{ lhs, rhs, combinator, .. }| {
 		crash "selection-algebra: ${Str.inspect(combinator)} of ${Str.inspect(lhs)} and ${Str.inspect(rhs)} is ${Str.inspect(got)}, but the model says ${Str.inspect(want)}"
 	}
 	whole = match got {
-		Fixed => 0
-		Varying({ mask, selection }) => mask.bitwise_or(selection)
+		Fixed => Sig.empty
+		Varying({ mask, selection }) => Sig.mask_or(mask, selection)
 	}
 	read = match combinator {
 		Map | Lift | LiftRow => bits_of(lhs)
-		Map2 | Interpolate => bits_of(lhs).bitwise_or(bits_of(rhs))
+		Map2 | Interpolate => Sig.mask_or(bits_of(lhs), bits_of(rhs))
 	}
 	if whole != read {
-		crash "selection-algebra: ${Str.inspect(combinator)} of ${Str.inspect(lhs)} and ${Str.inspect(rhs)} reads ${whole.to_str()}, not ${read.to_str()}"
+		crash "selection-algebra: ${Str.inspect(combinator)} of ${Str.inspect(lhs)} and ${Str.inspect(rhs)} reads ${Str.inspect(whole)}, not ${Str.inspect(read)}"
 	}
 	{}
 }
@@ -157,7 +158,7 @@ check_session = |keys| {
 		|chosen| Core.element(
 			"div",
 			[Core.on("input", chosen.set_value(|_, payload| if (payload == "-") Unselected else Selected(payload)))],
-			[Core.each(Core.const(row_keys), |key| key, |row| Core.element("li", [Core.class_s(row.select(Core.keyed_maybe(chosen.signal(), "on", "")))], []))],
+			[Core.each(Core.const(Core.Rows.distinct(row_keys, |key| key)), |row| Core.element("li", [Core.class_s(row.select(Core.keyed_maybe(chosen.signal(), "on", "")))], []))],
 		),
 	)
 	var $app = Core.mount(page)
@@ -191,8 +192,8 @@ test = |input| {
 }
 
 ## A small signature drawn from three bits, which parts share.
-bits : Fuzz.Generator(U128)
-bits = Fuzz.map(Fuzz.u64_in(1, 7), |word| word.to_u128())
+bits : Fuzz.Generator(Sig.Mask)
+bits = Fuzz.map(Fuzz.u64_in(1, 7), |word| { layers: word, c0: 0, c1: 0, c2: 0, c3: 0 })
 
 part : Fuzz.Generator(Part)
 part = Fuzz.map2(
@@ -223,7 +224,7 @@ example = |name, input| Fuzz.example({ name, revision: "1", make: || input })
 ## Every pair of part kinds under every combinator, with one session.
 every_combination : List(Fuzz.Example(Input))
 every_combination = {
-	parts = [Constant, Reading(1), Chosen(2), Chosen(1)]
+	parts = [Constant, Reading(Sig.bit(0)), Chosen(Sig.bit(1)), Chosen(Sig.bit(0))]
 	var $examples = []
 	for lhs in parts {
 		for rhs in parts {

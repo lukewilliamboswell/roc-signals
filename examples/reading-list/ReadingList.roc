@@ -98,7 +98,6 @@ ReadingList := [Books].{
 			Only(shelf) => book.shelf == shelf
 		},
 		sort: |id, book| Order.pair(Order.desc(book.added_ms), Order.utf8(id)),
-		compare: Order.compare,
 	}
 
 	## The books of a table that `showing` keeps, in the list's order: what
@@ -108,7 +107,7 @@ ReadingList := [Books].{
 	listed = |table, showing| {
 		query = ReadingList.plan(showing)
 		kept = table.fold([], |acc, id, book| if ((query.keep)(id, book)) acc.append(book) else acc)
-		kept.sort_with(|a, b| (query.compare)((query.sort)(a.id, a), (query.sort)(b.id, b)))
+		kept.sort_with(|a, b| Order.compare((query.sort)(a.id, a), (query.sort)(b.id, b)))
 	}
 
 	## The table brought to hold exactly `books`, the database's copy as

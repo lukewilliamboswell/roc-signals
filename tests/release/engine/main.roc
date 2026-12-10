@@ -14,5 +14,5 @@ expect {
 	(next, changed, next_work) = (driver.event)(EngineHost.join(store, sites), commands, work, 1, 0, "typed".to_utf8())
 	typed = Str.from_utf8_lossy(changed).contains("typed")
 	(_, received, _) = (driver.handles)(next, changed, next_work, 1, 1, [1], [Box.box(731.U64)])
-	driver.version == 25 and Str.from_utf8_lossy((driver.keys)()).contains("fixture") and typed and Str.from_utf8_lossy(received).contains("731")
+	driver.version == 26 and Str.from_utf8_lossy((driver.keys)()).contains("fixture") and typed and Str.from_utf8_lossy(received).contains("731")
 }

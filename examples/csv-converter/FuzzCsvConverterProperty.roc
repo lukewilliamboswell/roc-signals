@@ -87,12 +87,12 @@ check = |input| {
 				return Err("${Str.inspect(bare)} reads as ${Str.inspect(Csv.fields(bare))}")
 			}
 		}
-		tsv = Csv.record(Tsv, row, row)
+		tsv = Csv.record(Csv.Format.Tsv, row, row)
 		tabs = tsv.to_utf8().count_if(|b| b == '\t')
 		if !tsv.ends_with("\n") or tsv.drop_suffix("\n").contains("\n") or tabs != row.len() - 1 {
 			return Err("the TSV record ${Str.inspect(tsv)} of ${Str.inspect(row)} is not one line of ${row.len().to_str()} fields")
 		}
-		json = Csv.record(JsonLines, row, row)
+		json = Csv.record(Csv.Format.JsonLines, row, row)
 		if !json.starts_with("{") or !json.ends_with("}\n") or json.drop_suffix("\n").contains("\n") {
 			return Err("the JSON line ${Str.inspect(json)} of ${Str.inspect(row)} is not one object on one line")
 		}

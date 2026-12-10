@@ -84,7 +84,7 @@ PosSeq(k) :: {
 				chunk = chunk_at(seq.chunks, cid)
 				size = chunk.len()
 				if $found.is_err() and index < $skipped + size {
-					$found = Ok(chunk.get(index - $skipped) ?? crash "PosSeq.at: index")
+					$found = Ok(chunk.get(index - $skipped) ?? crash "internal: PosSeq.at: index")
 				}
 				$skipped = $skipped + size
 			}
@@ -115,14 +115,14 @@ PosSeq(k) :: {
 	## The first key.
 	first : PosSeq(k) -> Try(k, [Empty])
 	first = |seq| match seq.order.first() {
-		Ok(cid) => Ok(chunk_at(seq.chunks, cid).first() ?? crash "PosSeq.first: an empty chunk")
+		Ok(cid) => Ok(chunk_at(seq.chunks, cid).first() ?? crash "internal: PosSeq.first: an empty chunk")
 		Err(_) => Err(Empty)
 	}
 
 	## The last key.
 	last : PosSeq(k) -> Try(k, [Empty])
 	last = |seq| match seq.order.last() {
-		Ok(cid) => Ok(chunk_at(seq.chunks, cid).last() ?? crash "PosSeq.last: an empty chunk")
+		Ok(cid) => Ok(chunk_at(seq.chunks, cid).last() ?? crash "internal: PosSeq.last: an empty chunk")
 		Err(_) => Err(Empty)
 	}
 
@@ -137,19 +137,19 @@ PosSeq(k) :: {
 			at_chunk = order_index(seq.order, cid)
 			before =
 				if at_key > 0 {
-					Ok(chunk.get(at_key - 1) ?? crash "PosSeq.neighbours: index")
+					Ok(chunk.get(at_key - 1) ?? crash "internal: PosSeq.neighbours: index")
 				} else if at_chunk > 0 {
-					previous = seq.order.get(at_chunk - 1) ?? crash "PosSeq.neighbours: order"
-					Ok(chunk_at(seq.chunks, previous).last() ?? crash "PosSeq.neighbours: an empty chunk")
+					previous = seq.order.get(at_chunk - 1) ?? crash "internal: PosSeq.neighbours: order"
+					Ok(chunk_at(seq.chunks, previous).last() ?? crash "internal: PosSeq.neighbours: an empty chunk")
 				} else {
 					Err(First)
 				}
 			after =
 				if at_key + 1 < chunk.len() {
-					Ok(chunk.get(at_key + 1) ?? crash "PosSeq.neighbours: index")
+					Ok(chunk.get(at_key + 1) ?? crash "internal: PosSeq.neighbours: index")
 				} else {
 					match seq.order.get(at_chunk + 1) {
-						Ok(next) => Ok(chunk_at(seq.chunks, next).first() ?? crash "PosSeq.neighbours: an empty chunk")
+						Ok(next) => Ok(chunk_at(seq.chunks, next).first() ?? crash "internal: PosSeq.neighbours: an empty chunk")
 						Err(_) => Err(Last)
 					}
 				}
@@ -162,8 +162,8 @@ PosSeq(k) :: {
 	compare_order : PosSeq(k), k, k -> [Before, Same, After]
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	compare_order = |seq, a, b| {
-		ca = seq.key_chunk.get(a) ?? crash "PosSeq.compare_order: a key it does not hold"
-		cb = seq.key_chunk.get(b) ?? crash "PosSeq.compare_order: a key it does not hold"
+		ca = seq.key_chunk.get(a) ?? crash "internal: PosSeq.compare_order: a key it does not hold"
+		cb = seq.key_chunk.get(b) ?? crash "internal: PosSeq.compare_order: a key it does not hold"
 		if ca == cb {
 			chunk = chunk_at(seq.chunks, ca)
 			pa = position(chunk, a)
@@ -236,21 +236,21 @@ PosSeq(k) :: {
 				var $hi = order.len()
 				while $lo < $hi {
 					mid = $lo + ($hi - $lo) // 2
-					cid = order.get(mid) ?? crash "PosSeq.insert_by: order"
-					if precedes(chunk_at(chunks, cid).last() ?? crash "PosSeq.insert_by: an empty chunk") {
+					cid = order.get(mid) ?? crash "internal: PosSeq.insert_by: order"
+					if precedes(chunk_at(chunks, cid).last() ?? crash "internal: PosSeq.insert_by: an empty chunk") {
 						$lo = mid + 1
 					} else {
 						$hi = mid
 					}
 				}
 				at_chunk = $lo.min(order.len() - 1)
-				cid = order.get(at_chunk) ?? crash "PosSeq.insert_by: order"
+				cid = order.get(at_chunk) ?? crash "internal: PosSeq.insert_by: order"
 				chunk = chunk_at(chunks, cid)
 				var $a = 0
 				var $b = chunk.len()
 				while $a < $b {
 					mid = $a + ($b - $a) // 2
-					if precedes(chunk.get(mid) ?? crash "PosSeq.insert_by: index") {
+					if precedes(chunk.get(mid) ?? crash "internal: PosSeq.insert_by: index") {
 						$a = mid + 1
 					} else {
 						$b = mid
@@ -266,7 +266,7 @@ PosSeq(k) :: {
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	remove = |seq, key| match seq {
 		{ chunks, free, order, key_chunk, count, limit } => {
-			cid = key_chunk.get(key) ?? crash "PosSeq.remove: a key it does not hold"
+			cid = key_chunk.get(key) ?? crash "internal: PosSeq.remove: a key it does not hold"
 			taken = take_key(chunks, cid, key)
 			rebalance({ chunks: taken, free, order, key_chunk: drop_key(key_chunk, key), count: count - 1, limit }, cid)
 		}
@@ -280,12 +280,12 @@ PosSeq(k) :: {
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	move = |seq, key, place| match seq {
 		{ chunks, free, order, key_chunk, count, limit } => {
-			src = key_chunk.get(key) ?? crash "PosSeq.move: a key it does not hold"
+			src = key_chunk.get(key) ?? crash "internal: PosSeq.move: a key it does not hold"
 			dst = target(chunks, order, key_chunk, place).cid
 			if src == dst {
 				{ list, prev } = match chunks.replace(src.to_u64(), []) {
 					Ok(taken) => taken
-					Err(_) => crash "PosSeq.move: chunk id"
+					Err(_) => crash "internal: PosSeq.move: chunk id"
 				}
 				from = position(prev, key)
 				without = prev.drop_at(from)
@@ -298,7 +298,7 @@ PosSeq(k) :: {
 				rearranged = insert_at(without, spot, key)
 				placed = match list.set(src.to_u64(), rearranged) {
 					Ok(back) => back
-					Err(_) => crash "PosSeq.move: chunk id"
+					Err(_) => crash "internal: PosSeq.move: chunk id"
 				}
 				{ chunks: placed, free, order, key_chunk, count, limit }
 			} else {
@@ -387,31 +387,31 @@ PosSeq(k) :: {
 
 ## The chunk with id `cid`.
 chunk_at : List(List(k)), U32 -> List(k)
-chunk_at = |chunks, cid| chunks.get(cid.to_u64()) ?? crash "PosSeq: no chunk has this id"
+chunk_at = |chunks, cid| chunks.get(cid.to_u64()) ?? crash "internal: PosSeq: no chunk has this id"
 
 ## Where `key` is in `chunk`, which holds it.
 position : List(k), k -> U64 where [k.is_eq : k, k -> Bool]
-position = |chunk, key| chunk.find_first_index(|x| x == key) ?? crash "PosSeq: a key is not in the chunk its id names"
+position = |chunk, key| chunk.find_first_index(|x| x == key) ?? crash "internal: PosSeq: a key is not in the chunk its id names"
 
 ## Where `cid` is in the order.
 order_index : List(U32), U32 -> U64
-order_index = |order, cid| order.find_first_index(|x| x == cid) ?? crash "PosSeq: a chunk id is not in the order"
+order_index = |order, cid| order.find_first_index(|x| x == cid) ?? crash "internal: PosSeq: a chunk id is not in the order"
 
 ## The chunk and the position a key inserted at `place` goes to.
 target : List(List(k)), List(U32), Dict(k, U32), [First, Last, Before(k), After(k)] -> { cid : U32, spot : U64 }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 target = |chunks, order, key_chunk, place| match place {
-	First => { cid: order.first() ?? crash "PosSeq.target: empty", spot: 0 }
+	First => { cid: order.first() ?? crash "internal: PosSeq.target: empty", spot: 0 }
 	Last => {
-		cid = order.last() ?? crash "PosSeq.target: empty"
+		cid = order.last() ?? crash "internal: PosSeq.target: empty"
 		{ cid, spot: chunk_at(chunks, cid).len() }
 	}
 	Before(anchor) => {
-		cid = key_chunk.get(anchor) ?? crash "PosSeq.target: an anchor it does not hold"
+		cid = key_chunk.get(anchor) ?? crash "internal: PosSeq.target: an anchor it does not hold"
 		{ cid, spot: position(chunk_at(chunks, cid), anchor) }
 	}
 	After(anchor) => {
-		cid = key_chunk.get(anchor) ?? crash "PosSeq.target: an anchor it does not hold"
+		cid = key_chunk.get(anchor) ?? crash "internal: PosSeq.target: an anchor it does not hold"
 		{ cid, spot: position(chunk_at(chunks, cid), anchor) + 1 }
 	}
 }
@@ -425,7 +425,7 @@ place_in = |chunks, rest, key, cid, spot| match rest {
 	{ free, order, key_chunk, count, limit } => {
 		{ list, prev } = match chunks.replace(cid.to_u64(), []) {
 			Ok(taken) => taken
-			Err(_) => crash "PosSeq.place_in: chunk id"
+			Err(_) => crash "internal: PosSeq.place_in: chunk id"
 		}
 		grown = insert_at(prev, spot, key)
 		indexed = key_chunk.insert(key, cid)
@@ -435,7 +435,7 @@ place_in = |chunks, rest, key, cid, spot| match rest {
 			left = grown.take_first(half)
 			kept = match list.set(cid.to_u64(), left) {
 				Ok(back) => back
-				Err(_) => crash "PosSeq.place_in: chunk id"
+				Err(_) => crash "internal: PosSeq.place_in: chunk id"
 			}
 			{ list: made, cid: new_cid } = alloc_chunk(kept, free, right, limit)
 			var $index = indexed
@@ -445,13 +445,13 @@ place_in = |chunks, rest, key, cid, spot| match rest {
 			at_chunk = order_index(order, cid)
 			next_order = match order.insert(at_chunk + 1, new_cid) {
 				Ok(placed) => placed
-				Err(_) => crash "PosSeq.place_in: order index"
+				Err(_) => crash "internal: PosSeq.place_in: order index"
 			}
 			{ chunks: made.chunks, free: made.free, order: next_order, key_chunk: $index, count: count + 1, limit }
 		} else {
 			placed = match list.set(cid.to_u64(), grown) {
 				Ok(back) => back
-				Err(_) => crash "PosSeq.place_in: chunk id"
+				Err(_) => crash "internal: PosSeq.place_in: chunk id"
 			}
 			{ chunks: placed, free, order, key_chunk: indexed, count: count + 1, limit }
 		}
@@ -463,11 +463,11 @@ take_key : List(List(k)), U32, k -> List(List(k)) where [k.is_eq : k, k -> Bool]
 take_key = |chunks, cid, key| {
 	{ list, prev } = match chunks.replace(cid.to_u64(), []) {
 		Ok(taken) => taken
-		Err(_) => crash "PosSeq.take_key: chunk id"
+		Err(_) => crash "internal: PosSeq.take_key: chunk id"
 	}
 	match list.set(cid.to_u64(), prev.drop_at(position(prev, key))) {
 		Ok(back) => back
-		Err(_) => crash "PosSeq.take_key: chunk id"
+		Err(_) => crash "internal: PosSeq.take_key: chunk id"
 	}
 }
 
@@ -477,7 +477,7 @@ alloc_chunk = |chunks, free, keys, limit| match free.last() {
 	Ok(cid) => {
 		placed = match chunks.set(cid.to_u64(), keys) {
 			Ok(back) => back
-			Err(_) => crash "PosSeq.alloc_chunk: chunk id"
+			Err(_) => crash "internal: PosSeq.alloc_chunk: chunk id"
 		}
 		{ list: { chunks: placed, free: free.drop_last(1) }, cid }
 	}
@@ -507,10 +507,10 @@ rebalance = |seq, cid| match seq {
 				Err(_) => False
 			}
 			if fits(next) {
-				n = next ?? crash "PosSeq.rebalance: next"
+				n = next ?? crash "internal: PosSeq.rebalance: next"
 				rebalance(merge({ chunks, free, order, key_chunk, count, limit }, cid, n), merged_id(chunks, cid, n))
 			} else if fits(previous) {
-				p = previous ?? crash "PosSeq.rebalance: previous"
+				p = previous ?? crash "internal: PosSeq.rebalance: previous"
 				rebalance(merge({ chunks, free, order, key_chunk, count, limit }, p, cid), merged_id(chunks, p, cid))
 			} else {
 				{ chunks, free, order, key_chunk, count, limit }
@@ -535,11 +535,11 @@ merge = |seq, earlier, later| match seq {
 		gone = if (keep == earlier) later else earlier
 		{ list: l1, prev: a } = match chunks.replace(earlier.to_u64(), []) {
 			Ok(taken) => taken
-			Err(_) => crash "PosSeq.merge: chunk id"
+			Err(_) => crash "internal: PosSeq.merge: chunk id"
 		}
 		{ list: l2, prev: b } = match l1.replace(later.to_u64(), []) {
 			Ok(taken) => taken
-			Err(_) => crash "PosSeq.merge: chunk id"
+			Err(_) => crash "internal: PosSeq.merge: chunk id"
 		}
 		moving = if (keep == earlier) b else a
 		var $index = key_chunk
@@ -549,7 +549,7 @@ merge = |seq, earlier, later| match seq {
 		joined = a.concat(b)
 		placed = match l2.set(keep.to_u64(), joined) {
 			Ok(back) => back
-			Err(_) => crash "PosSeq.merge: chunk id"
+			Err(_) => crash "internal: PosSeq.merge: chunk id"
 		}
 		{ chunks: placed, free: free.append(gone), order: order.drop_at(order_index(order, gone)), key_chunk: $index, count, limit }
 	}
@@ -564,7 +564,7 @@ insert_at = |list, spot, item| {
 	while $i > spot {
 		$out = match $out.swap($i - 1, $i) {
 			Ok(swapped) => swapped
-			Err(_) => crash "PosSeq.insert_at: index"
+			Err(_) => crash "internal: PosSeq.insert_at: index"
 		}
 		$i = $i - 1
 	}
@@ -628,11 +628,11 @@ place_list = |keys, key, place| match place {
 	First => [key].concat(keys)
 	Last => keys.append(key)
 	Before(anchor) => {
-		spot = keys.find_first_index(|x| x == anchor) ?? crash "place_list: anchor"
+		spot = keys.find_first_index(|x| x == anchor) ?? crash "internal: PosSeq.place_list: anchor"
 		keys.take_first(spot).append(key).concat(keys.drop_first(spot))
 	}
 	After(anchor) => {
-		spot = keys.find_first_index(|x| x == anchor) ?? crash "place_list: anchor"
+		spot = keys.find_first_index(|x| x == anchor) ?? crash "internal: PosSeq.place_list: anchor"
 		keys.take_first(spot + 1).append(key).concat(keys.drop_first(spot + 1))
 	}
 }

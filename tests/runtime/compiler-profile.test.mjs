@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appLowering, buildCache, effectiveProfile, profileNotice, parseProfiles, rows } from "../compiler-profile.mjs";
 
 // The checked-in table parses on import; each row names a purpose a lookup reads.
-const purposes = ["wasm32", "native-fuzz", "native-walk", "app-build", "app-lowering", "wasm-dev-lowering"];
+const purposes = ["wasm32", "native-fuzz", "native-walk", "app-build", "app-lowering", "native-lowering", "wasm-dev-lowering"];
 for (const row of rows) assert.ok(purposes.includes(row.target), `compiler profile row for ${row.compiler} names no purpose: ${row.target}`);
 
 // The rules, on one row of each kind for a compiler no table names.
@@ -12,6 +12,7 @@ const fixture = parseProfiles([
   "nightly-old\tnative-walk\tspeed\tsize\tissue-walk",
   "nightly-old\tapp-build\tcache\t--no-cache\tissue-cache",
   "nightly-old\tapp-lowering\texamples/log-explorer/main.roc\t--specialize=yes\tissue-lowering",
+  "nightly-old\tnative-lowering\ttests/apps/native-only/main.roc\t--specialize=yes\tissue-native",
   "nightly-old\twasm-dev-lowering\ttests/apps/workers/main.roc\t--specialize=yes\tissue-stack",
 ].join("\n"));
 
@@ -40,6 +41,8 @@ assert.deepEqual(buildCache("nightly-next", fixture), { flags: [], notice: "" })
 
 assert.deepEqual(appLowering("nightly-old", "examples/log-explorer/main.roc", { target: "wasm32", opt: "size" }, fixture), ["--specialize=yes"]);
 assert.deepEqual(appLowering("nightly-old", "examples/log-explorer/main.roc", {}, fixture), ["--specialize=yes"]);
+assert.deepEqual(appLowering("nightly-old", "tests/apps/native-only/main.roc", { target: "wasm32", opt: "size" }, fixture), []);
+assert.deepEqual(appLowering("nightly-old", "tests/apps/native-only/main.roc", { target: "arm64mac", opt: "dev" }, fixture), ["--specialize=yes"]);
 assert.deepEqual(appLowering("nightly-old", "examples/counter/main.roc", {}, fixture), []);
 assert.deepEqual(appLowering("nightly-next", "examples/log-explorer/main.roc", {}, fixture), []);
 const workers = "tests/apps/workers/main.roc";
