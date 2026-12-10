@@ -749,7 +749,7 @@ expect SpecSuite.selection_problems("nothing*", 0).len() == 1 and SpecSuite.sele
 ## specialized where a compiler crashes lowering it with Boxy, Boxy on any
 ## other compiler.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-12-08-e7b92d0", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-12-09-43f9ac8", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
 	main = "tests/apps/runtime-scaling/main.roc"
 	[
 		SpecSuite.lowering_of(o, main, "dev"),
