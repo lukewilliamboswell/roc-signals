@@ -1,4 +1,5 @@
 import cli.Path
+import CompilerProfile
 import PlatformTest
 import Proc
 import SpecSuite
@@ -153,12 +154,21 @@ Release := [].{
 	}
 
 	## The suite contract the shared runner reads: one wasm32 case per app,
-	## run by the archive's own `check.mjs`.
-	spec_json : Str, Str, List({ example : Str, stdout : Str }) -> Str
+	## run by the archive's own `check.mjs`. The runner builds each app at
+	## `--opt=dev`; an app whose development Wasm the release's compiler can
+	## only lower specialized (an `app-lowering` or `wasm-dev-lowering` row
+	## of `cli/compiler-profiles.tsv`) carries those flags as `build_args`,
+	## so the runner builds what the release itself built and checked. The
+	## archive is fixed at release, so the flags stay with it on every later
+	## nightly; `--specialize=yes` changes how the app is lowered, never what
+	## it means.
+	spec_json : Str, Str, List({ example : Str, stdout : Str, build_args : List(Str) }) -> Str
 	spec_json = |version, bundle_url, apps| {
 		entries = apps.map(
-			|{ example, stdout }|
-				"    {\"path\": ${Release.json_str("examples/${example}/main.roc")}, \"target\": \"wasm32\", \"run\": [\"node\", \"{suite}/runtime/check.mjs\", \"{executable}\"], \"cases\": [{\"name\": \"mount\", \"args\": [], \"stdin\": \"\", \"stdout\": ${Release.json_str(stdout)}, \"stderr\": \"\", \"exit_code\": 0}]}",
+			|{ example, stdout, build_args }| {
+				flags = if (build_args.is_empty()) "" else ", \"build_args\": [${Str.join_with(build_args.map(Release.json_str), ", ")}]"
+				"    {\"path\": ${Release.json_str("examples/${example}/main.roc")}, \"target\": \"wasm32\"${flags}, \"run\": [\"node\", \"{suite}/runtime/check.mjs\", \"{executable}\"], \"cases\": [{\"name\": \"mount\", \"args\": [], \"stdin\": \"\", \"stdout\": ${Release.json_str(stdout)}, \"stderr\": \"\", \"exit_code\": 0}]}"
+			},
 		)
 		"{\n  \"schema_version\": 1,\n  \"release\": ${Release.json_str(version)},\n  \"dependencies\": [${Release.json_str(bundle_url)}],\n  \"apps\": [\n${Str.join_with(entries, ",\n")}\n  ]\n}\n"
 	}
@@ -231,7 +241,8 @@ Release := [].{
 			if code != 0 {
 				$problems = $problems.append("release: ${example} does not mount: ${Str.from_utf8_lossy(stdout)}")
 			}
-			$cases = $cases.append({ example, stdout: Str.from_utf8_lossy(stdout) })
+			build_args = CompilerProfile.app_lowering(o.nightly, "examples/${example}/main.roc", { target: "wasm32", opt: "dev" })
+			$cases = $cases.append({ example, stdout: Str.from_utf8_lossy(stdout), build_args })
 		}
 		# JavaScript several examples load (a custom element), kept once.
 		Path.create_all!(Path.utf8("${root}/examples/shared"))?
@@ -421,3 +432,11 @@ expect !Release.is_archived("examples/csv-converter/FuzzCsvConverterProperty.roc
 
 ## A domain module with a similar name is preserved unless explicitly registered.
 expect Release.is_archived("examples/csv-converter/FuzzHelperProperty.roc")
+
+## An app the release's compiler lowers specialized names its flags for the
+## shared runner; any other app keeps the ordinary build.
+expect {
+	json = Release.spec_json("1.0.0", "https://b", [{ example: "a", stdout: "ok\n", build_args: [] }, { example: "b", stdout: "ok\n", build_args: ["--specialize=yes"] }])
+	json.contains("{\"path\": \"examples/a/main.roc\", \"target\": \"wasm32\", \"run\"")
+		and json.contains("{\"path\": \"examples/b/main.roc\", \"target\": \"wasm32\", \"build_args\": [\"--specialize=yes\"], \"run\"")
+}

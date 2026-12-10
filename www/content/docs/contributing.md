@@ -1515,7 +1515,12 @@ and is not compared there; `check` compares every pull request without one.
 
 After a release, `nightly-compatibility.yml` builds the released examples with
 the latest Roc nightly every day, using roc-automation's shared runner, and
-keeps one tracking issue open while they fail.
+keeps one tracking issue open while they fail. The runner reads the archive's
+`spec.json`, not `cli/compiler-profiles.tsv`: an example that the release's
+compiler lowers specialized for development Wasm (an `app-lowering` or
+`wasm-dev-lowering` row) carries `"build_args": ["--specialize=yes"]` there,
+so the runner builds what the release built. The archive is fixed when the
+release is published, so the flag also applies to every later nightly.
 
 ## Departures from roc-automation
 
