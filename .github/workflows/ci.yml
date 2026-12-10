@@ -254,6 +254,25 @@ jobs:
         with:
           name: spec-inputs
           path: platform/targets
+      - name: Ensure unzip is available for setup-roc on Windows
+        if: runner.os == 'Windows'
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/bin"
+            cat <<'EOF' > "$RUNNER_TEMP/bin/unzip"
+          #!/usr/bin/env bash
+          set -euo pipefail
+          for arg in "$@"; do
+            case "$arg" in
+              -*) ;;
+              *) exec tar -xf "$arg" ;;
+            esac
+          done
+          exit 1
+          EOF
+            chmod +x "$RUNNER_TEMP/bin/unzip"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
       - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
         with:
           version: nightly
