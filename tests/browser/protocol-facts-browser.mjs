@@ -85,14 +85,14 @@ try {
     };
     const checks = [], check = (name, ok) => { checks.push([name, !!ok]); };
     const reject = (name, item, detail = null) => {
-      const fixture = make(Uint8Array.from([...prefix, ...item]), 25, !name.startsWith("truncated facts"));
+      const fixture = make(Uint8Array.from([...prefix, ...item]), 26, !name.startsWith("truncated facts"));
       let refused = false; try { fixture.runtime.mount(); } catch (error) { refused = error.message.includes("declaration section 12 (protocol)") && (detail === null || error.message.includes(detail)); }
       check(name, refused && fixture.initCalls === 0); fixture.root.remove();
     };
     for (const [name, item, detail] of cases) reject(name, item, detail ?? null);
-    const oldModule = make(Uint8Array.from([...prefix, ...fixture]), 24);
+    const oldModule = make(Uint8Array.from([...prefix, ...fixture]), 25);
     let oldRefused = false;
-    try { oldModule.runtime.mount(); } catch (error) { oldRefused = error.message.includes("protocol 24 is not the protocol 25"); }
+    try { oldModule.runtime.mount(); } catch (error) { oldRefused = error.message.includes("protocol 25 is not the protocol 26"); }
     check("the previous transport version refuses before init", oldRefused && oldModule.initCalls === 0);
     oldModule.root.remove();
     const workerMismatch = await new Promise((resolve, reject) => {
@@ -100,11 +100,11 @@ try {
       const timer = setTimeout(() => { worker.terminate(); reject(new Error("worker version guard timed out")); }, 5000);
       worker.onmessage = event => { clearTimeout(timer); worker.terminate(); resolve(event.data); };
       worker.onerror = event => { clearTimeout(timer); worker.terminate(); reject(new Error(event.message)); };
-      worker.postMessage({ type: "init", module: null, version: 24 });
+      worker.postMessage({ type: "init", module: null, version: 25 });
       // Init intentionally has no failure reply until a job awaits its promise.
       worker.postMessage({ type: "job", mode: "work", payload: new ArrayBuffer(0) });
     });
-    check("the worker rejects the previous version before instantiation", workerMismatch.type === "fault" && workerMismatch.code === 0 && workerMismatch.message === "worker could not start: page runtime protocol 24 is not the protocol 25 this worker implements");
+    check("the worker rejects the previous version before instantiation", workerMismatch.type === "fault" && workerMismatch.code === 0 && workerMismatch.message === "worker could not start: page runtime protocol 25 is not the protocol 26 this worker implements");
     const metadataOnly = make(Uint8Array.from([...prefix, ...fixture]));
     const factories = new Map(["createElement", "createElementNS", "createTextNode", "createComment", "createDocumentFragment"].map(name => [name, document[name]]));
     const objectKinds = ["Blob", "File", "Worker", "MutationObserver", "ResizeObserver", "IntersectionObserver"];

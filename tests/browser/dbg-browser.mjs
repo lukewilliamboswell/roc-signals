@@ -56,7 +56,7 @@ try {
   {
     const page=await open();await page.evaluate(()=>__click('Recurse'));
     const fault=await page.evaluate(()=>__rt.poisoned);
-    check('unclassified recursion trap retains its call text',fault.code===0&&fault.class==='executor'&&fault.dbg.entries.some(entry=>entry.text.includes('before-recursion')));
+    check('recursion trap classifies as resource_limit and retains its call text',fault.code===2&&fault.class==='resource_limit'&&fault.message==='resource_limit: call stack exhausted'&&fault.dbg.entries.some(entry=>entry.text.includes('before-recursion')));
     await page.close();
   }
   {

@@ -6645,17 +6645,32 @@ drop_row = |cfg, cols, env, slot, remove, tx| {
 	remove_row(cfg, unindexed, env, slot, remove, tx)
 }
 
+## Clear a slot's pending mark when it has one, keeping `pend` uncopied under
+## Boxy (`nightly-2026-12-08-e7b92d0`): destructuring `Cols` in a separate
+## parameter pattern matches `mark` and avoids touching `pend` for clean rows.
+clear_mark : Cols(r, item), U32 -> Cols(r, item)
+clear_mark = |cols, slot| {
+	si = slot.to_u64()
+	if !Sig.any_bit(cols.pend.get(si) ?? Sig.empty) {
+		cols
+	} else {
+		clear_mark_dirty(cols, si)
+	}
+}
+
+clear_mark_dirty : Cols(r, item), U64 -> Cols(r, item)
+clear_mark_dirty = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, si| {
+	{ items, keys, order, free, index, lasts, kids, binds, pend: pend.set(si, Sig.empty) ?? crash "internal: row marks", dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+}
+
 ## Release one row's storage and nested sites, and forget its node, which
 ## is what marks its slot as holding no row (`is_live`). `remove` emits
 ## REMOVE. Like `place_row`, it leaves the key index to the site.
 remove_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), U32, Bool, Tx -> (Cols(r, item), Tx)
-remove_row = |cfg, cols, env, slot, remove, tx| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = cols
+remove_row = |cfg, cols0, env, slot, remove, tx| {
+	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = clear_mark(cols0, slot)
 	si = slot.to_u64()
 	key = keys.get(si) ?? crash "internal: Core.remove_row: key"
-	# The slot is live, so `set` cannot fail; a fallback naming the column
-	# would make each row copy it under Boxy (see `set_row_route`).
-	pend2 = pend.set(si, Sig.empty) ?? crash "internal: row marks"
 	node = nodes.get(si) ?? crash "internal: row node"
 	rnodes = nodes.set(si, 0) ?? crash "internal: row node"
 	# Child scopes and their registrations are disposed before the row's DOM.
@@ -6684,14 +6699,14 @@ remove_row = |cfg, cols, env, slot, remove, tx| {
 		$t = if (remove) emit_op($t, 5, |commands| put_u32(commands, node)) else $t
 		$t = free_id($t, node)
 		dropped2 = if ($orph.is_empty()) dropped else dropped.append({ key, item, orphans: $orph })
-		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, pend: pend2, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
+		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, pend, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
 	} else {
 		released = release_node(t1, node)
 		removed = if (remove) emit_op(released, 5, |commands| put_u32(commands, node)) else released
 		# Every per-row mark goes with the row, as in the dynamic branch: a
 		# browser echo of the row's open state left pending would be settled
 		# against the removed slot and address its released node.
-		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, pend: pend2, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
+		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
 	}
 }
 

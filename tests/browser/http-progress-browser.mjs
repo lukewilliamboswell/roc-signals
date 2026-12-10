@@ -239,9 +239,17 @@ try {
     const { mountRocEngineApp } = await import("/runtime.mjs");
     const progress = new Uint8Array(19); progress[0] = 26; progress[1] = 1; progress[2] = 1;
     const changed = (index, value) => { const b = progress.slice(); b[index] = value; return b; };
-    const cases = [progress.slice(0, -1), new Uint8Array([...progress, 0]), changed(1, 0), changed(1, 3), changed(10, 2), changed(11, 1), progress];
+    const cases = [
+      [progress.slice(0, -1), "progress"],
+      [new Uint8Array([...progress, 0]), "progress"],
+      [changed(1, 0), "progress"],
+      [changed(1, 3), "progress"],
+      [changed(10, 2), "progress"],
+      [changed(11, 1), "progress"],
+      [progress, "service update was not requested"],
+    ];
     const results = [];
-    for (const bytes of cases) {
+    for (const [bytes, expectedDetail] of cases) {
       const root = document.createElement("div"); document.body.append(root);
       const rt = await mountRocEngineApp({ wasmUrl: "/app.wasm", root, manualEffects: true, onFault: () => {} });
       const dt = new DataTransfer(); dt.items.add(new File(["abc"], "input.txt", { type: "text/plain" }));
@@ -250,7 +258,7 @@ try {
       const request = rt.pendingEffects().find(e => e.op === "upload");
       if (!request || request.progressMs !== 0) throw new Error("Send must provide a pending resource upload without a progress handler");
       rt.result(request.id, bytes);
-      results.push([rt.poisoned?.class, rt.poisoned?.message.includes("progress")]);
+      results.push([rt.poisoned?.class, rt.poisoned?.message.includes(expectedDetail)]);
       rt.unmount(); root.remove();
     }
     return results;
