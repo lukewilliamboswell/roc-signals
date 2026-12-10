@@ -265,7 +265,9 @@ jobs:
           for arg in "$@"; do
             case "$arg" in
               -*) ;;
-              *) exec tar -xf "$arg" ;;
+              # Windows' bsdtar reads zip; Git Bash's GNU tar, first on
+              # PATH on newer runner images, does not.
+              *) exec "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$arg" ;;
             esac
           done
           exit 1
