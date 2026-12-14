@@ -251,7 +251,16 @@ Core := [].{
 	## [Cells] describe. `tag` is the type of the value given to `store_of`,
 	## held nowhere, so two stores of one shape have different storage types
 	## and a cell of one is a type error in a scope that reaches the other.
-	Stored(tag, st) :: { st : st }
+	##
+	## `emitted` holds the commands the current event's decisions emitted
+	## (`emit`), in the order written, from the write that carries one until
+	## the root site issues them when the event is back (`issue_emitted`).
+	## It is empty between turns. It lives here, behind the root's box,
+	## because a write is a function of the storage and nothing else: the
+	## commands travel wherever a decision's writes do, through every
+	## context's reach, with no field added to an environment or to a
+	## handler's answer. No cell's lens reaches it.
+	Stored(tag, st) :: { st : st, emitted : List(Command) }
 
 	## One cell of a root store whose type is `st`, holding an `a`. [Cells]
 	## makes one for each `cell` it describes and [Store] gives them out
@@ -312,7 +321,8 @@ Core := [].{
 	## (`store_handler`, `store_reaction`) returns a list of them, and the
 	## engine applies the list to the store in order and reports exactly the
 	## cells it names as written. Make one with `Cell.set`, `Cell.update` or
-	## a group's reset (`Cells.with_reset`).
+	## a group's reset (`Cells.with_reset`); `emit` makes one that names no
+	## cell and carries a command.
 	##
 	## `Replace` discards what the cells held; `Change` computes from it. A
 	## `Change` after another write of its cell sees that write's result. A
@@ -321,6 +331,23 @@ Core := [].{
 	## unless that earlier write replaced a wider group of cells, which a
 	## write of one of them refines (`writes_cells`).
 	Write(st) :: { first : U64, count : U64, kind : [Replace, Change], apply : (st -> st) }
+
+	## A [Write] that writes no cell and emits `command`. It names no cell
+	## (`count` is 0), so it wakes no reader, starts no pass and never meets
+	## the same-cell rule; applying it appends the command to the storage's
+	## `emitted` (see [Stored]), after those of the writes before it in the
+	## list and of the decisions that ran before this one in the event. The
+	## root issues them with `issue_emitted`.
+	emit : Command -> Write(Stored(tag, st))
+	emit = |sent| {
+		first: 0,
+		count: 0,
+		kind: Change,
+		apply: |w| {
+			{ st: held, emitted: before } = w
+			{ st: held, emitted: before.append(sent) }
+		},
+	}
 
 	## A handler that writes the cells `decide` names for the event's payload:
 	## one pure function decides the whole transition. A cell it does not
@@ -547,7 +574,7 @@ Core := [].{
 
 	## A program's store, built once from its [Cells]: the storage it starts
 	## with, its cells, and the bookkeeping for its table cells.
-	Store(st, h) := { init : st, cells : h, tables : Dict(U64, TableCell(st)), table_bits : Sig.Mask }.{
+	Store(st, h) := { init : st, cells : h, tables : Dict(U64, TableCell(st)), table_bits : Sig.Mask, emitted : Emitted(st) }.{
 
 		## The record of cells the [Cells] described.
 		cells : Store(st, h) -> h
@@ -562,14 +589,16 @@ Core := [].{
 		with_initial : Store(st, h), Cell(st, a), a -> Store(st, h)
 		with_initial = |s, c, value| {
 			m = c.modify
-			{ init: s.tables.fold(m(s.init, |_| value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables, table_bits: s.table_bits }
+			{ init: s.tables.fold(m(s.init, |_| value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables, table_bits: s.table_bits, emitted: s.emitted }
 		}
 
 		## What the root site starts with: storage whose tables have no changes
 		## and carry live identities, and its table-cell bookkeeping. Restamping
 		## only here keeps pure Store values out of the live identity space.
+		## It is a start, not a turn: commands a pure `after` emitted are not
+		## carried into the instance, as a table's changes are not.
 		initial : Store(st, h) -> Start(st)
-		initial = |s| { st: s.tables.fold(s.init, |st, _, t| (t.live)((t.clear)(st))), tables: s.tables }
+		initial = |s| { st: s.tables.fold((s.emitted.clear)(s.init), |st, _, t| (t.live)((t.clear)(st))), tables: s.tables, emitted: s.emitted }
 
 		## Apply one pure turn, validating the same-cell rule before any write.
 		## Generated table modifiers begin recording once; the live root's
@@ -578,12 +607,19 @@ Core := [].{
 		## is built once with the store, never rediscovered by scanning tables.
 		## A first modifier may reclaim its preceding writing turn's recorded
 		## keys before applying its function.
+		## The commands this list emits replace those of the turn before, so
+		## `emitted` reads this turn's.
 		after : Store(st, h), List(Write(st)) -> Store(st, h)
-		after = |{ init, cells: handles, tables, table_bits }, writes| {
+		after = |{ init, cells: handles, tables, table_bits, emitted: reach }, writes| {
 			wrote = writes_cells(writes, After)
-			next = writes.fold(init, |st, w| (w.apply)(st))
-			{ init: end_tables(next, { cells: tables, written: table_bits }, wrote), cells: handles, tables, table_bits }
+			next = writes.fold((reach.clear)(init), |st, w| (w.apply)(st))
+			{ init: end_tables(next, { cells: tables, written: table_bits }, wrote), cells: handles, tables, table_bits, emitted: reach }
 		}
+
+		## The commands the last `after` emitted (`emit`), in the order its
+		## list wrote them: with `after`, what a transition sends.
+		emitted : Store(st, h) -> List(Command)
+		emitted = |s| (s.emitted.read)(s.init)
 
 		## What `c` holds in the store's starting storage: with `after`, what
 		## a transition left in a cell.
@@ -592,11 +628,22 @@ Core := [].{
 	}
 
 	## What a root site starts with (see `Store.initial`).
-	Start(st) : { st : st, tables : Dict(U64, TableCell(st)) }
+	Start(st) : { st : st, tables : Dict(U64, TableCell(st)), emitted : Emitted(st) }
+
+	## How the root site reaches the commands the decisions of an event
+	## emitted into the storage `st` (see [Stored]): `read` gives them in the
+	## order written and `clear` gives the storage holding none. `store_of`
+	## makes the pair for its storage; a program without a store has no
+	## decision to emit one, and `no_emitted` answers for it.
+	Emitted(st) : { read : (st -> List(Command)), clear : (st -> st) }
+
+	## The [Emitted] of storage that holds no emitted command.
+	no_emitted : {} -> Emitted(st)
+	no_emitted = |_| { read: |_| [], clear: |held| held }
 
 	## The start of a program without a store.
 	no_store : Start({})
-	no_store = { st: {}, tables: Dict.empty() }
+	no_store = { st: {}, tables: Dict.empty(), emitted: Core.no_emitted({}) }
 
 	## The store the cells `d` describe, named by `tag`: a value of a type
 	## the app declares for this store and no other. Its storage is
@@ -608,11 +655,23 @@ Core := [].{
 		check_store_cells(d.count) ?? crash "resource_limit: store description has ${d.count.to_str()} cells; authored store structure must have fewer than ${live_ids.to_str()} cells to keep live and value table identities disjoint"
 		m = d.make
 		over = |w, f| {
-			{ st: held } = w
-			{ st: f(held) }
+			{ st: held, emitted: sent } = w
+			{ st: f(held), emitted: sent }
 		}
 		tables = (d.tables)(0, |w| w.st, over).fold(Dict.empty(), |index, descriptor| index.insert(descriptor.cell, descriptor))
-		{ init: tables.fold({ st: d.init }, |st, _, t| (t.stamp)(st)), cells: m(0, |w| w.st, over), tables, table_bits: tables.fold(Sig.empty, |bits, position, _| Sig.mask_or(bits, Sig.cell_bit(position))) }
+		{
+			init: tables.fold({ st: d.init, emitted: [] }, |st, _, t| (t.stamp)(st)),
+			cells: m(0, |w| w.st, over),
+			tables,
+			table_bits: tables.fold(Sig.empty, |bits, position, _| Sig.mask_or(bits, Sig.cell_bit(position))),
+			emitted: {
+				read: |w| w.emitted,
+				clear: |w| {
+					{ st: held, emitted: _ } = w
+					{ st: held, emitted: [] }
+				},
+			},
+		}
 	}
 
 	# Nominal rather than opaque (`::`): with the pinned compiler an opaque
@@ -5678,12 +5737,12 @@ block_inst = |block0| {
 ## cell or a table's rows on each sparse write of it; a specialized build
 ## writes them in place (design.md, compiler limitations: the Boxy
 ## sparse-write row, Roc 0.1.0 only).
-store_inst : Tables(st), Sig.Wrote, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
-store_inst = |tables0, wrote0, block0, ingress0| {
-	held = { tables: tables0, wrote: wrote0, block: block0, ingress: ingress0 }
+store_inst : Tables(st), Core.Emitted(st), Sig.Wrote, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
+store_inst = |tables0, emitted0, wrote0, block0, ingress0| {
+	held = { tables: tables0, emitted: emitted0, wrote: wrote0, block: block0, ingress: ingress0 }
 	Inst(
 		|env, msg, tx| {
-			{ tables, wrote, block, ingress } = held
+			{ tables, emitted, wrote, block, ingress } = held
 			match msg {
 				Changed(pass) => {
 					(b2, t2) = refresh(block, env, pass, tx)
@@ -5699,7 +5758,7 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 					} else match env {
 						Root.({ store: boxed }) => Root.{ store: Box.box(end_tables(Box.unbox(boxed), tables, wrote)) }
 					}
-					(store_inst(tables, Sig.none, b2, ingress), Pending(ended, Sig.none), t3)
+					(store_inst(tables, emitted, Sig.none, b2, ingress), Pending(ended, Sig.none), t3)
 				}
 				Fire([], 0, 0, RootIngress(phase, record, handles)) => match ingress {
 					NoIngress => match Core.ingress_phase(NoReceiver, phase) {
@@ -5710,7 +5769,7 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 						match Core.ingress_phase(Receives(receiver.phase), phase) {
 							Ok({ phase: accepted, next }) => {
 								(updated, writes) = (receiver.run)(env, accepted, record, handles)
-								store_settle(block, tables, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
+								store_settle(block, tables, emitted, Pending(updated, writes), tx, [], Receive({ ..receiver, phase: next }))
 							}
 							Err(reason) => crash "contract: ${reason} at program root ingress"
 						}
@@ -5719,13 +5778,13 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 				Fire(path, pos, h, payload) => match fire_target(block, path, pos) {
 					Leaf => {
 						(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-						store_settle(b2, tables, out, t2, ingress)
+						store_settle(b2, tables, emitted, out, t2, path, ingress)
 					}
 					Kid => {
 						(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-						store_settle(b2, tables, out, t2, ingress)
+						store_settle(b2, tables, emitted, out, t2, path, ingress)
 					}
-					Miss => store_settle(block, tables, Pending(env, Sig.none), tx, ingress)
+					Miss => store_settle(block, tables, emitted, Pending(env, Sig.none), tx, path, ingress)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Root, depth: 0, waiting: !Sig.is_empty(wrote), own: Sig.empty, cap: Sig.empty }))))
 				Dispose(remove) => {
@@ -5812,10 +5871,45 @@ end_tables = |st, tables, wrote| {
 ## After an event, return its root environment intact to the instance and
 ## keep only the write set for end-of-turn table rearming. The turn moves that
 ## store into its one Changed pass before any later input can write again.
-store_settle : Block(Root(st)), Tables(st), Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
-store_settle = |block, tables, out, tx, ingress| match out {
-	Pending(env, writes) => (store_inst(tables, writes, block, ingress), Pending(env, writes), tx)
+## The commands the event's decisions emitted are issued here, once every
+## handler or reaction of the event has run and before that pass: `path` is
+## the event's, which a refused command's diagnostic names.
+store_settle : Block(Root(st)), Tables(st), Core.Emitted(st), Out(Root(st)), Tx, List(U32), RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
+store_settle = |block, tables, emitted, out, tx, path, ingress| match out {
+	Pending(env, writes) => {
+		(env2, tx2) = issue_emitted(emitted, env, tx, path)
+		(store_inst(tables, emitted, writes, block, ingress), Pending(env2, writes), tx2)
+	}
 	_ => crash "internal: fire must hand the environment back"
+}
+
+## Issue the commands the event's decisions emitted (`Core.emit`), in the
+## order they were written, and leave the store holding none. The event is
+## back at the root, so every decision of it has run; the root's pass for
+## the cells it wrote has not, so these precede every command and request
+## that pass issues (an `on_post` plan, a `watch`). A layer the event wrote
+## with no cell has already started its pass at its own site
+## (`Sig.at_state`), so what that pass issued precedes them. A command
+## awaits nothing: it takes no id, no in-flight slot and no owner, exactly
+## as a cleanup's does.
+##
+## An event that emitted nothing costs one read of the store and no
+## allocation: the box is opened only to take commands out. The
+## environment is taken apart before the decision, so no path returns the
+## parameter whole beside one that takes its box: across modules that
+## shape has kept a borrowed signature and made every write copy
+## (design.md, compiler limitations, roc-lang/roc#13624).
+issue_emitted : Core.Emitted(st), Root(st), Tx, List(U32) -> (Root(st), Tx)
+issue_emitted = |emitted, env, tx, path| match env {
+	Root.({ store: boxed }) => {
+		commands = (emitted.read)(Box.unbox(boxed))
+		if commands.is_empty() {
+			(Root.{ store: boxed }, tx)
+		} else {
+			(t1, _) = issue(tx, path, commands.map(|command| { request: command_request(command), held: {} }), [])
+			(Root.{ store: Box.box((emitted.clear)(Box.unbox(boxed))) }, t1)
+		}
+	}
 }
 
 ## The halves of a pair of store cells, for the generated lenses.
@@ -8184,7 +8278,7 @@ derive_settle = |input, block, depth, out, tx| {
 ## Mount `elem` with the in-flight bound `max` and the program's catalogue,
 ## running any follow-up turns the mount queued.
 mount_in : U64, Catalogue, st, Elem(Root(st)) -> App(st)
-mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: Dict.empty() }, elem)
+mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: Dict.empty(), emitted: Core.no_emitted({}) }, elem)
 
 ## `mount_in` for a root whose store starts as `start`: the root
 ## site also takes what it needs of the store's table cells.
@@ -8193,7 +8287,7 @@ mount_start = |max, programs, start, elem| mount_initial(max, programs, start, e
 
 ## Build a cold plan before draining its queued initial reactions.
 mount_initial : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, [None, Some({ mode : U8, entry : U32 })], RootIngress(st), Services.Budget -> App(st)
-mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, budget| {
+mount_initial = |max, programs, { st, tables, emitted }, elem, enclosing, cold, ingress, budget| {
 	{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = new_tx([])
 	tx0 = {
 		cmds,
@@ -8226,7 +8320,7 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, 
 	boxed = Box.box(st)
 	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, enclosing }, tx1)
 	written = tables.fold(Sig.empty, |acc, cell, _| Sig.mask_or(acc, Sig.cell_bit(cell)))
-	initial = Core.App.(AppBody.{ store: Box.unbox(boxed), root: store_inst({ cells: tables, written }, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
+	initial = Core.App.(AppBody.{ store: Box.unbox(boxed), root: store_inst({ cells: tables, written }, emitted, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
 	match cold {
 		Some(_) => {
 			Core.App.(AppBody.({ store, root, tx: waiting, programs: names })) = initial
@@ -11421,6 +11515,240 @@ expect {
 		progress: Ok(1),
 		delivered: 0,
 		settled: True,
+	}
+}
+
+## A service command carrying `label`, for the tests of emitted commands.
+test_note : Str -> Core.Command
+test_note = |label| ServiceCommand(Services.command({ kind: 100, payload: label.to_utf8(), handles: [] }))
+
+## The bytes that issue `test_note(label)` (design.md, Appendix B, command 33).
+note_bytes : Str -> List(U8)
+note_bytes = |label| put_service_body(put_u16([33], 100), { payload: label.to_utf8(), handles: [] })
+
+## A decision's emitted commands are issued in the order its list wrote
+## them, around its cell writes, and before what those writes cause: the
+## text that reads the cell and the command of the `on_post` site whose
+## outbox the same list posted to.
+expect {
+	store = Core.store_of({}, { count: Core.cell(0.U64), box: Core.cell(Core.outbox({})) }.Cells)
+	cells = store.cells()
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [Core.emit(test_note("a")), cells.count.update(|n| n + 1), cells.box.update(|box| box.post("posted")), Core.emit(test_note("b"))]))], []),
+			Core.text_s(cells.count.signal().map(|n| n.to_str())),
+			Core.on_post(cells.box.signal(), |item| [Core.command(test_note(item))], Core.ignore({})),
+		],
+	)
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	(clicked, commands) = Core.take_cmds(Core.event(ready, 2, 0, ""), [])
+	(stored, _) = Core.split(clicked)
+	{ commands, sent: Core.work_counters(clicked).get(w_service_commands), left: stored.emitted.len(), settled: Core.settled(clicked).is_ok() } == {
+		commands: [0].concat(note_bytes("a")).concat(note_bytes("b")).concat([12, 3, 0, 0, 0, 1, 0, 0, 0, '1']).concat(note_bytes("posted")),
+		sent: Ok(3),
+		left: 0,
+		settled: True,
+	}
+}
+
+## A turn whose decision only emits writes no cell: no pass runs, nothing
+## is evaluated again, no reader of a cell issues anything, and the batch
+## holds the commands alone. The next turn issues its own and no earlier one.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	cell = store.cells()
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|payload| [Core.emit(test_note("a${payload}")), Core.emit(test_note("b${payload}"))]))], []),
+			Core.text_s(cell.signal().map(|n| n.to_str())),
+			Core.watch(cell.signal(), |_| [test_ask(OneShot)], Core.ignore({})),
+		],
+	)
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	(first, one) = Core.take_cmds(Core.event(ready, 2, 0, "1"), [])
+	(second, two) = Core.take_cmds(Core.event(first, 2, 0, "2"), [])
+	(stored, _) = Core.split(second)
+	{
+		one,
+		two,
+		evals: Core.evals(second) == Core.evals(ready),
+		passes: Core.work_counters(second).get(w_dirty_roots) == Core.work_counters(ready).get(w_dirty_roots),
+		turns: Core.work_counters(second).get(w_turns),
+		issued: Core.fx_stats(second).issued,
+		value: (cell.get)(stored),
+		left: stored.emitted.len(),
+		settled: Core.settled(second).is_ok(),
+	} == {
+		one: [0].concat(note_bytes("a1")).concat(note_bytes("b1")),
+		two: [0].concat(note_bytes("a2")).concat(note_bytes("b2")),
+		evals: True,
+		passes: True,
+		turns: Ok(2),
+		issued: 1,
+		value: 0,
+		left: 0,
+		settled: True,
+	}
+}
+
+## Two decisions composed for one event emit in the order they run, and the
+## second's reading sees what the first wrote.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	cell = store.cells()
+	first = Core.store_handler(|_| [Core.emit(test_note("first")), cell.update(|n| n + 1)])
+	second = Core.store_handler_by(cell.signal(), |n, _| [Core.emit(test_note("second:${n.to_str()}"))])
+	view = Core.element("button", [Core.on("click", first.also(second))], [])
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	(clicked, commands) = Core.take_cmds(Core.event(ready, 1, 0, ""), [])
+	{ commands, settled: Core.settled(clicked).is_ok() } == { commands: [0].concat(note_bytes("first")).concat(note_bytes("second:1")), settled: True }
+}
+
+## A list of writes built once (`Engine.does`) emits its commands at every
+## event: applying an emit leaves the write as it was.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	cell = store.cells()
+	writes = [Core.emit(test_note("fixed")), cell.update(|n| n + 1)]
+	view = Core.element("button", [Core.on("click", Core.store_handler(|_| writes))], [])
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	(first, one) = Core.take_cmds(Core.event(ready, 1, 0, ""), [])
+	(second, two) = Core.take_cmds(Core.event(first, 1, 0, ""), [])
+	(stored, _) = Core.split(second)
+	{ one, two, value: (cell.get)(stored), settled: Core.settled(second).is_ok() } == { one: [0].concat(note_bytes("fixed")), two: [0].concat(note_bytes("fixed")), value: 2, settled: True }
+}
+
+## A reaction's decision emits as a handler's does: its commands are issued
+## in the turn that delivers the result, in the order composed reactions
+## run, before the text that reads the cell it wrote. A progress decision
+## emits in its own turn.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	seen = store.cells()
+	answered = Core.store_reaction(|_, _| [Core.emit(test_note("answered")), seen.update(|n| n + 1)])
+		.also(Core.store_reaction_by(seen.signal(), |n, _, _| [Core.emit(test_note("seen:${n.to_str()}"))]))
+		.with_progress({}, Core.store_progress(|_, transfer| [Core.emit(test_note("done:${transfer.done.to_str()}"))]))
+	view = Core.element("main", [], [Core.text_s(seen.signal().map(|n| n.to_str())), Core.watch(Core.const({}), |_| [test_ask(OneShotWithProgress)], answered)])
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	(reported, progress) = Core.take_cmds(Core.progress(ready, 1, { direction: Receiving, done: 4, total: Unknown }), [])
+	(final, result) = Core.take_cmds(Core.result(reported, 1, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))), [])
+	{ progress, result, settled: Core.settled(final).is_ok() } == {
+		progress: [0].concat(note_bytes("done:4")),
+		result: [0].concat(note_bytes("answered")).concat(note_bytes("seen:1")).concat([12, 2, 0, 0, 0, 1, 0, 0, 0, '1']),
+		settled: True,
+	}
+}
+
+## Where a turn's writes settle decides what an emitted command follows.
+## Local state written with no cell starts its pass at its own site as the
+## event returns through it, so what that pass issues comes first; written
+## with a cell it waits for the root's pass, which follows the emitted
+## commands.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	cell = store.cells()
+	view = Core.state(
+		0.U64,
+		|local| Core.element(
+			"main",
+			[],
+			[
+				Core.element("button", [Core.on("click", local.update(|n| n + 1).also(Core.store_handler(|_| [Core.emit(test_note("emitted"))])))], []),
+				Core.element("button", [Core.on("click", local.update(|n| n + 1).also(Core.store_handler(|_| [Core.emit(test_note("emitted")), cell.update(|n| n + 1)])))], []),
+				Core.watch_changes(local.signal(), |n| [Core.command(test_note("local:${n.to_str()}"))], Core.ignore({})),
+			],
+		),
+	)
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	(alone, local_only) = Core.take_cmds(Core.event(ready, 2, 0, ""), [])
+	(both, with_cell) = Core.take_cmds(Core.event(alone, 3, 1, ""), [])
+	{ local_only, with_cell, settled: Core.settled(both).is_ok() } == {
+		local_only: [0].concat(note_bytes("local:1")).concat(note_bytes("emitted")),
+		with_cell: [0].concat(note_bytes("emitted")).concat(note_bytes("local:2")),
+		settled: True,
+	}
+}
+
+## An emit reaches the root from every context a decision runs in: a
+## `state` body, an `each` row, a table view's row, and a handler lifted
+## into a row from the context around it.
+expect {
+	store = Core.store_of({}, Core.table(Table.from_list([{ key: 7.U64, row: "seven" }])?))
+	todos = store.cells()
+	around = Core.store_handler(|_| [Core.emit(test_note("lifted"))])
+	view = Core.state(
+		0.U64,
+		|_| Core.element(
+			"main",
+			[],
+			[
+				Core.element("button", [Core.on("click", Core.store_handler(|_| [Core.emit(test_note("state"))]))], []),
+				Core.each(
+					Core.const(Core.Rows.distinct(["k"], |key| key)),
+					|row| Core.element(
+						"p",
+						[],
+						[
+							Core.element("button", [Core.on("click", Core.store_handler_by(row.field(|key| key), |key, _| [Core.emit(test_note("row:${key}"))]))], []),
+							Core.element("button", [Core.on("click", around.lift_row())], []),
+						],
+					),
+				),
+				Core.table_view(todos, { query: Core.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Core.const({ start: 0, count: 10 }) }, |key, _| Core.element("button", [Core.on("click", Core.store_handler_by(key, |k, _| [Core.emit(test_note("view:${k.to_str()}"))]))], [])),
+			],
+		),
+	)
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	(a, in_state) = Core.take_cmds(Core.event(ready, 2, 0, ""), [])
+	(b, in_row) = Core.take_cmds(Core.event(a, 4, 0, ""), [])
+	(c, lifted) = Core.take_cmds(Core.event(b, 4, 1, ""), [])
+	(d, in_view) = Core.take_cmds(Core.event(c, 6, 0, ""), [])
+	{ in_state, in_row, lifted, in_view, settled: Core.settled(d).is_ok() } == {
+		in_state: [0].concat(note_bytes("state")),
+		in_row: [0].concat(note_bytes("row:k")),
+		lifted: [0].concat(note_bytes("lifted")),
+		in_view: [0].concat(note_bytes("view:7")),
+		settled: True,
+	}
+}
+
+## The root's own receiver emits as any decision does.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	cell = store.cells()
+	entries = EntryRoutes.make({}, [{ path: EntryRoutes.Path.from_str("/")?, route: {} }])
+	plain = Core.program_startup_raw({}, entries, { check: |_| {}, start: |_| store.initial(), view: |_| Core.text_s(cell.signal().map(|value| value.to_str())) })
+	receiver = {
+		expect_initial: False,
+		decode: |_, record, _| Ok(record.len()),
+		handler: Core.store_handler(|length| [Core.emit(test_note("received:${length.to_str()}"))]),
+	}
+	driver = Core.driver(Core.with_root_ingress(plain, receiver))
+	(cold, _, _) = (driver.init)([])
+	(committed, _, _) = (driver.event)(cold, [], [], fx_node, 0, [254])
+	(received, commands, _) = (driver.ingress)(committed, [], [], 1, [5, 6], [])
+	{ commands, settled: Core.settled(received).is_ok() } == { commands: [0].concat(note_bytes("received:2")), settled: True }
+}
+
+## A pure transition shows what it emits beside what it writes: each
+## `after` is one turn, an emit is no write of a cell under the same-cell
+## rule, and a start carries no command into an instance.
+expect {
+	store = Core.store_of({}, Core.cell(0.U64))
+	cell = store.cells()
+	once = store.after([Core.emit(test_note("a")), cell.set(1), Core.emit(test_note("b")), cell.update(|n| n + 1)])
+	twice = once.after([Core.emit(test_note("c"))])
+	{ once: once.emitted(), value: once.read(cell), twice: twice.emitted(), kept: twice.read(cell), none: store.emitted(), start: twice.initial().st.emitted } == {
+		once: [test_note("a"), test_note("b")],
+		value: 2,
+		twice: [test_note("c")],
+		kept: 2,
+		none: [],
+		start: [],
 	}
 }
 

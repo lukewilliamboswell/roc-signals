@@ -87,6 +87,7 @@ Engine := [].{
 	## engine applies it in order and wakes the readers of exactly the cells
 	## it names. Each write's value comes from the one reading the decision
 	## was given, so the order of writes to different cells never matters.
+	## A write made with `emit` names no cell and issues a command instead.
 	##
 	## An `update` after another write of its cell sees that write's result,
 	## and a write after the reset of its group refines the reset ("start
@@ -95,6 +96,38 @@ Engine := [].{
 	## that names the handler's or the reaction's site, the cell's position
 	## in the store and the two writes.
 	Write(st) : SharedEngine.Write(st)
+
+	## `emit(command)` is a [Write] that writes no cell and issues
+	## `command`, which awaits no result: a decision puts it in the list it
+	## returns to have the host do something in the turn the decision runs.
+	##
+	## ```
+	## Engine.handle(|_| [Engine.emit(Focus("title")), cells.editing.set(True)])
+	## ```
+	##
+	## Use it for a command that belongs to what the event means, such as a
+	## record of what happened or a move of the focus: it needs no cell and
+	## no mounted site, and a list may hold any number of them. A request
+	## that awaits a result needs a site to own it, so post that to an
+	## [Outbox] and let `on_post` issue it.
+	##
+	## A turn's emitted commands are issued in the order its decisions wrote
+	## them, once the event's handlers (or the result's reactions) have run
+	## and before the readers of the cells the turn wrote are refreshed. So
+	## they come before every command and request those writes cause, an
+	## `on_post` plan's and a `watch`'s among them. One thing can come
+	## first: local state the same event wrote with no cell
+	## (`Handler.also`) refreshes its readers where it is declared, as the
+	## event returns, so what they issue precedes the emitted commands.
+	##
+	## An emit names no cell. It wakes no reader, a turn that only emits
+	## redraws nothing, and the same-cell rule never concerns it. Its type
+	## says only that the store is one `store` built, which every store is.
+	## A service command the platform's declarations refuse is the contract
+	## error it is from a plan, naming the site of the event. A pure
+	## `expect` reads what a transition emits with `Store.emitted`.
+	emit : Command -> Write(Stored(tag, st))
+	emit = SharedEngine.emit
 
 	## `handle(decide)` is a handler that writes the cells `decide` names,
 	## given the event's payload (an input's text, a checkbox's Boolean checked
@@ -565,6 +598,7 @@ Engine := [].{
 	Milliseconds : SharedEngine.Milliseconds
 
 	## Issue a command, which has no result, alongside a plan's typed asks.
+	## A decision issues one with no plan and no site: see `emit`.
 	command : Command -> Ask(output, error)
 	command = SharedEngine.command
 
@@ -1159,6 +1193,10 @@ Engine := [].{
 	## several things posts a list (`Outbox(List(Note))`). A second post
 	## in the same turn is a contract error, since the first would never
 	## be sent.
+	##
+	## An outbox is for what awaits a result. A command, which awaits
+	## none, needs no outbox and no `on_post` site: a decision emits it
+	## (`emit`).
 	Outbox(a) : SharedEngine.Outbox(a)
 
 	## An outbox with nothing posted, for an app's initial state.
@@ -1176,7 +1214,9 @@ Engine := [].{
 	##
 	## Use it for a request the user's action asks for: a save, an add, a
 	## write to a store. The reducer that changes the state posts in the
-	## same step, so an `expect` sees both.
+	## same step, so an `expect` sees both. When the plan would return
+	## only commands and the state is the store's, a decision can `emit`
+	## them instead, in the order it writes them.
 	on_post : Signal(ctx, Outbox(a)), (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Elem(ctx)
 	on_post = SharedEngine.on_post
 
