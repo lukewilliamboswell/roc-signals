@@ -80,6 +80,16 @@ post:
 An outbox can be a cell of the store as well: a decision posts to it with
 `box_cell.update(|box| box.post(item))`, as the shop below does.
 
+An outbox is for a request that awaits a result. A command awaits none (a
+focus move, a title, a write to storage, a port's command), so a decision
+needs no outbox and no site to issue one: it puts `Engine.emit(command)` in
+the list of writes it returns. The list may hold several, and they are
+issued in its order, in the same turn, before anything the turn's cell
+writes cause. An emit writes no cell, so it redraws nothing, and
+`store.after(writes).emitted()` reads the commands of a transition in an
+`expect`. Local state has no decision: a handler that only reduces local
+state still posts.
+
 ### Results that write the store
 
 When a result changes shared state, the reaction is a decision: one pure

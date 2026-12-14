@@ -1103,7 +1103,11 @@ Every external input — a DOM event or an effect result — is one *turn*:
    into the root context, and each layer the event passes moves its value
    into the environment. The owning block runs the handler. A reducer is
    applied to the local state it names; a decision takes its reading and
-   returns its list of writes, which are applied to the store in order. The
+   returns its list of writes, which are applied to the store in order. A
+   write that emits a command (`Engine.emit`) names no cell: applying it
+   adds the command to those the store's storage holds for the event,
+   behind the root's box, so it travels wherever the decision's writes do
+   and no environment or handler answer carries it. The
    handler answers the environment and the exact set of layers and cells it
    wrote. An open-state event first records the browser's value in its paired
    shown hole and marks that hole dirty, before running the handler. This is
@@ -1116,7 +1120,12 @@ Every external input — a DOM event or an effect result — is one *turn*:
    that has something written above it (an outer layer, or a cell) hands
    its write up and waits at its site for that write's pass. An
    asynchronous layer that an answer changed refreshes its own subtree at
-   its site. The instance takes the store back from the root answer.
+   its site. Back at the root, the root site issues the commands the
+   event's decisions emitted, in the order they were written, and leaves
+   the storage holding none: they follow what a pass started below the
+   root has issued and precede everything the Changed pass issues. A turn
+   that emitted none pays one read of the store for this. The instance
+   takes the store back from the root answer.
 4. **Changed pass.** If the turn wrote cells, the instance moves the store into one root `Changed`
    pass with their signature. Each site refreshes the holes that read
    something in it and descends only into children that read something in

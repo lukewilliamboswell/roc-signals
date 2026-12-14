@@ -1383,6 +1383,26 @@ moved by at most one since it last looked, and a larger step is a
 of a list. Because the outbox is ordinary state, a pure `expect` on the
 reducer or the decision sees both what changed and what is sent.
 
+**Commands a decision emits.** A command awaits nothing, so the reason a
+handler issues no request does not reach it: it has no id, no in-flight
+slot and no result, and needs no owner path, reaction, scope or disposal
+rule, exactly as a cleanup's commands need none. A decision therefore
+carries one in its list: `Engine.emit(command)` is a write that names no
+cell and adds the command to those the store holds for the event (see
+[One turn](engine/design.md#one-turn)). It is not a second mechanism: the
+decision still does nothing but return its writes, the commands leave in the
+turn's one batch as the same command records a plan's commands are, and a
+service command is checked against the platform's declarations at the end
+of the turn as a plan's is, with the event's site in the diagnostic. A list
+holds any number of them, and their order is the list's. They are issued
+when the event is back at the root, before the pass for the cells the turn
+wrote, so they precede every command and request that pass issues; a local
+state written with no cell has started its pass at its own site by then,
+and what that pass issued precedes them. An emit names no cell, so a turn
+that only emits runs no pass. A pure `expect` reads a transition's commands
+with `Store.emitted`. An `Outbox` remains the way to send what awaits a
+result, and the way for local state, which no decision writes.
+
 An effect plan returns `List(Ask(output, error))`. Each ask pairs one request
 with the reader of its own raw result. The site retains that reader beside
 the request's issued-for value, separately for every admitted request, and
@@ -4405,7 +4425,8 @@ loads; seeding storage in the same setup is a spec error in both runners.
 A decision is a pure function, so a transition is tested by a top-level
 `expect` with no engine and no browser: `store.after(writes)` applies a list
 to the store's starting storage as a turn applies it, the same-cell rule
-included, and `read(cell)` reads a cell of the result. Each `after` is one
+included, `read(cell)` reads a cell of the result and `emitted()` the
+commands the list emitted, in order. Each `after` is one
 pure turn. Generated modifiers start a written table's record before its
 first modifier, and retain its first earlier row per key across the list.
 The turn rearms exactly its written table cells; unrelated tables keep their
@@ -5238,6 +5259,7 @@ Store.with_initial : Store(st, h), Cell(st, a), a -> Store(st, h)   # a start: a
 Store.after : Store(st, h), List(Write(st)) -> Store(st, h)      # one pure turn; written tables record this list,
                                               # unrelated tables retain their last writing turn
 Store.read : Store(st, h), Cell(st, a) -> a
+Store.emitted : Store(st, h) -> List(Command)   # what the last `after` emitted, in order
 Reach(ctx, st)                                # opaque: how the context ctx reaches the store
 # Everything below that reads or writes a cell in a context asks of that context:
 #     where [ctx.store : () -> Engine.Reach(ctx, st)]
@@ -5246,6 +5268,7 @@ Cell.state : Cell(st, a) -> State(ctx, a)     # the cell as a State of the calli
 Cell.set : Cell(st, a), a -> Write(st)
 Cell.update : Cell(st, a), (a -> a) -> Write(st)
 Write(st)                                     # opaque: one write to the store
+emit : Command -> Write(Stored(tag, st))      # no cell written: the turn issues the command, in list order
 
 # Decisions: one pure function from a reading to a list of writes
 handle : (p -> List(Write(st))) -> HandlerOf(ctx, p)                # given the event's payload
