@@ -1466,6 +1466,39 @@ with `ROC_SIGNALS_PLATFORM` set to the absolute path of `platform/main.roc`,
 which makes every build the tool runs use the working tree's platform in
 place of the release's.
 
+### Development Store reload
+
+The package under `cli/store-reload/` supports a separate development entry
+for small `program_store` apps with scalar cells. Use this entry for apps
+whose views and handlers have no external effects or browser resource loads.
+Use the regular page loader for other apps.
+
+1. Share the Store and view between the development entry and `main.roc`.
+2. In the development entry, pass them to `StoreReload.program`.
+3. Give each preserved cell a stable name such as `"scoreboard.count"`.
+4. Serve `cli/store-reload/mount.mjs` beside the development copy of `runtime.mjs`.
+5. Call `mountDevelopmentStore({ root, wasmUrl })` with an unprerendered HTML div.
+6. After a successful rebuild, pass the new Wasm URL to the returned `replace` function.
+
+The name and scalar type identify each value. `Cells.map2` receives two
+descriptions and a combining function. The resulting handle contains only
+its position and lens. Field paths survive only in the shape of the record
+returned by the description. Roc's record encoder can visit field names, as
+it does for the port catalogue. A description can rename or omit a handle
+through `map`. The development entry uses explicit names.
+
+The development entry reads matching `U32`, `Str` and `Bool` values before
+the first render. A missing key or incompatible type leaves that cell at
+its initial value. Each instance's private session storage adapter keeps up
+to 64 values of 16 KiB each. Replacing the page clears those values.
+A rejected mount leaves the previous instance running.
+If a matching value exceeds the limit, the adapter refuses the replacement.
+
+Build and serve `main.roc` with the ordinary runtime for production.
+The Chrome contract under `tests/browser/store-reload-browser.mjs` uses
+separate development and shipping modules. Its application fixture is
+under `tests/apps/store-reload/`.
+
 ## Releases
 
 The standalone engine archive, `engine-<hash>.tar.zst`, ships under the
