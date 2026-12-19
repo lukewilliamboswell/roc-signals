@@ -698,6 +698,8 @@ Targets := [].{
 			{ flag: "wasm", source: "before", opt: "dev" },
 			{ flag: "after", source: "after", opt: "dev" },
 			{ flag: "incompatible", source: "incompatible", opt: "dev" },
+			{ flag: "renamed", source: "renamed", opt: "dev" },
+			{ flag: "explicit-renamed", source: "explicit-renamed", opt: "dev" },
 			{ flag: "rejected", source: "rejected", opt: "dev" },
 			{ flag: "production", source: "main", opt: "size" },
 		]

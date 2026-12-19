@@ -20,7 +20,9 @@ Score := [Scoreboard].{
 		],
 	)
 
-	before = Engine.store(Score.Scoreboard, Engine.Cells.map2(Engine.cell(1.U32), Engine.cell(4.U32), |count, bonus| { count, bonus }))
+	before = Engine.store(Score.Scoreboard, Engine.Cells.map2(Engine.cell(1.U32), Engine.cell(4.U32), |count, bonus| { score: { amount: count }, bonus: { amount: bonus } }))
+
+	after_rename = Engine.store(Score.Scoreboard, Engine.Cells.map2(Engine.cell(40.U32), Engine.cell(20.U32), |bonus, count| { score: { points: count }, bonus: { amount: bonus } }))
 
 	number_view : {
 		count : Engine.Cell(st, U32),

@@ -1474,25 +1474,27 @@ whose views and handlers have no external effects or browser resource loads.
 Use the regular page loader for other apps.
 
 1. Share the Store and view between the development entry and `main.roc`.
-2. In the development entry, pass them to `StoreReload.program`.
-3. Give each preserved cell a stable name such as `"scoreboard.count"`.
-4. Serve `cli/store-reload/mount.mjs` beside the development copy of `runtime.mjs`.
-5. Call `mountDevelopmentStore({ root, wasmUrl })` with an unprerendered HTML div.
-6. After a successful rebuild, pass the new Wasm URL to the returned `replace` function.
+2. Pass the Store and view to `StoreReload.program_derived` in the development entry.
+3. Serve `cli/store-reload/mount.mjs` beside the development copy of `runtime.mjs`.
+4. Call `mountDevelopmentStore({ root, wasmUrl })` with an unprerendered HTML div.
+5. After a successful rebuild, pass the new Wasm URL to the returned `replace` function.
 
-The name and scalar type identify each value. `Cells.map2` receives two
-descriptions and a combining function. The resulting handle contains only
-its position and lens. Field paths survive only in the shape of the record
-returned by the description. Roc's record encoder can visit field names, as
-it does for the port catalogue. A description can rename or omit a handle
-through `map`. The development entry uses explicit names.
+`StoreReload.program_derived` walks the record from `store.cells()` through
+Roc's record encoder. A prototype hook on `Engine.Cell` lets the encoder
+visit each typed handle at its field path. The full path distinguishes
+`score.amount` from `bonus.amount`. The path and scalar type identify each
+value across builds. This entry takes a Store value with a record of
+`U32`, `Str` or `Bool` cells, including nested records.
 
-The development entry reads matching `U32`, `Str` and `Bool` values before
-the first render. A missing key or incompatible type leaves that cell at
-its initial value. Each instance's private session storage adapter keeps up
-to 64 values of 16 KiB each. Replacing the page clears those values.
-A rejected mount leaves the previous instance running.
+Changing declaration order keeps a cell's value. Renaming a field or changing
+its value type starts that cell at its initial value. Each instance's private
+session storage adapter keeps up to 64 values of 16 KiB each. Replacing the
+page clears those values. A rejected mount leaves the previous instance running.
 If a matching value exceeds the limit, the adapter refuses the replacement.
+
+The explicit-key entry, `StoreReload.program`, takes an authored name for
+each cell. Use the same name across builds to preserve its value through a
+field rename.
 
 Build and serve `main.roc` with the ordinary runtime for production.
 The Chrome contract under `tests/browser/store-reload-browser.mjs` uses

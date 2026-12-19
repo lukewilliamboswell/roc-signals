@@ -8,7 +8,7 @@ main = Engine.program_store(
 	{},
 	|_| Score.before,
 	|_| {
-		{ count, bonus } = Score.before.cells()
-		Score.number_view({ count, bonus, factor: 2 })
+		{ score, bonus } = Score.before.cells()
+		Score.number_view({ count: score.amount, bonus: bonus.amount, factor: 2 })
 	},
 )

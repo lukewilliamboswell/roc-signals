@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, runtimeFiles } from "./args.mjs";
 import { launch } from "./cdp.mjs";
 
-const variants = ["after", "incompatible", "rejected", "production"];
+const variants = ["after", "incompatible", "renamed", "explicit-renamed", "rejected", "production"];
 const options = parseArgs(process.argv.slice(2), variants, ["wasm", "runtime", ...variants]);
 const assets = new Map(Object.entries({
   ...runtimeFiles(options.runtime),
@@ -54,6 +54,12 @@ try {
     read("add").click();
     const afterRejection = values();
 
+    await controller.replace("/explicit-renamed.wasm");
+    const explicitRename = values();
+    await controller.replace("/renamed.wasm");
+    const renamed = values();
+
+    await controller.replace("/after.wasm");
     await controller.replace("/incompatible.wasm");
     const incompatible = values();
     await controller.replace("/after.wasm");
@@ -74,7 +80,7 @@ try {
     read("add").click();
     const shippingEdited = values();
     production.unmount();
-    return { before, after, fresh, fault, kept, afterRejection, incompatible, restoredType, shipping, shippingEdited, storageTraffic };
+    return { before, after, fresh, fault, kept, afterRejection, explicitRename, renamed, incompatible, restoredType, shipping, shippingEdited, storageTraffic };
   });
   assert.deepEqual(rendered, {
     before: ["3", "5", "11"],
@@ -83,6 +89,8 @@ try {
     fault: "app_crash: the replacement could not mount",
     kept: true,
     afterRejection: ["4", "6", "18"],
+    explicitRename: ["4", "6", "18"],
+    renamed: ["20", "6", "66"],
     incompatible: ["fresh", "6", "text counter"],
     restoredType: ["10", "6", "36"],
     shipping: ["1", "4", "6"],
@@ -91,7 +99,7 @@ try {
   });
   const shipping = await fs.readFile(options.production);
   assert.equal(shipping.includes("roc-dev-store/"), false, "shipping Wasm omits the reload key namespace");
-  console.log("Store reload preserves compatible cells, refuses a faulted mount and leaves shipping builds free of reload support");
+  console.log("Store reload preserves by nested field path or explicit key and resets only the incompatible cell");
 } finally {
   await browser?.close();
   server.closeAllConnections();
