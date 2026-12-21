@@ -22,7 +22,9 @@ try {
   }
   const executable = path.resolve(scratch, process.platform === "win32" ? "signals.exe" : "signals");
   const build = spawn("roc", ["build", "signals.roc", "--output=" + executable], { cwd, stdio: "inherit" });
-  assert.equal((await once(build, "exit"))[0], 0);
+  const [code, signal] = await once(build, "exit");
+  // Roc exits with 2 when it emits a working binary with warnings.
+  assert.ok(code === 0 || code === 2, "Roc CLI build failed: " + (signal ?? code));
   server = spawn(executable, ["serve", "--store-reload", "--port", "8173"], { cwd });
   server.stderr.pipe(process.stderr);
   let log = "";
