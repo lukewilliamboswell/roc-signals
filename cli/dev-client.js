@@ -1,12 +1,5 @@
-// The page side of `roc signals.roc serve`. The development server adds this
-// script to index.html as it serves it; it is never written to the app's
-// files and never part of `build`. It reloads the page when the server says
-// the app was rebuilt, and shows over the page what stops the app from
-// working: a failed build (sent by the server), an error the page's script
-// throws (such as the runtime refusing to mount the app), and an engine
-// fault the runtime reports. It only watches; it changes nothing the app or
-// the runtime does, and it knows the runtime only by the line the runtime
-// logs when it contains a fault.
+// Only the dedicated Store page receives store events. Ordinary pages
+// keep their own loader and reload on every successful build.
 (() => {
   const events = new EventSource("/__signals/events");
   let connection = "connecting";
@@ -19,14 +12,47 @@
     if (connection === "open") connection = "lost";
   });
   events.addEventListener("reload", () => location.reload());
-  events.addEventListener("failed", (e) =>
+  let controller;
+  let loading = false;
+  let pending = false;
+  let buildFailed = false;
+  events.addEventListener("store", async () => {
+    buildFailed = false;
+    pending = true;
+    if (loading) return;
+    loading = true;
+    // Each request reads the latest build. Coalesce saves during a mount.
+    while (pending) {
+      pending = false;
+      try {
+        const { mountDevelopmentStore } = await import("/store-reload.mjs");
+        if (document.readyState === "loading") {
+          await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+        }
+        if (controller) await controller.replace("/app.wasm");
+        else controller = await mountDevelopmentStore({ root: document.getElementById("app"), wasmUrl: "/app.wasm" });
+        if (!buildFailed) overlay?.remove();
+      } catch (error) {
+        if (!buildFailed) show({
+          kind: "mount",
+          title: "The new build could not start",
+          text: describe(error),
+          hint: "Fix the error and save again.",
+        });
+      }
+    }
+    loading = false;
+  });
+  events.addEventListener("failed", (e) => {
+    buildFailed = true;
+    pending = false;
     show({
       kind: "build",
       title: "The build failed",
       text: e.data,
-      hint: "Fix the error and save the file. The page reloads when the app builds again.",
-    }),
-  );
+      hint: "Fix the error and save the file. The page updates when the app builds again.",
+    });
+  });
 
   // An error's stack usually starts with its message; show that once.
   const describe = (error) => {

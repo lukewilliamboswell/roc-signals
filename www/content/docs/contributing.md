@@ -1439,7 +1439,7 @@ native inputs ([basic-cli#549](https://github.com/roc-lang/basic-cli/pull/549)).
 It is separate from the scripts' platform dependency, which must remain
 compatible with the pinned `roc-stable`.
 The page script `serve` adds, `cli/dev-client.js`, is the tool's own: it
-only watches the page, and nothing of it reaches `platform/` or `dist/`.
+listens for build events and displays errors. It stays out of `platform/` or `dist/`.
 
 What a copy of the tool ships with is `cli/Bundle.roc`: the release's
 version, platform URL and compiler, the spec runner's targets, the runtime
@@ -1473,11 +1473,29 @@ for small `program_store` apps with scalar cells. Use this entry for apps
 whose views and handlers have no external effects or browser resource loads.
 Use the regular page loader for other apps.
 
-1. Share the Store and view between the development entry and `main.roc`.
-2. Pass the Store and view to `StoreReload.program_derived` in the development entry.
-3. Serve `cli/store-reload/mount.mjs` beside the development copy of `runtime.mjs`.
-4. Call `mountDevelopmentStore({ root, wasmUrl })` with an unprerendered HTML div.
-5. After a successful rebuild, pass the new Wasm URL to the returned `replace` function.
+From a checkout with the platform built, run the score app:
+
+~~~sh
+cd tests/apps/store-reload
+roc signals.roc serve --store-reload
+~~~
+
+Open the printed URL. Click **Add count** twice and **Add bonus** once.
+The three numbers are count, bonus and score. Change `factor: 2` to
+`factor: 3` in `dev.roc` and save. The score changes from 11 to 14.
+Count stays at 3 and bonus stays at 5.
+
+The flag builds `dev.roc` and serves a built-in page with an empty
+`#app` div. The server sends a Store event after successful Roc builds.
+A compiler error shows an overlay. Save a correction to retry.
+A page refresh, server restart or asset edit resets the session.
+Ordinary `serve` uses `main.roc` and `index.html`.
+
+For another app in the checkout, share the Store and view between
+`main.roc` and `dev.roc`. Import the package at `cli/store-reload/main.roc`
+from `dev.roc`. Pass the Store and view to `StoreReload.program_derived`.
+Run `node tests/browser/store-serve.mjs --chrome /path/to/chrome` from the
+repository root to exercise saves and recovery in an isolated copy.
 
 `StoreReload.program_derived` walks the record from `store.cells()` through
 Roc's record encoder. A prototype hook on `Engine.Cell` lets the encoder

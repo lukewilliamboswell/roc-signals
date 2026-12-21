@@ -38,7 +38,7 @@ Specs :: [].{
 		# The runner is a program of this system: `.exe` on Windows. A
 		# program is started by its absolute path.
 		runner = ".signals/test/runner${if (target.ends_with("win")) ".exe" else ""}"
-		match Compiler.build!({ target, opt: "dev", output: runner })? {
+		match Compiler.build!({ entry: "main.roc", target, opt: "dev", output: runner })? {
 			Built(report) => {
 				shown = Compiler.report_on_success(report)
 				if !shown.is_empty() {

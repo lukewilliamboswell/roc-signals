@@ -695,7 +695,7 @@ Targets := [].{
 		Path.create_all!(Path.utf8(dir))?
 		fixture = "tests/apps/store-reload"
 		builds = [
-			{ flag: "wasm", source: "before", opt: "dev" },
+			{ flag: "wasm", source: "dev", opt: "dev" },
 			{ flag: "after", source: "after", opt: "dev" },
 			{ flag: "incompatible", source: "incompatible", opt: "dev" },
 			{ flag: "renamed", source: "renamed", opt: "dev" },
@@ -746,6 +746,7 @@ Targets := [].{
 				.concat(Targets.browser!(o, "protocol-facts-browser.mjs", [])?)
 				.concat(Targets.browser!(o, "picture-browser.mjs", [])?)
 				.concat(Targets.store_reload!(o)?)
+				.concat(Targets.browser!(o, "store-serve.mjs", [])?)
 				.concat(Targets.browser!(o, "startup-annotations-browser.mjs", [])?)
 				.concat(Targets.browser!(o, "startup-corpus-browser.mjs", ["--wasm", SpecSuite.wasm_of(o, "startup-corpus"), "--runner", SpecSuite.runner_of(o, "startup-corpus"), "--template", "tests/apps/startup-corpus/index.html"])?)
 				.concat(Targets.browser!(o, "picture-parent-browser.mjs", [])?)

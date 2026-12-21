@@ -9,7 +9,7 @@ const variants = ["after", "incompatible", "renamed", "explicit-renamed", "rejec
 const options = parseArgs(process.argv.slice(2), variants, ["wasm", "runtime", ...variants]);
 const assets = new Map(Object.entries({
   ...runtimeFiles(options.runtime),
-  "store-reload.mjs": fileURLToPath(new URL("../../cli/store-reload/mount.mjs", import.meta.url)),
+  "store-reload.mjs": fileURLToPath(new URL("../../cli/store-reload.mjs", import.meta.url)),
   "before.wasm": options.wasm,
   ...Object.fromEntries(variants.map(name => [`${name}.wasm`, options[name]])),
 }));

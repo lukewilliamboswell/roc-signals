@@ -17,7 +17,7 @@ Sizes := [].{
 
 	## Scripts loaded only by development tooling, reported without a gate.
 	debug_files : List(Str)
-	debug_files = ["cli/dev-client.js"]
+	debug_files = ["cli/dev-client.js", "cli/store-reload.mjs"]
 
 	Measurement : { path : Str, raw : U64, gzip : U64, brotli : U64 }
 	Figure : { path : Str, brotli : U64 }
