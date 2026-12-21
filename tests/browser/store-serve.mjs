@@ -47,8 +47,13 @@ try {
     console.log("count, bonus, score", expected);
   };
   await wait(() => document.querySelector("[data-testid=add]"));
+  await page.evaluate(() => { window.originalPage = true; });
+  const score = path.join(cwd, "Score.roc");
+  const source = await fs.readFile(score, "utf8");
+  await fs.writeFile(score, source.replace('"Add count"', '"Add count!"'));
+  await wait(() => document.querySelector("[data-testid=add]")?.textContent === "Add count!");
+  await check(["1", "4", "6"]);
   await page.evaluate(() => {
-    window.originalPage = true;
     document.querySelector("[data-testid=add]").click();
     document.querySelector("[data-testid=add]").click();
     document.querySelector("[data-testid=boost]").click();

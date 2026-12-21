@@ -1480,13 +1480,17 @@ cd tests/apps/store-reload
 roc signals.roc serve --store-reload
 ~~~
 
-Open the printed URL. Click **Add count** twice and **Add bonus** once.
+Open the printed URL. Change the button label in `Score.roc` to **Add count!**
+and save. The new label appears without a click. Click **Add count!** twice
+and **Add bonus** once.
 The three numbers are count, bonus and score. Change `factor: 2` to
 `factor: 3` in `dev.roc` and save. The score changes from 11 to 14.
 Count stays at 3 and bonus stays at 5.
 
 The flag builds `dev.roc` and serves a built-in page with an empty
-`#app` div. The server sends a Store event after successful Roc builds.
+`#app` div. This page runs without workers, so Roc 0.1.0 can use `--opt=dev`
+even when ordinary builds need the worker compatibility fallback.
+The server sends a Store event after successful Roc builds.
 A compiler error shows an overlay. Save a correction to retry.
 A page refresh, server restart or asset edit resets the session.
 Ordinary `serve` uses `main.roc` and `index.html`.

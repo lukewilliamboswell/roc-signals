@@ -52,7 +52,10 @@ Compiler :: [].{
 	command! : Build => Try(Cmd.Command, _)
 	command! = |{ entry, target, opt, output }| {
 		compiler = Compiler.version!()?
-		profile = { compiler, target, requested: opt }
+		# The page-only Store preview never starts workers, which need the
+		# wasm32 fallback for https://github.com/roc-lang/roc/issues/13195.
+		profile_target = if (entry == "dev.roc") "store-page" else target
+		profile = { compiler, target: profile_target, requested: opt }
 		actual = CompilerProfile.effective(profile)
 		cache = CompilerProfile.build_cache(compiler)
 		if !cache.notice.is_empty() {
