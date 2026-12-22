@@ -50,7 +50,7 @@ PosSeq(k) :: {
 			for key in part {
 				$key_chunk = $key_chunk.insert(key, cid)
 			}
-			$chunks = $chunks.append(List.with_capacity(limit + 1).concat(part))
+			$chunks = $chunks.append(part.reserve(limit.min(total) + 1 - part.len()))
 			$order = $order.append(cid)
 			$start = $start + fill
 		}
@@ -220,7 +220,7 @@ PosSeq(k) :: {
 	insert = |seq, key, place| match seq {
 		{ chunks, free, order, key_chunk, count, limit } =>
 			if count == 0 {
-				{ list, cid } = alloc_chunk(chunks, free, [key], limit)
+				{ list, cid } = alloc_chunk(chunks, free, [key])
 				{ chunks: list.chunks, free: list.free, order: order.append(cid), key_chunk: key_chunk.insert(key, cid), count: 1, limit }
 			} else {
 				{ cid, spot } = target(chunks, order, key_chunk, place)
@@ -238,7 +238,7 @@ PosSeq(k) :: {
 	insert_by = |seq, key, precedes| match seq {
 		{ chunks, free, order, key_chunk, count, limit } =>
 			if count == 0 {
-				{ list, cid } = alloc_chunk(chunks, free, [key], limit)
+				{ list, cid } = alloc_chunk(chunks, free, [key])
 				{ chunks: list.chunks, free: list.free, order: order.append(cid), key_chunk: key_chunk.insert(key, cid), count: 1, limit }
 			} else {
 				# The first chunk whose last key does not precede `key`, or
@@ -321,7 +321,7 @@ PosSeq(k) :: {
 				match shrunk {
 					{ chunks: c2, free: f2, order: o2, key_chunk: k2, count: n2, limit: l2 } =>
 						if n2 == 0 {
-							{ list, cid } = alloc_chunk(c2, f2, [key], l2)
+							{ list, cid } = alloc_chunk(c2, f2, [key])
 							{ chunks: list.chunks, free: list.free, order: o2.append(cid), key_chunk: k2.insert(key, cid), count: 1, limit: l2 }
 						} else {
 							{ cid, spot } = target(c2, o2, k2, place)
@@ -442,13 +442,13 @@ place_in = |chunks, rest, key, cid, spot| match rest {
 		indexed = key_chunk.insert(key, cid)
 		if grown.len() > limit {
 			half = grown.len() // 2
-			right = List.with_capacity(limit + 1).concat(grown.sublist({ start: half, len: grown.len() - half }))
+			right = grown.sublist({ start: half, len: grown.len() - half }).reserve(limit + 1 - (grown.len() - half))
 			left = grown.take_first(half)
 			kept = match list.set(cid.to_u64(), left) {
 				Ok(back) => back
 				Err(_) => crash "internal: PosSeq.place_in: chunk id"
 			}
-			{ list: made, cid: new_cid } = alloc_chunk(kept, free, right, limit)
+			{ list: made, cid: new_cid } = alloc_chunk(kept, free, right)
 			var $index = indexed
 			for moved in right {
 				$index = $index.insert(moved, new_cid)
@@ -483,8 +483,8 @@ take_key = |chunks, cid, key| {
 }
 
 ## A chunk id for `keys`: a freed one, or a new one at the end.
-alloc_chunk : List(List(k)), List(U32), List(k), U64 -> { list : { chunks : List(List(k)), free : List(U32) }, cid : U32 }
-alloc_chunk = |chunks, free, keys, limit| match free.last() {
+alloc_chunk : List(List(k)), List(U32), List(k) -> { list : { chunks : List(List(k)), free : List(U32) }, cid : U32 }
+alloc_chunk = |chunks, free, keys| match free.last() {
 	Ok(cid) => {
 		placed = match chunks.set(cid.to_u64(), keys) {
 			Ok(back) => back
@@ -494,7 +494,7 @@ alloc_chunk = |chunks, free, keys, limit| match free.last() {
 	}
 	Err(_) => {
 		cid = chunks.len().to_u32_wrap()
-		{ list: { chunks: chunks.append(List.with_capacity(limit + 1).concat(keys)), free }, cid }
+		{ list: { chunks: chunks.append(keys), free }, cid }
 	}
 }
 
