@@ -1,3 +1,4 @@
+import OrderedTableCore exposing [OrderedTable]
 import SerialSet
 import TableCore exposing [Table]
 
@@ -95,10 +96,11 @@ SelectionCore := [].{
 			}
 			before = SelectionCore.Selected.len($held)
 			{ selected: after, moved } = settled($held, now, edited, selectable)
-			if moved or (!past.is_empty() and before > 0) or before != held.len() {
-				{ held: after, asks, version: version + 1, from, wrote: Many, few }
-			} else {
-				{ held: after, asks, version, from, wrote, few }
+			changed = if ((!past.is_empty() and before > 0) or before != held.len()) Many else moved
+			match changed {
+				Keys([]) => { held: after, asks, version, from, wrote, few }
+				Keys(keys) => { held: after, asks, version: version + 1, from, wrote: also(wrote, keys), few }
+				Many => { held: after, asks, version: version + 1, from, wrote: Many, few }
 			}
 		}
 
@@ -122,6 +124,113 @@ SelectionCore := [].{
 				wrote: also(also(both(wrote, dropped), take), put),
 				few: few_after(known, take, put),
 			}
+		}
+
+		## How many of the selected rows `keep` lets through, for a reader that
+		## counted before: `held` is what it had then, for the same `keep`.
+		##
+		## A few selected rows are looked up. Otherwise the count is corrected
+		## from the keys that the turn wrote or selected, if the reader saw the
+		## state the turn began with. Any other count is one pass over the
+		## table, which asks for the bit before it calls `keep`.
+		tally : Picks(k), Table(k, v), (k, v -> Bool), [First, After(Tally)] -> Tally
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		tally = |picks, table, keep, seen| {
+			set = picks.held.set
+			table_version = TableCore.version(table)
+			count = match picks.few {
+				Few(keys) => counted(distinct(keys), set, table, keep)
+				Lots => match seen {
+					First => counted_all(set, table, keep)
+					After(old) => {
+						written = if old.table_version == table_version {
+							Keys([])
+						} else if old.table_version == TableCore.changes_start(table) {
+							TableCore.written_keys(table)
+						} else {
+							Rewritten
+						}
+						match (written, picks.changed_since(old.version)) {
+							(Keys(rows), Keys(keys)) if (rows.len() + keys.len()) * 4 <= table.len() => {
+								var $count = old.count
+								for key in distinct(rows.concat(keys)) {
+									now = TableCore.entry_get(table, key)
+									was = if (rows.is_empty()) now else TableCore.entry_before(table, key)
+									before = counts(old.set, was, key, keep)
+									after = counts(set, now, key, keep)
+									if before and !after {
+										$count = $count - 1
+									} else if after and !before {
+										$count = $count + 1
+									}
+								}
+								$count
+							}
+							_ => counted_all(set, table, keep)
+						}
+					}
+				}
+			}
+			{ count, set, version: picks.version, table_version }
+		}
+
+		## The keys of the selected rows that `keep` lets through, ordered by
+		## `sort` and then by when they entered the table, as a table view
+		## orders them. One pass over the table, or a lookup for each of a few
+		## selected rows, and a sort of the rows it found.
+		listed : Picks(k), Table(k, v), { keep : (k, v -> Bool), sort : (k, v -> s) } -> List(k)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+		listed = |picks, table, { keep, sort }| {
+			set = picks.held.set
+			found = match picks.few {
+				Few(keys) => {
+					var $out = []
+					for key in distinct(keys) {
+						match TableCore.entry_get(table, key) {
+							Ok({ row, serial }) if set.contains(serial) and keep(key, row) => {
+								$out = $out.append({ sort: sort(key, row), serial, key })
+							}
+							_ => {}
+						}
+					}
+					$out
+				}
+				Lots => TableCore.fold_entries(table, [], |out, key, { row, serial }| if (set.contains(serial) and keep(key, row)) out.append({ sort: sort(key, row), serial, key }) else out)
+			}
+			found.sort_with(
+				|a, b| match a.sort.order_relative_to(b.sort) {
+					Same => if (a.serial < b.serial) Before else if (a.serial > b.serial) After else Same
+					order => order
+				},
+			).map(|{ key, .. }| key)
+		}
+
+		## `listed` for an ordered table, in the order it keeps itself.
+		listed_ordered : Picks(k), OrderedTable(k, v), (k, v -> Bool) -> List(k)
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		listed_ordered = |picks, ordered, keep| {
+			set = picks.held.set
+			table = OrderedTableCore.rows_of(ordered)
+			var $out = []
+			for place in (0.U64).until(OrderedTableCore.chunk_count(ordered)) {
+				for key in OrderedTableCore.keys_in_chunk(ordered, place) {
+					match TableCore.entry_get(table, key) {
+						Ok({ row, serial }) if set.contains(serial) and keep(key, row) => {
+							$out = $out.append(key)
+						}
+						_ => {}
+					}
+				}
+			}
+			$out
+		}
+
+		## Whether the row of `key` is selected.
+		holds : Picks(k), Table(k, v), k -> Bool
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+		holds = |picks, table, key| match TableCore.serial_of(table, key) {
+			Ok(serial) => picks.held.set.contains(serial)
+			Err(Missing) => False
 		}
 
 		## The end of a turn: every reader has seen what changed.
@@ -150,6 +259,15 @@ SelectionCore := [].{
 				Ok({}) => if (count == held.set.len()) "" else "${held.set.len().to_str()} rows are selected, and the table holds ${count.to_str()} of them that can be"
 			}
 		}
+	}
+
+	## How many selected rows a view keeps, and what was counted: the selection
+	## and the versions of it and of its table.
+	Tally :: { count : U64, set : SerialSet, version : U64, table_version : U64 }.{
+
+		## The number counted.
+		count_of : Tally -> U64
+		count_of = |tally| tally.count
 	}
 
 	## A table a turn wrote, and the rows that left it since the turn began.
@@ -416,6 +534,40 @@ part_at = |past, at| match past.get(at) {
 	Err(_) => crash "internal: SelectionCore.follow: index"
 }
 
+## Whether an entry is a selected row that `keep` lets through.
+counts : SerialSet, Try(TableCore.Entry(v), [Missing]), k, (k, v -> Bool) -> Bool
+counts = |set, entry, key, keep| match entry {
+	Ok({ row, serial }) => set.contains(serial) and keep(key, row)
+	Err(_) => False
+}
+
+## How many of `keys`, and below of all rows, are such rows.
+counted : List(k), SerialSet, Table(k, v), (k, v -> Bool) -> U64
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+counted = |keys, set, table, keep| {
+	var $count = 0.U64
+	for key in keys {
+		if counts(set, TableCore.entry_get(table, key), key, keep) {
+			$count = $count + 1
+		}
+	}
+	$count
+}
+
+counted_all : SerialSet, Table(k, v), (k, v -> Bool) -> U64
+counted_all = |set, table, keep| if (set.len() == 0) 0 else TableCore.fold_entries(table, 0.U64, |n, key, { row, serial }| if (set.contains(serial) and keep(key, row)) n + 1 else n)
+
+## Each key once.
+distinct : List(k) -> List(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+distinct = |keys| if (keys.len() < 2) keys else {
+	var $seen = Set.with_capacity(keys.len())
+	for key in keys {
+		$seen = $seen.insert(key)
+	}
+	$seen.to_list()
+}
+
 ## The serials of the rows of `keys` that can be selected.
 serials_of : List(k), Table(k, v), (k, v -> Bool) -> List(U64)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
@@ -432,23 +584,24 @@ serials_of = |keys, table, selectable| {
 	$found
 }
 
-## `settle`, and whether a selected row left, came back or can't be selected
-## any more.
-settled : SelectionCore.Selected, SelectionCore.Part(k, v), TableCore.Edited(k), (k, v -> Bool) -> { selected : SelectionCore.Selected, moved : Bool }
+## `settle`, and the keys of the selected rows that left, came back or can't
+## be selected any more.
+settled : SelectionCore.Selected, SelectionCore.Part(k, v), TableCore.Edited(k), (k, v -> Bool) -> { selected : SelectionCore.Selected, moved : [Keys(List(k)), Many] }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 settled = |{ set, id, epoch }, now, edited, selectable| {
 	expect_ok(same_table({ id, epoch }, owner(now.table)))
 	{ set: still, moved } = leave(set, now)
 	if still.len() == 0 {
-		{ selected: { set: still, id, epoch }, moved }
-	} else {
-		count = still.len()
-		gone = match edited {
-			Rows(keys) => barred(keys, now.table, selectable)
-			Every => TableCore.fold_entries(now.table, [], |out, key, { row, serial }| if (selectable(key, row)) out else out.append(serial))
+		{ selected: { set: still, id, epoch }, moved: Keys(moved) }
+	} else match edited {
+		Rows(keys) => {
+			{ serials: gone, moved: too } = barred(keys, still, now.table, selectable, moved)
+			{ selected: { set: still.remove_all(gone), id, epoch }, moved: Keys(too) }
 		}
-		after = still.remove_all(gone)
-		{ selected: { set: after, id, epoch }, moved: moved or after.len() != count }
+		Every => {
+			after = still.remove_all(TableCore.fold_entries(now.table, [], |out, key, { row, serial }| if (selectable(key, row)) out else out.append(serial)))
+			{ selected: { set: after, id, epoch }, moved: if (after.len() == still.len()) Keys(moved) else Many }
+		}
 	}
 }
 
@@ -530,21 +683,38 @@ all_held = |set, table| {
 	if (held == set.len()) Ok({}) else Err(strayed)
 }
 
-## The serials of the rows of `keys` that can't be selected.
-barred : List(k), Table(k, v), (k, v -> Bool) -> List(U64)
+## The selected rows of `keys` that can't be selected any more: their
+## serials, and their keys after those of `moved`.
+barred : List(k), SerialSet, Table(k, v), (k, v -> Bool), List(k) -> { serials : List(U64), moved : List(k) }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-barred = |keys, table, selectable| serials_of(keys, table, |key, row| !selectable(key, row))
+barred = |keys, set, table, selectable, moved| {
+	var $serials = []
+	var $moved = moved
+	for key in keys {
+		match TableCore.entry_get(table, key) {
+			Ok({ row, serial }) if set.contains(serial) and !selectable(key, row) => {
+				$serials = $serials.append(serial)
+				$moved = $moved.append(key)
+			}
+			_ => {}
+		}
+	}
+	{ serials: $serials, moved: $moved }
+}
 
-## Follow the rows that left a table since its start, and say whether one of
-## them was selected.
-leave : SerialSet, SelectionCore.Part(k, v) -> { set : SerialSet, moved : Bool }
+## Follow the rows that left a table since its start, and name those that
+## were selected.
+leave : SerialSet, SelectionCore.Part(k, v) -> { set : SerialSet, moved : List(k) }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 leave = |set, { table, left }| {
-	var $gone = []
-	var $back = []
+	most = U64.min(left.len(), set.len())
+	var $gone = List.with_capacity(most)
+	var $back = List.with_capacity(most)
+	var $moved = List.with_capacity(most)
 	for (key, serial) in left.to_list() {
 		if set.contains(serial) {
 			$gone = $gone.append(serial)
+			$moved = $moved.append(key)
 			match TableCore.serial_of(table, key) {
 				Ok(next) => {
 					$back = $back.append(next)
@@ -553,8 +723,7 @@ leave = |set, { table, left }| {
 			}
 		}
 	}
-	moved = !$gone.is_empty()
-	{ set: set.remove_all($gone).add_all($back), moved }
+	{ set: set.remove_all($gone).add_all($back), moved: $moved }
 }
 
 ## The keys selected in one table, under the serials the next table gave them
@@ -701,4 +870,34 @@ expect {
 	toggled = (0.U64).until(40).fold(turn(SelectionCore.Picks.none(table), Select([3])), |picks, at| turn(picks, if (at % 2 == 0) Add([1]) else Remove([1])))
 	cleared = turn(toggled, Clear)
 	cleared.changed_since(cleared.version_of() - 1) == Keys([3])
+}
+
+## A count is corrected from the keys that changed. `keep` stops for any other
+## key, so a pass over the table is an error here. More rows are selected than
+## are looked up one by one.
+expect {
+	rows = Table.from_list((0.U64).until(100).fold([], |out, key| out.append({ key, row: "row" }))) ?? Table.empty({})
+	table = TableCore.begin_changes(TableCore.with_id(TableCore.watch(rows), 1))
+	turn = |picks, now, asked| SelectionCore.Picks.answer(SelectionCore.Picks.follow(asked.fold(picks.rest(), |held, wanted| held.ask(wanted)), now, |_, _| True), now, |_, _| True)
+	only = |allowed| |key, _| if (allowed.contains(key)) key % 2 == 0 else crash "internal: key ${key.to_str()} was looked at"
+	many = turn(SelectionCore.Picks.none(table), table, [Select((0.U64).until(40).fold([], |out, key| out.append(key)))])
+	first = many.tally(table, |key, _| key % 2 == 0, First)
+	added = turn(many, table, [Add([50, 51])])
+	second = added.tally(table, only([50, 51]), After(first))
+	written = table.remove(2).remove(3).update(4, |_| "new").insert(200, "new")
+	removed = turn(added, written, [])
+	third = removed.tally(written, only([2, 3, 4, 200]), After(second))
+	cleared = turn(removed, written, [Select([6, 7, 8])])
+	fourth = cleared.tally(written, only([6, 7, 8]), After(third))
+	[first, second, third, fourth].map(SelectionCore.Tally.count_of) == [20, 21, 20, 2]
+}
+
+## An ordered table gives its selected rows in its own order, over several
+## chunks, without those that `keep` leaves out.
+expect {
+	keys = (0.U64).until(1000).fold([], |out, at| out.append(at * 7 % 1000))
+	ordered = OrderedTable.from_list(keys.map(|key| { key, row: key })) ?? OrderedTable.empty({})
+	table = OrderedTableCore.rows_of(ordered)
+	picks = SelectionCore.Picks.none(table).ask(Select((0.U64).until(1000).fold([], |out, key| if (key % 3 == 0) out.append(key) else out))).answer(table, |_, _| True)
+	picks.listed_ordered(ordered, |_, row| row % 2 == 0) == keys.keep_if(|key| key % 6 == 0)
 }

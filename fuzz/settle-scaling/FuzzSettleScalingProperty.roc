@@ -1,5 +1,6 @@
 import star.Fuzz
 import star.Star
+import engine.OrderedTableCore exposing [OrderedTable]
 import engine.SelectionCore
 import engine.TableCore exposing [Table]
 
@@ -19,6 +20,11 @@ import engine.TableCore exposing [Table]
 ## - A rule that follows the whole table may request 64 bytes for each row and
 ##   4,096 bytes, in at most 128 allocations: a list that grows, and one chunk
 ##   of the set for every 4,096 serials.
+## - `Counted` corrects the number of selected rows in a view after a turn
+##   that wrote and took out some of them. `Listed` gives a command its keys
+##   while a few or many of the rows are selected. It passes over the table,
+##   and may request 128 bytes for each key it gives. `ListedOrdered` is the
+##   same for an ordered table, and may allocate once for each chunk of keys.
 ## - `Answers` and `AnswersAll` are `changed` answers that share a turn, each
 ##   of which makes one row a heading and lets the selection follow. The second
 ##   kind comes after an `update_all` that makes every second row a heading.
@@ -29,7 +35,7 @@ import engine.TableCore exposing [Table]
 ## Boxy copied all the rows for a closure that captured the table, and a chunk
 ## of the set for each row written in a loop. Every result was right, and it
 ## showed only here.
-Op : [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Answers, AnswersAll]
+Op : [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Answers, AnswersAll, Counted, Listed, ListedOrdered]
 
 Input : { op : Op, count : U64, changed : U64 }
 
@@ -114,6 +120,37 @@ measured! = |input| {
 		{ found: $picks.selected().len(), wanted, stats }
 	}
 	match op {
+		# Two of three rows are in the view that counts. The turn writes some
+		# rows and takes them out of the selection.
+		Counted => {
+			table = TableCore.begin_changes(TableCore.watch(full(count)))
+			keep = |key, _| key % 3 != 0
+			all_picked = SelectionCore.Picks.none(table).ask(Select(upto(count))).answer(TableCore.followed(table), |_, _| True).rest()
+			first = all_picked.tally(table, keep, First)
+			now = TableCore.followed(keys.fold(table, |out, key| out.update(key, |row| { ..row, name: "changed" })))
+			after = all_picked.ask(Remove(keys)).answer(now, |_, _| True)
+			m = Star.start_measure!("counted")
+			second = after.tally(now, keep, After(first))
+			stats = m.finish!()
+			{ found: SelectionCore.Tally.count_of(second), wanted: upto(count).keep_if(|key| key % 3 != 0).len() - keys.keep_if(|key| key % 3 != 0).len(), stats }
+		}
+		ListedOrdered => {
+			rows = OrderedTable.from_list(upto(count).map(|key| { key, row: plain })) ?? crash "settle-scaling: distinct keys refused"
+			by_key = OrderedTableCore.rows_of(rows)
+			picks = SelectionCore.Picks.none(by_key).ask(Select(keys)).answer(by_key, |_, _| True)
+			m = Star.start_measure!("listed ordered")
+			found = picks.listed_ordered(rows, |_, _| True)
+			stats = m.finish!()
+			{ found: found.len(), wanted: changed, stats }
+		}
+		Listed => {
+			table = TableCore.begin_changes(TableCore.watch(full(count)))
+			picks = SelectionCore.Picks.none(table).ask(Select(keys)).answer(TableCore.followed(table), |_, _| True)
+			m = Star.start_measure!("listed")
+			found = picks.listed(table, { keep: |_, _| True, sort: |key, _| count - key })
+			stats = m.finish!()
+			{ found: if (found == keys.fold([], |out, key| [key].concat(out))) found.len() else 0, wanted: changed, stats }
+		}
 		Answers => answers!(|table| table, count - changed)
 		AnswersAll => answers!(|table| table.update_all(|key, row| { ..row, heading: key % 2 == 0 }), count // 2 - keys.count_if(|key| key % 2 == 1))
 		Remove => settled!(|table| keys.fold(table, |out, key| out.remove(key)), left_of(keys), count - changed)
@@ -152,6 +189,9 @@ bound : Input -> { bytes : U64, allocs : U64 }
 bound = |{ op, count, changed }| match op {
 	UpdateAll | HeadAll | Replace | ReplaceLeft | Shown => { bytes: count * 64 + 4096, allocs: 128 }
 	Remove | Return | Update | Head | Range | Apart => { bytes: changed * 64 + count // 64 + 2048, allocs: 24 }
+	Counted => { bytes: changed * 128 + 2048, allocs: 24 }
+	Listed => { bytes: changed * 128 + 2048, allocs: 24 }
+	ListedOrdered => { bytes: changed * 128 + count + 2048, allocs: count // 128 + 24 }
 	Answers => { bytes: changed * 2400, allocs: changed * 24 }
 	AnswersAll => { bytes: changed * 2400 + count * 64 + 4096, allocs: changed * 24 + 128 }
 	Keys => {
@@ -177,7 +217,7 @@ test! = |input| if (input.count == 0 or input.count > most_rows or input.changed
 }
 
 ops : List(Op)
-ops = [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown]
+ops = [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Counted, Listed, ListedOrdered]
 
 ## The answers of one turn, at two counts.
 shared : List(Op)

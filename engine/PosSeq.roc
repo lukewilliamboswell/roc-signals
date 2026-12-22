@@ -195,6 +195,15 @@ PosSeq(k) :: {
 		$out
 	}
 
+	## The keys of the chunk at `place` in the order. A loop over the
+	## chunks passes over every key and copies none, and needs no function
+	## that captures what the loop reads.
+	keys_in_chunk : PosSeq(k), U64 -> List(k)
+	keys_in_chunk = |{ chunks, order, .. }, place| match order.get(place) {
+		Ok(spot) => chunk_at(chunks, spot)
+		Err(_) => []
+	}
+
 	## The keys at each of `windows`, in the order asked (`Seq.keys_at`,
 	## whose costs these are).
 	keys_at : PosSeq(k), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }

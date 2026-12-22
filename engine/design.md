@@ -475,8 +475,20 @@ table. `selectable_ordered_table` is the same for an ordered table.
   `contract` error.
 - **Which rows changed.** The selection names the keys that a turn selected
   or took out, while they are few (`Picks`), and the drawn rows of those keys
-  are re-evaluated. After more than that, or when a selected row left, every
-  drawn row is, and its holes prune.
+  are re-evaluated. A selected row that left is named too. When a `select` or
+  `clear` takes out more than that, or a rewrite takes out any, every drawn
+  row is, and its holes prune.
+- **The number in a view.** `selected_in` is a derived site that keeps its
+  count, the selection it counted and the versions of both cells
+  (`SelectionCore.Tally`). It corrects the count from the keys that the turn
+  selected or wrote, with the row and the bit each had before. It counts
+  again, in one pass over the table that tests the bit before the query, for
+  a new query, a rewritten table, a selection whose changes aren't named, and
+  when the keys are more than a quarter of the rows. While only a few keys can
+  be selected, it looks those up.
+- **A command's rows.** `handle_shown` does the same pass when its handler
+  runs, and sorts only what it found. A signal of keys would repeat that work
+  at every change.
 
 ### Tables and views
 

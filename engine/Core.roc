@@ -1674,27 +1674,93 @@ Core := [].{
 	## places. Values from the enclosing context enter `body` with `lift`.
 	derive : Signal(ctx, a), (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool]
-	derive = |input, body| Site(
+	derive = |input, body| kept_reading({ mask: eff_mask(input), next: |e, _| (input.read)(e) }, body)
+
+	## A `derive` whose reading is made from the one before, which its site
+	## keeps: `next` is given the context and, after the first time, the value
+	## it gave last. A new value that equals the last replaces it and wakes
+	## nothing.
+	kept_reading : { mask : Sig.Mask, next : (ctx, [First, After(a)] -> a) }, (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
+		where [a.is_eq : a, a -> Bool]
+	kept_reading = |input, body| Site(
 		Mount(
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
-				v = (input.read)(env)
+				v = (input.next)(env, First)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
-				(block, tx1) = mount_block(In.{ outer: env, value: v }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: Sig.mask_or(args.over, eff_mask(input)), enclosing: args.enclosing }, count_evals(tx, 1))
+				(block, tx1) = mount_block(In.{ outer: env, value: v }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: Sig.mask_or(args.over, input.mask), enclosing: args.enclosing }, count_evals(tx, 1))
 				# Everything the body reads except this layer, which only this
 				# site changes (refreshing its block itself): a state below it
 				# reports its bit upward, and the Changed pass must find it here.
-				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), eff_mask(input))
+				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), input.mask)
 				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: Derive, depth, reads, static: Sig.mask_or(eff_mask(input), Sig.without(elem_reads(body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel }), depth), Sig.own_bit(depth))) })) else tx1
+				mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: Derive, depth, reads, static: Sig.mask_or(input.mask, Sig.without(elem_reads(body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel }), depth), Sig.own_bit(depth))) })) else tx1
 				(derive_inst(input, v, block, depth), reads, mounted)
 			},
 		),
 		|d| {
 			d1 = Sig.layer(d)
-			Sig.mask_or(eff_mask(input), Sig.without(elem_reads(body({ mask: Sig.bit(d1), read: |e| e.value, sel: NoSel }), d1), Sig.own_bit(d1)))
+			Sig.mask_or(input.mask, Sig.without(elem_reads(body({ mask: Sig.bit(d1), read: |e| e.value, sel: NoSel }), d1), Sig.own_bit(d1)))
 		},
 	)
+
+	## `body`, given how many of a table's selected rows `keep` of the query
+	## lets through. The site keeps its count and corrects it from the keys
+	## that a turn wrote or selected (`SelectionCore.Picks.tally`), so a click
+	## doesn't pass over the table.
+	selected_in : Selectable(st, wrapped, k), (wrapped -> Table(k, v)), Signal(ctx, q), (q -> (k, v -> Bool)), (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+		where [ctx.store : () -> StoreReach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selected_in = |{ rows, selection }, rows_of, query, keep, body| {
+		## The context's type, named so its method can be called.
+		Ctx : ctx
+		store_get = Ctx.store().get
+		kept_reading(
+			{
+				mask: Sig.mask_or(eff_mask(query), Sig.mask_or(Sig.cell_bit(rows.cell), Sig.cell_bit(selection.cell))),
+				next: |env, last| {
+					st = Box.unbox(store_get(env))
+					asked = (query.read)(env)
+					seen = match last {
+						After({ query: same, tally }) if same == asked => After(tally)
+						_ => First
+					}
+					{ query: asked, tally: (selection.get)(st).tally(rows_of((rows.get)(st)), keep(asked), seen) }
+				},
+			},
+			|kept| body(kept.map(|{ tally, .. }| SelectionCore.Tally.count_of(tally))),
+		)
+	}
+
+	## A decision about the selected rows a view shows. `listed` finds their
+	## keys, for the query, in the store as the handler finds it. Nothing is
+	## worked out before the handler runs.
+	handle_listed : Selectable(st, wrapped, k), Signal(ctx, q), (SelectionCore.Picks(k), wrapped, q -> List(k)), (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+		where [ctx.store : () -> StoreReach(ctx, st)]
+	handle_listed = |{ rows, selection }, query, listed, decide| {
+		## The context's type, named so its methods can be called.
+		Ctx : ctx
+		{ get: store_get, over: store_over } = Ctx.store()
+		read = query.read
+		{
+			run: |env, payload, site| {
+				st = Box.unbox(store_get(env))
+				keys = listed((selection.get)(st), (rows.get)(st), read(env))
+				store_writes(store_over, env, decide(keys.iter(), payload), Handler(site))
+			},
+		}
+	}
+
+	## What a `selected_in` site keeps: two are equal if they count the same.
+	Tallied(q) := { query : q, tally : SelectionCore.Tally }.{
+
+		## Whether two readings count the same number.
+		is_eq : Tallied(q), Tallied(q) -> Bool
+		is_eq = |a, b| SelectionCore.Tally.count_of(a.tally) == SelectionCore.Tally.count_of(b.tally)
+
+		## The number, for a failure's text.
+		to_inspect : Tallied(q) -> Str
+		to_inspect = |{ tally, .. }| "${SelectionCore.Tally.count_of(tally).to_str()} selected"
+	}
 
 	## Opaque service data produced by a typed platform request.
 	ServiceRequest : Services.Request
@@ -8870,7 +8936,10 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 	)
 }
 
-derive_inst : Signal(ctx, a), a, Block(In(ctx, a)), U64 -> Inst(ctx)
+## What a derived site evaluates, given what it gave last.
+KeptReading(ctx, a) : { mask : Sig.Mask, next : (ctx, [First, After(a)] -> a) }
+
+derive_inst : KeptReading(ctx, a), a, Block(In(ctx, a)), U64 -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
 derive_inst = |input0, v0, block0, depth0| {
 	held = { input: input0, v: v0, block: block0, depth: depth0 }
@@ -8879,12 +8948,12 @@ derive_inst = |input0, v0, block0, depth0| {
 			{ input, v, block, depth } = held
 			match msg {
 				Changed(pass) => {
-					if Sig.meets(pass, eff_mask(input)) {
-						v2 = (input.read)(env)
+					if Sig.meets(pass, input.mask) {
+						v2 = (input.next)(env, After(v))
 						t1 = probe_note(count_evals(tx, 1), Derived({ depth, kept: v2 == v }))
 						if v2 == v {
-							(b2, t2) = refresh(block, In.{ outer: env, value: v }, pass, t1)
-							(derive_inst(input, v, b2, depth), Done, t2)
+							(b2, t2) = refresh(block, In.{ outer: env, value: v2 }, pass, t1)
+							(derive_inst(input, v2, b2, depth), Done, t2)
 						} else {
 							(b2, t2) = refresh(block, In.{ outer: env, value: v2 }, Sig.joined(pass, Sig.bit(depth)), t1)
 							(derive_inst(input, v2, b2, depth), Done, t2)
@@ -8910,13 +8979,13 @@ derive_inst = |input0, v0, block0, depth0| {
 						Miss => (derive_inst(input, v, block, depth), Pending(env, Sig.none), tx)
 					}
 				}
-				Asks(hit) => if Sig.intersects(hit, eff_mask(input)) and (input.read)(env) != v {
+				Asks(hit) => if Sig.intersects(hit, input.mask) and (input.next)(env, After(v)) != v {
 					(derive_inst(input, v, block, depth), Done, answers_due(tx))
 				} else {
 					(b2, t2) = ask_kids(block, In.{ outer: env, value: v }, hit, tx)
 					(derive_inst(input, v, b2, depth), Done, t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: v }, probe_note(probe_note(tx, AtSite({ kind: Derive, depth, waiting: False, own: eff_mask(input), cap: Sig.empty })), ValueHeld(Str.inspect(v)))))
+				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: v }, probe_note(probe_note(tx, AtSite({ kind: Derive, depth, waiting: False, own: input.mask, cap: Sig.empty })), ValueHeld(Str.inspect(v)))))
 				Dispose(remove) => {
 					(orph, t2) = dispose_block(block, In.{ outer: env, value: v }, remove, tx)
 					(noop({}), Orphaned(lower_in(orph, v, depth)), t2)
@@ -8928,7 +8997,7 @@ derive_inst = |input0, v0, block0, depth0| {
 
 ## A derived layer has no write handle, so an event below it can only have
 ## changed an outer layer (which will refresh this site) or nothing.
-derive_settle : Signal(ctx, a), Block(In(ctx, a)), U64, Out(In(ctx, a)), Tx -> (Inst(ctx), Out(ctx), Tx)
+derive_settle : KeptReading(ctx, a), Block(In(ctx, a)), U64, Out(In(ctx, a)), Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
 derive_settle = |input, block, depth, out, tx| {
 	match out {

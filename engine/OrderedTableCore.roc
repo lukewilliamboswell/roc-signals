@@ -322,6 +322,11 @@ OrderedTableCore := [].{
 	slice_keys : OrderedTable(k, v), { start : U64, count : U64 } -> List(k)
 	slice_keys = |ordered, window| ordered.seq.slice(window)
 
+	## For the engine: the keys in the order's chunk at `place`
+	## (`PosSeq.keys_in_chunk`).
+	keys_in_chunk : OrderedTable(k, v), U64 -> List(k)
+	keys_in_chunk = |ordered, place| ordered.seq.keys_in_chunk(place)
+
 	## For the engine: the keys at each of `windows` (`PosSeq.keys_at`).
 	keys_at : OrderedTable(k, v), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
 	keys_at = |ordered, windows| ordered.seq.keys_at(windows)
@@ -331,7 +336,7 @@ OrderedTableCore := [].{
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	compare_order = |ordered, a, b| ordered.seq.compare_order(a, b)
 
-	## For tests: the number of chunks of the order.
+	## The number of chunks of the order.
 	chunk_count : OrderedTable(k, v) -> U64
 	chunk_count = |ordered| ordered.seq.chunk_count()
 

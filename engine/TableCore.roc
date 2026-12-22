@@ -297,6 +297,26 @@ TableCore := [].{
 		UpdatedAll | Replaced => Rewritten
 	}
 
+	## For the engine: the keys whose rows the last writing turn wrote, added
+	## or removed. This and `entry_before` hand out no part of the table, so a
+	## reader that goes on to use the table does not make it copy its rows in
+	## a build that is not specialized.
+	written_keys : Table(k, v) -> [Keys(List(k)), Rewritten]
+	written_keys = |table| match table.whole {
+		Keyed => Keys(table.record.keys())
+		UpdatedAll | Replaced => Rewritten
+	}
+
+	## For the engine: the row and serial of a key when the last writing turn
+	## began. Only while the table still names what that turn wrote.
+	entry_before : Table(k, v), k -> Try(Entry(v), [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	entry_before = |table, key| match table.record.get(key) {
+		Ok(Was(entry)) => Ok(entry)
+		Ok(Absent) => Err(Missing)
+		Err(_) => TableCore.entry_get(table, key)
+	}
+
 	## For the engine: how many writes the table has taken.
 	version : Table(k, v) -> U64
 	version = |table| table.version

@@ -673,6 +673,59 @@ Engine := [].{
 		{ d: Core.selectable(Core.ordered_table_of(OrderedTableCore.watch(rows.t), ordered_outer, ordered_inner), rows_of, followed, selectable).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(rows_of(held), key))) }
 	}
 
+	## What a `selected_in` body's context adds to the one around it.
+	Tallied(q) : Core.Tallied(q)
+
+	## `selected_in(contacts, { query, plan }, body)` gives `body` the number of
+	## selected rows that a view with this query and plan shows. Give it what
+	## the table view gets; the view needn't be on the page. It is the number
+	## for a label such as "3 selected", or for whether a command has rows to
+	## act on.
+	##
+	## ```
+	## Engine.selected_in(cells.contacts, { query, plan }, |count| Html.p([], [Html.text_s(count.map(|n| "${n.to_str()} selected"))]))
+	## ```
+	##
+	## The body is mounted once, as in `derive`, and its readers wake only when
+	## the number changes. A click corrects the number from the rows it
+	## changed. A new query, and a table that is rewritten, cost one pass over
+	## the table while more than a few rows are selected.
+	selected_in : Selectable(st, Table(k, v), k), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selected_in = |{ rows, selection }, { query, plan }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, inner, core_signal(query), |q| plan(q).keep, |count| body(SignalCore.varying(count)))
+
+	## `selected_in` for an ordered table, with the `keep` of its
+	## `ordered_view_where`.
+	selected_in_ordered : Selectable(st, OrderedTable(k, v), k), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selected_in_ordered = |{ rows, selection }, { query, keep }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, |held| OrderedTableCore.rows_of(ordered_inner(held)), core_signal(query), keep, |count| body(SignalCore.varying(count)))
+
+	## A handler for a command on the selected rows that a view shows, such as
+	## Delete: `decide` gets their keys in the view's order. A selected row that
+	## the query hides is not among them. The keys are worked out when the
+	## handler runs, in one pass over the table, and nothing is evaluated
+	## before.
+	##
+	## ```
+	## Engine.handle_shown(cells.contacts, { query, plan }, |keys, _| [cells.contacts.rows.update(|table| keys.fold(table, |held, key| held.remove(key)))])
+	## ```
+	handle_shown : Selectable(st, Table(k, v), k), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+	handle_shown = |{ rows, selection }, { query, plan }, decide| HandlerCore.wrap(Core.handle_listed({ rows: rows.c, selection: selection.c }, core_signal(query), |picks, held, q| picks.listed(inner(held), plan(q)), decide))
+
+	## `handle_shown` for an ordered table, with the `keep` of its
+	## `ordered_view_where`. The keys are in the table's order.
+	handle_shown_ordered : Selectable(st, OrderedTable(k, v), k), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	handle_shown_ordered = |{ rows, selection }, { query, keep }, decide| HandlerCore.wrap(
+		Core.handle_listed(
+			{ rows: rows.c, selection: selection.c },
+			core_signal(query),
+			|picks, held, q| picks.listed_ordered(ordered_inner(held), keep(q)),
+			decide,
+		),
+	)
+
 	## A table-view plan: `keep` selects rows, and `sort` gives the ordered
 	## value (`s.order_relative_to`) they are placed by. Ties where two rows
 	## have equal sort values keep the order their keys entered the table, so

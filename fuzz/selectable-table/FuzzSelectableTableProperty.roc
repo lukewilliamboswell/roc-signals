@@ -19,8 +19,8 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ## - both labels and every drawn row show what the model says, so a label
 ##   that stands before its list never shows the count of the turn before;
 ## - the engine is settled, which also compares the selection with the table;
-## - an event that only selects or takes out a few keys evaluates the two
-##   labels and at most the drawn rows of those keys (every drawn row, if it
+## - an event that only selects or takes out a few keys evaluates the
+##   four labels and at most the drawn rows of those keys (every drawn row, if it
 ##   names as many keys), and no more attributes change than rows that did.
 ##
 ## The session frees everything it allocated.
@@ -54,6 +54,8 @@ store = Engine.store(
 			ordered: Engine.selectable_ordered_table({ rows: placed(first_rows), selectable }),
 		}.Engine.Cells.with_reset(|lists, start_again| { lists, reset: start_again }),
 		window: Engine.cell({ start: 0.U64, count: 4.U64 }),
+		query: Engine.cell(1.U64),
+		acted: Engine.cell({ table: [], ordered: [] }),
 		shown: Engine.cell(True),
 	}.Engine.Cells,
 )
@@ -63,20 +65,22 @@ store = Engine.store(
 cells : {
 	lists : { lists : { table : Engine.Selectable(_, Table(U64, U64), U64), ordered : Engine.Selectable(_, OrderedTable(U64, U64), U64) }, reset : Engine.Write(_) },
 	window : Engine.Cell(_, { start : U64, count : U64 }),
+	query : Engine.Cell(_, U64),
+	acted : Engine.Cell(_, { table : List(U64), ordered : List(U64) }),
 	shown : Engine.Cell(_, Bool),
 }
 cells = store.cells()
 
 ## One write of an event. `Set` and `Reset` come first in an event, because
 ## they would discard an earlier write.
-Op : [Reset, Set(List(Row)), Put(Row), Drop(U64), Back(Row), EditAll, ReplaceAll(List(Row)), Select(List(U64)), Add(List(U64)), Remove(List(U64)), Clear, Scroll(U64), Show, Hide]
+Op : [Reset, Set(List(Row)), Put(Row), Drop(U64), Back(Row), EditAll, ReplaceAll(List(Row)), Select(List(U64)), Add(List(U64)), Remove(List(U64)), Clear, Scroll(U64), Search(U64), Show, Hide]
 
 ## Up to three rows with different keys.
 some_rows : U64, U64 -> List(Row)
 some_rows = |a, b| [{ key: a, row: b }, { key: (a + 1 + b % 5) % key_space, row: a + b }, { key: (a + 7) % key_space, row: b + 1 }].take_first(b % 4)
 
 op_of : { kind : U8, a : U64, b : U64 } -> Op
-op_of = |{ kind, a, b }| match kind % 16 {
+op_of = |{ kind, a, b }| match kind % 17 {
 	0 => Reset
 	1 => Set(some_rows(a, b))
 	2 | 3 => Put({ key: a, row: b })
@@ -89,6 +93,7 @@ op_of = |{ kind, a, b }| match kind % 16 {
 	12 => Remove([a, b])
 	13 => Clear
 	14 => Scroll(a)
+	16 => Search(1 + a % 3)
 	_ => if (b % 2 == 0) Show else Hide
 }
 
@@ -108,6 +113,7 @@ writes_of = |op| {
 		Remove(keys) => [table.selection.remove(keys), ordered.selection.remove(keys)]
 		Clear => [table.selection.clear(), ordered.selection.clear()]
 		Scroll(start) => [cells.window.set({ start, count: 4 })]
+		Search(q) => [cells.query.set(q)]
 		Show => [cells.shown.set(True)]
 		Hide => [cells.shown.set(False)]
 	}
@@ -135,11 +141,19 @@ sound = |ops| {
 				},
 			),
 		)
+		.concat(
+			first(
+				|op| match op {
+					Search(_) => True
+					_ => False
+				},
+			),
+		)
 		.concat(first(|op| op == Show or op == Hide))
 		.concat(
 			ops.keep_if(
 				|op| match op {
-					Reset | Set(_) | Scroll(_) | Show | Hide => False
+					Reset | Set(_) | Scroll(_) | Search(_) | Show | Hide => False
 					_ => True
 				},
 			),
@@ -149,10 +163,10 @@ sound = |ops| {
 ## Rows in the order they were placed, and the selected keys. `asked` waits
 ## for the end of the event, as the engine's asks do. The table's own view
 ## sorts by key.
-Model : { rows : List(Row), selected : List(U64), start : U64, shown : Bool }
+Model : { rows : List(Row), selected : List(U64), start : U64, query : U64, shown : Bool }
 
 model_start : Model
-model_start = { rows: first_rows, selected: [], start: 0, shown: True }
+model_start = { rows: first_rows, selected: [], start: 0, query: 1, shown: True }
 
 row_at : List(Row), U64 -> Try(U64, [Missing])
 row_at = |rows, key| match rows.find_first(|held| held.key == key) {
@@ -182,6 +196,7 @@ model_after = |model, ops| {
 			Back(row) => { ..m, rows: m.rows.drop_if(|held| held.key == row.key).append(row) }
 			EditAll => { ..m, rows: m.rows.map(|held| { ..held, row: held.row + 1 }) }
 			Scroll(start) => { ..m, start }
+			Search(query) => { ..m, query }
 			Show => { ..m, shown: True }
 			Hide => { ..m, shown: False }
 			_ => m
@@ -201,25 +216,42 @@ model_after = |model, ops| {
 	)
 }
 
+## The rows a search lets through: those whose key it divides.
+keeps : U64, U64 -> Bool
+keeps = |query, key| key % query == 0
+
 in_window : Model, List(Row) -> List(Row)
-in_window = |m, rows| if (m.shown) rows.drop_first(m.start).take_first(4) else []
+in_window = |m, rows| if (m.shown) rows.keep_if(|{ key, .. }| keeps(m.query, key)).drop_first(m.start).take_first(4) else []
 
 by_key : List(Row) -> List(Row)
 by_key = |rows| rows.sort_with(|x, y| if (x.key < y.key) Before else if (x.key > y.key) After else Same)
 
-Page : { counts : List(Str), table : List(Str), ordered : List(Str) }
+Page : { counts : List(Str), acted : { table : List(U64), ordered : List(U64) }, table : List(Str), ordered : List(Str) }
 
 model_page : Model -> Page
 model_page = |m| {
 	count = m.selected.len().to_str()
 	texts = |rows| in_window(m, rows).map(|{ key, row }| "${key.to_str()}:${row.to_str()}:${if (m.selected.contains(key)) "selected" else ""}")
-	{ counts: [count, count], table: texts(by_key(m.rows)), ordered: texts(m.rows) }
+	kept = |rows| rows.map(|{ key, .. }| key).keep_if(|key| keeps(m.query, key) and m.selected.contains(key))
+	shown = kept(m.rows).len().to_str()
+	{ counts: [count, count, shown, shown], acted: { table: kept(by_key(m.rows)), ordered: kept(m.rows) }, table: texts(by_key(m.rows)), ordered: texts(m.rows) }
 }
+
+kept_label = |name, count| Engine.element("p", [Engine.test_id(name), Engine.attr_s("data-count", count.map(|n| n.to_str()))], [])
+
+listed : Iter(U64) -> List(U64)
+listed = |keys| List.from_iter(keys)
+
+numbers : List(U64) -> Str
+numbers = |keys| Str.join_with(keys.map(|key| key.to_str()), ",")
 
 page : {} -> Elem(Engine.StoreRoot(_))
 page = |{}| {
 	{ table, ordered } = cells.lists.lists
 	label = |name, selection| Engine.element("p", [Engine.test_id(name), Engine.attr_s("data-count", selection.len_with_hidden().map(|n| n.to_str()))], [])
+	query = cells.query.signal()
+	keep = |divisor| |key, _| keeps(divisor, key)
+	plan = |divisor| { keep: keep(divisor), sort: |key, _| key }
 	in_table = table.selection.rows()
 	in_ordered = ordered.selection.rows()
 	Engine.element(
@@ -229,14 +261,18 @@ page = |{}| {
 			Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(|payload| decoded(payload).map(writes_of).join()))], []),
 			label("table-count", table.selection),
 			label("ordered-count", ordered.selection),
+			Engine.selected_in(table, { query, plan }, |count| kept_label("table-kept", count)),
+			Engine.selected_in_ordered(ordered, { query, keep }, |count| kept_label("ordered-kept", count)),
+			Engine.element("button", [Engine.test_id("act"), Engine.on("click", Engine.handle_shown(table, { query, plan }, |keys, _| [cells.acted.update(|acted| { ..acted, table: listed(keys) })]).also(Engine.handle_shown_ordered(ordered, { query, keep }, |keys, _| [cells.acted.update(|acted| { ..acted, ordered: listed(keys) })])))], []),
+			Engine.element("p", [Engine.test_id("acted"), Engine.attr_s("data-keys", cells.acted.signal().map(|{ table: keys, ordered: others }| "${numbers(keys)};${numbers(others)}"))], []),
 			Engine.when(
 				cells.shown.signal(),
 				|| Engine.element(
 					"div",
 					[],
 					[
-						Engine.element("ul", [Engine.test_id("table")], [Engine.table_view(table.rows, { query: Engine.const({}), plan: |_| { keep: |_, _| True, sort: |key, _| key }, window: cells.window.signal() }, |key, row| Engine.element("li", [Engine.test_id_s(key.map(|k| k.to_str())), Engine.attr_s("data-row", row.signal().map(|n| n.to_str())), Engine.class_s(in_table.select().map(|is| if (is) "selected" else ""))], []))]),
-						Engine.element("ul", [Engine.test_id("ordered")], [Engine.ordered_view(ordered.rows, { window: cells.window.signal() }, |key, row| Engine.element("li", [Engine.test_id_s(key.map(|k| k.to_str())), Engine.attr_s("data-row", row.signal().map(|n| n.to_str())), Engine.class_s(in_ordered.select().map(|is| if (is) "selected" else ""))], []))]),
+						Engine.element("ul", [Engine.test_id("table")], [Engine.table_view(table.rows, { query, plan, window: cells.window.signal() }, |key, row| Engine.element("li", [Engine.test_id_s(key.map(|k| k.to_str())), Engine.attr_s("data-row", row.signal().map(|n| n.to_str())), Engine.class_s(in_table.select().map(|is| if (is) "selected" else ""))], []))]),
+						Engine.element("ul", [Engine.test_id("ordered")], [Engine.ordered_view_where(ordered.rows, { query, keep, window: cells.window.signal() }, |key, row| Engine.element("li", [Engine.test_id_s(key.map(|k| k.to_str())), Engine.attr_s("data-row", row.signal().map(|n| n.to_str())), Engine.class_s(in_ordered.select().map(|is| if (is) "selected" else ""))], []))]),
 					],
 				),
 				|| Engine.text(""),
@@ -266,6 +302,13 @@ named_node = |dom, name| Dom.by_attr(dom, "data-testid", name)
 
 page_of : Dom.Model -> Page
 page_of = |dom| {
+	acted = match named_node(dom, "acted") {
+		Ok(node) => {
+			lists = Dom.attr_of(Dom.node(dom, node), "data-keys").split_on(";").map(|text| text.split_on(",").keep_oks(U64.from_str))
+			{ table: lists.get(0) ?? [], ordered: lists.get(1) ?? [] }
+		}
+		Err(NotFound) => { table: [], ordered: [] }
+	}
 	count = |name| match named_node(dom, name) {
 		Ok(node) => Dom.attr_of(Dom.node(dom, node), "data-count")
 		Err(NotFound) => "no label"
@@ -279,7 +322,7 @@ page_of = |dom| {
 			},
 		)
 	}
-	{ counts: [count("table-count"), count("ordered-count")], table: rows("table"), ordered: rows("ordered") }
+	{ counts: ["table-count", "ordered-count", "table-kept", "ordered-kept"].map(count), acted, table: rows("table"), ordered: rows("ordered") }
 }
 
 ## The most evaluations and attribute writes an event may cost, if it only
@@ -302,8 +345,9 @@ most_work = |before, after, ops| {
 			if (keys.len() >= drawn.len()) drawn.len() else drawn.keep_if(|{ key, .. }| keys.contains(key)).len()
 		}
 		sorted = by_key(before.rows)
+		kept = if (model_page(before).acted.ordered.len() == model_page(after).acted.ordered.len()) 0 else 2
 		labels = if (before.selected.len() == after.selected.len()) 0 else 2
-		AtMost({ evals: written(sorted) + written(before.rows) + 2, attrs: changed(sorted) + changed(before.rows) + labels })
+		AtMost({ evals: written(sorted) + written(before.rows) + 6, attrs: changed(sorted) + changed(before.rows) + labels + kept })
 	}
 }
 
@@ -324,7 +368,11 @@ run = |events| {
 		(eng, cmds) = Core.take_cmds(Core.event($eng, target.node, target.handler, payload), [])
 		dom = Dom.apply($dom, cmds)
 		after = model_after($m, ops)
-		got = page_of(dom)
+		# The command runs on a copy: the page goes on without its turn.
+		button = named_node(dom, "act") ?? crash "selectable-table: the command is not drawn"
+		aimed = Dom.target(dom, button, "click", Bool.True) ?? crash "selectable-table: the command has no handler"
+		(_, act_cmds) = Core.take_cmds(Core.event(eng, aimed.node, aimed.handler, ""), [])
+		got = { ..page_of(dom), acted: page_of(Dom.apply(dom, act_cmds)).acted }
 		expected = model_page(after)
 		if got != expected {
 			crash "selectable-table: after ${Str.inspect(ops)} from ${Str.inspect($m)} the page shows ${Str.inspect(got)} but the model says ${Str.inspect(expected)}"
@@ -383,6 +431,8 @@ clear = { kind: 13.U8, a: 0.U64, b: 0.U64 }
 
 scroll = |a| { kind: 14.U8, a, b: 0.U64 }
 
+search = |a| { kind: 16.U8, a, b: 0.U64 }
+
 show = { kind: 15.U8, a: 0.U64, b: 0.U64 }
 
 hide = { kind: 15.U8, a: 0.U64, b: 1.U64 }
@@ -403,7 +453,7 @@ walk = |seed, count| {
 		var $event = []
 		for _ in 0.U64..<(1 + ($state // 65_536) % 3) {
 			$state = ($state * 1_103_515_245 + 12_345) % 2_147_483_648
-			$event = $event.append({ kind: (($state // 65_536) % 16).to_u8_wrap(), a: ($state // 1024) % key_space, b: ($state // 4_194_304) % key_space })
+			$event = $event.append({ kind: (($state // 65_536) % 17).to_u8_wrap(), a: ($state // 1024) % key_space, b: ($state // 4_194_304) % key_space })
 		}
 		$events = $events.append($event)
 	}
@@ -422,6 +472,7 @@ fuzz_target = Fuzz.target_with!({
 		ex("tables-that-replace-it", [[select(1, 2)], [set(1, 1)], [select(1, 1)], [replace_all(1, 3)], [reset], [replace_all(1, 2), replace_all(1, 3)], [reset, set(1, 1), back(1, 2)]]),
 		ex("a-row-that-left-the-new-table", [[select(1, 3)], [set(1, 3), back(1, 3)], [reset, drop(1), put(1, 1)]]),
 		ex("a-row-that-left-before-the-new-table", [[select(1, 3)], [drop(1), replace_all(1, 3)], [add(1), replace_all(1, 3)]]),
+		ex("a-search", [[select(2, 3), add(6)], [search(1)], [add(5)], [search(2), drop(3)], [search(0)], [remove(6, 2)]]),
 		Fuzz.example({ name: "a-walk", revision: "2", make: || { events: [], seed: 285095412, length: 200 } }),
 		ex("hidden-and-scrolled", [[select(5, 6)], [scroll(4)], [hide], [drop(5), add(2)], [show], [scroll(0)], [remove(2, 6)]]),
 	],

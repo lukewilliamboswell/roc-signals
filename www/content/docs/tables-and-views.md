@@ -311,6 +311,39 @@ is the selection:
 - `len_with_hidden()` is the number of selected rows. A label that stands
   before the list has the new number in the same turn.
 
+`len_with_hidden()` also counts rows that a search hides. For the number the
+user sees, name the view: give `Engine.selected_in` the `query` and `plan`
+that you give the table view.
+
+```roc
+Engine.selected_in(
+	cells.contacts,
+	{ query, plan },
+	|count| Engine.element("p", [], [Engine.text_s(count.map(|n| "${n.to_str()} selected"))]),
+)
+```
+
+Like `derive`, it mounts its body once and gives it a signal. The label may
+stand anywhere, also with no list on the page. The number is corrected from
+the rows a click changed, so it costs the same in a long table. A new query
+passes over the table once while more than a few rows are selected.
+
+A command such as Delete must act on the same rows. `Engine.handle_shown`
+makes its handler and gives it their keys, in the view's order:
+
+```roc
+delete = Engine.handle_shown(
+	cells.contacts,
+	{ query, plan },
+	|keys, _| [cells.contacts.rows.update(|table| keys.fold(table, |held, key| held.remove(key)))],
+)
+```
+
+The keys are found when the handler runs, in one pass over the table at
+most. Don't keep a list of them in a cell for this. For an ordered table,
+use `selected_in_ordered` and `handle_shown_ordered`, which take the `keep`
+of its `ordered_view_where`.
+
 A selected row stays selected when the list is sorted or a search hides it.
 It leaves the selection when it leaves the table, or when `selectable` no
 longer allows it. What counts is the end of an event: a handler that removes a
