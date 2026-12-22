@@ -46,6 +46,13 @@ case = |path| match path {
     "/construction-later-state" => later(|changed| Core.element("p", [], [Core.when(changed.signal(), || Core.state(0.U64, |_local| Core.element("div", [], [])), || Core.text(""))]))
     "/construction-later-text" => later(|changed| Core.element("table", [], [Core.text_s(changed.signal().map(|value| if value "bad text" else ""))]))
     "/construction-later-row-text" => later(|changed| Core.each(changed.signal().map(|value| Core.Rows.by_position([if value "bad text" else " "])), |row| Core.element("table", [], [Core.text_s(row.item())])))
+    "/answers-then-event" => answered(|driver, page| (driver.event)(page, [], [], 2, 0, []))
+    "/answers-then-handles" => answered(|driver, page| (driver.handles)(page, [], [], 4294967295, 1, answer, []))
+    "/answers-then-ingress" => answered(|driver, page| (driver.ingress)(page, [], [], 1, [], []))
+    "/answers-settled-then-event" => answered(|driver, page| {
+        (settled, _, _) = (driver.settle)(page, [], [])
+        (driver.event)(settled, [], [], 2, 0, [])
+    })
     _ => Engine.text("oracle contracts: boot at a case's path")
 }
 
@@ -77,4 +84,28 @@ later = |shape| {
     # A plain typed click has no modifiers and no nearest link.
     clicked = Core.event(ready, 2, 0, "\u(0000)\u(0000)")
     Engine.text(Core.work_counters(clicked).len().to_str())
+}
+
+## The answer to a request of kind 1000, with one byte of payload.
+answer : List(U8)
+answer = [32, 1, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]
+
+## Mount a button and one request, collect the request's answer as a host
+## does, and give `next` the engine before the answer is settled.
+answered = |next| {
+    ask = EngineHost.service_ask({
+        kind: 1000,
+        payload: [],
+        handles: [],
+        policy: { dispose: Cancel, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 },
+        local_refusal: None,
+    }, |_| Ok({}))
+    driver = EngineHost.driver(EngineHost.program_raw({}, |_| Engine.state(0.U64, |clicks| Engine.element("main", [], [
+        Engine.element("button", [Engine.on("click", clicks.update(|n| n + 1))], []),
+        Engine.watch(Engine.const({}), |_| [ask], Engine.ignore({})),
+    ]))))
+    (mounted, _, _) = (driver.init)([])
+    collected = Core.fx_live(mounted).fold(mounted, |page, id| (driver.collect)(page, id, answer, []))
+    (page, _, _) = next(driver, collected)
+    Engine.text(Core.work_counters(page).len().to_str())
 }
