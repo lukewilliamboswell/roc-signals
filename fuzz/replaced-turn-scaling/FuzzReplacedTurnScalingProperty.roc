@@ -16,6 +16,8 @@ import harness.EngineTurn
 ## - The first of them may copy the rows, once.
 ## - The table with a selection requests at most a fixed amount more than the
 ##   table without one, while nothing is selected.
+## - A decision that selects rows by `add([key])`, one write for each, costs
+##   the same for each write at 64 writes and at 256.
 Input : { rows : U64 }
 
 Tag := [ReplacedTurn]
@@ -43,11 +45,12 @@ numbers = |n| {
 rows_of : U64, U64 -> Engine.Table(U64, U64)
 rows_of = |n, value| Engine.Table.from_list(numbers(n).map(|key| { key, row: value })) ?? crash "replaced-turn-scaling: distinct keys refused"
 
-Kind : [Plain, Selectable]
+Kind : [Plain, Selectable, Adds]
 
 ## The bytes one turn requests that sets `n` new rows and writes `count`.
 turn! : Kind, U64, U64 => U64
 turn! = |kind, n, count| {
+	adds = |_| numbers(count).map(|key| cells.list.selection.add([key]))
 	writes = |cell| if (count == 0) [cell.set(rows_of(n, 1))] else [cell.set(rows_of(n, 1)), cell.update(|table| numbers(count).fold(table, |held, key| held.put(key, 2)))]
 	program = Engine.program_store(
 		{},
@@ -62,6 +65,7 @@ turn! = |kind, n, count| {
 						|_| match kind {
 							Plain => writes(cells.plain)
 							Selectable => writes(cells.list.rows)
+							Adds => adds({})
 						},
 					),
 				),
@@ -104,6 +108,8 @@ test! = |{ rows }| {
 			[plain, selectable] => expect_at_most("a selection of ${n.to_str()}", selectable, plain + 2 * fixed)
 			_ => {}
 		}
+		few = turn!(Adds, n, 64)
+		expect_at_most("256 adds in one decision of ${n.to_str()}", turn!(Adds, n, 256), 4 * few + fixed)
 	}
 	Fuzz.keep
 }

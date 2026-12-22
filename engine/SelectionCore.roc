@@ -35,20 +35,21 @@ SelectionCore := [].{
 	Ask(k) : [Select(List(k)), Add(List(k)), Remove(List(k)), Clear]
 
 	## What the cell of a selection holds: the selected rows, what was asked
-	## and waits for the end of the turn, and what the turn changed. `version`
+	## and waits for the end of the turn, newest first, and what the turn
+	## changed. `version`
 	## counts the changes, and `wrote` names the keys changed since `from`, or
 	## `Many` if they are not known. `few` are keys that hold every selected
 	## one, while they are few.
-	Picks(k) :: { held : Selected, asks : List(Ask(k)), version : U64, from : U64, wrote : [Keys(List(k)), Many], few : [Few(List(k)), Lots] }.{
+	Picks(k) :: { held : Selected, asks : Chain(Ask(k)), version : U64, from : U64, wrote : [Keys(Chain(List(k))), Many], few : [Few(List(k)), Lots] }.{
 
 		## A selection of no row of `table`.
 		none : Table(k, v) -> Picks(k)
-		none = |table| { held: SelectionCore.nothing(table), asks: [], version: 0, from: 0, wrote: Keys([]), few: Few([]) }
+		none = |table| { held: SelectionCore.nothing(table), asks: End, version: 0, from: 0, wrote: Keys(End), few: Few([]) }
 
 		## Ask, for the end of the turn. Keys are looked up there, so a handler
 		## can insert a row and select it in either order.
 		ask : Picks(k), Ask(k) -> Picks(k)
-		ask = |{ held, asks, version, from, wrote, few }, wanted| { held, asks: asks.append(wanted), version, from, wrote, few }
+		ask = |{ held, asks, version, from, wrote, few }, wanted| { held, asks: Link(wanted, asks), version, from, wrote, few }
 
 		## The selected rows, as of the last end of a turn.
 		selected : Picks(k) -> Selected
@@ -65,7 +66,16 @@ SelectionCore := [].{
 
 		## The keys changed since `seen`, if that is known.
 		changed_since : Picks(k), U64 -> [Keys(List(k)), Many]
-		changed_since = |picks, seen| if (seen == picks.version) Keys([]) else if (seen == picks.from) picks.wrote else Many
+		changed_since = |picks, seen| if seen == picks.version {
+			Keys([])
+		} else if seen == picks.from {
+			match picks.wrote {
+				Keys(lists) => Keys(lists.joined())
+				Many => Many
+			}
+		} else {
+			Many
+		}
 
 		## Follow the table through what a turn did to it: the tables it
 		## replaced, oldest first, and then the present one. The caller then
@@ -73,7 +83,7 @@ SelectionCore := [].{
 		follow : Picks(k), Table(k, v), (k, v -> Bool) -> Picks(k)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		follow = |{ held, asks, version, from, wrote, few }, table, selectable| {
-			{ past, left } = TableCore.went_through(table)
+			{ past, left, edited } = TableCore.went_through(table)
 			now = SelectionCore.part(table, left)
 			var $held = held
 			var $at = 0
@@ -84,7 +94,7 @@ SelectionCore := [].{
 				$at = $at + 1
 			}
 			before = SelectionCore.Selected.len($held)
-			{ selected: after, moved } = settled($held, now, selectable)
+			{ selected: after, moved } = settled($held, now, edited, selectable)
 			if moved or (!past.is_empty() and before > 0) or before != held.len() {
 				{ held: after, asks, version: version + 1, from, wrote: Many, few }
 			} else {
@@ -92,45 +102,31 @@ SelectionCore := [].{
 			}
 		}
 
-		## Do what was asked, in order, on the table the turn leaves.
+		## Do what was asked, in order, on the table the turn leaves. What
+		## was asked last about a key decides, so each key is looked up once,
+		## however many writes named it.
 		answer : Picks(k), Table(k, v), (k, v -> Bool) -> Picks(k)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		answer = |{ held, asks, version, from, wrote, few }, table, selectable| {
-			var $held = held
-			var $wrote = wrote
-			var $few = few
-			for wanted in asks {
-				match wanted {
-					Select(keys) => {
-						$wrote = both($wrote, both(named($few), Keys(keys)))
-						$held = SelectionCore.of_keys(keys, table, selectable)
-						$few = at_most(keys)
-					}
-					Add(keys) => {
-						$wrote = both($wrote, Keys(keys))
-						$held = SelectionCore.with_keys($held, keys, table, selectable)
-						$few = match $few {
-							Few(known) if known.len() + keys.len() <= few_keys => Few(known.concat(keys))
-							_ => Lots
-						}
-					}
-					Remove(keys) => {
-						$wrote = both($wrote, Keys(keys))
-						$held = SelectionCore.without_keys($held, keys, table)
-					}
-					Clear => {
-						$wrote = both($wrote, named($few))
-						$held = SelectionCore.nothing(table)
-						$few = Few([])
-					}
-				}
+		answer = |{ held, asks, version, from, wrote, few }, table, selectable| if asks.is_empty() {
+			{ held, asks, version, from, wrote, few }
+		} else {
+			{ afresh, take, put } = last_words(asks)
+			(start, known, dropped) = if (afresh) (SelectionCore.nothing(table), Few([]), named(few)) else (held, few, Keys(End))
+			left = if (take.is_empty()) start else SelectionCore.without_keys(start, take, table)
+			after = if (put.is_empty()) left else SelectionCore.with_keys(left, put, table, selectable)
+			{
+				held: after,
+				asks: End,
+				version: version + 1,
+				from,
+				wrote: also(also(both(wrote, dropped), take), put),
+				few: few_after(known, take, put),
 			}
-			{ held: $held, asks: [], version: if (asks.is_empty()) version else version + 1, from, wrote: $wrote, few: $few }
 		}
 
 		## The end of a turn: every reader has seen what changed.
 		rest : Picks(k) -> Picks(k)
-		rest = |{ held, asks, version, few, .. }| { held, asks, version, from: version, wrote: Keys([]), few }
+		rest = |{ held, asks, version, few, .. }| { held, asks, version, from: version, wrote: Keys(End), few }
 
 		## Whether the last turn ended: nothing asked waits, and nothing changed
 		## is still named.
@@ -253,7 +249,13 @@ SelectionCore := [].{
 	## the table while something is selected.
 	settle : Selected, Part(k, v), (k, v -> Bool) -> Selected
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	settle = |held, now, selectable| settled(held, now, selectable).selected
+	settle = |held, now, selectable| {
+		edited = match TableCore.entry_changes(now.table) {
+			Keyed(record) => Rows(record.keys())
+			Rewritten => Every
+		}
+		settled(held, now, edited, selectable).selected
+	}
 
 	## The rows of `keys`, for an app that selects rows itself. A key that is
 	## missing, or whose row can't be selected, names none. In a turn that
@@ -289,6 +291,38 @@ SelectionCore := [].{
 	}
 }
 
+## A list, newest first, that a write makes longer without copying it.
+## TODO: use a list once builds that are not specialized append to one in a
+## store cell in place ("Boxy copies a sparse write of a large value" under
+## "Compiler Limitations" in design.md).
+Chain(a) := [End, Link(a, Chain(a))].{
+	is_empty : Chain(a) -> Bool
+	is_empty = |chain| match chain {
+		End => True
+		Link(_, _) => False
+	}
+
+	## The items of the lists in a chain of them, once each time they occur.
+	joined : Chain(List(b)) -> List(b)
+	joined = |chain| {
+		var $out = []
+		var $rest = chain
+		var $more = !chain.is_empty()
+		while $more {
+			match $rest {
+				Link(items, before) => {
+					$out = $out.concat(items)
+					$rest = before
+				}
+				End => {
+					$more = False
+				}
+			}
+		}
+		$out
+	}
+}
+
 ## How many keys a selection names one by one (`Picks`).
 few_keys : U64
 few_keys = 16
@@ -296,16 +330,83 @@ few_keys = 16
 at_most : List(k) -> [Few(List(k)), Lots]
 at_most = |keys| if (keys.len() <= few_keys) Few(keys) else Lots
 
-named : [Few(List(k)), Lots] -> [Keys(List(k)), Many]
+named : [Few(List(k)), Lots] -> [Keys(Chain(List(k))), Many]
 named = |few| match few {
-	Few(keys) => Keys(keys)
+	Few([]) => Keys(End)
+	Few(keys) => Keys(Link(keys, End))
 	Lots => Many
 }
 
-both : [Keys(List(k)), Many], [Keys(List(k)), Many] -> [Keys(List(k)), Many]
-both = |left, right| match (left, right) {
-	(Keys(a), Keys(b)) => Keys(if (a.is_empty()) b else a.concat(b))
+also : [Keys(Chain(List(k))), Many], List(k) -> [Keys(Chain(List(k))), Many]
+also = |wrote, keys| match wrote {
+	Keys(lists) => if (keys.is_empty()) Keys(lists) else Keys(Link(keys, lists))
+	Many => Many
+}
+
+## What two steps of a turn changed. The second names one list at most.
+both : [Keys(Chain(List(k))), Many], [Keys(Chain(List(k))), Many] -> [Keys(Chain(List(k))), Many]
+both = |wrote, more| match (wrote, more) {
+	(Keys(lists), Keys(End)) => Keys(lists)
+	(Keys(lists), Keys(Link(keys, _))) => Keys(Link(keys, lists))
 	_ => Many
+}
+
+## The keys that hold every selected one, once `take` left and `put` came.
+few_after : [Few(List(k)), Lots], List(k), List(k) -> [Few(List(k)), Lots]
+	where [k.is_eq : k, k -> Bool]
+few_after = |few, take, put| match few {
+	Few(known) if put.len() <= few_keys => {
+		at_most(known.keep_if(|key| !take.contains(key) and !put.contains(key)).concat(put))
+	}
+	_ => Lots
+}
+
+## What a list of asks comes to: whether it starts from no row, the keys it
+## takes out and the keys it puts in. No key is in both.
+Words(k) : { afresh : Bool, take : List(k), put : List(k) }
+
+last_words : Chain(SelectionCore.Ask(k)) -> Words(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+last_words = |asks| match asks {
+	# One ask, or one that ignores those before it, names its keys itself.
+	Link(Select(keys), _) => { afresh: True, take: [], put: keys }
+	Link(Clear, _) => { afresh: True, take: [], put: [] }
+	Link(Add(keys), End) => { afresh: False, take: [], put: keys }
+	Link(Remove(keys), End) => { afresh: False, take: keys, put: [] }
+	_ => {
+		var $rest = asks
+		var $said = Set.empty()
+		var $take = []
+		var $put = []
+		var $afresh = False
+		var $more = True
+		while $more {
+			(rest, keys, puts) = match $rest {
+				End => (End, [], False)
+				Link(Clear, _) => (End, [], False)
+				Link(Select(named_keys), _) => (End, named_keys, True)
+				Link(Add(named_keys), before) => (before, named_keys, True)
+				Link(Remove(named_keys), before) => (before, named_keys, False)
+			}
+			$afresh = match $rest {
+				Link(Select(_), _) | Link(Clear, _) => True
+				_ => False
+			}
+			for key in keys {
+				if !$said.contains(key) {
+					$said = $said.insert(key)
+					if puts {
+						$put = $put.append(key)
+					} else {
+						$take = $take.append(key)
+					}
+				}
+			}
+			$rest = rest
+			$more = !rest.is_empty()
+		}
+		{ afresh: $afresh, take: if ($afresh) [] else $take, put: $put }
+	}
 }
 
 part_at : List({ table : Table(k, v), left : Dict(k, U64) }), U64 -> SelectionCore.Part(k, v)
@@ -333,24 +434,18 @@ serials_of = |keys, table, selectable| {
 
 ## `settle`, and whether a selected row left, came back or can't be selected
 ## any more.
-settled : SelectionCore.Selected, SelectionCore.Part(k, v), (k, v -> Bool) -> { selected : SelectionCore.Selected, moved : Bool }
+settled : SelectionCore.Selected, SelectionCore.Part(k, v), TableCore.Edited(k), (k, v -> Bool) -> { selected : SelectionCore.Selected, moved : Bool }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-settled = |{ set, id, epoch }, now, selectable| {
+settled = |{ set, id, epoch }, now, edited, selectable| {
 	expect_ok(same_table({ id, epoch }, owner(now.table)))
 	{ set: still, moved } = leave(set, now)
 	if still.len() == 0 {
 		{ selected: { set: still, id, epoch }, moved }
 	} else {
 		count = still.len()
-		gone = match TableCore.entry_changes(now.table) {
-			Keyed(record) => match unselectable(still, record.to_list(), now.table, selectable) {
-				Ok(found) => found
-				Err(why) => crash why
-			}
-			Rewritten => {
-				expect_ok(all_held(still, now.table))
-				TableCore.fold_entries(now.table, [], |out, key, { row, serial }| if (selectable(key, row)) out else out.append(serial))
-			}
+		gone = match edited {
+			Rows(keys) => barred(keys, now.table, selectable)
+			Every => TableCore.fold_entries(now.table, [], |out, key, { row, serial }| if (selectable(key, row)) out else out.append(serial))
 		}
 		after = still.remove_all(gone)
 		{ selected: { set: after, id, epoch }, moved: moved or after.len() != count }
@@ -435,32 +530,10 @@ all_held = |set, table| {
 	if (held == set.len()) Ok({}) else Err(strayed)
 }
 
-## Of the rows a turn wrote, the serials of those that can't be selected now.
-## No member may be a row that the turn took out.
-unselectable : SerialSet, List((k, [Absent, Was(TableCore.Entry(v))])), Table(k, v), (k, v -> Bool) -> Try(List(U64), Str)
+## The serials of the rows of `keys` that can't be selected.
+barred : List(k), Table(k, v), (k, v -> Bool) -> List(U64)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-unselectable = |set, written, table, selectable| {
-	var $out = []
-	for (key, was) in written {
-		found = TableCore.entry_get(table, key)
-		match (was, found) {
-			(Was({ serial, .. }), Ok({ serial: current, .. })) if serial == current => {}
-			(Was({ serial, .. }), _) => {
-				if set.contains(serial) {
-					return Err(strayed)
-				}
-			}
-			(Absent, _) => {}
-		}
-		match found {
-			Ok({ row, serial }) if !selectable(key, row) => {
-				$out = $out.append(serial)
-			}
-			_ => {}
-		}
-	}
-	Ok($out)
-}
+barred = |keys, table, selectable| serials_of(keys, table, |key, row| !selectable(key, row))
 
 ## Follow the rows that left a table since its start, and say whether one of
 ## them was selected.
@@ -587,15 +660,45 @@ expect {
 		}
 }
 
-## A selected row that left without a word is found, in a turn that wrote rows
-## and in one that rewrote them all.
+## A selected row that left without a word is found when the table is
+## replaced. Between turns `Picks.drift` finds it.
 expect {
 	table = begun(1)
 	set = SerialSet.none.add_all([0, 1, 2])
-	written = |now| match TableCore.entry_changes(now) {
-		Keyed(record) => reason(unselectable(set, record.to_list(), now, |_, _| True))
-		Rewritten => reason(all_held(set, now))
-	}
 	missing = "a selected row left the table and is not among those that left"
-	[table.update(1, |_| "new"), table.remove(1), table.remove(1).insert(1, "new"), table.update_all(|_, row| row), table.remove(1).update_all(|_, row| row)].map(written) == ["accepted", missing, missing, "accepted", missing]
+	[table.update(1, |_| "new"), table.remove(1), table.remove(1).insert(1, "new"), table.update_all(|_, row| row), table.remove(1).update_all(|_, row| row)].map(|now| reason(all_held(set, now))) == ["accepted", missing, missing, "accepted", missing]
+}
+
+## The last word on a key decides, across the writes of one decision, and
+## what came before a `Select` or a `Clear` doesn't count.
+expect {
+	table = begun(1)
+	held = |asks| {
+		picks = asks.fold(SelectionCore.Picks.none(table), |out, asked| out.ask(asked)).answer(table, |_, _| True)
+		chosen = picks.selected()
+		[1.U64, 2, 3].keep_if(
+			|key| match TableCore.serial_of(table, key) {
+				Ok(serial) => chosen.contains(serial)
+				Err(Missing) => False
+			},
+		)
+	}
+	{
+		again: held([Add([1, 2]), Remove([1]), Add([1]), Remove([2])]),
+		only: held([Add([1]), Select([2]), Add([3, 9])]),
+		cleared: held([Add([1]), Clear, Add([3]), Remove([1])]),
+		none: held([Select([1, 2, 3]), Clear]),
+		all: held([Add([1]), Add([2]), Add([3]), Add([1])]),
+	}
+		== { again: [1], only: [2, 3], cleared: [3], none: [], all: [1, 2, 3] }
+}
+
+## A row that is selected and taken out again and again leaves the selection's
+## short list of keys as it was, so the next `Clear` still names its keys.
+expect {
+	table = begun(1)
+	turn = |picks, asked| picks.rest().ask(asked).answer(table, |_, _| True)
+	toggled = (0.U64).until(40).fold(turn(SelectionCore.Picks.none(table), Select([3])), |picks, at| turn(picks, if (at % 2 == 0) Add([1]) else Remove([1])))
+	cleared = turn(toggled, Clear)
+	cleared.changed_since(cleared.version_of() - 1) == Keys([3])
 }

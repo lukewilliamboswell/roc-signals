@@ -19,11 +19,17 @@ import engine.TableCore exposing [Table]
 ## - A rule that follows the whole table may request 64 bytes for each row and
 ##   4,096 bytes, in at most 128 allocations: a list that grows, and one chunk
 ##   of the set for every 4,096 serials.
+## - `Answers` and `AnswersAll` are `changed` answers that share a turn, each
+##   of which makes one row a heading and lets the selection follow. The second
+##   kind comes after an `update_all` that makes every second row a heading.
+##   Each answer may request a fixed amount, and the `update_all` what
+##   `UpdateAll` may, once. A follow lists the headings it finds, so one that
+##   looked at the whole turn or table again would break the bound.
 ##
 ## Boxy copied all the rows for a closure that captured the table, and a chunk
 ## of the set for each row written in a loop. Every result was right, and it
 ## showed only here.
-Op : [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown]
+Op : [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Answers, AnswersAll]
 
 Input : { op : Op, count : U64, changed : U64 }
 
@@ -93,7 +99,23 @@ measured! = |input| {
 		stats = m.finish!()
 		{ found: after.len() + SelectionCore.shown_keys(after, view).len(), wanted: wanted * 2, stats }
 	}
+	answers! = |begin, wanted| {
+		start = begin(TableCore.begin_changes(TableCore.watch(full(count))))
+		everything = SelectionCore.Picks.none(start).ask(Select(upto(count)))
+		var $table = start
+		var $picks = everything.answer(TableCore.followed(start), |_, _| True)
+		m = Star.start_measure!("answers")
+		for key in keys {
+			$table = $table.update(key, |row| { ..row, heading: True })
+			$picks = $picks.follow($table, selectable)
+			$table = TableCore.followed($table)
+		}
+		stats = m.finish!()
+		{ found: $picks.selected().len(), wanted, stats }
+	}
 	match op {
+		Answers => answers!(|table| table, count - changed)
+		AnswersAll => answers!(|table| table.update_all(|key, row| { ..row, heading: key % 2 == 0 }), count // 2 - keys.count_if(|key| key % 2 == 1))
 		Remove => settled!(|table| keys.fold(table, |out, key| out.remove(key)), left_of(keys), count - changed)
 		Return => settled!(|table| keys.fold(table, |out, key| out.remove(key).insert(key, plain)), left_of(keys), count)
 		Update => settled!(|table| keys.fold(table, |out, key| out.update(key, |row| { ..row, name: "changed" })), Dict.empty(), count)
@@ -130,6 +152,8 @@ bound : Input -> { bytes : U64, allocs : U64 }
 bound = |{ op, count, changed }| match op {
 	UpdateAll | HeadAll | Replace | ReplaceLeft | Shown => { bytes: count * 64 + 4096, allocs: 128 }
 	Remove | Return | Update | Head | Range | Apart => { bytes: changed * 64 + count // 64 + 2048, allocs: 24 }
+	Answers => { bytes: changed * 2400, allocs: changed * 24 }
+	AnswersAll => { bytes: changed * 2400 + count * 64 + 4096, allocs: changed * 24 + 128 }
 	Keys => {
 		chunks = count // 2048 + 1
 		{ bytes: changed * 64 + count // 64 + 2048 + chunks * 520, allocs: 24 + chunks }
@@ -155,11 +179,20 @@ test! = |input| if (input.count == 0 or input.count > most_rows or input.changed
 ops : List(Op)
 ops = [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown]
 
+## The answers of one turn, at two counts.
+shared : List(Op)
+shared = [Answers, AnswersAll]
+
+example = |input| {
+	{ op, count, changed } = input
+	Fuzz.example({ name: "${Str.inspect(op)}-${changed.to_str()}-of-${count.to_str()}", revision: "2", make: || input })
+}
+
 fuzz_target = Fuzz.target_with!({
 	name: "settle-scaling",
-	examples: ops.map(|op| [(2000.U64, 100.U64), (2000, 1000), (50_000, 100), (50_000, 1000)].map(|(count, changed)| Fuzz.example({ name: "${Str.inspect(op)}-${changed.to_str()}-of-${count.to_str()}", revision: "2", make: || { op, count, changed } }))).join(),
+	examples: shared.map(|op| [8.U64, 256].map(|changed| example({ op, count: 2000, changed }))).join().concat(ops.map(|op| [(2000.U64, 100.U64), (2000, 1000), (50_000, 100), (50_000, 1000)].map(|(count, changed)| example({ op, count, changed }))).join()),
 	generator: Fuzz.map2(
-		Fuzz.map(Fuzz.u8, |byte| ops.get(byte.to_u64() % ops.len()) ?? Remove),
+		Fuzz.map(Fuzz.u8, |byte| ops.concat(shared).get(byte.to_u64() % (ops.len() + shared.len())) ?? Remove),
 		Fuzz.map2(Fuzz.u64_in(1, 10_000), Fuzz.u64_in(1, 1000), |count, changed| { count, changed: U64.min(changed, count) }),
 		|op, { count, changed }| { op, count, changed },
 	),

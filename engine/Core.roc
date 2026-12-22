@@ -626,7 +626,8 @@ Core := [].{
 					},
 				).append({
 					cell: base + 1,
-					clear: |w| w,
+					# The table's own step comes first and can change the selection.
+					clear: |w| modify(w, |(t, picks)| (t, SelectionCore.Picks.rest(picks))),
 					stamp: |w| w,
 					live: |w| w,
 					finish: |w| modify(w, |(t, picks)| (t, SelectionCore.Picks.rest(picks))),

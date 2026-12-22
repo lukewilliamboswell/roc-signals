@@ -1227,15 +1227,18 @@ writing the table, the query and the window together changes the rows
 drawn once), `view-selection-scaling` (a keyed selection over every row
 drawn re-evaluates the two rows it names, and a selected row of a table the
 one), `replaced-turn-scaling` (a turn that replaces a table and then writes
-it copies the new rows at most once, with a selection and without) and `table-reclaim-scaling`
+it copies the new rows at most once, with a selection and without, and each
+`add` of a key to a selection costs the same however many a decision makes)
+and `table-reclaim-scaling`
 (a writing turn reclaims the previous writing turn's changes in their
 size, not the table's).
 
 `settle-scaling` measures each rule of `SelectionCore` with no engine
 around it: a gesture, keys and the end of a turn cost a few words for each
 row they name, and a rewritten or replaced table a few words for each of
-its rows. Each is held to a bound of its own, so growth in the rows named
-shows as well as growth in the table.
+its rows. Each of several answers that share a turn costs what it wrote, also
+after an `update_all`. Each is held to a bound of its own, so growth in the
+rows named shows as well as growth in the table.
 
 `follow-scaling` measures how a view follows its table, with no engine around
 it: a few written rows cost those rows at any size of the table, and a

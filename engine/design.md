@@ -456,11 +456,16 @@ table. `selectable_ordered_table` is the same for an ordered table.
   `add`, `remove`, `clear`), by keys. A selection that changed is added to
   the write set, so a label that stands before the list shows the new count
   in the same pass. Each answer of a shared turn settles by itself, as it
-  would in a turn of its own.
-- **The table records which rows left.** Its changes can't serve: `update_all`
-  drops them, and an ordered table drops them after many moves. A table with
-  a selection keeps a list of the rows taken out and of the tables that were
-  replaced, until the selection has followed (`TableCore.Step`). Any other
+  would in a turn of its own, and looks only at what it wrote.
+- **The last word on a key decides.** The writes of a decision wait in the
+  selection's cell. When they are answered, each key is looked up once, so a
+  thousand `add([key])` cost what one `add` of a thousand keys does, beside
+  what every write of a cell costs.
+- **The table records what happened to its rows.** Its changes can't serve: `update_all`
+  drops them, an ordered table drops them after many moves, and they name
+  everything since the turn began. A table with a selection keeps a list of
+  the rows taken out or edited and of the tables that were replaced, until
+  the selection has followed (`TableCore.Step`). Any other
   table keeps an empty list. That widens every table value by one list, which
   a build that isn't specialized copies with it.
 - **Replacing the rows.** `set`, a reset and `Table.replace_all` hand the old

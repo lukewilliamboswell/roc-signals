@@ -2084,3 +2084,33 @@ expect {
 		eq: True,
 	}
 }
+
+## A store that starts with a selection is settled once the page is drawn, and
+## the selection keeps the rows that the page starts with: selected by
+## `after`, and then given other rows, in either order.
+expect {
+	store = Engine.store(StartWithRows.StartWithRows, { list: Engine.selectable_table({ rows: numbered([1, 2, 3]), selectable: |key, _| key != 3 }), other: Engine.cell(0.U64) }.Engine.Cells)
+	started : { list : Selectable(_, Table(U64, U64), U64), other : Cell(_, U64) }
+	started = store.cells()
+	{ rows, selection } = started.list
+	next = numbered([2, 3, 4])
+	begun : _, U64 -> Bool
+	begun = |start, count| {
+		view = Engine.program_store({}, || start, || Engine.element("p", [Engine.attr_s("data-count", selection.len_with_hidden().map(|chosen| "chosen: ${chosen.to_str()}"))], []))
+		(page, cmds, _) = (Core.driver(view).init)([])
+		Core.settled(page).is_ok() and Str.from_utf8_lossy(cmds).contains("chosen: ${count.to_str()}")
+	}
+	selected = store.after([selection.select([1, 2, 3])])
+	[
+		begun(selected, 2),
+		begun(selected.with_initial(rows, next), 1),
+		begun(store.with_initial(rows, next).after([selection.select([2, 3, 4])]), 2),
+		begun(store.with_initial(rows, next), 0),
+	]
+		== [True, True, True, True]
+}
+
+StartWithRows := [StartWithRows]
+
+numbered : List(U64) -> Table(U64, U64)
+numbered = |keys| Table.from_list(keys.map(|key| { key, row: key })) ?? Table.empty({})
