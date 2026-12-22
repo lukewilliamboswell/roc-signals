@@ -116,6 +116,15 @@ OrderedView(k, v) :: {
 	shown_keys : OrderedView(k, v) -> List(k)
 	shown_keys = |view| view.shown
 
+	## The position of `key` in the view, counting from 0, if the view keeps
+	## it. The view must be up to date with the table.
+	place_of : OrderedView(k, v), OrderedTable(k, v), k -> Try(U64, [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	place_of = |view, table, key| match view.filter {
+		Every => table.index_of(key)
+		Kept({ seq, .. }) => seq.index_of(key)
+	}
+
 	## The keys at each of `windows` of the view's order, whatever window it
 	## draws (`Seq.keys_at`). The view must be up to date with the table.
 	keys_at : OrderedView(k, v), OrderedTable(k, v), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }

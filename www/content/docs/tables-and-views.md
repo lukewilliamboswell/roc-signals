@@ -344,6 +344,68 @@ most. Don't keep a list of them in a cell for this. For an ordered table,
 use `selected_in_ordered` and `handle_shown_ordered`, which take the `keep`
 of its `ordered_view_where`.
 
+#### Clicks and keys {#row-gestures}
+
+Let the view turn clicks and keys into a selection. It knows the order and
+every row, drawn or not, so a range can end far outside the window. Give it
+`ranges: Selecting(…)`:
+
+```roc
+gestures = Engine.row_gestures(
+	cells.contacts,
+	{
+		event: "gesture",
+		order: "data-order",
+		answer: "data-answer",
+		read: Gesture.parse,
+		on_activate: Runs(Engine.handle(|key| [cells.open.set(Open(key))])),
+	},
+)
+
+Engine.table_view(cells.contacts.rows, { query, plan, window, ranges: Selecting(gestures) }, row)
+```
+
+- `event` is an event of the parent element, sent once for each click and key
+  press. `read` turns its text into the number of the event, the order that
+  the page saw, and the gesture. Don't join several key presses into one.
+- `order` is the attribute that names the view's order, as for
+  [`view_ranges`](#ranges).
+- `answer` is an attribute that the view sets after each gesture: the
+  gesture's number, and after a space the place of the row it went to. The
+  page scrolls there. When the gesture went to no row, or to one that `on_change` refused,
+  there is only the number, and nothing but a gesture changes the attribute, so a sort or a
+  search never scrolls the list.
+
+| Gesture | Usual key | What it does |
+| --- | --- | --- |
+| `Only(place)` | Click | Selects the row and no other |
+| `Toggle(place)` | Command-click | Adds the row, or takes it out |
+| `Extend(place)` | Shift-click | Moves the end of the range to the row; other selected rows stay |
+| `Step({ by, extend })` | Down, Up, Page Down, with Shift for `extend` | Goes that many rows on, over those that can't be selected, and stops at the ends of the list |
+| `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows, or none |
+| `Activate(At(place))` | Double-click | Selects the row and opens it |
+| `Activate(Focus)` | Return | Opens the row that the user went to last |
+
+A place counts from 0 in the view's order. Places mean other rows once the
+order has changed, so the page must send a gesture before it takes the
+next turn; a gesture that names a place in another order stops the app. `Step`
+and `Activate(Focus)` name no place, and go on from the row itself wherever
+it is now.
+
+`on_change` runs when a gesture has changed the selection. It gets the
+number of selected rows, and their keys if it asks, and its writes are part of
+the same turn. So an app that allows at most nine rows can select nine of
+them, and the page never shows ten:
+
+```roc
+on_change: Runs(Engine.handle(|chosen| if (chosen.len_with_hidden() > 9) [cells.contacts.selection.select(chosen.keys_with_hidden().take_first(9))] else [])),
+```
+
+A click or key press costs the same in a long list as in a short one. A range
+costs the rows it adds or takes out. The first Shift key press after the order
+changed, or after the app selected rows itself, also reads the selected rows
+around it once. `keys_with_hidden()` passes over the table.
+
 A selected row stays selected when the list is sorted or a search hides it.
 It leaves the selection when it leaves the table, or when `selectable` no
 longer allows it. What counts is the end of an event: a handler that removes a

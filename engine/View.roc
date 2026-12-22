@@ -129,6 +129,18 @@ View(k, v, s) :: {
 			{ view: { site, query, seq, window, shown: next_shown, version: held_version }, changes }
 		}
 
+	## The position of `key` in the view, counting from 0, if the view keeps
+	## it. The view must be up to date with the table.
+	place_of : View(k, v, s), Table(k, v), k -> Try(U64, [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+	place_of = |view, table, key| {
+		{ keep, sort } = view.query
+		match TableCore.entry_get(table, key) {
+			Ok({ row, serial }) if keep(key, row) => view.seq.index_of({ sort: sort(key, row), serial }, |a, b| a.order_relative_to(b))
+			_ => Err(Missing)
+		}
+	}
+
 	## The rows just before and just after `key` in the view, as their keys,
 	## sort values and serials: what giving a row a place between two others
 	## needs. The view must be up to date with the table, and `key` must be in

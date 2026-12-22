@@ -804,7 +804,11 @@ structural invariants), and `fuzz/selected-rows` (`SelectionCore`'s selected
 rows of a table through writes, replacements, searches and gestures, against
 a list of keys). `fuzz/selectable-table` holds the same rules in a mounted
 page, for a table and an ordered table: the count in a label before each
-list, and each drawn row, are the model's after every event. `fuzz/ordered-view` drives the engine: an ordered
+list, and each drawn row, are the model's after every event.
+`fuzz/selection-gestures` clicks and steps through both kinds of table, between
+edits, moves and searches. It holds the rules for the ends of a range against
+a model over plain lists, and then a mounted page against the rules.
+`fuzz/ordered-view` drives the engine: an ordered
 table drawn by `ordered_view`, counted and not, and
 `ordered_view_where`, checked against the `Dom.roc` oracle, the settle check
 and the exact rows created, removed and moved. `fuzz/view-ranges` asks a table
@@ -862,7 +866,7 @@ standalone builds use their own app as the suite root.
 | Suite | Members |
 |---|---|
 | `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
-| `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges`, `selectable-table` |
+| `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges`, `selectable-table`, `selection-gestures` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
 | `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `replaced-turn-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |

@@ -5302,6 +5302,18 @@ table : Table(k, v)                                               # one cell hol
         -> Cells(whole, Table(k, v), Cell(whole, Table(k, v)))    # k has is_eq and to_hash
 ordered_table : OrderedTable(k, v)                                # one cell holding rows by key in a placed order
         -> Cells(whole, OrderedTable(k, v), Cell(whole, OrderedTable(k, v)))
+selectable_table : { rows : Table(k, v), selectable : (k, v -> Bool) }          # a table and the cell of its selected rows
+        -> Cells(whole, (Table(k, v), RowPicks(k)), SelectableTable(whole, k, v))
+selectable_ordered_table                      # the same for an OrderedTable, with SelectableOrderedTable
+Selectable(st, tb, k, v) : { rows : Cell(st, tb), selection : RowSelection(st, k), rules : RowRules(tb, k, v) }
+RowSelection.select, .add, .remove : RowSelection(st, k), List(k) -> Write(st)
+RowSelection.clear : RowSelection(st, k) -> Write(st)
+RowSelection.len_with_hidden : RowSelection(st, k) -> Signal(ctx, U64)
+RowSelection.rows : RowSelection(st, k) -> Selection(ctx, k, Bool)
+selected_in : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) },
+        (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)          # how many of them a view shows
+handle_shown : SelectableTable(st, k, v), { query, plan as above }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+selected_in_ordered, handle_shown_ordered     # the same for an ordered table, with the `keep` of its view
 Cells(whole, st, h)                           # opaque: a description; { a: .., b: .. }.Engine.Cells
 Cells.map2 : Cells(whole, a, ha), Cells(whole, b, hb), (ha, hb -> hc)
              -> Cells(whole, (a, b), hc)      # what the record builder calls
@@ -5389,17 +5401,24 @@ Selection.select : Selection(outer, k, v) -> Signal(row, v)
 Selection.lift : Selection(ctx, k, v) -> Selection(In(ctx, s), k, v)
 Selection.lift_row : Selection(ctx, k, v) -> Selection(row, k, v) where [row.row_key : () -> KeyReach(row, ctx, j)]
 TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window),
-            count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+            count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 RowCount : [Uncounted, Counted(AttrName)]                              # rows kept, in an attribute of the parent
-RowRanges(ctx, k) : [Unranged, Ranged(ViewRanges(ctx, k))]
+RowRanges(ctx, k, v) : [Unranged, Ranged(ViewRanges(ctx, k)), Selecting(RowGestures(ctx, k, v))]
 view_ranges : { event : EventType, order : AttrName, read : (Str -> AskedRanges(t)),
             on_keys : HandlerOf(ctx, Try(List(RangeKeys(t, k)), [OrderChanged])) } -> ViewRanges(ctx, k)
 AskedRanges(t) : { order : U64, windows : List({ tag : t, window : Window }) }
 RangeKeys(t, k) : { tag : t, keys : List(k) }
+row_gestures : Selectable(st, tb, k, v), RowGesturesProps(ctx, k) -> RowGestures(ctx, k, v)   # select the rows of a view by clicks and keys
+RowGesturesProps(ctx, k) := { event : EventType, order : AttrName, answer : AttrName, read : (Str -> AskedGesture),
+            on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))] ?? NoHandler, on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] ?? NoHandler }
+AskedGesture : { number : U64, order : U64, gesture : Gesture }
+Gesture : [Only(U64), Toggle(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+Chosen.len_with_hidden : Chosen(k) -> U64
+Chosen.keys_with_hidden : Chosen(k) -> List(k)
 table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq, s has order_relative_to
-OrderedViewProps(ctx, k) := { window : Signal(ctx, Window), count, ranges as above }
-ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k),
+OrderedViewProps(ctx, k, v) := { window : Signal(ctx, Window), count, ranges as above }
+ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k, v),
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # the table's order
 OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count, ranges as above }
 ordered_view_where : Cell(st, OrderedTable(k, v)), OrderedViewWhereProps(ctx, q, k, v),

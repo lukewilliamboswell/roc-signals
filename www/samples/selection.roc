@@ -34,7 +34,7 @@ store = Engine.store(
 	}.Engine.Cells,
 )
 
-cells : { contacts : Engine.Selectable(_, Table(U64, Contact), U64), search : Engine.Cell(_, Str) }
+cells : { contacts : Engine.SelectableTable(_, U64, Contact), search : Engine.Cell(_, Str) }
 cells = store.cells()
 
 # endregion store

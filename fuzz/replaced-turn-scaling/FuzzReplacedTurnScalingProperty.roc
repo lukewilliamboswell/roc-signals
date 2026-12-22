@@ -30,7 +30,7 @@ store = Engine.store(
 	}.Engine.Cells,
 )
 
-cells : { plain : Engine.Cell(_, Engine.Table(U64, U64)), list : Engine.Selectable(_, Engine.Table(U64, U64), U64) }
+cells : { plain : Engine.Cell(_, Engine.Table(U64, U64)), list : Engine.SelectableTable(_, U64, U64) }
 cells = store.cells()
 
 numbers : U64 -> List(U64)

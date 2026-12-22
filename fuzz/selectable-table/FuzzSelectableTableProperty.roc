@@ -63,7 +63,7 @@ store = Engine.store(
 ## The lists, the window and whether they show. The type is written out,
 ## because a build that is not specialized makes an open value at every use.
 cells : {
-	lists : { lists : { table : Engine.Selectable(_, Table(U64, U64), U64), ordered : Engine.Selectable(_, OrderedTable(U64, U64), U64) }, reset : Engine.Write(_) },
+	lists : { lists : { table : Engine.SelectableTable(_, U64, U64), ordered : Engine.SelectableOrderedTable(_, U64, U64) }, reset : Engine.Write(_) },
 	window : Engine.Cell(_, { start : U64, count : U64 }),
 	query : Engine.Cell(_, U64),
 	acted : Engine.Cell(_, { table : List(U64), ordered : List(U64) }),
@@ -351,8 +351,33 @@ most_work = |before, after, ops| {
 	}
 }
 
-run : List(Event) -> {}
+## What a session did.
+Tally : { turns : U64, most : U64, lost : U64 }
+
+no_tally : Tally
+no_tally = { turns: 0, most: 0, lost: 0 }
+
+## What some walks must do, by name. A run whose sessions never do one of
+## these fails, so a search that tries nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "50 turns", reached: tally.turns >= 50 },
+	{ name: "three rows selected", reached: tally.most >= 3 },
+	{ name: "ten turns that left fewer rows selected", reached: tally.lost >= 10 },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
+	}
+}
+
+run : List(Event) -> Tally
 run = |events| {
+	var $tally = no_tally
 	program = Engine.program_store({ max_inflight: 8 }, || store, || page({}))
 	(first, first_cmds, _) = (Core.driver(program).init)([])
 	var $eng = first
@@ -390,11 +415,13 @@ run = |events| {
 			}
 			Unchecked => {}
 		}
+		now = after.selected.len()
+		$tally = { turns: $tally.turns + 1, most: U64.max($tally.most, now), lost: $tally.lost + (if (now < $m.selected.len()) 1 else 0) }
 		$eng = eng
 		$dom = dom
 		$m = after
 	}
-	{}
+	$tally
 }
 
 ## Events, and then `length` more that `seed` stands for (`walk`). Few bytes
@@ -403,7 +430,7 @@ Input : { events : List(Event), seed : U64, length : U8 }
 
 test! : Input => Fuzz.Outcome
 test! = |{ events, seed, length }| {
-	Star.expect_no_leaks!(|| run(events.concat(walk(seed, length.to_u64()))))
+	Star.expect_no_leaks!(|| mark!(run(events.concat(walk(seed, length.to_u64())))))
 	Fuzz.keep
 }
 
@@ -483,7 +510,7 @@ fuzz_target = Fuzz.target_with!({
 	}.Fuzz,
 	test!,
 	show: |{ events, seed, length }| Str.inspect(events.concat(walk(seed, length.to_u64())).map(|event| decoded(coded(event)))),
-})
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzSelectableTableProperty := [].{

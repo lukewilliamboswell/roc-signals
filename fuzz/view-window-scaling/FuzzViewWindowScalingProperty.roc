@@ -93,7 +93,7 @@ asked_windows = |t| [{ start: 3, count: 1 }, { start: t - 30, count: 10 }, { sta
 
 ## The view's ranges in the `AskFar` case. The warm-up turn is the page's
 ## first and inserts a row, so it gives the order revision 1.
-ranges : Op, U64 -> Engine.RowRanges(ctx, U64)
+ranges : Op, U64 -> Engine.RowRanges(ctx, U64, _)
 	where [ctx.store : () -> Engine.Reach(ctx, _)]
 ranges = |op, t| match op {
 	AskFar => Ranged(

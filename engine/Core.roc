@@ -8,6 +8,7 @@ import TableCore exposing [Table]
 import OrderedTableCore exposing [OrderedTable]
 import Sig
 import FxCore
+import Gestures
 import Services
 import View
 import OrderedView
@@ -475,7 +476,10 @@ Core := [].{
 	Follow(st) : [Alone, Follow((st -> { st : st, wrote : Sig.Wrote }))]
 
 	## A table cell whose rows can be selected, and the cell of its selection.
-	Selectable(st, wrapped, k) : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }
+	## `lets` says which rows can be selected, and `keys_of` finds
+	## the selected keys in one pass over the table. `keeps` says whether a
+	## row will be selected when the writes so far are in place.
+	Selectable(st, wrapped, k, v) : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)), lets : (k, v -> Bool), keys_of : (wrapped, SelectionCore.Picks(k) -> List(k)), keeps : (wrapped, SelectionCore.Picks(k), k -> Bool) }
 
 	## The description of one cell holding a [Table], starting at `start`. It
 	## is an ordinary cell: a decision changes it with `Cell.update` and the
@@ -572,7 +576,7 @@ Core := [].{
 	## them are in place, and then what they asked of the selection is done,
 	## so the order of the two in a decision doesn't matter. A reset gives the
 	## table its first rows again and keeps the selected keys among them.
-	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped -> wrapped), (k, v -> Bool) -> Cells(whole, (wrapped, SelectionCore.Picks(k)), Selectable(whole, wrapped, k))
+	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped -> wrapped), (k, v -> Bool) -> Cells(whole, (wrapped, SelectionCore.Picks(k)), Selectable(whole, wrapped, k, v))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selectable = |table_cells, rows_of, next, lets| {
 		make_table = table_cells.make
@@ -590,6 +594,14 @@ Core := [].{
 					get: |w| pair_second(get(w)),
 					modify: |w, f| modify(w, |(a, b)| (a, f(b))),
 					put: |w, value| modify(w, |(a, _)| (a, value)),
+				},
+				lets,
+				keys_of: |held, picks| picks.keys_in(rows_of(held)),
+				keeps: |held, picks, key| {
+					now = rows_of(held)
+					# Only a table that this event wrote has something to follow.
+					followed = if (TableCore.is_ready(now)) picks else SelectionCore.Picks.follow(picks, now, lets)
+					followed.answer(now, lets).holds(now, key)
 				},
 			},
 			restart: |(a, b)| (restart_table(a), b),
@@ -1350,7 +1362,74 @@ Core := [].{
 
 	## Whether a view site also answers an event of its parent element with
 	## the keys at windows of its order ([Core.view_ranges]).
-	RowRanges(ctx, k) : [Unranged, Ranged(ViewRanges(ctx, k))]
+	RowRanges(ctx, k, v) : [Unranged, Ranged(ViewRanges(ctx, k)), Selecting(RowGestures(ctx, k, v))]
+
+	## The gestures of a list that selects rows, for a view of its table.
+	## `read` reads an event of the parent element into a gesture. The site
+	## applies it to the selection `picks` finds (`Gestures.apply`) and
+	## `answered` writes what it did, and says to which place the list should
+	## scroll. The attribute `answer` of the parent then holds the gesture's
+	## number and that place.
+	RowGestures(ctx, k, v) : { order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k), HandlerAt -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
+
+	## What a gesture leaves selected: how many rows, and their keys when they
+	## are asked for.
+	Chosen(k) : { count : U64, keys : ({} -> List(k)) }
+
+	## The gestures of a list on the rows of a selectable table. `on_change`
+	## runs after a gesture that changed the selection, and can change it again
+	## in the same turn. `on_activate` gets the row that a gesture opens.
+	row_gestures : Selectable(st, wrapped, k, v), { event : Str, order : Web.AttrName, answer : Web.AttrName, read : (Str -> { number : U64, order : U64, gesture : Gestures.Gesture }), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))], on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] } -> RowGestures(ctx, k, v)
+		where [ctx.store : () -> StoreReach(ctx, st)]
+	row_gestures = |{ rows, selection, lets, keys_of, keeps }, { event: heard, order, answer, read, on_change, on_activate }| {
+		## The context's type, named so its methods can be called.
+		Ctx : ctx
+		{ get: store_get, over: store_over } = Ctx.store()
+		{
+			order,
+			answer,
+			event: heard,
+			lets,
+			read: |payload, site| read((text_kind.decode)(payload, site)),
+			picks: |env| (selection.get)(Box.unbox(store_get(env))),
+			answered: |env, { picks, place, opens }, at| {
+				# The ends of the range are kept too, which no reader sees.
+				env1 = store_over(env, |st| (selection.put)(st, picks))
+				changed = SelectionCore.Picks.is_changed(picks)
+				wrote1 = if (changed) Sig.one_cell(selection.cell) else Sig.none
+				(env2, wrote2) = match on_change {
+					Runs({ run }) if changed => {
+						chosen = {
+							count: picks.selected().len(),
+							keys: |_| {
+								st = Box.unbox(store_get(env1))
+								keys_of((rows.get)(st), (selection.get)(st))
+							},
+						}
+						run(env1, chosen, at)
+					}
+					_ => (env1, Sig.none)
+				}
+				# A row that the gesture selected and the app then refused is no place
+				# to scroll to.
+				kept = match (on_change, picks.ends_of()) {
+					(Runs(_), Ends({ focus, .. })) if place != NoPlace and changed => {
+						holds = |reached| {
+							st = Box.unbox(store_get(reached))
+							keeps((rows.get)(st), (selection.get)(st), focus.key)
+						}
+						holds(env2) or !holds(env1)
+					}
+					_ => True
+				}
+				(env3, wrote3) = match (on_activate, opens) {
+					(Runs({ run }), Row(key)) => run(env2, key, at)
+					_ => (env2, Sig.none)
+				}
+				{ env: env3, wrote: Sig.union(wrote1, Sig.union(wrote2, wrote3)), place: if (kept) place else NoPlace }
+			},
+		}
+	}
 
 	## An event of a view's parent element that the view's site answers:
 	## `ask` reads the event's text into the order it was made against, the
@@ -1386,14 +1465,14 @@ Core := [].{
 	## the top of a branch or of the page, or anywhere in a drawn row, knows
 	## only an anchor, and using either there is a contract error at mount, as
 	## is a reserved transport name.
-	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## What an `ordered_view` site shows of its table.
-	OrderedViewProps(ctx, k) := { window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+	OrderedViewProps(ctx, k, v) := { window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## What an `ordered_view_where` site shows of its table: the rows
 	## `keep(query)` lets through.
-	OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+	OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## `table_view(table, props, template)` renders one row for each
 	## row of `table` in the window of a filtered, sorted view of it
@@ -1457,6 +1536,7 @@ Core := [].{
 				window_of: |view| view.window_of(),
 				shown: |view| view.shown_keys(),
 				keys_at: |view, _held, windows| view.keys_at(windows).keys,
+				gesture: |view, held, { picks, gesture, at, lets }| Gestures.apply(picks, gesture, at, Sorted(view, held), lets),
 				drift: |view, held, q, window| {
 					fresh = View.build(held, { query: plan(q), window, limit: view_chunk, site: "" })
 					if !TableCore.is_ready(held) {
@@ -1487,7 +1567,7 @@ Core := [].{
 	## reaches the window, changes the rows drawn once, from the window
 	## before to the window after. The template is a table view's: a row's
 	## key and a [State] of its row.
-	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	ordered_view = |source, props, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window: props.window }, view_report(props.count, props.ranges), template)
 
@@ -1507,7 +1587,7 @@ Core := [].{
 
 	## The site of an ordered view, filtered or not: the
 	## view site of every table view, over an [OrderedView].
-	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewReport(ctx, k), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewReport(ctx, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	ordered_view_site = |source, { query, filter, window }, report, template| view_site(
 		{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| OrderedTableCore.read_or_was(held, key), write: |held, key, f| held.update(key, f), kind: "ordered_view" }) },
@@ -1540,6 +1620,7 @@ Core := [].{
 			window_of: |view| view.window_of(),
 			shown: |view| view.shown_keys(),
 			keys_at: |view, held, windows| view.keys_at(held, windows).keys,
+			gesture: |view, held, { picks, gesture, at, lets }| Gestures.apply(picks, gesture, at, one_listing(Placed(view, held)), lets),
 			drift: |view, held, q, shown_window| view.drift(held, filter(q), shown_window),
 		},
 		template,
@@ -1708,7 +1789,7 @@ Core := [].{
 	## lets through. The site keeps its count and corrects it from the keys
 	## that a turn wrote or selected (`SelectionCore.Picks.tally`), so a click
 	## doesn't pass over the table.
-	selected_in : Selectable(st, wrapped, k), (wrapped -> Table(k, v)), Signal(ctx, q), (q -> (k, v -> Bool)), (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+	selected_in : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }, (wrapped -> Table(k, v)), Signal(ctx, q), (q -> (k, v -> Bool)), (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selected_in = |{ rows, selection }, rows_of, query, keep, body| {
 		## The context's type, named so its method can be called.
@@ -1734,7 +1815,7 @@ Core := [].{
 	## A decision about the selected rows a view shows. `listed` finds their
 	## keys, for the query, in the store as the handler finds it. Nothing is
 	## worked out before the handler runs.
-	handle_listed : Selectable(st, wrapped, k), Signal(ctx, q), (SelectionCore.Picks(k), wrapped, q -> List(k)), (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+	handle_listed : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }, Signal(ctx, q), (SelectionCore.Picks(k), wrapped, q -> List(k)), (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> StoreReach(ctx, st)]
 	handle_listed = |{ rows, selection }, query, listed, decide| {
 		## The context's type, named so its methods can be called.
@@ -5303,18 +5384,18 @@ check_reports = |attrs, kids, tag| {
 		}
 		match ranges {
 			Unheard => {}
-			Heard({ event, order }) => {
+			Heard({ event, names }) => {
 				if $heard.contains(event) {
 					return Err({ fault: Contract, what: "two handlers for the \"${event}\" event ${element}", then: ": a view's `ranges` handles it, so nothing else on its parent element can" })
 				}
 				$heard = $heard.append(event)
-				$orders = $orders.append(resolve_attribute(order, tag))
+				$orders = $orders.concat(names.map(|name| resolve_attribute(name, tag)))
 			}
 		}
 	}
 	for order in $orders {
 		if $others.contains(order) or $orders.keep_if(|other| other == order).len() > 1 {
-			return Err({ fault: Contract, what: "the attribute ${Str.inspect(order.text())} is set twice ${element}", then: ": a view's `ranges` names its order in it, so nothing else on its parent element can set it" })
+			return Err({ fault: Contract, what: "the attribute ${Str.inspect(order.text())} is set twice ${element}", then: ": a view's `ranges` sets it, so nothing else on its parent element can set it" })
 		}
 	}
 	Ok({})
@@ -8168,7 +8249,7 @@ ordered_chunk = 512
 ViewParts(ctx, q, k, v, tb, vw) : {
 	query : Signal(ctx, q),
 	window : Signal(ctx, Core.Window),
-	report : ViewReport(ctx, k),
+	report : ViewReport(ctx, k, v),
 	kind : Str,
 	name : Str,
 	orphan_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
@@ -8180,6 +8261,7 @@ ViewParts(ctx, q, k, v, tb, vw) : {
 	window_of : (vw -> Core.Window),
 	shown : (vw -> List(k)),
 	keys_at : (vw, tb, List(Core.Window) -> List(List(k))),
+	gesture : (vw, tb, { picks : SelectionCore.Picks(k), gesture : Gestures.Gesture, at : { list : List(U32), order : U64 }, lets : (k, v -> Bool) } -> Gestures.Done(k)),
 	drift : (vw, tb, q, Core.Window -> Str),
 }
 
@@ -8261,14 +8343,14 @@ view_site = |source, parts, template| reporting(
 ## the number of rows it keeps; or, with a number or without, the revision of
 ## its order, and an event that asks for keys at windows of that order. The
 ## last is boxed, so a site without it holds no more than it did.
-ViewReport(ctx, k) : [Silent, Counting(Web.AttrName), Ranging(Box({ count : Core.RowCount, ranges : Core.ViewRanges(ctx, k), revision : U64 }))]
+ViewReport(ctx, k, v) : [Silent, Counting(Web.AttrName), Ranging(Box({ count : Core.RowCount, order : Web.AttrName, event : Str, hears : [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], revision : U64 }))]
 
 ## What the parent element's checks need of a view's report.
-Reported : { count : Core.RowCount, ranges : [Unheard, Heard({ event : Str, order : Web.AttrName })] }
+Reported : { count : Core.RowCount, ranges : [Unheard, Heard({ event : Str, names : List(Web.AttrName) })] }
 
 ## A view's report from its props, with its attribute names checked where the
 ## view is described.
-view_report : Core.RowCount, Core.RowRanges(ctx, k) -> ViewReport(ctx, k)
+view_report : Core.RowCount, Core.RowRanges(ctx, k, v) -> ViewReport(ctx, k, v)
 view_report = |count, ranges| {
 	reserved = |name| if Core.attribute_reserved(name) {
 		crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
@@ -8282,25 +8364,42 @@ view_report = |count, ranges| {
 			Uncounted => Silent
 			Counted(name) => Counting(name)
 		}
-		Ranged(asked) => {
-			reserved(asked.order)
-			if count == Counted(asked.order) {
-				crash "contract: a view's count and its order cannot both be the attribute ${Str.inspect(asked.order.text())}"
+		Ranged(asked) => ranging(count, asked.order, asked.event, Keys(asked), [asked.order])
+		Selecting(asked) => {
+			if asked.order == asked.answer {
+				crash "contract: a list's order and its answers cannot both be the attribute ${Str.inspect(asked.order.text())}"
 			}
-			Ranging(Box.box({ count, ranges: asked, revision: 0 }))
+			ranging(count, asked.order, asked.event, Rows(asked), [asked.order, asked.answer])
 		}
 	}
 }
 
+ranging : Core.RowCount, Web.AttrName, Str, [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], List(Web.AttrName) -> ViewReport(ctx, k, v)
+ranging = |count, order, event, hears, names| {
+	for name in names {
+		if Core.attribute_reserved(name) {
+			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+		}
+		if count == Counted(name) {
+			crash "contract: a view's count and its order cannot both be the attribute ${Str.inspect(name.text())}"
+		}
+	}
+	Ranging(Box.box({ count, order, event, hears, revision: 0 }))
+}
+
+## An ordered table has no values to sort by.
+one_listing : Gestures.Listing(k, v, U64) -> Gestures.Listing(k, v, U64)
+one_listing = |listing| listing
+
 ## Whether a view site needs a parent element.
-reports : ViewReport(ctx, k) -> Bool
+reports : ViewReport(ctx, k, v) -> Bool
 reports = |report| match report {
 	Silent => False
 	_ => True
 }
 
 ## Whether the page hears of the view's order.
-is_ranged : ViewReport(ctx, k) -> Bool
+is_ranged : ViewReport(ctx, k, v) -> Bool
 is_ranged = |report| match report {
 	Ranging(_) => True
 	_ => False
@@ -8309,13 +8408,17 @@ is_ranged = |report| match report {
 ## The element of a view's site, with what it sets on its parent and hears
 ## from it, so the parent can refuse a second use of either
 ## ([check_reports]).
-reporting : ViewReport(ctx, k), Elem(ctx) -> Elem(ctx)
+reporting : ViewReport(ctx, k, v), Elem(ctx) -> Elem(ctx)
 reporting = |report, site| match report {
 	Silent => site
 	Counting(name) => Reporting(Box.box({ count: Counted(name), ranges: Unheard }), site)
 	Ranging(boxed) => {
-		{ count, ranges, .. } = Box.unbox(boxed)
-		Reporting(Box.box({ count, ranges: Heard({ event: ranges.event, order: ranges.order }) }), site)
+		{ count, order, event, hears, .. } = Box.unbox(boxed)
+		names = match hears {
+			Keys(_) => [order]
+			Rows({ answer, .. }) => [order, answer]
+		}
+		Reporting(Box.box({ count, ranges: Heard({ event, names }) }), site)
 	}
 }
 
@@ -8325,7 +8428,7 @@ reporting = |report, site| match report {
 ## one view, and not for a view mounted later in the same place. The page
 ## sees a turn's commands only when the turn is over, so two changes in one
 ## turn are one.
-revised : ViewReport(ctx, k), Tx -> ViewReport(ctx, k)
+revised : ViewReport(ctx, k, v), Tx -> ViewReport(ctx, k, v)
 revised = |report, tx| match report {
 	Ranging(boxed) => Ranging(Box.box({ ..Box.unbox(boxed), revision: tx.work.c30 }))
 	_ => report
@@ -8351,8 +8454,8 @@ view_count = |shows, parent, count, tx| {
 view_order : Shows(ctx, q, k, v, tb, vw), U32, Tx -> Tx
 view_order = |shows, parent, tx| match shows.parts.report {
 	Ranging(boxed) => {
-		{ ranges, revision, .. } = Box.unbox(boxed)
-		emit_attribute(tx, parent, ranges.order, Present(revision.to_str()))
+		{ order, revision, .. } = Box.unbox(boxed)
+		emit_attribute(tx, parent, order, Present(revision.to_str()))
 	}
 	_ => tx
 }
@@ -8364,7 +8467,7 @@ view_listen : Shows(ctx, q, k, v, tb, vw), U32, List(U32), Tx -> Tx
 view_listen = |shows, parent, path, tx| match shows.parts.report {
 	Ranging(boxed) => {
 		at = path.last() ?? crash "internal: Core.view_listen: a site has a place in its block"
-		event = Box.unbox(boxed).ranges.event
+		event = Box.unbox(boxed).event
 		h = view_handlers + at
 		listened = emit_op(tx, 11, |c| put_u32(put_str(put_u32(put_u32(c, parent), h), event).append(text_kind.code), 0))
 		set_route(listened, parent, path.drop_last(1), h)
@@ -8669,12 +8772,30 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						# the last pass left it, which is the one the page shows.
 						match shows.parts.report {
 							Ranging(boxed) => {
-								{ ranges, revision, .. } = Box.unbox(boxed)
-								{ order, windows, answer } = (ranges.ask)(payload, cfg.path)
-								found = if (order == revision) Ok((shows.parts.keys_at)(view, (shows.get)(env), windows)) else Err(OrderChanged)
+								{ hears, revision, .. } = Box.unbox(boxed)
 								next = view_inst(cfg, shows, q, view, adopted, cols, slots)
-								(env2, wrote) = answer(env, found, Site(cfg.path))
-								(next, Pending(env2, wrote), tx)
+								match hears {
+									Keys(ranges) => {
+										{ order, windows, answer } = (ranges.ask)(payload, cfg.path)
+										found = if (order == revision) Ok((shows.parts.keys_at)(view, (shows.get)(env), windows)) else Err(OrderChanged)
+										(env2, wrote) = answer(env, found, Site(cfg.path))
+										(next, Pending(env2, wrote), tx)
+									}
+									Rows(gestures) => {
+										{ number, order, gesture } = (gestures.read)(payload, cfg.path)
+										if !Gestures.fits(gesture, { saw: order, now: revision }) {
+											crash "contract: a gesture at site ${show_path(cfg.path)} names a place in order ${order.to_str()}, and the list has order ${revision.to_str()}: the page must send a gesture before it takes the next turn"
+										}
+										did = (shows.parts.gesture)(view, (shows.get)(env), { picks: (gestures.picks)(env), gesture, at: { list: cfg.path, order: revision }, lets: gestures.lets })
+										{ env: env2, wrote, place } = (gestures.answered)(env, did, Site(cfg.path))
+										scroll = match place {
+											At(at) => " ${at.to_str()}"
+											NoPlace => ""
+										}
+										told = emit_attribute(tx, cfg.parent, gestures.answer, Present("${number.to_str()}${scroll}"))
+										(next, Pending(env2, wrote), told)
+									}
+								}
 							}
 							_ => (view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(env, Sig.none), tx)
 						}

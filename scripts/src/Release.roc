@@ -44,7 +44,7 @@ Release := [].{
 
 	## The production package's pure source closure, relative to engine/.
 	engine_files : List(Str)
-	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "IdIndex", "Layout", "MarkupAdvice", "OrderedTableCore", "OrderedView", "PosSeq", "Readers", "Reconcile", "SelectionCore", "Seq", "SerialSet", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "WireCodec"].map(|name| "${name}.roc")
+	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "Gestures", "HandlerCore", "IdIndex", "Layout", "MarkupAdvice", "OrderedTableCore", "OrderedView", "PosSeq", "Readers", "Reconcile", "SelectionCore", "Seq", "SerialSet", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "WireCodec"].map(|name| "${name}.roc")
 
 	## One problem for each Roc file that a release would leave out, and for
 	## each it names that is gone. `engine_files` and `bundle_files` are

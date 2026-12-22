@@ -50,6 +50,7 @@ Targets := [].{
 		{ name: "ordered-table-changes", main: "fuzz/ordered-table-changes/main.roc", property: "fuzz/ordered-table-changes/FuzzOrderedTableChangesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "selected-rows", main: "fuzz/selected-rows/main.roc", property: "fuzz/selected-rows/FuzzSelectedRowsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "ordered-view", main: "fuzz/ordered-view/main.roc", property: "fuzz/ordered-view/FuzzOrderedViewProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "selection-gestures", main: "fuzz/selection-gestures/main.roc", property: "fuzz/selection-gestures/FuzzSelectionGesturesProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
 		{ name: "view-ranges", main: "fuzz/view-ranges/main.roc", property: "fuzz/view-ranges/FuzzViewRangesProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
 		{ name: "result-readers", main: "fuzz/result-readers/main.roc", property: "fuzz/result-readers/FuzzResultReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "handoff-wire", main: "fuzz/handoff-wire/main.roc", property: "fuzz/handoff-wire/FuzzHandoffWireProperty.roc", suite: "fuzz/handoff-wire/main.roc" },

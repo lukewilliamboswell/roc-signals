@@ -196,7 +196,7 @@ told = |found| match found {
 	Ok(windows) => Str.join_with(windows.map(|keys| "${Str.join_with(keys, ",")};"), "")
 }
 
-ranges_of : (k -> Str) -> Engine.RowRanges(ctx, k)
+ranges_of : (k -> Str) -> Engine.RowRanges(ctx, k, _)
 	where [ctx.store : () -> Engine.Reach(ctx, _)]
 ranges_of = |show| Ranged(
 	Engine.view_ranges({
@@ -339,7 +339,33 @@ work = |eng| {
 	{ rows: [1, 22, 4].map(|i| w.get(i) ?? 0), evals: Core.evals(eng) }
 }
 
-run : List(List(Op)) -> {}
+## What a session did: its turns, the turns of three writes or more, the most
+## orders one list showed, and the most rows.
+Tally : { turns : U64, long : U64, orders : U64, rows : U64 }
+
+no_tally : Tally
+no_tally = { turns: 0, long: 0, orders: 0, rows: 0 }
+
+## What some walks must do, by name. A run whose sessions never do one of
+## these fails, so a search that tries nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "20 turns", reached: tally.turns >= 20 },
+	{ name: "three turns of three writes or more", reached: tally.long >= 3 },
+	{ name: "ten orders of one list", reached: tally.orders >= 10 },
+	{ name: "eight rows", reached: tally.rows >= 8 },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
+	}
+}
+
+run : List(List(Op)) -> Tally
 run = |turns| {
 	program = Engine.program_store({ max_inflight: 8 }, || store, || page(turns))
 	(eng0, cmds0, _) = (Core.driver(program).init)([])
@@ -351,12 +377,14 @@ run = |turns| {
 	# The revision and order each list ended the last turn with, if shown.
 	var $last = lists.map(|list| (revision_of($dom, list), []))
 	var $i = 0.U64
+	var $rows = 0.U64
 	for turn in turns {
 		attrs = Core.work_counters($eng).get(9) ?? 0
 		stepped = fire($eng, $dom, "control", "input", $i.to_str())
 		$eng = stepped.eng
 		$dom = stepped.dom
 		$m = turn.fold($m, model_after)
+		$rows = U64.max($rows, $m.items.len())
 		match Core.settled($eng) {
 			Ok(_) => {}
 			Err({ note, .. }) => crash "view-ranges: after ${Str.inspect(turn)} the engine is not settled: ${note}"
@@ -430,7 +458,7 @@ run = |turns| {
 		}
 		$i = $i + 1
 	}
-	{}
+	{ turns: turns.len(), long: turns.count_if(|turn| turn.len() >= 3), orders: $seen.fold(0, |most, history| U64.max(most, history.len())), rows: $rows }
 }
 
 ## A session's bytes, and then `length` more writes that `seed` stands for
@@ -439,7 +467,7 @@ Input : { events : List(U8), seed : U64, length : U8 }
 
 test! : Input => Fuzz.Outcome
 test! = |{ events, seed, length }| {
-	Star.expect_no_leaks!(|| run(turns_of(events.concat(walk(seed, length)))))
+	Star.expect_no_leaks!(|| mark!(run(turns_of(events.concat(walk(seed, length))))))
 	Fuzz.keep
 }
 
@@ -484,6 +512,10 @@ fuzz_target = Fuzz.target_with!({
 		# Keys 1 and 2; then 3 enters and leaves in one turn, and 1 leaves and
 		# comes back where it was, last, in another.
 		ex("a-key-that-comes-and-goes", [0, 2, 0, 0, 1, 1, 128, 3, 1, 9, 3, 0, 137, 1, 0, 0, 1, 1]),
+		# Keys 10, 9, 3, 2 and 1; then 10 goes after 9 and 1 after 3 in one turn.
+		# All but the first and last place change, and no row changes both of
+		# its neighbours.
+		ex("two-moves-in-one-turn", [0, 10, 3, 0, 9, 3, 0, 3, 3, 0, 2, 3, 0, 1, 3, 135, 10, 9, 7, 1, 3]),
 		Fuzz.example({ name: "a-walk-with-long-turns", revision: "1", make: || { events: [], seed: 134628389, length: 200 } }),
 		Fuzz.example({ name: "a-walk-with-longer-turns", revision: "1", make: || { events: [], seed: 1797684959, length: 200 } }),
 	],
@@ -494,7 +526,7 @@ fuzz_target = Fuzz.target_with!({
 	}.Fuzz,
 	test!,
 	show: |{ events, seed, length }| Str.inspect(turns_of(events.concat(walk(seed, length)))),
-})
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzViewRangesProperty := [].{

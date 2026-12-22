@@ -319,6 +319,32 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		{ before, after }
 	}
 
+	## The position of the entry at `place`, counting from 0, if it is held.
+	## Costs the two binary searches of a lookup and one step for each chunk
+	## before.
+	index_of : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> Try(U64, [Missing])
+	index_of = |seq, place, compare| {
+		at_chunk = chunk_for(seq.chunks, place, compare)
+		match seq.chunks.get(at_chunk) {
+			Err(_) => Err(Missing)
+			Ok(chunk) => {
+				at = lower_bound(chunk, place, compare)
+				match chunk.get(at) {
+					Ok({ serial, .. }) if serial == place.serial => {
+						var $before = 0.U64
+						var $i = 0.U64
+						while $i < at_chunk {
+							$before = $before + (seq.chunks.get($i) ?? crash "internal: Seq.index_of: chunk index").len()
+							$i = $i + 1
+						}
+						Ok($before + at)
+					}
+					_ => Err(Missing)
+				}
+			}
+		}
+	}
+
 	## Every entry in order, for tests.
 	to_list : Seq(k, s) -> List({ sort : s, serial : U64, key : k })
 	to_list = |seq| seq.chunks.fold([], |acc, chunk| acc.concat(chunk))

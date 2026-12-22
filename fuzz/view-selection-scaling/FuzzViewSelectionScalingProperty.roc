@@ -18,7 +18,9 @@ import harness.EngineTurn
 ## decision: `keyed` moves the selected key from key 3 to key 7, `keyed-maybe`
 ## moves the focus from key 3 to key 7, `keyed-table` picks key 7. The rows
 ## are those of a selectable table: `select-row` makes key 7 the only selected
-## row where none was, and `add-row` adds it.
+## row where none was, and `add-row` adds it. `key-press` is Shift-Down with
+## half the rows selected: the event of the list makes the range a row longer.
+## Its commands name the place of the new row, so they are not compared.
 ##
 ## The property measures each case at T = n and 4n: exactly 2 evaluations
 ## for a selection that moves (the row it leaves and the row it selects)
@@ -26,7 +28,7 @@ import harness.EngineTurn
 ## commands, no more retained and at most a fixed 64 more bytes requested.
 ## The workloads fit retired instructions over T from 1,536 to 12,288 rows
 ## drawn against `Constant`.
-Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow]
+Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress]
 
 Input : { op : Op, rows : U64 }
 
@@ -55,6 +57,7 @@ writes = |op| match op {
 	KeyedTable => [cells.picked.update(|table| table.insert(7, {}))]
 	SelectRow => [cells.items.selection.select([7])]
 	AddRow => [cells.items.selection.add([7])]
+	KeyPress => []
 }
 
 program : Input -> Engine.Program(_)
@@ -71,13 +74,14 @@ program = |{ op, rows: n }| {
 			[],
 			[
 				Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does(writes(op)))], []),
+				Engine.element("button", [Engine.test_id("half"), Engine.on("click", Engine.does([cells.items.selection.select((0.U64).until(n // 2).fold([], |acc, key| acc.append(key)))]))], []),
 				Engine.element(
 					"ul",
-					[],
+					[Engine.test_id("list")],
 					[
 						Engine.table_view(
 							cells.items.rows,
-							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(Engine.every_row) },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(Engine.every_row), ranges: Selecting(Engine.row_gestures(cells.items, { event: "click", order: "data-order", answer: "data-answer", read: |_| { number: 1, order: 0, gesture: Step({ by: 1, extend: True }) } })) },
 							|_key, _row| Engine.element("li", [Engine.class_s(selected.select()), Engine.attr_s("data-focus", focused.select()), Engine.attr_s("data-picked", picked.select()), Engine.attr_s("data-row", in_rows.select().map(|is| if (is) "selected" else ""))], []),
 						),
 					],
@@ -89,7 +93,7 @@ program = |{ op, rows: n }| {
 
 ## A page of `n` rows, aimed at the measured turn.
 mounted : Op -> (U64 -> EngineTurn.Mounted(_))
-mounted = |op| |n| EngineTurn.mount(program({ op, rows: n }), { before: [], aimed: "turn" })
+mounted = |op| |n| EngineTurn.mount(program({ op, rows: n }), if (op == KeyPress) { before: ["half", "list"], aimed: "list" } else { before: [], aimed: "turn" })
 
 name_of : Op -> Str
 name_of = |op| match op {
@@ -98,13 +102,14 @@ name_of = |op| match op {
 	KeyedTable => "keyed-table"
 	SelectRow => "select-row"
 	AddRow => "add-row"
+	KeyPress => "key-press"
 }
 
 ## The rows a case's selection names.
 evaluations : Op -> U64
 evaluations = |op| match op {
 	Keyed | KeyedMaybe => 2
-	KeyedTable | SelectRow | AddRow => 1
+	KeyedTable | SelectRow | AddRow | KeyPress => 1
 }
 
 test! : Input => Fuzz.Outcome
@@ -118,11 +123,11 @@ test! = |{ op, rows: n }| {
 			crash "${name}: work: a turn at ${at.to_str()} rows drawn did ${Str.inspect(got)}, but the selection names ${Str.inspect(want)}"
 		}
 	}
-	EngineTurn.gate!({ name, n, setup: mounted(op), bytes: Flat(64), commands: Same })
+	EngineTurn.gate!({ name, n, setup: mounted(op), bytes: Flat(64), commands: if (op == KeyPress) Any else Same })
 }
 
 ops : List(Op)
-ops = [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow]
+ops = [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress]
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-selection-scaling",

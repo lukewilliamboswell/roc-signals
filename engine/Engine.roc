@@ -595,8 +595,22 @@ Engine := [].{
 	ordered_table = |{ t }| { d: Core.ordered_table_of(t, ordered_outer, ordered_inner).map(wrap_cell) }
 
 	## Two cells of a store: a table whose rows the user can select, and the
-	## selection. Describe them with `selectable_table`.
-	Selectable(st, tb, k) : { rows : Cell(st, tb), selection : RowSelection(st, k) }
+	## selection. Describe them with `selectable_table`, and annotate a store's
+	## cells with [SelectableTable] or [SelectableOrderedTable].
+	Selectable(st, tb, k, v) : { rows : Cell(st, tb), selection : RowSelection(st, k), rules : RowRules(tb, k, v) }
+
+	## The cells of `selectable_table`.
+	SelectableTable(st, k, v) : Selectable(st, Table(k, v), k, v)
+
+	## The cells of `selectable_ordered_table`.
+	SelectableOrderedTable(st, k, v) : Selectable(st, OrderedTable(k, v), k, v)
+
+	## The value that a selection's cell holds. Nothing but the engine reads it.
+	RowPicks(k) : SelectionCore.Picks(k)
+
+	## What the engine keeps of a selectable table's description, for the
+	## gestures of a list ([row_gestures]).
+	RowRules(tb, k, v) :: { lets : (k, v -> Bool), keys_of : (tb, SelectionCore.Picks(k) -> List(k)), keeps : (tb, SelectionCore.Picks(k), k -> Bool) }
 
 	## The selected rows of one table of the store. A selection is a set of
 	## rows, not of positions: a sort or a search changes nothing in it, and a
@@ -657,7 +671,7 @@ Engine := [].{
 	## A `set` of the table, `Table.replace_all` and a reset keep the selected
 	## keys that the new rows have too. An `update` that returns another table
 	## is a contract error: the engine could not see which rows it replaced.
-	selectable_table : { rows : Table(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (Table(k, v), SelectionCore.Picks(k)), Selectable(whole, Table(k, v), k))
+	selectable_table : { rows : Table(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (Table(k, v), RowPicks(k)), SelectableTable(whole, k, v))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selectable_table = |{ rows, selectable }| {
 		followed = |held| outer(TableCore.followed(inner(held)))
@@ -665,7 +679,7 @@ Engine := [].{
 	}
 
 	## `selectable_table` for rows in the order the user placed them.
-	selectable_ordered_table : { rows : OrderedTable(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (OrderedTable(k, v), SelectionCore.Picks(k)), Selectable(whole, OrderedTable(k, v), k))
+	selectable_ordered_table : { rows : OrderedTable(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (OrderedTable(k, v), RowPicks(k)), SelectableOrderedTable(whole, k, v))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selectable_ordered_table = |{ rows, selectable }| {
 		followed = |held| ordered_outer(OrderedTableCore.followed(ordered_inner(held)))
@@ -690,15 +704,15 @@ Engine := [].{
 	## the number changes. A click corrects the number from the rows it
 	## changed. A new query, and a table that is rewritten, cost one pass over
 	## the table while more than a few rows are selected.
-	selected_in : Selectable(st, Table(k, v), k), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+	selected_in : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	selected_in = |{ rows, selection }, { query, plan }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, inner, core_signal(query), |q| plan(q).keep, |count| body(SignalCore.varying(count)))
+	selected_in = |{ rows, selection, .. }, { query, plan }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, inner, core_signal(query), |q| plan(q).keep, |count| body(SignalCore.varying(count)))
 
 	## `selected_in` for an ordered table, with the `keep` of its
 	## `ordered_view_where`.
-	selected_in_ordered : Selectable(st, OrderedTable(k, v), k), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+	selected_in_ordered : SelectableOrderedTable(st, k, v), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	selected_in_ordered = |{ rows, selection }, { query, keep }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, |held| OrderedTableCore.rows_of(ordered_inner(held)), core_signal(query), keep, |count| body(SignalCore.varying(count)))
+	selected_in_ordered = |{ rows, selection, .. }, { query, keep }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, |held| OrderedTableCore.rows_of(ordered_inner(held)), core_signal(query), keep, |count| body(SignalCore.varying(count)))
 
 	## A handler for a command on the selected rows that a view shows, such as
 	## Delete: `decide` gets their keys in the view's order. A selected row that
@@ -709,15 +723,15 @@ Engine := [].{
 	## ```
 	## Engine.handle_shown(cells.contacts, { query, plan }, |keys, _| [cells.contacts.rows.update(|table| keys.fold(table, |held, key| held.remove(key)))])
 	## ```
-	handle_shown : Selectable(st, Table(k, v), k), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+	handle_shown : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
-	handle_shown = |{ rows, selection }, { query, plan }, decide| HandlerCore.wrap(Core.handle_listed({ rows: rows.c, selection: selection.c }, core_signal(query), |picks, held, q| picks.listed(inner(held), plan(q)), decide))
+	handle_shown = |{ rows, selection, .. }, { query, plan }, decide| HandlerCore.wrap(Core.handle_listed({ rows: rows.c, selection: selection.c }, core_signal(query), |picks, held, q| picks.listed(inner(held), plan(q)), decide))
 
 	## `handle_shown` for an ordered table, with the `keep` of its
 	## `ordered_view_where`. The keys are in the table's order.
-	handle_shown_ordered : Selectable(st, OrderedTable(k, v), k), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+	handle_shown_ordered : SelectableOrderedTable(st, k, v), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	handle_shown_ordered = |{ rows, selection }, { query, keep }, decide| HandlerCore.wrap(
+	handle_shown_ordered = |{ rows, selection, .. }, { query, keep }, decide| HandlerCore.wrap(
 		Core.handle_listed(
 			{ rows: rows.c, selection: selection.c },
 			core_signal(query),
@@ -773,11 +787,80 @@ Engine := [].{
 
 	## Whether a view also answers an event of its parent element that names
 	## rows by position: see [view_ranges].
-	RowRanges(ctx, k) : [Unranged, Ranged(ViewRanges(ctx, k))]
+	RowRanges(ctx, k, v) : [Unranged, Ranged(ViewRanges(ctx, k)), Selecting(RowGestures(ctx, k, v))]
 
 	## An event of a view's parent element that the view answers with keys,
 	## made by [view_ranges].
 	ViewRanges(ctx, k) :: { r : Core.ViewRanges(ctx, k) }
+
+	## The gestures of a list whose rows the user selects, made by
+	## [row_gestures].
+	RowGestures(ctx, k, v) :: { g : Core.RowGestures(ctx, k, v) }
+
+	## What the user did on a list. `Only`, `Toggle` and `Extend` are a click,
+	## alone, with the key that adds one row, and with Shift. `Step` moves by
+	## that many rows that can be selected, up if `by` is negative, and stops
+	## at the ends of the list. `Activate` opens a row: the one at a place, or
+	## for Return the one that the user selected last. A place counts from 0
+	## in the view's order, also outside the window.
+	Gesture : [Only(U64), Toggle(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+
+	## A gesture as the page sends it: with a number, which comes back in the
+	## answer, and the order that it saw, as in [AskedRanges].
+	AskedGesture : { number : U64, order : U64, gesture : Gesture }
+
+	## The selection that a gesture leaves.
+	Chosen(k) :: { c : Core.Chosen(k) }.{
+
+		## How many rows are selected, those that the query hides included.
+		len_with_hidden : Chosen(k) -> U64
+		len_with_hidden = |{ c }| c.count
+
+		## Their keys, in no order that means anything. Finding them passes over
+		## the table once, so ask only if the number isn't enough.
+		keys_with_hidden : Chosen(k) -> List(k)
+		keys_with_hidden = |{ c }| (c.keys)({})
+	}
+
+	## What a list does with gestures ([row_gestures]).
+	RowGesturesProps(ctx, k) := { event : EventType, order : AttrName, answer : AttrName, read : (Str -> AskedGesture), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))] ?? NoHandler, on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] ?? NoHandler }
+
+	## `row_gestures(contacts, { event, order, answer, read })` lets the user
+	## select the rows of a selectable table in a view of it. Give the view
+	## `ranges: Selecting(…)`.
+	##
+	## The view's parent element sends `event`, whose text `read` turns into a
+	## gesture. The engine applies it in the same turn, whatever rows the page
+	## holds: it knows the order, which rows can be selected, and the two ends
+	## of the range that the user is selecting. Send one event for each click
+	## and key press. A gesture that names a place must be sent before the page
+	## takes another turn; one that names another order stops the app.
+	##
+	## Then the parent's attribute `answer` holds the gesture's number, and
+	## after a space the place of the row it went to, which the page should
+	## scroll to. There is no place if the gesture went to no row, or if
+	## `on_change` refused that row. A change by
+	## the app, a sort or a search writes nothing there.
+	##
+	## `on_change` runs when a gesture changed the selection, before the page
+	## sees it, so it can refuse rows by selecting others. `on_activate` gets
+	## the key of a row that the user opens.
+	row_gestures : Selectable(st, tb, k, v), RowGesturesProps(ctx, k) -> RowGestures(ctx, k, v)
+		where [ctx.store : () -> Reach(ctx, st)]
+	row_gestures = |{ rows, selection, rules }, props| {
+		on_change = match props.on_change {
+			NoHandler => NoHandler
+			Runs(handler) => {
+				{ run } = HandlerCore.unwrap(handler)
+				Runs({ run: |env, chosen, at| run(env, { c: chosen }, at) })
+			}
+		}
+		on_activate = match props.on_activate {
+			NoHandler => NoHandler
+			Runs(handler) => Runs(HandlerCore.unwrap(handler))
+		}
+		{ g: Core.row_gestures({ rows: rows.c, selection: selection.c, lets: rules.lets, keys_of: rules.keys_of, keeps: rules.keeps }, { event: props.event.text(), order: props.order, answer: props.answer, read: props.read, on_change, on_activate }) }
+	}
 
 	## What a page asks of a view's order: the order it saw, as the view's
 	## `order` attribute names it, and the windows of it to read. `tag` says
@@ -852,7 +935,7 @@ Engine := [].{
 	## `window` is the part of that order to draw. `count` and `ranges` can be
 	## left out: they let the parent element know how many rows there are
 	## ([RowCount]) and ask which rows are at positions ([view_ranges]).
-	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## `table_view(table, props, template)` renders one row for each
 	## row of `table` in the window of a filtered, sorted view of it:
@@ -906,7 +989,7 @@ Engine := [].{
 	## What an `ordered_view` shows of its table: `window` is the part of its
 	## order to draw. `count` and `ranges` can be left out, as in
 	## [TableViewProps].
-	OrderedViewProps(ctx, k) := { window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+	OrderedViewProps(ctx, k, v) := { window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## `ordered_view(table, { window }, template)` renders one row for each
 	## row of an ordered table cell in `window` of the table's own order,
@@ -921,7 +1004,7 @@ Engine := [].{
 	## one move of its nodes, keeping its state, and an inserted row is one
 	## new row. One outside the window draws nothing. Selections read in the
 	## rows (`Selection.select`) work as in a table view.
-	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	ordered_view = |{ c }, props, template| Core.ordered_view(ordered_inner_cell(c), { window: core_signal(props.window), count: props.count, ranges: core_ranges(props.ranges) }, |key, row| template(SignalCore.varying(key), { s: row }))
 
@@ -929,7 +1012,7 @@ Engine := [].{
 	## the site can compare, and `keep` turns it into the test a row must pass;
 	## `window` is the part of the rows kept to draw. `count` and `ranges` can
 	## be left out, as in [TableViewProps], and are of the rows kept.
-	OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+	OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## `ordered_view_where(table, { query, keep, window }, template)` draws
 	## the rows of an ordered table that `keep(query)` lets through, in the
@@ -2001,10 +2084,10 @@ wrap_cell : Core.Cell(st, a) -> Engine.Cell(st, a)
 wrap_cell = |c| { c: c }
 
 ## The two cells of a selectable table, wrapped for the public API.
-wrap_selectable : Core.Selectable(st, tb, k), (tb, k -> Try(U64, [Missing])) -> Engine.Selectable(st, tb, k)
-wrap_selectable = |{ rows, selection }, serial_in| {
+wrap_selectable : Core.Selectable(st, tb, k, v), (tb, k -> Try(U64, [Missing])) -> Engine.Selectable(st, tb, k, v)
+wrap_selectable = |{ rows, selection, lets, keys_of, keeps }, serial_in| {
 	get = rows.get
-	{ rows: wrap_cell(rows), selection: { c: selection, serial_of: |st, key| serial_in(get(st), key) } }
+	{ rows: wrap_cell(rows), selection: { c: selection, serial_of: |st, key| serial_in(get(st), key) }, rules: { lets, keys_of, keeps } }
 }
 
 ## Move the public table's representation into the engine; no rows are copied.
@@ -2059,10 +2142,11 @@ expect {
 }
 
 ## The engine's own form of a view's ranges.
-core_ranges : Engine.RowRanges(ctx, k) -> Core.RowRanges(ctx, k)
+core_ranges : Engine.RowRanges(ctx, k, v) -> Core.RowRanges(ctx, k, v)
 core_ranges = |ranges| match ranges {
 	Unranged => Unranged
 	Ranged({ r }) => Ranged(r)
+	Selecting({ g }) => Selecting(g)
 }
 
 ## Convert the public representation only at an engine boundary. Constants
@@ -2149,9 +2233,9 @@ expect {
 ## `after`, and then given other rows, in either order.
 expect {
 	store = Engine.store(StartWithRows.StartWithRows, { list: Engine.selectable_table({ rows: numbered([1, 2, 3]), selectable: |key, _| key != 3 }), other: Engine.cell(0.U64) }.Engine.Cells)
-	started : { list : Selectable(_, Table(U64, U64), U64), other : Cell(_, U64) }
+	started : { list : SelectableTable(_, U64, U64), other : Cell(_, U64) }
 	started = store.cells()
-	{ rows, selection } = started.list
+	{ rows, selection, .. } = started.list
 	next = numbered([2, 3, 4])
 	begun : _, U64 -> Bool
 	begun = |start, count| {

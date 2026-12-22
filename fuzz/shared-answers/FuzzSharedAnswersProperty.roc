@@ -37,7 +37,7 @@ store = Engine.store(
 	}.Engine.Cells,
 )
 
-cells : { a : Engine.Cell(_, U64), b : Engine.Cell(_, U64), c : Engine.Cell(_, U64), out : Engine.Cell(_, Out), rows : Engine.Cell(_, Engine.Table(U64, U64)), list : Engine.Selectable(_, Engine.Table(U64, U64), U64) }
+cells : { a : Engine.Cell(_, U64), b : Engine.Cell(_, U64), c : Engine.Cell(_, U64), out : Engine.Cell(_, Out), rows : Engine.Cell(_, Engine.Table(U64, U64)), list : Engine.SelectableTable(_, U64, U64) }
 cells = store.cells()
 
 first_rows : Engine.Table(U64, U64)
@@ -179,7 +179,7 @@ changed = |rows, n| if n < 2 {
 ## Select rows, take one out or put it back, or replace them all.
 picked : U64 -> List(Engine.Write(_))
 picked = |n| {
-	{ rows, selection } = cells.list
+	{ rows, selection, .. } = cells.list
 	match n {
 		0 => []
 		1 => [rows.update(|held| if (held.contains(1)) held.remove(1) else held.insert(1, 1))]
