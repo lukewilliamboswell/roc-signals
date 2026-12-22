@@ -804,7 +804,10 @@ table drawn by `ordered_view`, counted and not, and
 and the exact rows created, removed and moved. `fuzz/view-ranges` asks a table
 view and both ordered views for the keys at windows of their orders, against
 the model's sorted, filtered slices, and holds that a revision never names
-two orders. `fuzz/structure` also
+two orders. `fuzz/block-readers` mounts a generated page twice, with blocks and
+row templates too narrow to have an index of their readers and wide enough to
+have one, and requires the same commands and evaluations of both.
+`fuzz/structure` also
 holds its models and the engine to the traces the turn kernel writes
 ([The reference models](#the-reference-models)). `fuzz/table-changes` and
 `fuzz/view-follow` also run their turns as a `Model.Machine` under
@@ -852,7 +855,7 @@ standalone builds use their own app as the suite root.
 
 | Suite | Members |
 |---|---|
-| `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
+| `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup`, `block-readers` |
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |

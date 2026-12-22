@@ -14,8 +14,9 @@ import harness.EngineTurn
 ## host's driver (`fuzz/scaling-harness`): its requested bytes, its
 ## commands, what it retains, the app closures it evaluates, which must be
 ## exactly the readers of what it wrote at both sizes, and the readers its
-## pass goes over to find them, which today follow the width of a block
-## (`CellFlat`, `FanOut`) and of a row's template (`RowItem`, `RowCell`). The
+## pass goes over to find them, which follow neither the width of a block
+## (`CellFlat`, `FanOut`) nor that of a row's template (`RowItem`,
+## `RowCell`), as long as either is wide enough to have an index. The
 ## workloads fit its retired instructions over sizes a factor of 16 apart
 ## against the class the budget states.
 ##
@@ -31,10 +32,17 @@ import harness.EngineTurn
 ##   256-cell read signatures they do not collide, so only cell 0's reader
 ##   evaluates (`evals == 1`) with constant bytes and instructions.
 ## - `CellFlat`: the same, with the unrelated readers as holes of the root
-##   block itself. The pass makes one read-mask test of every hole of a block
-##   it refreshes (`engine/Sig.roc`), so its instructions are linear in the
-##   holes of the blocks on its path, the "static structure on the path";
-##   it evaluates none of them, and requests no more bytes.
+##   block itself, which finds the one reader in its index
+##   (`engine/Readers.roc`).
+## - `Overlap`: writes two cells, read by three holes of the root block, one
+##   of them reading both, before n unrelated ones. Each is evaluated once.
+##   The smallest page tests its readers one by one and the next has an
+##   index, so the same commands at both show that the index keeps the
+##   order of a scan.
+## - `Several`: writes eight cells, each read by four holes of the root block,
+##   before n unrelated ones. Their positions are merged once for the write,
+##   and the readers gone over include that merge, so a search repeated for
+##   each reader would show.
 ## - `State`: a local state's handler writes it, read by one text, beside
 ##   the unrelated work and n sibling states, each read by a text of its
 ##   own: the pass starts at the written state's site and never visits a
@@ -61,14 +69,14 @@ import harness.EngineTurn
 ##   others read a cell. The event and then the pass enter the first
 ##   through the block's child list, which must be updated in place, not
 ##   copied (roc-lang/roc#13374's shape), so the bytes are flat in n; the
-##   pass tests each child's reads, so its instructions are linear in n.
+##   pass finds the child that reads the state in the block's index.
 ##
-## Inside rows, whose template's holes are gone over for each row settled:
+## Inside rows, whose template has one index for all of them:
 ##
 ## - `RowItem`: one of four rows is written, whose template reads it once and
 ##   an unrelated cell n times.
 ## - `RowCell`: each of n rows reads the written cell once and an unrelated
-##   cell seven times: every row is a reader, so n evaluations.
+##   cell forty times: every row is a reader, so n evaluations.
 ##
 ## Decisions and `also`:
 ##
@@ -82,7 +90,7 @@ import harness.EngineTurn
 ##   state read beside the cell and a `derive` of the cell read beside the
 ##   state each evaluate once, after every write (design.md, "Glitch
 ##   freedom and ordering").
-Case : [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
+Case : [Cell, CellWord1, CellFlat, Overlap, Several, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
 
 Input : { case : Case, n : U64 }
 
@@ -185,6 +193,27 @@ view = |case, n| match case {
 		],
 	)
 	CellFlat => Engine.element("div", [], [button(Engine.does([cells.count.update(inc)])), reader(cells.count.signal())].concat(unrelated(n)))
+	Overlap => Engine.element(
+		"div",
+		[],
+		[
+			button(Engine.does([cells.a.update(inc), cells.b.update(inc)])),
+			reader(cells.b.signal()),
+			reader(cells.a.signal().map2(cells.b.signal(), |x, y| x * 1000 + y)),
+			reader(cells.a.signal()),
+		]
+			.concat(unrelated(n)),
+	)
+	Several => {
+		written = cells.many.take_first(8)
+		Engine.element(
+			"div",
+			[],
+			[button(Engine.does(written.map(|c| c.update(inc))))]
+				.concat(written.map(|c| repeat(4, |_| reader(c.signal()))).join())
+				.concat(unrelated(n)),
+		)
+	}
 	State => Engine.element(
 		"div",
 		[],
@@ -273,7 +302,7 @@ view = |case, n| match case {
 		[],
 		[
 			button(Engine.does([cells.count.update(inc)])),
-			drawn(|_| [reader(cells.count.signal())].concat(repeat(7, |_| reader(cells.other.signal())))),
+			drawn(|_| [reader(cells.count.signal())].concat(repeat(40, |_| reader(cells.other.signal())))),
 		],
 	)
 }
@@ -307,6 +336,8 @@ name_of = |case| match case {
 	Cell => "cell"
 	CellWord1 => "cell-word1"
 	CellFlat => "cell-flat"
+	Overlap => "overlap"
+	Several => "several"
 	State => "state"
 	NestedState => "nested-state"
 	ListCell => "list-cell"
@@ -333,19 +364,23 @@ rule = |case| {
 	match case {
 		Cell => { ..flat, tested: |_| 2 }
 		CellWord1 => { ..flat, tested: |_| 3 }
-		CellFlat => { ..flat, tested: |n| n + 2, growth: Linear }
+		CellFlat => flat
+		# Four positions merged in one round, then three readers.
+		Overlap => { ..flat, evals: |_| 3, tested: |n| if (n + 4 <= 32) n + 4 else 7, examples: [16, 256] }
+		# 32 positions merged in three rounds, then 32 readers.
+		Several => { ..flat, evals: |_| 32, tested: |_| 128 }
 		State => flat
 		NestedState => { ..flat, tested: |_| 2 }
 		ListCell => flat
 		Depth => { ..flat, tested: |_| 2, bytes: Below(5), growth: Linear, cases: [32, 64, 128, 256, 512], examples: [16, 64] }
 		Width => flat
-		FanOut => { ..flat, tested: |n| n + 2, growth: Linear }
+		FanOut => { ..flat, tested: |_| 2 }
 		Decision => { ..flat, bytes: Below(5), commands: Any, evals: |k| k, tested: |_| 32, growth: Linear, cases: [2, 4, 8, 16, 32], examples: [2, 8] }
 		TwoCells => { ..flat, evals: |_| 3, tested: |_| 4 }
 		Also => { ..flat, evals: |_| 7, tested: |_| 9 }
 		# A row's template holds at most 255 holes.
-		RowItem => { ..flat, evals: |_| 3, tested: |n| n + 2, growth: Linear, cases: [15, 30, 60, 120, 240], examples: [7, 60] }
-		RowCell => { ..flat, bytes: Below(5), commands: Any, evals: |n| n, tested: |n| 8 * n + 1, growth: Linear }
+		RowItem => { ..flat, evals: |_| 3, tested: |n| if (n + 1 <= 32) n + 2 else 2, cases: [15, 30, 60, 120, 240], examples: [7, 60] }
+		RowCell => { ..flat, bytes: Below(5), commands: Any, evals: |n| n, tested: |n| n + 1, growth: Linear, cases: [64, 128, 256, 512, 1024], examples: [64, 256] }
 	}
 }
 
@@ -359,7 +394,7 @@ test! = |{ case, n }| {
 }
 
 all : List(Case)
-all = [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
+all = [Cell, CellWord1, CellFlat, Overlap, Several, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
 
 fuzz_target = Fuzz.target_with!({
 	name: "cell-turn-scaling",

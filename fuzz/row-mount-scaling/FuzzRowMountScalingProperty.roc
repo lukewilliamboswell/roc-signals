@@ -11,7 +11,9 @@ import pf.Dom
 ## has a text hole, one whose template is static, an `each` with a key hole,
 ## and, as controls, n static children and n static children with a handler
 ## each, and n static children mounted through `Core.mount`, the path the
-## test harnesses take. Two turns are measured on a table view of n and 4n rows mounted
+## test harnesses take. Two more mount a block of n readers, texts and child
+## sites, each reading two of 32 cells, which builds the index of the block
+## (`engine/Readers.roc`). Two turns are measured on a table view of n and 4n rows mounted
 ## beforehand: one that rewrites every row (`update_all`), so every drawn
 ## row is marked and settled, and one that leaves every other row of 2n. The 4n
 ## case must request less than six times the bytes of the n case (a
@@ -23,13 +25,24 @@ import pf.Dom
 ## The repository builds this target in the development, shipping and
 ## both speed lowerings (`Targets.lowered_suites`), since a lost hold on a
 ## column or the route list has shown in some of them only.
-Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
+Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, ReadingTexts, ReadingSites, RewriteTurn, RemoveTurn]
 
 Input : { site : Site, count : U64 }
 
 ScalingRoom := [ScalingRoom]
 
-store = Engine.store(ScalingRoom.ScalingRoom, { items: Engine.table(Engine.Table.empty({})), query: Engine.cell({ reverse: Bool.False }) }.Engine.Cells)
+eight = |_| { a: pair({}), b: pair({}), c: pair({}), d: pair({}) }.Engine.Cells.map(|h| h.a.concat(h.b).concat(h.c).concat(h.d))
+
+pair = |_| { a: Engine.cell(0.U64), b: Engine.cell(0.U64) }.Engine.Cells.map(|h| [h.a, h.b])
+
+store = Engine.store(
+	ScalingRoom.ScalingRoom,
+	{
+		items: Engine.table(Engine.Table.empty({})),
+		query: Engine.cell({ reverse: Bool.False }),
+		read: { a: eight({}), b: eight({}), c: eight({}), d: eight({}) }.Engine.Cells.map(|h| h.a.concat(h.b).concat(h.c).concat(h.d)),
+	}.Engine.Cells,
+)
 
 cells = store.cells()
 
@@ -146,6 +159,24 @@ children_program = |n, handler| Engine.program(
 	),
 )
 
+## n readers in one block: texts, or child sites with a text below each.
+readers_program = |n, sites_of| Engine.program_store(
+	{},
+	|| store,
+	|| Engine.element(
+		"ul",
+		[],
+		(0.U64).until(n).fold(
+			List.with_capacity(n),
+			|acc, k| {
+				cell = |at| (cells.read.get(at % 32) ?? crash "row-mount-scaling: 32 cells").signal()
+				value = cell(k).map2(cell(k // 32 + 1), |x, y| x + y).map(U64.to_str)
+				acc.append(Engine.element("li", [], [if (sites_of) Engine.derive(value, |inner| Engine.text_s(inner)) else Engine.text_s(value)]))
+			},
+		),
+	),
+)
+
 ## n static children mounted by `Core.mount`, which reaches `mount_elem`
 ## from another caller than a program's mount: a block borrowed on this
 ## path once made the harnesses' mount of n children quadratic while a
@@ -166,6 +197,8 @@ mount_len = |{ site, count }| match site {
 	Children => init_len(children_program(count, False))
 	HandlerChildren => init_len(children_program(count, True))
 	CoreChildren => core_children_len(count)
+	ReadingTexts => init_len(readers_program(count, False))
+	ReadingSites => init_len(readers_program(count, True))
 	RewriteTurn | RemoveTurn => crash "row-mount-scaling: a turn is measured by measured_turn!"
 }
 
@@ -221,7 +254,7 @@ test! = |input| {
 }
 
 sites : List(Site)
-sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
+sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, ReadingTexts, ReadingSites, RewriteTurn, RemoveTurn]
 
 fuzz_target = Fuzz.target_with!({
 	name: "row-mount-scaling",
@@ -229,14 +262,16 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		site: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 8 {
+			|byte| match byte % 10 {
 				0 => TableViewHole
 				1 => TableViewStatic
 				2 => Each
 				3 => Children
 				4 => HandlerChildren
 				5 => CoreChildren
-				6 => RewriteTurn
+				6 => ReadingTexts
+				7 => ReadingSites
+				8 => RewriteTurn
 				_ => RemoveTurn
 			},
 		),

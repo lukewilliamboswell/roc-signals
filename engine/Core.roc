@@ -1,5 +1,6 @@
 import Web
 import EntryRoutes
+import Readers
 import ReadyIndex
 import Spelling
 import Layout
@@ -1186,7 +1187,7 @@ Core := [].{
 				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
 				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
 				ncols = plan.ncols
 				list = (rows.read)(env)
 				(cols, tx4) = append_rows(cfg, cols_empty(ncols, plan_selectors(plan)), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
@@ -3940,7 +3941,9 @@ Tx : {
 	work : Work,
 	paths : List(List(U32)),
 	site_free : List(U32),
-	observations : { echo : Bool, shown : List(ShownChange), shown_nodes : Dict(U32, {}) },
+	# `echo` is where the turn's edit was echoed, until its pass has settled
+	# it: at a hole of a block, or in a row, whose site keeps the place.
+	observations : { echo : [NoEcho, InBlock(U64), InRow], shown : List(ShownChange), shown_nodes : Dict(U32, {}) },
 	fx : Fx,
 	probe : Probe,
 }
@@ -4050,7 +4053,7 @@ orphan_ids = |orphans| orphans.map(|orphan| orphan.id)
 ## nodes as they are stored, then each child, opened with the reads the
 ## block tests a pass against.
 describe_block : Block(ctx), ctx, Tx -> Tx
-describe_block = |{ holes, handlers: _, children, child_reads, child_top: _, nodes, tops: _, reads }, env, tx| {
+describe_block = |{ holes, handlers: _, children, child_facts, nodes, tops: _, reads, readers: _ }, env, tx| {
 	var $tx = probe_note(probe_note(tx, BlockReads(reads)), NodesHeld(nodes))
 	for hole in holes {
 		$tx = probe_note($tx, HoleHeld({ node: hole.node, mask: hole.mask, dirty: hole.dirty, last: last_text(hole.last) }))
@@ -4059,7 +4062,7 @@ describe_block = |{ holes, handlers: _, children, child_reads, child_top: _, nod
 	var $j = 0.U64
 	while $j < $ks.len() {
 		{ list, prev } = $ks.replace($j, noop({})) ?? crash "internal: Core.describe_block: child"
-		(_, _, t1) = call(prev, env, Describe, probe_note($tx, ChildAt({ index: $j, reads: child_reads.get($j) ?? Sig.empty })))
+		(_, _, t1) = call(prev, env, Describe, probe_note($tx, ChildAt({ index: $j, reads: child_facts.get($j).map_ok(|child| child.reads) ?? Sig.empty })))
 		$tx = probe_note(t1, Close)
 		$ks = list
 		$j = $j + 1
@@ -4129,10 +4132,9 @@ fx_counters = |Core.App.(AppBody.({ tx, .. }))| {
 w_service_commands : U64
 w_service_commands = 40
 
-## Readers a pass went over to find the ones a write reaches: the holes and
-## child sites of each block it refreshes, and the template holes and nested
-## sites of each row it settles (design.md, "Work assertions"). Each loop adds
-## its readers once, after it.
+## Readers a pass went over to find the ones a write reaches, those tested by
+## their mask and those put in order from an index (design.md, "Work
+## assertions"). Each loop adds its readers once, after it.
 w_readers_tested : U64
 w_readers_tested = 57
 
@@ -4267,11 +4269,15 @@ Block(ctx) : {
 	holes : List(Hole(ctx)),
 	handlers : List(RoutedHandler(ctx)),
 	children : List(Inst(ctx)),
-	child_reads : List(Sig.Mask),
-	child_top : List(Bool),
+	# Of each child, what its subtree reads, and whether its nodes are
+	# among the block's top ones.
+	child_facts : List({ reads : Sig.Mask, top : Bool }),
 	nodes : List(U32),
 	tops : List(U32),
 	reads : Sig.Mask,
+	# Where the block's readers are, its holes first and then its children:
+	# made once when the block has mounted (`with_readers`).
+	readers : Readers,
 }
 
 ## ------------------------------------------------------------------
@@ -4524,7 +4530,7 @@ free_site = |{ cmds, next, free, routes, work, paths, site_free, observations, f
 ## ------------------------------------------------------------------
 ## Blocks: the static content of one non-each site, flattened at mount.
 empty_block : {} -> Block(ctx)
-empty_block = |_| { holes: [], handlers: [], children: [], child_reads: [], child_top: [], nodes: [], tops: [], reads: Sig.empty }
+empty_block = |_| { holes: [], handlers: [], children: [], child_facts: [], nodes: [], tops: [], reads: Sig.empty, readers: Readers.each }
 
 ## ApplyValue can land only a value the renderer actually declared. The
 ## capability is retained with a reference, never a copy of the control's text.
@@ -4904,7 +4910,7 @@ check_reports = |attrs, kids, tag, path, describe| {
 mount_elem : Block(ctx), ctx, Elem(ctx), Elem(ctx), U64, List(U32), U32, U32, Bool, Bool, Scope, Tx -> (Block(ctx), Tx)
 mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sole, scope, tx| {
 	block = match taken {
-		{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } => { holes, handlers, children, child_reads, child_top, nodes, tops, reads }
+		{ holes, handlers, children, child_facts, nodes, tops, reads, readers } => { holes, handlers, children, child_facts, nodes, tops, reads, readers }
 	}
 	at = if (top) before else 0
 	match elem {
@@ -5055,27 +5061,41 @@ mount_handler = |block, ev, handler, id, path, tx| {
 ## records across modules. The `row-mount-scaling` gate holds it.
 add_node : Block(ctx), U32, Bool -> Block(ctx)
 add_node = |block, id, top| match block {
-	{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } => { holes, handlers, children, child_reads, child_top, nodes: nodes.append(id), tops: if (top) tops.append(id) else tops, reads }
+	{ holes, handlers, children, child_facts, nodes, tops, reads, readers } => { holes, handlers, children, child_facts, nodes: nodes.append(id), tops: if (top) tops.append(id) else tops, reads, readers }
 }
 
 add_hole : Block(ctx), Hole(ctx) -> Block(ctx)
-add_hole = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, hole| {
+add_hole = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, hole| {
 	m = hole.mask
-	{ holes: holes.append(hole), handlers, children, child_reads, child_top, nodes, tops, reads: Sig.mask_or(reads, m) }
+	{ holes: holes.append(hole), handlers, children, child_facts, nodes, tops, reads: Sig.mask_or(reads, m), readers }
 }
 
 add_handler : Block(ctx), RoutedHandler(ctx) -> Block(ctx)
-add_handler = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, h| {
-	{ holes, handlers: handlers.append(h), children, child_reads, child_top, nodes, tops, reads }
+add_handler = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, h| {
+	{ holes, handlers: handlers.append(h), children, child_facts, nodes, tops, reads, readers }
 }
 
 add_child : Block(ctx), Inst(ctx), Sig.Mask, Bool -> Block(ctx)
-add_child = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, inst, r, top| {
-	{ holes, handlers, children: children.append(inst), child_reads: child_reads.append(r), child_top: child_top.append(top), nodes, tops, reads: Sig.mask_or(reads, r) }
+add_child = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, inst, r, top| {
+	{ holes, handlers, children: children.append(inst), child_facts: child_facts.append({ reads: r, top }), nodes, tops, reads: Sig.mask_or(reads, r), readers }
 }
 
 mount_block : ctx, Elem(ctx), U64, List(U32), U32, U32, Scope, Tx -> (Block(ctx), Tx)
-mount_block = |env, elem, depth, path, parent, before, scope, tx| mount_elem(empty_block({}), env, elem, elem, depth, path, parent, before, True, False, scope, tx)
+mount_block = |env, elem, depth, path, parent, before, scope, tx| {
+	(block, mounted) = mount_elem(empty_block({}), env, elem, elem, depth, path, parent, before, True, False, scope, tx)
+	(with_readers(block, depth), mounted)
+}
+
+## A mounted block with the index of its readers. Their masks never change:
+## a site keeps its place and its reads whatever it shows. No pass that
+## reaches the block carries a layer below its own.
+with_readers : Block(ctx), U64 -> Block(ctx)
+with_readers = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers: _ }, depth| {
+	count = holes.len()
+	mask_at = |at| if (at < count) holes.get(at).map_ok(|hole| hole.mask) ?? Sig.empty else child_facts.get(at - count).map_ok(|child| child.reads) ?? Sig.empty
+	readers = Readers.over(count + child_facts.len(), Sig.mask_or(Sig.upto(depth), Sig.all_cells), mask_at)
+	{ holes, handlers, children, child_facts, nodes, tops, reads, readers }
+}
 
 noop : {} -> Inst(ctx)
 noop = |_| Inst(
@@ -5110,26 +5130,36 @@ call = |inst, env, msg, tx| match inst {
 }
 
 ## Re-evaluate the holes that read a changed layer, then descend into the
-## children whose subtrees read one. The settle check (`Check`) re-evaluates
-## every hole and descends into every child, whatever the masks say.
+## children whose subtrees read one: in a wide block only those its index
+## names, so the width of the block costs nothing. The settle check
+## (`Check`) re-evaluates every hole and descends into every child,
+## whatever the masks and the index say.
 refresh : Block(ctx), ctx, Sig.Pass, Tx -> (Block(ctx), Tx)
-refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, env, pass, tx| {
+refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, env, pass, tx| {
 	(all, mask) = match pass {
 		Turn(m) => (Bool.False, m)
 		Check => (Bool.True, Sig.every)
 	}
+	{ selection, steps } = if (all) { selection: Everybody, steps: 0 } else Readers.select(readers, mask)
+	# The turn's echo, when it is one of this block's holes.
+	owed = match tx.observations.echo {
+		InBlock(at) => if (holes.get(at).map_ok(|hole| hole.dirty) ?? False) at else Readers.beyond
+		_ => Readers.beyond
+	}
 	var $holes = holes
 	var $tx = tx
-	var $i = 0.U64
-	while $i < $holes.len() {
-		hm = $holes.get($i).map_ok(|h| h.mask) ?? Sig.empty
-		if all or Sig.intersects(hm, mask) or ($holes.get($i).map_ok(|hole| hole.dirty) ?? False) {
-			{ list, prev } = $holes.replace($i, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: Core.refresh: hole"
+	var $tested = steps
+	var $here = Readers.first(selection, owed)
+	while $here.at < $holes.len() {
+		at = $here.at
+		hm = $holes.get(at).map_ok(|h| h.mask) ?? Sig.empty
+		if all or Sig.intersects(hm, mask) or at == owed {
+			{ list, prev } = $holes.replace(at, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: Core.refresh: hole"
 			{ node, mask: m, attr, reference, property, read, last, dirty: _ } = prev
 			v = read(env)
-			t1 = probe_note(count_evals($tx, 1), Evaluated({ node, hole: $i, carried: mask, kept: v == last }))
+			t1 = probe_note(count_evals($tx, 1), Evaluated({ node, hole: at, carried: mask, kept: v == last }))
 			if v == last {
-				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last, dirty: False }) ?? crash "internal: Core.refresh: hole"
+				$holes = list.set(at, { node, mask: m, attr, reference, property, read, last, dirty: False }) ?? crash "internal: Core.refresh: hole"
 				$tx = t1
 			} else {
 				$tx = if property != 0 {
@@ -5141,24 +5171,26 @@ refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, rea
 						Attribute(name) => emit_op(t1, 9, |c| put_presence(put_attribute_name(put_u32(c, node), name), v))
 					}
 				}
-				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
+				$holes = list.set(at, { node, mask: m, attr, reference, property, read, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
 			}
 		}
-		$i = $i + 1
+		$tested = $tested + 1
+		$here = Readers.next(selection, owed, $here)
 	}
 	var $kids = children
-	var $j = 0.U64
-	while $j < $kids.len() {
-		r = child_reads.get($j) ?? Sig.empty
+	while $here.at - $holes.len() < $kids.len() {
+		at = $here.at - $holes.len()
+		r = child_facts.get(at).map_ok(|child| child.reads) ?? Sig.empty
 		if all or Sig.intersects(r, mask) {
-			{ list, prev } = $kids.replace($j, noop({})) ?? crash "internal: Core.refresh: child"
-			(next, _, t2) = call(prev, env, Changed(pass), probe_note($tx, Entered($j)))
-			$kids = list.set($j, next) ?? crash "internal: Core.refresh: child"
+			{ list, prev } = $kids.replace(at, noop({})) ?? crash "internal: Core.refresh: child"
+			(next, _, t2) = call(prev, env, Changed(pass), probe_note($tx, Entered(at)))
+			$kids = list.set(at, next) ?? crash "internal: Core.refresh: child"
 			$tx = probe_note(t2, Left)
 		}
-		$j = $j + 1
+		$tested = $tested + 1
+		$here = Readers.next(selection, owed, $here)
 	}
-	({ holes: $holes, handlers, children: $kids, child_reads, child_top, nodes, tops, reads }, bump($tx, w_readers_tested, $i + $j))
+	({ holes: $holes, handlers, children: $kids, child_facts, nodes, tops, reads, readers }, bump($tx, w_readers_tested, $tested))
 }
 
 ## Route an event down the site path; the owning block runs the handler.
@@ -5198,11 +5230,11 @@ fire_leaf = |block, env, h, payload, site, tx| {
 				Echo(echo) => {
 					open = (open_kind.decode)(payload, site)
 					value = if (open) echo.showing else if (echo.property == 6) "hidden" else "false"
-					{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } = block
+					{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
 					{ list, prev } = holes.replace(echo.hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
 					next = { ..prev, last: Present(value), dirty: True }
 					fact = shown_fact(tx, prev.node, 256, echo.property, value)
-					({ holes: list.set(echo.hole, next) ?? crash "internal: paired shown hole", handlers, children, child_reads, child_top, nodes, tops, reads }, OpenState(open), { ..fact, observations: { ..fact.observations, echo: True } })
+					({ holes: list.set(echo.hole, next) ?? crash "internal: paired shown hole", handlers, children, child_facts, nodes, tops, reads, readers }, OpenState(open), { ..fact, observations: { ..fact.observations, echo: InBlock(echo.hole) } })
 				}
 			}
 			(next, wrote) = (handler.run)(env, prepared, site)
@@ -5242,23 +5274,23 @@ bind_row_echo = |handler, holes| match handler.echo {
 fire_kid : Block(ctx), ctx, List(U32), U64, U32, Payload, Tx -> (Block(ctx), Out(ctx), Tx)
 fire_kid = |block, env, path, pos, h, payload, tx| {
 	k = (path.get(pos) ?? 0).to_u64()
-	{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } = block
+	{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
 	{ list, prev } = children.replace(k, noop({})) ?? crash "internal: Core.fire_kid: child"
 	(next, out, tx1) = call(prev, env, Fire(path, pos + 1, h, payload), probe_note(tx, Entered(k)))
-	({ holes, handlers, children: list.set(k, next) ?? crash "internal: Core.fire_kid: child", child_reads, child_top, nodes, tops, reads }, out, probe_note(tx1, Left))
+	({ holes, handlers, children: list.set(k, next) ?? crash "internal: Core.fire_kid: child", child_facts, nodes, tops, reads, readers }, out, probe_note(tx1, Left))
 }
 
 ## Dispose a block's children (and its nodes); returns the orphans its
 ## nested sites left, typed by this block's environment.
 dispose_block : Block(ctx), ctx, Bool, Tx -> (List(Orphan(ctx)), Tx)
 dispose_block = |block, env, remove, tx| match block {
-	{ holes: _, handlers: _, children, child_reads: _, child_top, nodes, tops, reads: _ } => {
+	{ holes: _, handlers: _, children, child_facts, nodes, tops, reads: _, readers: _ } => {
 		var $tx = tx
 		var $j = 0.U64
 		var $ks = children
 		var $orph = []
 		while $j < $ks.len() {
-			kid_top = child_top.get($j) ?? False
+			kid_top = child_facts.get($j).map_ok(|child| child.top) ?? False
 			(list, prev) = match $ks.replace($j, noop({})) {
 				Ok(r) => (r.list, r.prev)
 				Err(_) => crash "internal: Core.dispose_block: child"
@@ -6306,6 +6338,8 @@ EachCfg(r, key) : {
 	dynamic : Bool,
 	outer_mask : Sig.Mask,
 	sel_mask : Sig.Mask,
+	# Where the readers among the template's holes are, for every row.
+	readers : Readers,
 }
 
 ## The live shown addresses of a row retain show-intent order. Exact command
@@ -6483,7 +6517,7 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match handler.echo {
 		} else {
 			dirty
 		}
-		({ items, keys, order, free, index, lasts: lasts2, kids, binds, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, OpenState(open), { ..t2, observations: { ..t2.observations, echo: True } })
+		({ items, keys, order, free, index, lasts: lasts2, kids, binds, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, OpenState(open), { ..t2, observations: { ..t2.observations, echo: InRow } })
 	}
 }
 
@@ -7165,6 +7199,16 @@ placed_order = |{ at: _, cols, order, tx, updated, tail, placed, created: _, has
 	(set_order(cols, $order), bump(tx, w_rows_updated, updated))
 }
 
+## The index of a row template's holes. The rows of a site share it.
+template_readers : List(RHole(r)), U64 -> Readers
+template_readers = |holes, depth| {
+	mask_at = |at| match holes.get(at) {
+		Ok(hole) => if (hole.live) Sig.mask_or(hole.mask, hole.smask) else Sig.empty
+		Err(_) => Sig.empty
+	}
+	Readers.over(holes.len(), Sig.mask_or(Sig.upto(depth), Sig.all_cells), mask_at)
+}
+
 ## Evaluate the marked holes of the dirty rows and forward changes to
 ## their nested sites. A row's marks are the bits its own layer and the
 ## layers above it changed by, so a turn's nested sites get a pass of
@@ -7195,35 +7239,39 @@ settle = |cfg, cols, env, pass, tx| {
 		row_env = env(key, item)
 		node = rnodes.get(si) ?? crash "internal: row node"
 		$tx = probe_note($tx, EnteredRow(slot))
-		var $hi = 0.U64
-		for hole in cfg.plan.holes {
-			echo_dirty = match pending_echo {
-				NoEcho => False
-				Echo(e) => e.slot == slot and e.hole == $hi
-			}
-			if hole.live and (echo_dirty or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), m)) {
+		owed = match pending_echo {
+			NoEcho => Readers.beyond
+			Echo(e) => if (e.slot == slot) e.hole else Readers.beyond
+		}
+		{ selection, steps } = if (pass == Check) { selection: Everybody, steps: 0 } else Readers.select(cfg.readers, m)
+		$tested = $tested + steps
+		var $here = Readers.first(selection, owed)
+		while $here.at < cfg.plan.holes.len() {
+			hi = $here.at
+			hole = cfg.plan.holes.get(hi) ?? crash "internal: Core.settle: hole"
+			if hole.live and (hi == owed or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), m)) {
 				v = (hole.read)(row_env)
 				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.settle: lasts"
 				old = prev.get(si) ?? crash "internal: missing row hole observation"
 				$evals = $evals + 1
-				$tx = probe_note($tx, Evaluated({ node, hole: $hi, carried: m, kept: v == old }))
+				$tx = probe_note($tx, Evaluated({ node, hole: hi, carried: m, kept: v == old }))
 				if v == old {
 					$lasts = list.set(hole.col, prev) ?? crash "internal: Core.settle: lasts"
 				} else {
 					if hole.kind == 5 {
 						id = (binds.get(si) ?? []).get(cfg.plan.mounts.len() + hole.ctl) ?? crash "internal: reference binding"
-						$tx = with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path: cfg.path.concat([slot, $hi.to_u32_wrap()]) }), { name: observed_text(v), node: id, path: cfg.path.concat([slot, $hi.to_u32_wrap()]), value_control: hole.value_control }))
+						$tx = with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path: cfg.path.concat([slot, hi.to_u32_wrap()]) }), { name: observed_text(v), node: id, path: cfg.path.concat([slot, hi.to_u32_wrap()]), value_control: hole.value_control }))
 					} else {
 						op = if (hole.kind == 1) 2 else if (hole.kind == 6) 22 else 3
-						hidx = $hi.to_u8_wrap()
-						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(hidx), v) else put_str(put_u32(c, node).append(hidx), observed_text(v))), node, $hi.to_u16_wrap(), hole.property, v)
+						hidx = hi.to_u8_wrap()
+						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(hidx), v) else put_str(put_u32(c, node).append(hidx), observed_text(v))), node, hi.to_u16_wrap(), hole.property, v)
 					}
 					$lasts = list.set(hole.col, prev.set(si, v) ?? crash "internal: Core.settle: lasts") ?? crash "internal: Core.settle: lasts"
 				}
 			}
-			$hi = $hi + 1
+			$tested = $tested + 1
+			$here = Readers.next(selection, owed, $here)
 		}
-		$tested = $tested + $hi
 		kid_pass = match pass {
 			Check => Check
 			Turn(_) => Turn(m)
@@ -7257,10 +7305,10 @@ settle = |cfg, cols, env, pass, tx| {
 ## drawn when they are as many or it cannot tell. A site with no rows
 ## drawn has no row context to read the selection through, so its
 ## selectors start again and observe the first row placed.
-select_changed : EachCfg(r, find), Cols(r, item), (Str, item -> r), (Cols(r, item), r -> Try(U32, [Missing])), Sig.Pass -> Cols(r, item)
-select_changed = |cfg, cols, env, find, pass| {
+select_changed : EachCfg(r, find), Cols(r, item), (Str, item -> r), (Cols(r, item), r -> Try(U32, [Missing])), Sig.Pass, Tx -> (Cols(r, item), Tx)
+select_changed = |cfg, cols, env, find, pass, tx| {
 	match cols.order.first() {
-		Err(_) => with_sels(cols, plan_selectors(cfg.plan), False)
+		Err(_) => (with_sels(cols, plan_selectors(cfg.plan), False), bump(tx, w_readers_tested, cfg.plan.holes.len()))
 		Ok(s0) => {
 			key0 = cols.keys.get(s0.to_u64()) ?? crash "internal: Core.select_changed: key"
 			item0 = cols.items.get(s0.to_u64()) ?? crash "internal: Core.select_changed: item"
@@ -7270,15 +7318,22 @@ select_changed = |cfg, cols, env, find, pass| {
 			(taken, sels) = take_sels(cols)
 			var $cols = taken
 			var $sels = sels
-			var $hi = 0.U64
-			for hole in cfg.plan.holes {
+			{ selection, steps } = match pass {
+				Check => { selection: Everybody, steps: 0 }
+				Turn(mask) => Readers.select(cfg.readers, mask)
+			}
+			var $tested = steps
+			var $here = Readers.first(selection, Readers.beyond)
+			while $here.at < cfg.plan.holes.len() {
+				hi = $here.at
+				hole = cfg.plan.holes.get(hi) ?? crash "internal: Core.select_changed: hole"
 				if Sig.meets(pass, hole.smask) {
 					if known {
-						{ list, prev } = $sels.replace($hi, no_selector({})) ?? crash "internal: a selector hole without its selector"
+						{ list, prev } = $sels.replace(hi, no_selector({})) ?? crash "internal: a selector hole without its selector"
 						Selector({ changed, .. }) = prev
 						held = $cols
 						(marks, next) = changed(probe, { count, slot: |row| find(held, row) })
-						$sels = list.set($hi, next) ?? crash "internal: a selector hole without its selector"
+						$sels = list.set(hi, next) ?? crash "internal: a selector hole without its selector"
 						$cols = match marks {
 							All => mark_all($cols, hole.smask)
 							Slots(slots) => slots.fold($cols, |acc, slot| mark(acc, slot, hole.smask))
@@ -7286,12 +7341,13 @@ select_changed = |cfg, cols, env, find, pass| {
 					} else {
 						# Unknown previous selection: every row may be stale.
 						$cols = mark_all($cols, hole.smask)
-						$sels = $sels.set($hi, observe_selector(hole.selector, probe)) ?? crash "internal: a selector hole without its selector"
+						$sels = $sels.set(hi, observe_selector(hole.selector, probe)) ?? crash "internal: a selector hole without its selector"
 					}
 				}
-				$hi = $hi + 1
+				$tested = $tested + 1
+				$here = Readers.next(selection, Readers.beyond, $here)
 			}
-			with_sels($cols, $sels, True)
+			(with_sels($cols, $sels, True), bump(tx, w_readers_tested, $tested))
 		}
 	}
 }
@@ -7450,12 +7506,12 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					# locally, so the settle check reaches into them whole.
 					full = row_marks(pass, Sig.mask_or(cfg.outer_mask, cols.kid_mask), cfg.depth)
 					c1 = if (Sig.any_bit(full)) mark_all(cols, full) else cols
-					c2 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c1, mk, each_find, pass) else c1
+					(c2, marked) = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c1, mk, each_find, pass, tx) else (c1, tx)
 					(c3, t1) = if Sig.meets(pass, eff_mask(rows)) {
 						list = (rows.read)(env)
-						reconcile(cfg, c2, mk, list, count_evals(tx, 1))
+						reconcile(cfg, c2, mk, list, count_evals(marked, 1))
 					} else {
-						(c2, tx)
+						(c2, marked)
 					}
 					(c4, t4) = settle(cfg, c3, mk, pass, t1)
 					(c5, orph) = take_dropped(c4, cfg.depth)
@@ -7611,7 +7667,7 @@ view_site = |source, parts, template| reporting(
 				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
 				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
 				q = (parts.query.read)(env)
 				window = (parts.window.read)(env)
 				rows = get(env)
@@ -7982,7 +8038,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					# a row that leaves drops its mark, one that enters is
 					# evaluated once, at creation, and observes the selection.
 					found = slots
-					c1 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c0, mk, |_, row| view_find(found, row.key), pass) else c0
+					(c1, marked) = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c0, mk, |_, row| view_find(found, row.key), pass, tx) else (c0, tx)
 					parts = shows.parts
 					window = (parts.window_of)(view)
 					kept = (parts.kept)(view)
@@ -7999,7 +8055,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					q2 = if (names_query) (parts.query.read)(env) else q
 					w2 = if (names_window) (parts.window.read)(env) else window
 					draws = reached or (names_query and q2 != q) or (names_window and w2 != window)
-					t1 = count_evals(tx, placed + view_read(names_query) + view_read(names_window))
+					t1 = count_evals(marked, placed + view_read(names_query) + view_read(names_window))
 					(v2, changes, t2) = if !draws {
 						(v1, touched.map(|key| Changed(key)), t1)
 					} else {
@@ -9823,7 +9879,7 @@ start_batch = |{ cmds, next, free, routes, work, paths, site_free, observations,
 }
 
 new_tx : List(U8) -> Tx
-new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: work_zero, paths: [[]], site_free: [], observations: { echo: False, shown: [], shown_nodes: Dict.empty() }, fx: fx_empty, probe: Quiet }
+new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: work_zero, paths: [[]], site_free: [], observations: { echo: NoEcho, shown: [], shown_nodes: Dict.empty() }, fx: fx_empty, probe: Quiet }
 
 ## One turn: fire down `path`; then the root's Changed pass for the cells
 ## the event wrote, which the layers it wrote with them join where the
@@ -9846,7 +9902,7 @@ turn = |Core.App.(AppBody.({ store, root, tx, programs })), path, h, payload| ma
 fired_turn : Inst(Root(st)), Out(Root(st)), Tx, List(U32), U32, Catalogue -> App(st)
 fired_turn = |root2, out, tx2, path, h, programs| {
 	(env2, writes) = root_env_answer(out)
-	force = tx2.observations.echo
+	force = tx2.observations.echo != NoEcho
 	{ pass, walk } = Sig.at_root(writes)
 	match pass {
 		# The root's pass is for cells (design.md, "One turn"). A turn that
@@ -9885,7 +9941,7 @@ flush_turn = |incoming, programs| {
 	on = guard.live > 0
 	tx = if (on == guard.emitted) incoming else emit_op(with_fx(incoming, |fx| { ..fx, guard: { live: guard.live, emitted: on } }), 25, |bytes| bytes.append(if (on) 1 else 0))
 	if tx.fx.focus.is_empty() {
-		{ ..tx, observations: { echo: False, shown: if (tx.observations.shown.is_empty()) tx.observations.shown else [], shown_nodes: tx.observations.shown_nodes } }
+		{ ..tx, observations: { echo: NoEcho, shown: if (tx.observations.shown.is_empty()) tx.observations.shown else [], shown_nodes: tx.observations.shown_nodes } }
 	} else {
 		reqs = tx.fx.focus
 		for check in reqs {
@@ -9935,7 +9991,7 @@ flush_turn = |incoming, programs| {
 				Drift(_) | CheckRef(_) => {}
 			}
 		}
-		{ ..$tx, observations: { echo: False, shown: if ($tx.observations.shown.is_empty()) $tx.observations.shown else [], shown_nodes: $tx.observations.shown_nodes } }
+		{ ..$tx, observations: { echo: NoEcho, shown: if ($tx.observations.shown.is_empty()) $tx.observations.shown else [], shown_nodes: $tx.observations.shown_nodes } }
 	}
 }
 

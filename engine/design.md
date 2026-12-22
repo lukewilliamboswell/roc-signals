@@ -249,6 +249,37 @@ second would be dropped without a word. Two things that must both happen are
 one handler made with `also` (see
 [Values, Handlers, and Coordinated State](#values-handlers-and-coordinated-state)).
 
+### The index of a block's readers
+
+A block names its readers by position: its holes first, then its children. A
+row template does the same with its holes, for all of its rows. What a reader
+reads never changes once it is mounted, so `engine/Readers.roc` builds an
+index then and no turn writes it. For each bit that some reader has, it holds
+the positions of its readers in ascending order. A pass visits only those,
+in the order in which a scan of every mask would find them.
+
+| Work | Cost, for W readers that read R bits in all |
+|---|---|
+| Build the index, once at mount | O(W + R), and four bytes for each bit a reader reads |
+| Find the readers of one bit | O(1), then each reader once |
+| Find the P readers of B bits | O(P log B): their positions are merged, two runs at a time, then each reader once |
+| A write whose merge would cost W or more | O(W): every mask is tested, as without an index |
+
+**A block of 32 readers or fewer has no index.** A pass over the index costs
+about as much as testing six readers, and building one costs about as much as
+twenty passes save. Most blocks are small, mounted often and written seldom,
+so a small block pays for an empty tag and tests each reader.
+
+The settle check evaluates every hole and enters every child, whatever the
+masks and the index say, so a reader that a pass missed is found there.
+`fuzz/block-readers` compares a page that is scanned with the same page
+indexed. `fuzz/cell-turn-scaling` holds the readers a turn goes over, with the
+steps of a merge among them, and `fuzz/row-mount-scaling` holds what a mount
+of readers requests at three widths.
+
+The nested sites of a row are all entered when a write meets what any of them
+reads. Their number is bounded by the template and does not follow the rows.
+
 ### Keyed lists: templates and typed columns
 
 `each(rows, key, template)` draws a list that is a plain value, and it has
@@ -1164,7 +1195,7 @@ Every external input — a DOM event or an effect result — is one *turn*:
 4. **Changed pass.** If the turn wrote cells, the instance moves the store into one root `Changed`
    pass with their signature. Each site refreshes the holes that read
    something in it and descends only into children that read something in
-   it. When the pass reaches the site of a layer that waits, the layer
+   it ([The index of a block's readers](#the-index-of-a-blocks-readers)). When the pass reaches the site of a layer that waits, the layer
    joins it: the site adds its own layer to what the pass carries, for its
    own subtree. A table view site reads its table's changes here, with its query
    and its window, and changes the rows it draws once. A waiting layer the
@@ -1422,8 +1453,8 @@ keys a turn wrote in a table.
 | Route an event to its handler | O(path depth) | scanning nodes or sites |
 | Dispatch a document key | O(live document-key handlers), at most 32; matching is linear in the keymap inspected | scanning nodes or scopes |
 | Build a pointer's zone payload | One browser hit test, then O(ancestor depth) to the nearest zone | scanning every zone or keeping a registry of zone values |
-| Write a local state | O(R) evaluations, plus the static structure on the path to them, all inside that state's subtree | visiting the readers of a sibling state |
-| Write a store cell | O(R) evaluations, plus the static structure on the path to them, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
+| Write a local state | O(R) evaluations, plus the blocks and rows on the path to them, all inside that state's subtree. A block or a row template of more than 32 readers visits only the readers of the write; a smaller one tests each | visiting the readers of a sibling state; work that follows the width of a block or a row; writing an index in a turn |
+| Write a store cell | O(R) evaluations, plus the blocks and rows on the path to them, visited as for a local state, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
 | Write several things in one event (`also`) | One evaluation of each reader of any of them, O(R) over them all, plus a walk of the event's path, O(path depth), for a written layer the pass did not reach | evaluating a reader of two of them twice; visiting the readers of a sibling layer at a written layer's depth |
 | Apply a decision's list | O(writes), plus a check of each replacing write against the writes before it | declaring the write set apart from the list |
 | Keyed selection change (`keyed`, `keyed_maybe`) | 2 rows re-evaluated, found by two lookups in the site's index | O(L) or O(W) row re-evaluation |

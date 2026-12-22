@@ -4382,7 +4382,7 @@ metric: soak plateaus assert it.
 | `set_value`, `set_checked` | Control state the engine set: `PROP` and `HPROP` for the `value` / `checked` rows, and `INST` property holes of those rows |
 | `patches_emitted` | DOM commands (opcodes 1–12 and `PROP`/`HPROP`, 21–22) |
 | `derived_calls_into_roc` | Signal reads the engine makes to propagate, one for each call of a signal's reader however many signals it combines (a `map2`, a record of signals or an interpolated text is one). At mount: each hole, a text, attribute, property or reference given as a signal, even one that reads nothing (a key handler's keymap is a property hole, read once as its element is built, though a constant keymap reads no layer); a literal is not a hole, and the authoring API makes a constant text, attribute or property one, the condition of a `when`, the value of a `switch`, the key of a `remount_on`, a placeholder's readiness, the input of a `derive` or a `resource`, the list of an `each`, the watched value of every effect site (`watch_changes` and `on_post` included, though they issue nothing then) and the value of a `guard_leave`. In a pass, each of those again where its signature meets what the pass carries, and each hole a browser echo marked; a placeholder's readiness again on its activation. A row created by a mount, a reconciliation or a view's window: each varying hole of its template once (a constant property, a handler and a nested site's anchor count none; the nested site counts its own). A kept row marked by the turn: each of its live holes that reads what marked it (the row, an outer layer or its selection), and a hole a browser echo marked. A cleanup's value when its scope is disposed. A table view: each read of its query or its window (both at mount; in a pass, each whose signature meets what the pass carries) and each row it places with the query's `keep` and `sort`, one for the pair: every row of the table at mount and for a rebuild (missed writes, a whole rewrite, changes large next to the table), one for each side of a written key it absorbs on which the row exists (two for an update, one for an insert or a removal), and every row of the table again when the query changed to an unequal value. Not counted: an `each` site's key function, key and item comparisons, the per-row value of a keyed selection, handlers, decisions and their readings (`handle_by`, `react_by`), plans, reactions, reducers, `pending` and `resolve`, a `keep_current` orphan's question, a table view's comparisons, and the settle check, whose pass runs on a copy whose counters are dropped |
-| `readers_tested` | Readers a pass went over to find those a write reaches. A refreshed block adds its holes and its child sites; a settled row adds its template's holes and, when it enters them, its nested sites. It counts what the engine looked at, and `derived_calls_into_roc` what it then evaluated. A mount, and a site with no row to settle, add none |
+| `readers_tested` | Readers a pass went over to find those a write reaches. In a block, and in the holes of a row's template, those are all of its readers when it has 32 or fewer or a scan costs less, and otherwise the readers its index names ([The index of a block's readers](engine/design.md#the-index-of-a-blocks-readers)). When a write concerns several bits, the positions merged count as well, once each time they are gone over, so a costly merge shows. A settled row adds its nested sites when it enters them, and a site whose keyed selection changed adds the template holes it goes over to find the selections. It counts what the engine looked at, and `derived_calls_into_roc` what it then evaluated. A mount, and a site with no row to settle, add none |
 | `scopes_created` / `scopes_disposed` | Scopes mounted / disposed: `when` and `switch` branches, `remount_on` bodies, and the rows of `each` and table view sites |
 | `dirty_source_roots` | What a turn wrote: one for each cell, and one for each layer when its readers are refreshed, whether its site started the pass, joined it or was reached by the walk after it (a layer disposed before then counts none; a `resource` answer that folds to an equal value writes none, and a decision that returns no write counts nothing) |
 | `each_key_hashes` / `each_key_compares` | Keys hashed and full-key comparisons made by keyed reconciliation (lookups and inserts; a key hashed for a lookup is not hashed again to insert it, and a removal uses the stored hash) |
@@ -4534,6 +4534,14 @@ know nothing of the platform.
   live guard reads true, and the spec, wire and port formats. Every target
   that drives the engine runs the settle check after every step. Their
   oracles, not their inputs, carry the value.
+- **Generated block readers** (`fuzz/block-readers`) read any of five cells,
+  which lie in all four cell words of a read signature, and the scope they are
+  drawn in, in a block and in the rows of a table view, where some also read
+  whether their row is the one picked. Each page is mounted twice, once with forty more readers of a cell
+  that nothing writes, so one block tests its readers and the other finds
+  them in its index. Every turn must draw the same bytes and evaluate as
+  many closures on both, after another row is picked and after a popover's
+  report is refused as well.
 - **Generated structure** (`fuzz/structure`) decodes bytes into a site tree
   over every site kind, bounded in depth and size, and a session of clicks
   and timer and worker-job answers over it, so the settle check meets
@@ -4720,7 +4728,8 @@ know nothing of the platform.
   cell and a local state (beside unrelated static siblings, table view
   rows and readers of other cells, and a cell holding a large list written
   at one element), of routing (down n nested sites and past n sibling
-  sites), of a written layer whose block holds n child sites, of one
+  sites), of two cells whose readers overlap in a block of n others, of a
+  written layer whose block holds n child sites, of one
   written row whose template has n holes and of a cell each of n rows reads, of a
   decision of k writes and of two writes of one event (two cells; a local
   state and a cell through `also`) read together by `derive`s and texts.

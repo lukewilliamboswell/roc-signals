@@ -28,7 +28,8 @@
 ## a written layer, what a site hands up, what an orphan's write may still
 ## touch, which tables' turns end. A refresh pass is then driven by the
 ## signature of what a site settles, and costs one fixed-width bitwise test
-## per hole.
+## for each reader it goes over: every one of a small block, and in a wide one
+## those its index names (`engine/Readers.roc`).
 ##
 ## Everything here is pure and shares nothing with the sites, so the
 ## `fuzz/masks` target checks it directly against exact sets.
