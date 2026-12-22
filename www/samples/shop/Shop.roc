@@ -23,6 +23,12 @@ Shop := [CornerShop].{
 	)
 
 	## The store's cells.
+	cells : {
+		basket : Cart.Basket(_),
+		notice : Engine.Cell(_, Str),
+		orders : Engine.Cell(_, U64),
+		sending : Engine.Cell(_, Engine.Outbox(U64)),
+	}
 	cells = Shop.store.cells()
 
 	program : Engine.Program

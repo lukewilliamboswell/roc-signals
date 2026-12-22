@@ -78,6 +78,19 @@ ReadingList := [Books].{
 	)
 
 	## The store's cells.
+	cells : {
+		books : Engine.Cell(_, Table(Str, BookStorage.Book)),
+		copy : Engine.Cell(_, Copy),
+		showing : Engine.Cell(_, Showing),
+		form : Engine.Cell(_, BookStorage.NewBook),
+		stamping : Engine.Cell(_, Engine.Outbox(BookStorage.NewBook)),
+		adding : Engine.Cell(_, Engine.Outbox(BookStorage.Book)),
+		id_state : Engine.Cell(_, U64),
+		ready : Engine.Cell(_, Bool),
+		clock : Engine.Cell(_, I64),
+		writes : Engine.Cell(_, Engine.Outbox(List(Command))),
+		note : Engine.Cell(_, Str),
+	}
 	cells = ReadingList.store.cells()
 
 	## The live environment starts the document's id stream and supplies

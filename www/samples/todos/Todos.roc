@@ -25,6 +25,11 @@ Todos := [TodoList].{
 	)
 
 	## The store's cells.
+	cells : {
+		todos : Engine.Cell(_, Table(U64, Todo)),
+		next : Engine.Cell(_, U64),
+		draft : Engine.Cell(_, Str),
+	}
 	cells = Todos.store.cells()
 	# endregion store
 

@@ -4,6 +4,9 @@ import pf.Html
 
 store = Engine.store(PreparedPage, Engine.cell(0.I64).map(|count| { count: count }))
 
+cells : {
+	count : Engine.Cell(_, I64),
+}
 cells = store.cells()
 
 # region description

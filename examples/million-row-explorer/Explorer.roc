@@ -149,6 +149,16 @@ Explorer := [Shop].{
 	)
 
 	## The store's cells.
+	cells : {
+		size : Engine.Cell(_, U64),
+		ready : Engine.Cell(_, Bool),
+		shown : Engine.Cell(_, Orders.Filter),
+		asked : Engine.Cell(_, Orders.Filter),
+		flow : Engine.Cell(_, Flow),
+		rate : Engine.Cell(_, U32),
+		live : Engine.Cell(_, LiveOrders),
+		note : Engine.Cell(_, Str),
+	}
 	cells = Explorer.store.cells()
 
 	## Apply the address's size and feed choice together before starting work.

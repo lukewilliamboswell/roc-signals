@@ -61,6 +61,20 @@ AppStore := [Editor].{
 	)
 
 	## The store's cells, handed to the decisions and the page's panels.
+	cells : {
+		source : Engine.Cell(_, Str),
+		revision : Engine.Cell(_, U64),
+		saved_revision : Engine.Cell(_, SavedRevision),
+		elsewhere : Engine.Cell(_, Elsewhere),
+		drafts : Engine.Cell(_, Engine.Outbox({})),
+		saves : Engine.Cell(_, Engine.Outbox({})),
+		copies : Engine.Cell(_, Engine.Outbox(CopyFormat)),
+		apply_source : Engine.Cell(_, Engine.Outbox({})),
+		draft_status : Engine.Cell(_, DraftStatus),
+		copy_status : Engine.Cell(_, CopyStatus),
+		save_status : Engine.Cell(_, DraftStatus),
+		paste_too_large : Engine.Cell(_, Bool),
+	}
 	cells = AppStore.store.cells()
 
 	## A restored session draft wins over the saved document. It starts dirty:

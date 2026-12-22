@@ -36,6 +36,16 @@ LabStore := [Bench].{
 	)
 
 	## The store's cells.
+	cells : {
+		run : Engine.Cell(_, U64),
+		work : {
+			jobs : Engine.Cell(_, Lab.Jobs),
+			refused : Engine.Cell(_, U64),
+			ticks : Engine.Cell(_, U64),
+			save : Engine.Cell(_, Engine.Outbox(File)),
+			reset : Engine.Write(_),
+		},
+	}
 	cells = LabStore.store.cells()
 
 	## Start a run with the parameters as typed, after run `run`; one

@@ -41,6 +41,17 @@ AppStore := [FieldNotes].{
 	)
 
 	## The store's cells.
+	cells : {
+		board : Engine.Cell(_, Notes.Board),
+		draft : Engine.Cell(_, Str),
+		hide_synced : Engine.Cell(_, Bool),
+		clock : Engine.Cell(_, I64),
+		locale : Engine.Cell(_, { zone : Engine.Zone, language : Str }),
+		storage_available : Engine.Cell(_, Bool),
+		ready : Engine.Cell(_, Bool),
+		stamps : Engine.Cell(_, Engine.Outbox(Str)),
+		refreshes : Engine.Cell(_, Engine.Outbox({})),
+	}
 	cells = AppStore.store.cells()
 
 	## Restore the notes together with the environment they need for

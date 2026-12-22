@@ -38,6 +38,10 @@ AppStore := [Converter].{
 	)
 
 	## The store's cells.
+	cells : {
+		source : Engine.Cell(_, Source),
+		format : Engine.Cell(_, Csv.Format),
+	}
 	cells = AppStore.store.cells()
 
 	## The reader chose or dropped files: the first becomes the file to

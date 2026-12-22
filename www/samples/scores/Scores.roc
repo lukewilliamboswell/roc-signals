@@ -48,6 +48,19 @@ Scores := [League].{
 	)
 
 	## The store's cells.
+	cells : {
+		league : {
+			players : Engine.Cell(_, Table(U64, Player)),
+			next : Engine.Cell(_, U64),
+			reset : Engine.Write(_),
+		},
+		listing : Engine.Cell(_, Listing),
+		window : Engine.Cell(_, { start : U64, count : U64 }),
+		scroll_window : Engine.Cell(_, { start : U64, count : U64 }),
+		scrolled : Engine.Cell(_, Bool),
+		picking : Engine.Cell(_, Bool),
+		picked : Engine.Cell(_, Table(U64, {})),
+	}
 	cells = Scores.store.cells()
 	# endregion table
 

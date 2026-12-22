@@ -63,6 +63,16 @@ SheetStore := [Workbook].{
 	)
 
 	## The store's cells.
+	cells : {
+		sheet : Engine.Cell(_, Table(U64, Sheet.Row)),
+		selected : Engine.Cell(_, U64),
+		editing : Engine.Cell(_, Focus),
+		keyboard : Engine.Cell(_, Keyboard),
+		copies : Engine.Cell(_, Engine.Outbox(Selection)),
+		range_status : Engine.Cell(_, Str),
+		mode : Engine.Cell(_, Sheet.Mode),
+		listing : Engine.Cell(_, Sheet.Listing),
+	}
 	cells = SheetStore.store.cells()
 
 	## Both ends of the selection, independent of which rows the view lists.

@@ -36,6 +36,9 @@ written through a `Cell` value. An app describes its store once:
   of another store is a compile error wherever this one is used.
 - `store.cells()` is the record of cells, in the shape of the
   description. The rest of the app reads and writes through `Shop.cells`.
+  Give it its type, with `_` for the store: without one, Roc 0.1.0 makes
+  every cell again at each use of `Shop.cells` in a development or
+  `--opt=size` build. That is a defect that later nightlies fix.
 - `Engine.program_store(config, start, view)` is the program of an app with
   a store: `start` gives the store and `view` the page, each from the boot
   data.

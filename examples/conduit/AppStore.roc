@@ -49,6 +49,15 @@ AppStore := [Conduit].{
 	)
 
 	## The store's cells.
+	cells : {
+		session : Engine.Cell(_, Session),
+		loc : Engine.Cell(_, Str),
+		ready : Engine.Cell(_, Bool),
+		nav : Engine.Cell(_, Engine.Outbox(Str)),
+		incoming : Engine.Cell(_, Session),
+		pages : Engine.Cell(_, Pages.Model),
+		article : Article.Group(_),
+	}
 	cells = AppStore.store.cells()
 
 	jwt_key : Str

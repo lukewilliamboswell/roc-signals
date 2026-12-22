@@ -28,6 +28,10 @@ Steps := [Steps].{
 	)
 	# endregion table
 
+	cells : {
+		steps : Engine.Cell(_, OrderedTable(Str, Step)),
+		show : Engine.Cell(_, Show),
+	}
 	cells = Steps.store.cells()
 
 	program : Engine.Program

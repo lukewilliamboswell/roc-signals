@@ -67,6 +67,23 @@ AppStore := [FormBuilder].{
 	)
 
 	## The store's cells.
+	cells : {
+		schema : {
+			fields : Engine.Cell(_, Engine.Table(U64, Form.Field)),
+			next : Engine.Cell(_, U64),
+		},
+		answers : Engine.Cell(_, Form.Answers),
+		submissions : Engine.Cell(_, U64),
+		confirm : Engine.Cell(_, Designer.Confirm),
+		focus : Engine.Cell(_, Engine.Outbox(Str)),
+		storage_status : Engine.Cell(_, AppStore.StorageStatus),
+		storage_intent : Engine.Cell(_, Engine.Outbox(AppStore.StorageIntent)),
+		preview : {
+			attempted : Engine.Cell(_, Bool),
+			problems_open : Engine.Cell(_, Bool),
+			reveal : Engine.Cell(_, Engine.Outbox(Str)),
+		},
+	}
 	cells = AppStore.store.cells()
 
 	## Block another storage action until the current one has answered.

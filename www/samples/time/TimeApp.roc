@@ -16,6 +16,13 @@ TimeApp := [Demo].{
 		}.Engine.Cells,
 	)
 
+	cells : {
+		clock : Engine.Cell(_, I64),
+		stamps : Engine.Cell(_, Engine.Outbox({})),
+		action : Engine.Cell(_, Action),
+		random : Engine.Cell(_, U64),
+		id : Engine.Cell(_, Str),
+	}
 	cells = store.cells()
 
 	# region clock

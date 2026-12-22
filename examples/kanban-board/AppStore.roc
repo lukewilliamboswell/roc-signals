@@ -40,6 +40,12 @@ AppStore := [KanbanBoard].{
 
 	## The store's cells: what a board is drawn over
 	## (`Board.Props`).
+	cells : {
+		cards : Engine.Cell(_, Engine.Table(Str, Kanban.Card)),
+		filter : Engine.Cell(_, Str),
+		limit : Engine.Cell(_, Str),
+		drag : Engine.Cell(_, Board.Drag),
+	}
 	cells = AppStore.store.cells()
 }
 

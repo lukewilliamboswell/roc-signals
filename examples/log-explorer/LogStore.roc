@@ -92,6 +92,24 @@ LogStore := [Explorer].{
 	)
 
 	## The store's cells.
+	cells : {
+		log : Engine.Cell(_, OpenLog),
+		tab : Engine.Cell(_, Tab),
+		query : Engine.Cell(_, Query),
+		place : {
+			page : Engine.Cell(_, U64),
+			first : Engine.Cell(_, U64),
+			asked : Engine.Cell(_, U32),
+			geometry : Engine.Cell(_, Geometry),
+			reset : Engine.Write(_),
+		},
+		viewport : Engine.Cell(_, Log.Viewport),
+		scrolling : Engine.Cell(_, Engine.Outbox(U32)),
+		theme : Engine.Cell(_, TimelineChart.Theme),
+		theme_ready : Engine.Cell(_, Bool),
+		generating : Engine.Cell(_, SampleState),
+		note : Engine.Cell(_, Note),
+	}
 	cells = LogStore.store.cells()
 
 	## The query the timeline follows, declared before boot reads it.
