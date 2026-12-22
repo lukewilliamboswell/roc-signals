@@ -26,8 +26,9 @@ OrderedTableCore := [].{
 	## Rows by key in the order the app placed them, and the last writing
 	## turn's changes: the rows' (in `table`) and the order's (`log`), or
 	## `Rewritten` when the turn rewrote the table or its order changes
-	## outgrew their bound.
-	OrderedTable(k, v) :: { table : Table(k, v), seq : PosSeq(k), log : [Steps(List(Step(k, v))), Rewritten] }.{
+	## outgrew their bound. A turn that rewrote every row where it was, and
+	## changed no row's place, is `Rewritten(OrderKept)`.
+	OrderedTable(k, v) :: { table : Table(k, v), seq : PosSeq(k), log : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])] }.{
 
 		## Build an ordered table from keyed rows, in the order given, or
 		## `Err(DuplicateKey(key))` for the first key two rows share.
@@ -203,7 +204,7 @@ OrderedTableCore := [].{
 		## Change every row, keeping the order: a whole rewrite.
 		update_all : OrderedTable(k, v), (k, v -> v) -> OrderedTable(k, v)
 		update_all = |ordered, change| match ordered {
-			{ table, seq, .. } => { table: table.update_all(change), seq, log: Rewritten }
+			{ table, seq, log } => { table: table.update_all(change), seq, log: rows_rewritten(log) }
 		}
 
 		## The last writing turn's rows: the keys whose rows it wrote, added
@@ -279,7 +280,17 @@ OrderedTableCore := [].{
 					Moved(key, _) => key
 				},
 			)
-		Rewritten => []
+		Rewritten(_) => []
+	}
+
+	## For the engine: whether the last writing turn may have changed the
+	## order of the keys. `False` is certain. `True` also covers a table that
+	## took the place of another and keys moved away and back.
+	reordered : OrderedTable(k, v) -> Bool
+	reordered = |ordered| match ordered.log {
+		Steps(steps) => !steps.is_empty()
+		Rewritten(OrderKept) => False
+		Rewritten(OrderNew) => True
 	}
 
 	## For the engine: the keys of the `count` rows from position `start`.
@@ -392,7 +403,7 @@ OrderedTableCore := [].{
 		{ table, seq, log } =>
 			match TableCore.judge(table, before) {
 				{ table: judged, how: Own } => { table: judged, seq, log }
-				{ table: judged, how: Rewritten } => { table: judged, seq, log: Rewritten }
+				{ table: judged, how: Rewritten } => { table: judged, seq, log: Rewritten(OrderNew) }
 			}
 	}
 }
@@ -455,16 +466,23 @@ as_place = |after| match after {
 	Last => Last
 }
 
-logged : [Steps(List(Step(k, v))), Rewritten], Step(k, v) -> [Steps(List(Step(k, v))), Rewritten]
+logged : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])], Step(k, v) -> [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])]
 logged = |log, step| match log {
 	Steps(steps) => Steps(steps.append(step))
-	Rewritten => Rewritten
+	Rewritten(_) => Rewritten(OrderNew)
 }
 
-cleared : [Steps(List(Step(k, v))), Rewritten] -> [Steps(List(Step(k, v))), Rewritten]
+cleared : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])] -> [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])]
 cleared = |log| match log {
 	Steps(steps) => if (steps.is_empty()) Steps(steps) else Steps([])
-	Rewritten => Steps([])
+	Rewritten(_) => Steps([])
+}
+
+## The order's changes once every row was rewritten where it is.
+rows_rewritten : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])] -> [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])]
+rows_rewritten = |log| match log {
+	Steps(steps) => if (steps.is_empty()) Rewritten(OrderKept) else Rewritten(OrderNew)
+	Rewritten(order) => Rewritten(order)
 }
 
 ## Collapse a turn whose order changes outgrow their bound to a whole
@@ -473,11 +491,11 @@ bounded : OrderedTable(k, v) -> OrderedTable(k, v)
 bounded = |ordered| match ordered {
 	{ table, seq, log: Steps(steps) } =>
 		if steps.len() * log_ratio > seq.len() + log_floor {
-			{ table: TableCore.forget(table), seq, log: Rewritten }
+			{ table: TableCore.forget(table), seq, log: Rewritten(OrderNew) }
 		} else {
 			{ table, seq, log: Steps(steps) }
 		}
-	{ table, seq, log: Rewritten } => { table, seq, log: Rewritten }
+	{ table, seq, log: Rewritten(order) } => { table, seq, log: Rewritten(order) }
 }
 
 ## Every order change of one turn is undone by its inverse: rows and order

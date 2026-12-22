@@ -7867,7 +7867,7 @@ ordered_chunk = 512
 ## to date with the table, `draw` changes the rows drawn once, `drift` is
 ## the settle check against a view built from scratch. `drawn` (an
 ## argument of `follow`) says whether the site draws a row of a key, and
-## `reordered` (of its answer) whether the view's order may have changed
+## `reordered` (of its answer) whether the view's order has changed
 ## anywhere. `keys_at` reads the keys at windows of that order. The
 ## site itself is one for every kind: its rows, its selection, its one
 ## change of the rows drawn and its settle check do not depend on it.
@@ -8019,7 +8019,7 @@ reporting = |report, site| match report {
 }
 
 ## The report with its order at the revision of this turn, for a view whose
-## order is new or may have changed. The revision is the number of the turn
+## order is new. The revision is the number of the turn
 ## that last changed the order, so it never repeats in an instance: not for
 ## one view, and not for a view mounted later in the same place. The page
 ## sees a turn's commands only when the turn is over, so two changes in one

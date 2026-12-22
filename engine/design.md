@@ -600,10 +600,12 @@ keeps, in the query's order, and of those only the rows inside a window.
   - *The order has a name.* The site sets the attribute `order` of its
     parent to a revision: the number of the turn that last changed its
     order. It emits one `ATTR` at mount, for an empty view too, and one in
-    each pass that may have changed the order: a key placed, entered or left
-    anywhere in it, a changed query, or a view built again. It is emitted
-    with the count, in the batch that holds the pass's row commands. An
-    edit that leaves every row in place and a change of the window emit none.
+    each pass that changed the order: a key entered, left or changed places
+    anywhere in it, or the query changed. It is emitted
+    with the count, in the batch that holds the pass's row commands. Edits
+    that leave every row in place, few or a rewrite of the whole table, and
+    a change of the window emit none. A view that is built again compares
+    its old keys with its new ones up to the first that differs.
     Turn numbers only rise, so a revision never names two orders, also when a
     site is disposed and mounted again.
   - *Another order is an answer.* When the event names a revision other than
@@ -822,8 +824,10 @@ rows drawn, its count and its settle check are the same.
 - **Counted and ranged.** `count` and `ranges` in their props mean what they
   mean for a table view: the number of rows the view keeps, and the keys at
   positions of its order. An `ordered_view` reads those keys from the table's
-  order, and its revision changes when a turn places, inserts or removes a
-  key, or sets a new table. An `ordered_view_where`'s changes only for keys
+  order, and its revision changes when a turn moves, inserts or removes a
+  key, or sets another table. The view keeps no order of its own, so it
+  can't see that a key was moved away and back, or that the table that was
+  set has the old order. An `ordered_view_where`'s changes only for keys
   it keeps or kept, and for a change of query.
 
 **Known limits.**

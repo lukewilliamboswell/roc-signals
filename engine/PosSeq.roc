@@ -204,6 +204,20 @@ PosSeq(k) :: {
 		Seq.read_windows({ count: seq.count, chunk: |spot| chunk_at(chunks, order.get(spot) ?? crash "internal: PosSeq.keys_at: order"), key: |key| key }, windows)
 	}
 
+	## Whether two sequences hold the same keys in the same order
+	## (`Seq.same_keys`, whose cost this is).
+	same_keys : PosSeq(k), PosSeq(k) -> Bool where [k.is_eq : k, k -> Bool]
+	same_keys = |a, b| {
+		chunks_a = a.chunks
+		order_a = a.order
+		chunks_b = b.chunks
+		order_b = b.order
+		Seq.same_order(
+			{ count: a.count, chunk: |spot| chunk_at(chunks_a, order_a.get(spot) ?? crash "internal: PosSeq.same_keys: order"), key: |key| key },
+			{ count: b.count, chunk: |spot| chunk_at(chunks_b, order_b.get(spot) ?? crash "internal: PosSeq.same_keys: order"), key: |key| key },
+		)
+	}
+
 	## Every key in order.
 	to_list : PosSeq(k) -> List(k)
 	to_list = |seq| seq.order.fold(List.with_capacity(seq.count), |acc, cid| acc.concat(chunk_at(seq.chunks, cid)))

@@ -228,6 +228,63 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		{ keys: $out, passed: $passed }
 	}
 
+	## Whether two sequences hold the same keys in the same order, however
+	## each is cut into chunks. Costs a pass over the keys up to the first
+	## that differs, and nothing when the lengths do.
+	same_keys : Seq(k, s), Seq(k, s) -> Bool where [k.is_eq : k, k -> Bool]
+	same_keys = |a, b| {
+		left = a.chunks
+		right = b.chunks
+		Seq.same_order(
+			{ count: a.count, chunk: |at| left.get(at) ?? crash "internal: Seq.same_keys: chunk index", key: |entry| entry.key },
+			{ count: b.count, chunk: |at| right.get(at) ?? crash "internal: Seq.same_keys: chunk index", key: |entry| entry.key },
+		)
+	}
+
+	## The one comparison of two sequences held as chunks, each given as
+	## `read_windows` takes one. `PosSeq.same_keys` compares with it too.
+	same_order : { count : U64, chunk : (U64 -> List(e)), key : (e -> k) }, { count : U64, chunk : (U64 -> List(e)), key : (e -> k) } -> Bool
+		where [k.is_eq : k, k -> Bool]
+	same_order = |a, b|
+		if a.count != b.count {
+			False
+		} else {
+			key_a = a.key
+			key_b = b.key
+			chunk_a = a.chunk
+			chunk_b = b.chunk
+			var $same = True
+			var $passed = 0
+			var $at_a = 0
+			var $at_b = 0
+			var $from_a = 0
+			var $from_b = 0
+			while $same and $passed < a.count {
+				left = chunk_a($at_a)
+				right = chunk_b($at_b)
+				both = (left.len() - $from_a).min(right.len() - $from_b)
+				var $i = 0
+				while $same and $i < both {
+					x = left.get($from_a + $i) ?? crash "internal: Seq.same_order: entry index"
+					y = right.get($from_b + $i) ?? crash "internal: Seq.same_order: entry index"
+					$same = key_a(x) == key_b(y)
+					$i = $i + 1
+				}
+				$passed = $passed + both
+				$from_a = $from_a + both
+				$from_b = $from_b + both
+				if $from_a == left.len() {
+					$at_a = $at_a + 1
+					$from_a = 0
+				}
+				if $from_b == right.len() {
+					$at_b = $at_b + 1
+					$from_b = 0
+				}
+			}
+			$same
+		}
+
 	## The entries just before and just after the entry at `place` (`sort` and
 	## `serial`), which must be held. Costs the two binary searches of a lookup.
 	neighbours : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> { before : Try({ sort : s, serial : U64, key : k }, [First]), after : Try({ sort : s, serial : U64, key : k }, [Last]) }
@@ -457,4 +514,18 @@ expect {
 	read.keys == windows.map(|window| seq.slice(window).map(|e| e.key))
 		and read.keys == [upto(4, 14), [], [15, 16], [47, 48, 49], [], [5]]
 		and seq.keys_at([{ start: 1, count: 1 }, { start: 3, count: 1 }, { start: 49, count: 1 }]).passed == seq.chunk_count() + 2
+}
+
+## The same keys in the same order are found alike however they are cut into
+## chunks and whatever they sort by; one key out of place, one more and one
+## fewer are not.
+expect {
+	of = |keys, limit| Seq.from_sorted(keys.map(|key| { sort: key + limit, serial: key, key }), limit)
+	keys = upto(0, 50)
+	swapped = keys.swap(48, 49) ?? []
+	of(keys, 8).same_keys(of(keys, 13))
+		and of([], 8).same_keys(of([], 13))
+		and !of(keys, 8).same_keys(of(swapped, 8))
+		and !of(keys, 8).same_keys(of(upto(0, 51), 8))
+		and !of(keys, 8).same_keys(of(upto(0, 49), 8))
 }

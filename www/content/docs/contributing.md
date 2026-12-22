@@ -808,7 +808,7 @@ table drawn by `ordered_view`, counted and not, and
 and the exact rows created, removed and moved. `fuzz/view-ranges` asks a table
 view and both ordered views for the keys at windows of their orders, against
 the model's sorted, filtered slices, and holds that a revision never names
-two orders. `fuzz/block-readers` mounts a generated page twice, with blocks and
+two orders and that an order that stays keeps its revision. `fuzz/block-readers` mounts a generated page twice, with blocks and
 row templates too narrow to have an index of their readers and wide enough to
 have one, and requires the same commands and evaluations of both.
 `fuzz/structure` also
@@ -863,7 +863,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -1232,6 +1232,11 @@ around it: a gesture, keys and the end of a turn cost a few words for each
 row they name, and a rewritten or replaced table a few words for each of
 its rows. Each is held to a bound of its own, so growth in the rows named
 shows as well as growth in the table.
+
+`follow-scaling` measures how a view follows its table, with no engine around
+it: a few written rows cost those rows at any size of the table, and a
+rewrite its rows. It also holds that the order is new only if a row changed
+places, which the view finds out in the same call.
 
 A compiler defect that makes a gate copy in some builds is declared in
 `Scaling.known_defects`, for an exact compiler (`roc version`), the

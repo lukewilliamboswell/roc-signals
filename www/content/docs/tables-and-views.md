@@ -176,8 +176,8 @@ The keys are those of the rows the view would draw there, with ties in the
 same places. If a row has entered, left or moved since the control read the
 number, or the query has changed, the positions mean other rows. The handler
 then gets `OrderChanged` and no keys, so it never acts on the wrong rows;
-leave the selection as it was, and let the user choose again. An edit that
-leaves a row in its place keeps the number, and so does scrolling.
+leave the selection as it was, and let the user choose again. Edits that
+leave every row in its place keep the number, and so does scrolling.
 
 A read costs the keys it returns and a pass over the blocks of about a
 thousand keys the view keeps its order in, as a scroll does. It evaluates

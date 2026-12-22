@@ -27,6 +27,10 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ##   with two orders, for the view or for one mounted later in its place;
 ## - a turn that changes no order (edits in place, moves of the window)
 ##   leaves every revision as it was, and writes no attribute for it;
+## - a turn that wrote rows but leaves a view's order as it was, by the
+##   model, leaves that view's revision, also when the table was set anew.
+##   Two turns may still give a new one: a changed query, and for the whole
+##   ordered table one that moved a key or set the table;
 ## - the keys at windows asked at that revision are the model's slices: the
 ##   window drawn, whose keys are also the rows drawn; the last two rows, asked
 ##   past the end; and one row and three rows from every position, so that
@@ -245,6 +249,14 @@ keeps_order = |op| match op {
 	_ => False
 }
 
+## Whether a list's revision may change with this step only if its order does.
+keeps_name : Str, Op -> Bool
+keeps_name = |list, op| match op {
+	Query(_) | Show | Hide => False
+	Move(_, _) | Rewrite(_) => list != "every"
+	_ => True
+}
+
 ## The model: the table's rows in the order their keys entered it, and the
 ## ordered table's rows in their order.
 Model : { items : List({ key : U64, rank : U64 }), steps : List({ key : U64, rank : U64 }), query : U64, window : { start : U64, count : U64 }, shown : Bool }
@@ -331,6 +343,8 @@ run = |turns| {
 	var $m = { items: [], steps: [], query: 0, window: { start: 0, count: 3 }, shown: True }
 	# Every revision a list has shown, with the order it named.
 	var $seen = lists.map(|list| [(revision_of($dom, list), [])])
+	# The revision and order each list ended the last turn with, if shown.
+	var $last = lists.map(|list| (revision_of($dom, list), []))
 	var $i = 0.U64
 	for turn in turns {
 		attrs = Core.work_counters($eng).get(9) ?? 0
@@ -349,8 +363,19 @@ run = |turns| {
 				crash "view-ranges: ${Str.inspect(turn)} wrote ${(now - attrs).to_str()} attributes, and it changed no order"
 			}
 		}
-		if $m.shown {
+		if !$m.shown {
+			$last = []
+		} else {
 			orders = model_orders($m)
+			now_last = List.map2(lists, orders, |list, order| (revision_of($dom, list), order))
+			for at in 0.U64..<$last.len() {
+				list = lists.get(at) ?? ""
+				(revision, order) = now_last.get(at) ?? crash "view-ranges: a list"
+				if ($last.get(at) ?? ("", [])).1 == order and ($last.get(at) ?? ("", [])).0 != revision and turn.all(|op| keeps_name(list, op)) {
+					crash "view-ranges: ${Str.inspect(turn)} gave the ${list} view revision ${revision}, but its order is still ${Str.inspect(order)}"
+				}
+			}
+			$last = now_last
 			for at in 0.U64..<lists.len() {
 				list = lists.get(at) ?? ""
 				order = orders.get(at) ?? []

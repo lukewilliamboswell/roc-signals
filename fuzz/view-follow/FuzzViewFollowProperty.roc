@@ -38,6 +38,8 @@ import star.Model
 ##   longest run that kept its order;
 ## - the rows marked changed are exactly the rows in both whose row the turn
 ##   wrote (every one after a rebuild for a whole rewrite or missed writes);
+## - `follow` says that the order is new exactly when the ordered keys differ
+##   from those before, whatever it did to find out;
 ## - `follow` says how it brought the view up to date as the model expects,
 ##   and absorbing places at most two rows for each written key.
 ## A seeded series must reach `Absorbed` and each reason to rebuild.
@@ -579,6 +581,9 @@ advance = |session, step| {
 		# What an `Engine.table_view` site does on `Changed`.
 		old = session.site
 		followed = old.view.follow(table)
+		if followed.reordered != (old.view.keys() != followed.view.keys()) {
+			return Err("follow says ${Str.inspect(followed.reordered)} for a new order; the keys were ${Str.inspect(old.view.keys())} and are ${Str.inspect(followed.view.keys())}")
+		}
 		draws = followed.reached or (step.query.is_ok() and q2 != old.q) or (step.window.is_ok() and w2 != session.window)
 		(view, changes) =
 			if !draws {

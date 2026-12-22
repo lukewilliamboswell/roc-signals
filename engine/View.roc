@@ -71,22 +71,25 @@ View(k, v, s) :: {
 	## are the rows drawn whose row was written in place, which it marks.
 	## `wrote` is what `draw` needs of the changes: which rows were written.
 	##
-	## `reordered` says whether the order of the view may differ from the one
-	## before, wherever the window is: a key entered, left or was placed
-	## again, or the ordered keys were built again.
+	## `reordered` says whether the order of the view differs from the one
+	## before, wherever the window is: whether a key entered, left or
+	## changed places. A row that is written, placed again or part of a
+	## rebuild and comes out between the same rows is not a new order.
+	## Finding out costs an absorbed key placed again two lookups, and a
+	## rebuild a pass over the ordered keys to the first that differs.
 	follow : View(k, v, s), Table(k, v) -> { view : View(k, v, s), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 	follow = |view, table|
 		if view.version == TableCore.version(table) {
 			{ view, how: Unchanged, placed: 0, reached: False, touched: [], reordered: False, wrote: NoRow }
 		} else if view.version != TableCore.changes_start(table) {
-			{ view: resorted(view, table), how: Rebuilt(Behind), placed: table.len(), reached: True, touched: [], reordered: True, wrote: EveryRow }
+			again(view, table, Behind, EveryRow)
 		} else {
 			match TableCore.entry_changes(table) {
-				Rewritten => { view: resorted(view, table), how: Rebuilt(Rewritten), placed: table.len(), reached: True, touched: [], reordered: True, wrote: EveryRow }
+				Rewritten => again(view, table, Rewritten, EveryRow)
 				Keyed(record) =>
 					if record.len() * rebuild_ratio > table.len() + rebuild_floor {
-						{ view: resorted(view, table), how: Rebuilt(Many), placed: table.len(), reached: True, touched: [], reordered: True, wrote: Rows(record) }
+						again(view, table, Many, Rows(record))
 					} else {
 						absorbed = absorb(view, table, record)
 						{ view: absorbed.view, how: Absorbed, placed: absorbed.placed, reached: absorbed.reached, touched: absorbed.touched, reordered: absorbed.reordered, wrote: Rows(record) }
@@ -250,6 +253,16 @@ scratch = |table, { keep, sort }, limit| {
 	Seq.from_sorted(sorted, limit)
 }
 
+## What `follow` answers when it builds the ordered keys again, for the
+## reason `why`.
+again : View(k, v, s), Table(k, v), [Many, Rewritten, Behind], [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] -> { view : View(k, v, s), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+	where [k.is_eq : k, k -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
+again = |view, table, why, wrote| {
+	before = view.seq
+	next = resorted(view, table)
+	{ view: next, how: Rebuilt(why), placed: table.len(), reached: True, touched: [], reordered: !before.same_keys(next.seq), wrote }
+}
+
 ## The view with its ordered keys built again from the table, at the table's
 ## version. The rows drawn are left as they were.
 resorted : View(k, v, s), Table(k, v) -> View(k, v, s)
@@ -282,16 +295,19 @@ absorb = |view, table, record| {
 		_ => False
 	}
 	placed = |key, { row, serial }| if (keep(key, row)) Placed({ sort: sort(key, row), serial }) else Out
-	# A loop over the written keys, not a fold whose state was a record
+	# Loops over the written keys, not folds whose state was a record
 	# holding the ordered keys: under Boxy that state reached each step
 	# shared, so every placement copied the chunk it changed and the list
 	# of chunks, a cost in the table's size (roc-lang/roc#13624; the
 	# keyed-turn scaling gate holds it).
-	var $seq = seq
-	var $moved = False
+	#
+	# The first reads where each key stands before any of them moves. With
+	# no key entering or leaving, the order is the old one exactly when each
+	# key placed again still follows the key it followed.
 	var $reordered = False
 	var $touched = []
 	var $placed = 0
+	var $steps = []
 	for (key, before) in record.to_list() {
 		(old, was) = match before {
 			Was(entry) => (placed(key, entry), 1)
@@ -309,25 +325,51 @@ absorb = |view, table, record| {
 						$touched = $touched.append(key)
 					}
 				} else {
-					$seq = $seq.remove(a, compare, site).insert({ sort: b.sort, serial: b.serial, key }, compare, site)
-					$moved = $moved or reaches_window(a) or reaches_window(b)
-					$reordered = True
+					$steps = $steps.append({ key, old, new, follows: if ($reordered) Err(First) else key_before(seq, a, compare) })
 				}
-			(Placed(a), Out) => {
+			(Out, Out) => {}
+			_ => {
+				$steps = $steps.append({ key, old, new, follows: Err(First) })
+				$reordered = True
+			}
+		}
+	}
+	var $seq = seq
+	var $moved = False
+	# Counted, because a loop over a list allocates once, also over none.
+	var $i = 0
+	while $i < $steps.len() {
+		{ key, old, new, .. } = $steps.get($i) ?? crash "internal: View.absorb: step index"
+		$i = $i + 1
+		match old {
+			Placed(a) => {
 				$seq = $seq.remove(a, compare, site)
 				$moved = $moved or reaches_window(a)
-				$reordered = True
 			}
-			(Out, Placed(b)) => {
+			Out => {}
+		}
+		match new {
+			Placed(b) => {
 				$seq = $seq.insert({ sort: b.sort, serial: b.serial, key }, compare, site)
 				$moved = $moved or reaches_window(b)
-				$reordered = True
 			}
-			(Out, Out) => {}
+			Out => {}
 		}
+	}
+	var $j = 0
+	while !$reordered and $j < $steps.len() {
+		$reordered = match $steps.get($j) {
+			Ok({ new: Placed(at), follows, .. }) => key_before($seq, at, compare) != follows
+			_ => True
+		}
+		$j = $j + 1
 	}
 	{ view: { site, query, seq: $seq, window, shown, version: TableCore.version(table) }, reached: $moved, touched: if ($moved) [] else $touched, reordered: $reordered, placed: $placed }
 }
+
+## The key just before the one held at `at`.
+key_before : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> Try(k, [First])
+key_before = |seq, at, compare| seq.neighbours(at, compare).before.map_ok(|e| e.key)
 
 ## The changes that turn the window `old` into `new`: `Left` for rows that
 ## left, then `Entered` and `Moved` from the first row to the last, each placed
@@ -529,21 +571,29 @@ expect {
 	actual == expected
 }
 
-## `reordered` says that any key entered, left or was placed again, however
-## the view takes the changes and wherever its window is, and that nothing
-## was when a row is written in its place.
+## `reordered` says that a key entered, left or changed places, however the
+## view takes the changes and wherever its window is. Rows that are written,
+## placed again or part of a rebuild and come out where they were leave the
+## order alone.
 expect {
-	table = TableCore.begin_changes(Table.from_list(numbered(0, 200))?)
-	view = View.build(table, { query: by_key(U64.highest), window: { start: 0, count: 2 }, limit: 8, site: "view expect" })
+	table = TableCore.begin_changes(Table.from_list(numbered(0, 200).map(|{ key, .. }| { key, row: key * 10 }))?)
+	view = View.build(table, { query: { keep: |_, _| True, sort: |_, row| row }, window: { start: 0, count: 2 }, limit: 8, site: "view expect" })
 	many = |keys, write| keys.fold(table, |acc, { key, .. }| write(acc, key))
 	answers = [
 		table,
-		table.put(150, 1),
-		table.insert(300, 300),
+		table.put(150, 1500),
+		table.put(150, 1505),
+		table.put(150, 1515),
+		table.put(150, 1515).put(151, 1520).put(152, 1525),
+		table.put(150, 1510).put(151, 1500),
+		table.insert(300, 3000),
 		table.remove(150),
-		table.remove(150).insert(150, 150),
+		table.remove(150).insert(150, 1500),
+		table.remove(150).insert(300, 1500),
 		many(numbered(100, 180), |acc, key| acc.remove(key)),
-		table.update_all(|_, row| row),
+		many(numbered(100, 180), |acc, key| acc.put(key, key * 10 + 5)),
+		table.update_all(|_, row| row + 1),
+		table.update_all(|_, row| 5000 - row),
 	].map(
 		|written| {
 			{ how, reached, reordered, .. } = view.follow(written)
@@ -553,10 +603,17 @@ expect {
 	answers == [
 		(Unchanged, False, False),
 		(Absorbed, False, False),
+		(Absorbed, False, False),
+		(Absorbed, False, True),
+		(Absorbed, False, False),
 		(Absorbed, False, True),
 		(Absorbed, False, True),
+		(Absorbed, False, True),
+		(Absorbed, False, False),
 		(Absorbed, False, True),
 		(Rebuilt(Many), True, True),
+		(Rebuilt(Many), True, False),
+		(Rebuilt(Rewritten), True, False),
 		(Rebuilt(Rewritten), True, True),
 	]
 }

@@ -58,27 +58,24 @@ OrderedView(k, v) :: {
 	## table build the kept keys again.
 	##
 	## `drawn` says whether the site draws a row of a key. `reordered` says
-	## whether the order of the kept keys may differ from the one before,
-	## wherever the window is.
+	## whether the order of the kept keys differs from the one before,
+	## wherever the window is, as `View.follow` does. A view of every row
+	## keeps no order to compare, so there it says what the table knows
+	## (`OrderedTableCore.reordered`).
 	follow : OrderedView(k, v), OrderedTable(k, v), (k -> Bool) -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	follow = |view, table, drawn|
 		if view.version == OrderedTableCore.version(table) {
 			{ view, how: Unchanged, placed: 0, reached: False, touched: [], reordered: False, wrote: NoRow }
 		} else if view.version != OrderedTableCore.changes_start(table) {
-			again = rebuilt(view, table)
-			{ view: again.view, how: Rebuilt(Behind), placed: again.placed, reached: True, touched: [], reordered: True, wrote: EveryRow }
+			again(view, table, Behind, EveryRow)
 		} else {
 			match OrderedTableCore.entry_changes(table) {
-				Rewritten => {
-					again = rebuilt(view, table)
-					{ view: again.view, how: Rebuilt(Rewritten), placed: again.placed, reached: True, touched: [], reordered: True, wrote: EveryRow }
-				}
+				Rewritten => again(view, table, Rewritten, EveryRow)
 				Keyed(record) => {
 					placed_keys = OrderedTableCore.relocated(table)
 					if (record.len() + placed_keys.len()) * rebuild_ratio > table.len() + rebuild_floor {
-						again = rebuilt(view, table)
-						{ view: again.view, how: Rebuilt(Many), placed: again.placed, reached: True, touched: [], reordered: True, wrote: Rows(record) }
+						again(view, table, Many, Rows(record))
 					} else {
 						absorbed = absorb(view, table, record, placed_keys, drawn)
 						{ view: absorbed.view, how: Absorbed, placed: absorbed.placed, reached: absorbed.reached, touched: absorbed.touched, reordered: absorbed.reordered, wrote: Rows(record) }
@@ -222,6 +219,20 @@ slice_of = |view, table, window| match view.filter {
 	Kept({ seq, .. }) => seq.slice(window)
 }
 
+## What `follow` answers when it builds the view again, for the reason
+## `why`. A view of every row that missed writes can't tell what they did.
+again : OrderedView(k, v), OrderedTable(k, v), [Many, Rewritten, Behind], [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+again = |view, table, why, wrote| {
+	before = view.filter
+	next = rebuilt(view, table)
+	reordered = match (before, next.view.filter) {
+		(Kept(old), Kept(new)) => !old.seq.same_keys(new.seq)
+		_ => why == Behind or OrderedTableCore.reordered(table)
+	}
+	{ view: next.view, how: Rebuilt(why), placed: next.placed, reached: True, touched: [], reordered, wrote }
+}
+
 ## The view built again at the table's version, its rows drawn left as
 ## they were.
 rebuilt : OrderedView(k, v), OrderedTable(k, v) -> { view : OrderedView(k, v), placed : U64 }
@@ -270,7 +281,7 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 					view: { site, filter: Every, window, shown, count: table.len(), version: now_version },
 					reached,
 					touched: if (reached) [] else written.keep_if(drawn),
-					reordered: !placed_keys.is_empty(),
+					reordered: OrderedTableCore.reordered(table),
 					placed: 0,
 				}
 			}
@@ -282,15 +293,21 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 				}
 				# The keys the turn placed leave first, so the keys left are in
 				# the table's order and a search against it finds each place.
-				var $seq = seq
 				var $reached = False
 				var $reordered = False
+				# The keys that leave to be placed again, each with the key it
+				# followed: the order is the old one exactly when no key enters
+				# or leaves and each of them follows that key again.
+				var $stood = []
 				for key in moving.to_list() {
-					if $seq.contains(key) {
-						$reached = $reached or reaches($seq, key)
-						$seq = $seq.remove(key)
-						$reordered = True
+					if seq.contains(key) {
+						$stood = $stood.append((key, key_before(seq, key)))
 					}
+				}
+				var $seq = seq
+				for (key, _) in $stood {
+					$reached = $reached or reaches($seq, key)
+					$seq = $seq.remove(key)
 				}
 				precedes = |key| |other| OrderedTableCore.compare_order(table, other, key) == Before
 				var $placed = 0
@@ -320,18 +337,26 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 						}
 					}
 				}
+				var $again = 0
 				for key in moving.to_list() {
 					match table.get(key) {
 						Ok(row) => {
 							$placed = $placed + 1
 							if keep(key, row) {
 								$seq = $seq.insert_by(key, precedes(key))
-								$reordered = True
+								$again = $again + 1
 								$reached = $reached or reaches($seq, key)
 							}
 						}
 						Err(Missing) => {}
 					}
+				}
+				$reordered = $reordered or $again != $stood.len()
+				var $i = 0
+				while !$reordered and $i < $stood.len() {
+					(key, followed) = $stood.get($i) ?? crash "internal: OrderedView.absorb: index"
+					$reordered = !$seq.contains(key) or key_before($seq, key) != followed
+					$i = $i + 1
 				}
 				{
 					view: { site, filter: Kept({ keep, seq: $seq }), window, shown, count: $seq.len(), version: now_version },
@@ -343,6 +368,13 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 			}
 		}
 	}
+}
+
+## The key just before `key`, which the sequence holds.
+key_before : PosSeq(k), k -> Try(k, [First]) where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+key_before = |seq, key| match seq.neighbours(key) {
+	Ok({ before, .. }) => before
+	Err(Missing) => crash "internal: OrderedView.key_before: a key the view does not keep"
 }
 
 ## A view of every row follows moves and inserts with one change of the
@@ -391,10 +423,11 @@ expect {
 	actual == expected
 }
 
-## `reordered` says that any key the view keeps entered, left or was placed
-## again, however the view takes the changes and wherever its window is. A
-## written row that stays kept leaves the order alone, and so does a move of
-## a row the view does not keep.
+## `reordered` says that a key the view keeps entered, left or changed
+## places, however the view takes the changes and wherever its window is.
+## Written rows that stay kept leave the order alone, few or all of them, and
+## so does a move past rows the view does not keep. Only a view of every row
+## calls the order new when it can't tell: for a move that was taken back.
 expect {
 	start = OrderedTableCore.begin_changes(OrderedTableCore.from_list_limit(upto(200), 8)?)
 	keep = |_, row| row % 2 == 0
@@ -412,11 +445,18 @@ expect {
 		start.remove(150),
 		upto(80).fold(start, |acc, { key, .. }| acc.remove(key + 100)),
 		start.update_all(|_, row| row),
+		start.update_all(|_, row| row).move(150, Last),
+		start.move(150, Last).update_all(|_, row| row),
+		upto(80).fold(start, |acc, { key, .. }| acc.update(key, |row| row + 2)),
+		start.move(150, After(151)),
+		start.move(150, Last).move(150, Before(151)),
+		start.remove(150).insert_at(150, 150, Before(151)),
+		start.remove(150).insert_at(400, 400, Before(151)),
 	]
 	(tables.map(|table| reordered(Every, table)), tables.map(|table| reordered(Kept(keep), table)))
 		== (
-			[False, False, False, True, True, True, True, True, True],
-			[False, False, True, True, False, True, True, True, True],
+			[False, False, False, True, True, True, True, True, False, True, True, False, True, True, True, True],
+			[False, False, True, True, False, True, True, True, False, True, True, False, False, False, False, True],
 		)
 }
 
