@@ -806,32 +806,56 @@ expect {
 	t.absorbed > 0 and t.many > 0 and t.rewritten > 0 and t.behind > 0 and t.unchanged > 0
 }
 
-## `events` are a session's bytes. Mode 0 runs the session, as every
-## generated input does; mode 1 with no events runs a seeded series of
-## sessions instead. Any other input, whatever its mode byte, runs the
-## session, so exploration never repeats one fixed series.
-Input : { mode : U8, events : List(U8) }
+## A session's bytes, and then as many more as `length` steps take, which
+## `seed` stands for. A fuzzer makes short inputs, and a seed stands for a
+## long one.
+Input : { events : List(U8), seed : U64, length : U8 }
+
+session_of : Input -> List(Step)
+session_of = |{ events, seed, length }| steps_of(events.concat(seeded(seed, length.to_u64() * 8)))
+
+## What some walks must do, by name: every way that `follow` can answer. A
+## run whose sessions never do one of these fails, so a search that tries
+## nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "ten writes absorbed", reached: tally.absorbed >= 10 },
+	{ name: "a view rebuilt after many writes", reached: tally.many > 0 },
+	{ name: "a view rebuilt after a whole rewrite", reached: tally.rewritten > 0 },
+	{ name: "a view rebuilt from too far behind", reached: tally.behind > 0 },
+	{ name: "a table that did not change", reached: tally.unchanged > 0 },
+	{ name: "a view of three chunks", reached: tally.split > 0 },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
+	}
+}
 
 test! : Input => Fuzz.Outcome
-test! = |{ mode, events }| {
-	if mode == 1 and events.is_empty() {
-		Star.expect_no_leaks!(|| series(200))
-	} else {
-		Star.expect_no_leaks!(|| run(steps_of(events)))
-	}
+test! = |input| {
+	Star.expect_no_leaks!(|| mark!(run(session_of(input))))
 	Fuzz.keep
 }
 
 ex : Str, List(Step) -> Fuzz.Example(Input)
-ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { mode: 0, events: bytes_of(steps) } })
+ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { events: bytes_of(steps), seed: 0, length: 0 } })
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-follow",
-	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })),
-	generator: { mode: Fuzz.constant(0), events: Fuzz.list(Fuzz.u8, 400) }.Fuzz,
+	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 12, length: 200 } })),
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		events: Fuzz.list(Fuzz.u8, 400),
+	}.Fuzz,
 	test!,
-	show: |{ mode, events }| if (mode == 1) "a seeded series" else Str.inspect(steps_of(events)),
-})
+	show: |input| Str.inspect({ input, steps: session_of(input) }),
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzViewFollowProperty := [].{

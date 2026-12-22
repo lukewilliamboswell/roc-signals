@@ -117,6 +117,7 @@ config = [
 	# sizes, and the js-framework-benchmark's per-operation counts, local only.
 	Task("runtime-scaling", [Use("engine"), Run(["scripts/runtime_scaling.roc"])]),
 	# A fuzz campaign, local only: `blueprint run fuzz -- --time 600 [TARGET...]`.
+	# `-- --walks 300 TARGET` tries random sessions on development builds.
 	Task("fuzz", [Use("engine"), Run(["scripts/fuzz.roc", "--"])]),
 	# The release assets: `blueprint run release -- --version 0.3.0`.
 	Task("release", [Use("release"), Run(["scripts/release.roc", "--"])]),

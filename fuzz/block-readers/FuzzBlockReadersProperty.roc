@@ -31,7 +31,37 @@ import pf.Dom
 ## closed. One popover takes the report; the other refuses it and counts
 ## it in the state, so nothing its own hole reads is written, and the
 ## pass must visit that hole all the same to show it as it was.
-Input : { readers : List(U8), events : List(U8) }
+##
+## `seed` stands for `length` more events, and for the readers of the page
+## that takes them.
+Input : { readers : List(U8), events : List(U8), seed : U64, length : U8 }
+
+Page : { readers : List(U8), events : List(U8) }
+
+page_of : Input -> Page
+page_of = |{ readers, events, seed, length }| {
+	own = { readers: readers.take_first(24), events: events.take_first(12) }
+	if length == 0 {
+		own
+	} else {
+		walk = seeded(seed, 25 + length.to_u64())
+		more = walk.drop_first(1).take_first((walk.first() ?? 0).to_u64() % 25)
+		{ readers: own.readers.concat(more).take_first(24), events: own.events.concat(walk.drop_first(25)) }
+	}
+}
+
+## `count` bytes, the same for a seed in every run. A fuzzer makes short
+## inputs, and a seed stands for a long one.
+seeded : U64, U64 -> List(U8)
+seeded = |seed, count| {
+	var $x = seed
+	var $out = List.with_capacity(count)
+	while $out.len() < count {
+		$x = $x.times_wrap(6364136223846793005).plus_wrap(1442695040888963407)
+		$out = $out.append($x.shr_zf_wrap(40).to_u8_wrap())
+	}
+	$out
+}
 
 Room := [Room]
 
@@ -94,7 +124,7 @@ padding = |pads| List.repeat(cells.quiet.signal(), pads).map(|quiet| Engine.elem
 ## A popover, and what a report that it opened or closed does.
 popover = |name, on_toggle| Engine.popover_element({ label: name, open: cells.open.signal(), on_toggle, dismiss: Manual, attrs: [Engine.test_id(name)], children: [] })
 
-view : Input, U64 -> _
+view : Page, U64 -> _
 view = |{ readers, events }, pads| {
 	picked = Engine.keyed(cells.picked.signal(), "picked", "")
 	Engine.state(
@@ -137,7 +167,7 @@ program = |input, pads| Engine.program_store({}, || store.with_initial(cells.ite
 
 ## The page's batches, one for its mount and one for each event, and how
 ## many closures each turn evaluated.
-played : Input, U64 -> { batches : List(List(U8)), evals : List(U64) }
+played : Page, U64 -> { batches : List(List(U8)), evals : List(U64) }
 played = |input, pads| {
 	driver = EngineHost.driver(program(input, pads))
 	(page, mounted, _) = (driver.init)([])
@@ -168,9 +198,33 @@ played = |input, pads| {
 	{ batches: last.batches, evals: last.evals }
 }
 
+## What a session did.
+Tally : { events : U64, readers : U64, evals : U64 }
+
+no_tally : Tally
+no_tally = { events: 0, readers: 0, evals: 0 }
+
+## What some walks must do, by name. A run whose sessions never do one of
+## these fails, so a search that tries nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "50 events applied", reached: tally.events >= 50 },
+	{ name: "a page of ten readers", reached: tally.readers >= 10 },
+	{ name: "100 reads evaluated", reached: tally.evals >= 100 },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
+	}
+}
+
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	few = { readers: input.readers.take_first(24), events: input.events.take_first(12) }
+	few = page_of(input)
 	scanned = played(few, 0)
 	indexed = played(few, 40)
 	if scanned != indexed {
@@ -185,11 +239,12 @@ test! = |input| {
 			crash "block-readers: a click that nothing reads evaluated something: ${Str.inspect(clicks)}"
 		}
 	}
+	mark!({ events: few.events.len(), readers: few.readers.len(), evals: scanned.evals.sum() })
 	Fuzz.keep
 }
 
-example : Str, Input -> Fuzz.Example(Input)
-example = |name, input| Fuzz.example({ name, revision: "1", make: || input })
+example : Str, Page -> Fuzz.Example(Input)
+example = |name, { readers, events }| Fuzz.example({ name, revision: "1", make: || { readers, events, seed: 0, length: 0 } })
 
 fuzz_target = Fuzz.target_with!({
 	name: "block-readers",
@@ -207,11 +262,17 @@ fuzz_target = Fuzz.target_with!({
 		example("words", { readers: [2, 4, 8, 66, 68, 72, 130, 132, 136], events: [2, 4, 8, 14, 16] }),
 		# Another row picked, the same again, a key no row has, and back.
 		example("picks", { readers: [192, 225, 255, 1], events: [192, 192, 195, 193, 1, 194, 64] }),
+		Fuzz.example({ name: "a-walk", revision: "1", make: || { readers: [], events: [], seed: 7, length: 100 } }),
 	],
-	generator: { readers: Fuzz.list(Fuzz.u8, 24), events: Fuzz.list(Fuzz.u8, 12) }.Fuzz,
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		readers: Fuzz.list(Fuzz.u8, 24),
+		events: Fuzz.list(Fuzz.u8, 12),
+	}.Fuzz,
 	test!,
-	show: Str.inspect,
-})
+	show: |input| Str.inspect({ input, page: page_of(input) }),
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzBlockReadersProperty := [].{

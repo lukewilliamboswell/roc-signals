@@ -366,19 +366,10 @@ Targets := [].{
 		{ program: o.compiler, args, cwd: o.root }
 	}
 
-	## Check every declared example of each selected target. A failed build
-	## result blocks only its own replay; other built targets are checked.
-	## One outcome per target: the failed builds', then the replays'.
-	## Process spawn/poll and filesystem errors remain fatal batch errors,
-	## as in Proc.parallel!. Durable reports, saved input
-	## hashes, traces and outer allocation balance are judged by one helper.
-	## Compiler and replay batch wall times are reported separately; neither
-	## is a per-target timing when the scheduler admits several processes.
-	fuzz_smoke_all! : SpecSuite.Options, List(Fuzz) => Try(List({ name : Str, problems : List(Str) }), _)
-	fuzz_smoke_all! = |o, fuzzes| {
-		if fuzzes.is_empty() {
-			return Err(NoFuzzTargets)
-		}
+	## Build the suites of the selected targets without coverage, each once.
+	## A target whose suite did not build is an outcome; the others are ready.
+	smoke_builds! : SpecSuite.Options, List(Fuzz) => Try({ outcomes : List({ name : Str, problems : List(Str) }), ready : List(Fuzz), elapsed : _ }, _)
+	smoke_builds! = |o, fuzzes| {
 		for target in fuzzes {
 			SpecSuite.fresh_dir!("${o.build_dir}/fuzz-smoke/${target.name}")?
 		}
@@ -411,16 +402,33 @@ Targets := [].{
 				$ready = $ready.append(outcome.target)
 			}
 		}
+		Ok({ outcomes: $outcomes, ready: $ready, elapsed: build_elapsed })
+	}
+
+	## Check every declared example of each selected target. A failed build
+	## result blocks only its own replay; other built targets are checked.
+	## One outcome per target: the failed builds', then the replays'.
+	## Process spawn/poll and filesystem errors remain fatal batch errors,
+	## as in Proc.parallel!. Durable reports, saved input
+	## hashes, traces and outer allocation balance are judged by one helper.
+	## Compiler and replay batch wall times are reported separately; neither
+	## is a per-target timing when the scheduler admits several processes.
+	fuzz_smoke_all! : SpecSuite.Options, List(Fuzz) => Try(List({ name : Str, problems : List(Str) }), _)
+	fuzz_smoke_all! = |o, fuzzes| {
+		if fuzzes.is_empty() {
+			return Err(NoFuzzTargets)
+		}
+		{ outcomes: unbuilt, ready, elapsed: build_elapsed } = Targets.smoke_builds!(o, fuzzes)?
 		check_start = Monotonic.now!()
 		checked = Proc.parallel!(
-			$ready.map(|target| { program: Targets.smoke_exe_of(o, target), args: ["--target=${target.name}", "check", "--timeout=1800", "--profile=${Targets.fuzz_profile(o)}", "--report-dir=${o.build_dir}/fuzz-smoke/${target.name}/report"], cwd: "${o.build_dir}/fuzz-smoke/${target.name}" }),
+			ready.map(|target| { program: Targets.smoke_exe_of(o, target), args: ["--target=${target.name}", "check", "--timeout=1800", "--profile=${Targets.fuzz_profile(o)}", "--report-dir=${o.build_dir}/fuzz-smoke/${target.name}/report"], cwd: "${o.build_dir}/fuzz-smoke/${target.name}" }),
 			Proc.cpus!(),
 		)?
 		check_elapsed = check_start.elapsed!()
 		Proc.note!("== fuzz-smoke fixed replay batch: ${check_elapsed.to_str()}")
 		var $judges = []
 		var $known = []
-		for outcome in List.map2($ready, checked, |target, result| { target, code: result.code, output: result.output }) {
+		for outcome in List.map2(ready, checked, |target, result| { target, code: result.code, output: result.output }) {
 			dir = "${o.build_dir}/fuzz-smoke/${outcome.target.name}"
 			Path.write_utf8!(Path.utf8("${dir}/check.log"), outcome.output)?
 			build = Targets.smoke_build_job(o, outcome.target)
@@ -472,11 +480,11 @@ Targets := [].{
 			}
 		}
 		judged = Proc.parallel!($judges, Proc.cpus!())?
-		$outcomes = $outcomes.concat($known)
-		for outcome in List.map2($ready.drop_if(|t| $known.any(|k| k.name == t.name)), judged, |target, result| { target, code: result.code, output: result.output }) {
+		var $outcomes = unbuilt.concat($known)
+		for outcome in List.map2(ready.drop_if(|t| $known.any(|k| k.name == t.name)), judged, |target, result| { target, code: result.code, output: result.output }) {
 			$outcomes = $outcomes.append({ name: outcome.target.name, problems: if (outcome.code == 0) [] else ["fuzz smoke ${outcome.target.name}: ${outcome.output.trim()}; see ${o.build_dir}/fuzz-smoke/${outcome.target.name}"] })
 		}
-		mounted = Targets.mount_problems!($ready.map(|target| { name: target.name, label: Targets.fuzz_opt(o), report: "${o.build_dir}/fuzz-smoke/${target.name}/report" }), o.nightly)
+		mounted = Targets.mount_problems!(ready.map(|target| { name: target.name, label: Targets.fuzz_opt(o), report: "${o.build_dir}/fuzz-smoke/${target.name}/report" }), o.nightly)
 		lowered = Targets.lowered_replays!(o, fuzzes)?.concat(mounted)
 		Ok($outcomes.map(|outcome| { ..outcome, problems: outcome.problems.concat(lowered.keep_if(|l| l.name == outcome.name).map(|l| l.problems).join()) }))
 	}
