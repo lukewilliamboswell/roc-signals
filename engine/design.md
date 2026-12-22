@@ -437,6 +437,42 @@ change concerns comes from the write, not from a comparison of two sets:
   row whether it is up to date: one key equal to what its selection reads,
   a table selector at its table's version with the table rearmed.
 
+### Selected rows of a table
+
+`Engine.selectable_table({ rows, selectable })` describes two cells: the
+table's, and one that holds which of its rows the user selected. They are
+two cells so that a click wakes the readers of the selection and none of the
+table. `selectable_ordered_table` is the same for an ordered table.
+
+- **A set of rows, not of keys or positions.** The selection holds entry
+  serials, in chunks of 4,096 bits (`SerialSet`). A sort or a query changes
+  nothing in it, a key that is removed and added in a later turn is another
+  row, and a hidden row is an ordinary member. `SelectionCore` has the rules
+  as pure functions.
+- **Settled when the writes of an event are in place.** `store_settle` lets
+  the cells that take part follow, before any reader refreshes: first the
+  table's descriptor takes the selection through what happened to the rows,
+  then the selection's own does what the decision asked of it (`select`,
+  `add`, `remove`, `clear`), by keys. A selection that changed is added to
+  the write set, so a label that stands before the list shows the new count
+  in the same pass. Each answer of a shared turn settles by itself, as it
+  would in a turn of its own.
+- **The table records which rows left.** Its changes can't serve: `update_all`
+  drops them, and an ordered table drops them after many moves. A table with
+  a selection keeps a list of the rows taken out and of the tables that were
+  replaced, until the selection has followed (`TableCore.Step`). Any other
+  table keeps an empty list. That widens every table value by one list, which
+  a build that isn't specialized copies with it.
+- **Replacing the rows.** `set`, a reset and `Table.replace_all` hand the old
+  rows to that record, so nothing is copied, and the selected keys that the
+  new rows have too stay selected. An `update` that returns another table
+  has already lost the old rows, so for a table with a selection it is a
+  `contract` error.
+- **Which rows changed.** The selection names the keys that a turn selected
+  or took out, while they are few (`Picks`), and the drawn rows of those keys
+  are re-evaluated. After more than that, or when a selected row left, every
+  drawn row is, and its holes prune.
+
 ### Tables and views
 
 A *table* is a store cell that holds rows by key, made with
@@ -825,9 +861,8 @@ rows drawn, its count and its settle check are the same.
   mean for a table view: the number of rows the view keeps, and the keys at
   positions of its order. An `ordered_view` reads those keys from the table's
   order, and its revision changes when a turn moves, inserts or removes a
-  key, or sets another table. The view keeps no order of its own, so it
-  can't see that a key was moved away and back, or that the table that was
-  set has the old order. An `ordered_view_where`'s changes only for keys
+  key, or sets a table that has another order. The view keeps no order of
+  its own, so it can't see that a key was moved away and back. An `ordered_view_where`'s changes only for keys
   it keeps or kept, and for a change of query.
 
 **Known limits.**
@@ -1606,6 +1641,9 @@ keys a turn wrote in a table.
 | Apply a decision's list | O(writes), plus a check of each replacing write against the writes before it | declaring the write set apart from the list |
 | Keyed selection change (`keyed`, `keyed_maybe`) | 2 rows re-evaluated, found by two lookups in the site's index | O(L) or O(W) row re-evaluation |
 | A turn that writes J keys of a table read by `keyed_table` | J lookups in the site's index and at most J row evaluations when J is less than the rows drawn; otherwise O(W) evaluations that prune | a copy of the table or of an earlier set; a comparison of two sets; a pass over the table |
+| Select, add or take out J keys of a table's selection | J lookups in the table, a copy of the chunks of the set they are in and of the list of chunks; at most J row evaluations when J is less than the rows drawn and few enough to be named; otherwise O(W) evaluations that prune | a pass over the table or the selection |
+| A turn that writes J rows of a table with a selection | O(J), for the rows that left and those that `selectable` must judge | a pass over the table |
+| Rewrite or replace a table with a selection | O(T) while a row is selected, and nothing more than without a selection otherwise | a copy of the old rows |
 | `when`/`switch` flip, `remount_on` key change | O(disposed + mounted subtree) | rebuilding siblings |
 | `each` list change | O(L) key and item comparisons, O(K) row evaluations and DOM commands | O(L) row re-evaluation or rebuild; O(L²) planning |
 | Accept an edit of an `attr_edited` text of n bytes | Decode and compare the text, O(n); one evaluation; no command | sending the text back |

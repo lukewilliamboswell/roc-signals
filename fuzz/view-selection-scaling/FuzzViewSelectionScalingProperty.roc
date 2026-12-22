@@ -14,9 +14,11 @@ import harness.EngineTurn
 ## The page is a store holding a table of T rows drawn whole by a table
 ## view (`Engine.every_row`, so W = T and a cost in the rows drawn is a cost
 ## in T), a selected key, a focused key and a table of picked keys; each
-## drawn row reads all three selections into its attributes. One click is a
+## drawn row reads all four selections into its attributes. One click is a
 ## decision: `keyed` moves the selected key from key 3 to key 7, `keyed-maybe`
-## moves the focus from key 3 to key 7, `keyed-table` picks key 7.
+## moves the focus from key 3 to key 7, `keyed-table` picks key 7. The rows
+## are those of a selectable table: `select-row` makes key 7 the only selected
+## row where none was, and `add-row` adds it.
 ##
 ## The property measures each case at T = n and 4n: exactly 2 evaluations
 ## for a selection that moves (the row it leaves and the row it selects)
@@ -24,7 +26,7 @@ import harness.EngineTurn
 ## commands, no more retained and at most a fixed 64 more bytes requested.
 ## The workloads fit retired instructions over T from 1,536 to 12,288 rows
 ## drawn against `Constant`.
-Op : [Keyed, KeyedMaybe, KeyedTable]
+Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow]
 
 Input : { op : Op, rows : U64 }
 
@@ -33,7 +35,7 @@ ViewSelection := [ViewSelection]
 store = Engine.store(
 	ViewSelection.ViewSelection,
 	{
-		items: Engine.table(Engine.Table.empty({})),
+		items: Engine.selectable_table({ rows: Engine.Table.empty({}), selectable: |_, _| True }),
 		picked: Engine.table(Engine.Table.empty({})),
 		selected: Engine.cell(3.U64),
 		focus: Engine.cell(Selected(3.U64)),
@@ -51,6 +53,8 @@ writes = |op| match op {
 	Keyed => [cells.selected.set(7)]
 	KeyedMaybe => [cells.focus.set(Selected(7))]
 	KeyedTable => [cells.picked.update(|table| table.insert(7, {}))]
+	SelectRow => [cells.items.selection.select([7])]
+	AddRow => [cells.items.selection.add([7])]
 }
 
 program : Input -> Engine.Program(_)
@@ -58,9 +62,10 @@ program = |{ op, rows: n }| {
 	selected = Engine.keyed(cells.selected.signal(), "selected", "")
 	focused = Engine.keyed_maybe(cells.focus.signal(), "focused", "")
 	picked = Engine.keyed_table(cells.picked, |held| if (held.is_ok()) "picked" else "")
+	in_rows = cells.items.selection.rows()
 	Engine.program_store(
 		{},
-		|| store.with_initial(cells.items, rows(n)),
+		|| store.with_initial(cells.items.rows, rows(n)),
 		|| Engine.element(
 			"div",
 			[],
@@ -71,9 +76,9 @@ program = |{ op, rows: n }| {
 					[],
 					[
 						Engine.table_view(
-							cells.items,
+							cells.items.rows,
 							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(Engine.every_row) },
-							|_key, _row| Engine.element("li", [Engine.class_s(selected.select()), Engine.attr_s("data-focus", focused.select()), Engine.attr_s("data-picked", picked.select())], []),
+							|_key, _row| Engine.element("li", [Engine.class_s(selected.select()), Engine.attr_s("data-focus", focused.select()), Engine.attr_s("data-picked", picked.select()), Engine.attr_s("data-row", in_rows.select().map(|is| if (is) "selected" else ""))], []),
 						),
 					],
 				),
@@ -91,13 +96,15 @@ name_of = |op| match op {
 	Keyed => "keyed"
 	KeyedMaybe => "keyed-maybe"
 	KeyedTable => "keyed-table"
+	SelectRow => "select-row"
+	AddRow => "add-row"
 }
 
 ## The rows a case's selection names.
 evaluations : Op -> U64
 evaluations = |op| match op {
 	Keyed | KeyedMaybe => 2
-	KeyedTable => 1
+	KeyedTable | SelectRow | AddRow => 1
 }
 
 test! : Input => Fuzz.Outcome
@@ -115,7 +122,7 @@ test! = |{ op, rows: n }| {
 }
 
 ops : List(Op)
-ops = [Keyed, KeyedMaybe, KeyedTable]
+ops = [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow]
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-selection-scaling",

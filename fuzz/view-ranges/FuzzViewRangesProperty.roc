@@ -253,7 +253,7 @@ keeps_order = |op| match op {
 keeps_name : Str, Op -> Bool
 keeps_name = |list, op| match op {
 	Query(_) | Show | Hide => False
-	Move(_, _) | Rewrite(_) => list != "every"
+	Move(_, _) => list != "every"
 	_ => True
 }
 

@@ -7,6 +7,7 @@ app [target] {
 	p4: "../keyed-selection/fuzz-package.roc",
 	p5: "../ordered-view/fuzz-package.roc",
 	p6: "../view-ranges/fuzz-package.roc",
+	p7: "../selectable-table/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
@@ -18,6 +19,7 @@ import p3.FuzzControlsProperty
 import p4.FuzzKeyedSelectionProperty
 import p5.FuzzOrderedViewProperty
 import p6.FuzzViewRangesProperty
+import p7.FuzzSelectableTableProperty
 
 target = Star.suite([
 	FuzzStartupPlaceholdersProperty.target,
@@ -27,4 +29,5 @@ target = Star.suite([
 	FuzzKeyedSelectionProperty.target,
 	FuzzOrderedViewProperty.target,
 	FuzzViewRangesProperty.target,
+	FuzzSelectableTableProperty.target,
 ])

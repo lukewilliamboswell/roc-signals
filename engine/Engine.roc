@@ -4,6 +4,7 @@ import Web
 import Layout
 import TableCore
 import OrderedTableCore
+import SelectionCore
 import EntryRoutes
 import SignalCore
 import Services
@@ -335,6 +336,13 @@ Engine := [].{
 		update_all : Table(k, v), (k, v -> v) -> Table(k, v)
 		update_all = |{ t }, change| { t: t.update_all(change) }
 
+		## Put the rows of `next` in place of all the table's rows, as a whole
+		## rewrite. A `set` of the cell does the same; this is for an `update`
+		## that goes on with writes of the new rows. In a table whose rows can
+		## be selected, a selected key that `next` has too stays selected.
+		replace_all : Table(k, v), Table(k, v) -> Table(k, v)
+		replace_all = |{ t }, next| { t: t.replace_all(next.t) }
+
 		## Visit every row in no particular order, carrying an accumulated result.
 		## The work is proportional to the number of rows.
 		fold : Table(k, v), state, (state, k, v -> state) -> state
@@ -543,6 +551,12 @@ Engine := [].{
 		update_all : OrderedTable(k, v), (k, v -> v) -> OrderedTable(k, v)
 		update_all = |{ t }, change| { t: t.update_all(change) }
 
+		## Put the rows of `next`, in its order, in place of all the table's
+		## rows (see `Table.replace_all`).
+		replace_all : OrderedTable(k, v), OrderedTable(k, v) -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool]
+		replace_all = |{ t }, next| { t: t.replace_all(next.t) }
+
 		## The last writing turn's rows: the keys whose rows it wrote, added
 		## or removed, each with its row before the turn first wrote it, or
 		## `Rewritten`. A move changes no row, so it is not named here:
@@ -579,6 +593,79 @@ Engine := [].{
 	ordered_table : OrderedTable(k, v) -> Cells(whole, OrderedTable(k, v), Cell(whole, OrderedTable(k, v)))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	ordered_table = |{ t }| { d: Core.ordered_table_of(t, ordered_outer, ordered_inner).map(wrap_cell) }
+
+	## Two cells of a store: a table whose rows the user can select, and the
+	## selection. Describe them with `selectable_table`.
+	Selectable(st, tb, k) : { rows : Cell(st, tb), selection : RowSelection(st, k) }
+
+	## The selected rows of one table of the store. A selection is a set of
+	## rows, not of positions: a sort or a search changes nothing in it, and a
+	## row that a query hides stays selected. A row that leaves the table, or
+	## that can't be selected any more, leaves the selection. What counts is
+	## the end of an event's writes, so a decision that takes a row out and
+	## puts it back has only edited it.
+	RowSelection(st, k) :: { c : Core.Cell(st, SelectionCore.Picks(k)), serial_of : (st, k -> Try(U64, [Missing])) }.{
+
+		## Select only the rows of `keys`. Like `add` and `remove` it is done
+		## when the event's writes are in place, so a decision can insert a row
+		## and select it in either order. A key that is not in the table, or
+		## whose row can't be selected, names no row.
+		select : RowSelection(st, k), List(k) -> Write(st)
+		select = |{ c, .. }, keys| c.update(|picks| picks.ask(Select(keys)))
+
+		## Select the rows of `keys` too.
+		add : RowSelection(st, k), List(k) -> Write(st)
+		add = |{ c, .. }, keys| c.update(|picks| picks.ask(Add(keys)))
+
+		## Take the rows of `keys` out of the selection.
+		remove : RowSelection(st, k), List(k) -> Write(st)
+		remove = |{ c, .. }, keys| c.update(|picks| picks.ask(Remove(keys)))
+
+		## Select nothing.
+		clear : RowSelection(st, k) -> Write(st)
+		clear = |{ c, .. }| c.update(|picks| picks.ask(Clear))
+
+		## How many rows are selected, those that a query hides included.
+		len_with_hidden : RowSelection(st, k) -> Signal(ctx, U64)
+			where [ctx.store : () -> Reach(ctx, st)]
+		len_with_hidden = |{ c, .. }| SignalCore.varying(c.signal().map(|picks| picks.selected().len()))
+
+		## Whether each row is selected, for the rows of a view of the table:
+		## read it in the template with `Selection.select`. A click re-evaluates
+		## the rows it changed.
+		rows : RowSelection(st, k) -> Selection(ctx, k, Bool)
+			where [ctx.store : () -> Reach(ctx, st)]
+		rows = |{ c, serial_of }| { s: Core.picked_rows(c, serial_of) }
+	}
+
+	## A table whose rows the user can select, starting with `rows`, and the
+	## cell of its selection, which starts empty. `selectable` says which rows
+	## can be selected; a heading among the rows can't.
+	##
+	## ```
+	## store = Engine.store(Tag.App, { contacts: Engine.selectable_table({ rows: Table.empty({}), selectable: |_, row| !row.heading }) }.Engine.Cells)
+	## contacts = store.cells().contacts
+	## Engine.does([contacts.rows.update(|t| t.insert(7, ada)), contacts.selection.select([7])])
+	## ```
+	##
+	## A `set` of the table, `Table.replace_all` and a reset keep the selected
+	## keys that the new rows have too. An `update` that returns another table
+	## is a contract error: the engine could not see which rows it replaced.
+	selectable_table : { rows : Table(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (Table(k, v), SelectionCore.Picks(k)), Selectable(whole, Table(k, v), k))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selectable_table = |{ rows, selectable }| {
+		followed = |held| outer(TableCore.followed(inner(held)))
+		{ d: Core.selectable(Core.table_of(TableCore.watch(rows.t), outer, inner), inner, followed, selectable).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(inner(held), key))) }
+	}
+
+	## `selectable_table` for rows in the order the user placed them.
+	selectable_ordered_table : { rows : OrderedTable(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (OrderedTable(k, v), SelectionCore.Picks(k)), Selectable(whole, OrderedTable(k, v), k))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selectable_ordered_table = |{ rows, selectable }| {
+		followed = |held| ordered_outer(OrderedTableCore.followed(ordered_inner(held)))
+		rows_of = |held| OrderedTableCore.rows_of(ordered_inner(held))
+		{ d: Core.selectable(Core.ordered_table_of(OrderedTableCore.watch(rows.t), ordered_outer, ordered_inner), rows_of, followed, selectable).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(rows_of(held), key))) }
+	}
 
 	## A table-view plan: `keep` selects rows, and `sort` gives the ordered
 	## value (`s.order_relative_to`) they are placed by. Ties where two rows
@@ -1854,6 +1941,13 @@ EngineCell(st, a) :: { c : Core.Cell(st, a) }.{
 wrap_cell : Core.Cell(st, a) -> Engine.Cell(st, a)
 wrap_cell = |c| { c: c }
 
+## The two cells of a selectable table, wrapped for the public API.
+wrap_selectable : Core.Selectable(st, tb, k), (tb, k -> Try(U64, [Missing])) -> Engine.Selectable(st, tb, k)
+wrap_selectable = |{ rows, selection }, serial_in| {
+	get = rows.get
+	{ rows: wrap_cell(rows), selection: { c: selection, serial_of: |st, key| serial_in(get(st), key) } }
+}
+
 ## Move the public table's representation into the engine; no rows are copied.
 ## A `match`, not a parameter pattern: inlined into a cell's modifier, a
 ## pattern left the representation shared until the caller returned, so
@@ -1885,6 +1979,7 @@ ordered_inner_cell = |c| {
 	cell: c.cell,
 	get: |st| ordered_inner((c.get)(st)),
 	modify: |st, change| (c.modify)(st, |held| ordered_outer(change(ordered_inner(held)))),
+	put: |st, next| (c.put)(st, ordered_outer(next)),
 }
 
 ## Adapt a generated lens for a table view. Each modifier moves the wrapper
@@ -1894,6 +1989,7 @@ inner_cell = |c| {
 	cell: c.cell,
 	get: |st| inner((c.get)(st)),
 	modify: |st, change| (c.modify)(st, |held| outer(change(inner(held)))),
+	put: |st, next| (c.put)(st, outer(next)),
 }
 
 ## A table plan selects rows with `keep` and orders them with `sort`.

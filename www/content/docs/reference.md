@@ -81,7 +81,7 @@ touches; see [Tables and Table Views](@/docs/tables-and-views.md).
 |---|---|
 | Building | `from_list` (`Err(DuplicateKey(key))` for two rows with one key), `empty` |
 | Keyed writes | `insert` (leaves the table unchanged for a key it holds), `put` (insert or replace), `replace`, `update`, `remove` (each leaves the table unchanged for a key it does not hold) |
-| Whole rewrites | `update_all` (change every row); a `set` of a new table replaces every row |
+| Whole rewrites | `update_all` (change every row), `replace_all` (put another table's rows in place of all); a `set` of a new table replaces every row |
 | Reading | `get` (a `Try(v, [Missing])`), `contains`, `len`, `fold` and `to_list` (every row with its key; both in no particular order) |
 | This turn's changes | `changes` (each written key with its row as it was, or `Rewritten`), `inverse` (the writes that undo this turn's, or `Err(Rewritten)`), `apply` (a list of `Put(k, v)` and `Remove(k)`) |
 
@@ -104,7 +104,7 @@ in the order the user placed them (`import pf.Engine exposing
 | Building | `from_list` (in list order; `Err(DuplicateKey(key))` for two rows with one key), `empty` |
 | Placing | `insert_at` (unchanged for a held key or a missing anchor), `put_at` (replace in place, or insert at the place), `move` (unchanged for a missing key or anchor, the row as its own anchor, or the place it already has) |
 | Keyed writes | `replace`, `update`, `remove` (each keeps the order; unchanged for a key it does not hold) |
-| Whole rewrites | `update_all` (change every row, keeping the order); a `set` of a new table |
+| Whole rewrites | `update_all` (change every row, keeping the order), `replace_all` (put another table's rows and order in place of all); a `set` of a new table |
 | Reading | `get`, `contains`, `len`, `at`, `index_of`, `first`, `last`, `neighbours` (the keys before and after a row), `slice`, `fold` and `to_list` (in order) |
 | This turn's changes | `changes` (the keys whose rows it wrote, added or removed), `inverse` (the `OrderedWrite`s that undo its rows and its order, or `Err(Rewritten)`), `apply` (a list of `Put(k, v, Place(k))`, `Move(k, Place(k))` and `Remove(k)`) |
 

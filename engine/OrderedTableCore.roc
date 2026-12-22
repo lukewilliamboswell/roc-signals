@@ -207,6 +207,23 @@ OrderedTableCore := [].{
 			{ table, seq, log } => { table: table.update_all(change), seq, log: rows_rewritten(log) }
 		}
 
+		## Put the rows of `next` in place of all the table's rows, in its
+		## order (see `Table.replace_all`). It is a new order only if the keys
+		## differ from those the turn began with; finding out costs a pass
+		## over them up to the first that does.
+		replace_all : OrderedTable(k, v), OrderedTable(k, v) -> OrderedTable(k, v)
+			where [k.is_eq : k, k -> Bool]
+		replace_all = |ordered, next| match ordered {
+			{ table, seq, log } => {
+				{ table: next_table, seq: next_seq, .. } = next
+				same = match rows_rewritten(log) {
+					Rewritten(OrderKept) => seq.same_keys(next_seq)
+					_ => False
+				}
+				{ table: table.replace_all(next_table), seq: next_seq, log: Rewritten(if (same) OrderKept else OrderNew) }
+			}
+		}
+
 		## The last writing turn's rows: the keys whose rows it wrote, added
 		## or removed, each with its row before the turn's first write of it,
 		## or `Rewritten`. A move changes no row and is not named here; the
@@ -284,8 +301,8 @@ OrderedTableCore := [].{
 	}
 
 	## For the engine: whether the last writing turn may have changed the
-	## order of the keys. `False` is certain. `True` also covers a table that
-	## took the place of another and keys moved away and back.
+	## order of the keys. `False` is certain. `True` also covers keys moved
+	## away and back.
 	reordered : OrderedTable(k, v) -> Bool
 	reordered = |ordered| match ordered.log {
 		Steps(steps) => !steps.is_empty()
@@ -360,6 +377,23 @@ OrderedTableCore := [].{
 		{ table, seq, log } => { table: TableCore.finish_changes(table), seq, log }
 	}
 
+	## For the engine: see `TableCore.watch`.
+	watch : OrderedTable(k, v) -> OrderedTable(k, v)
+	watch = |ordered| match ordered {
+		{ table, seq, log } => { table: TableCore.watch(table), seq, log }
+	}
+
+	## For the engine: see `TableCore.followed`.
+	followed : OrderedTable(k, v) -> OrderedTable(k, v)
+	followed = |ordered| match ordered {
+		{ table, seq, log } => { table: TableCore.followed(table), seq, log }
+	}
+
+	## For the engine: the rows without their order, which a selection of them
+	## doesn't depend on.
+	rows_of : OrderedTable(k, v) -> Table(k, v)
+	rows_of = |ordered| ordered.table
+
 	## For the settle check: whether the root closed the writing turn.
 	is_ready : OrderedTable(k, v) -> Bool
 	is_ready = |ordered| TableCore.is_ready(ordered.table)
@@ -392,13 +426,13 @@ OrderedTableCore := [].{
 	entry_changes = |ordered| TableCore.entry_changes(ordered.table)
 
 	## For the engine: what a cell notes before its modifier (see TableCore).
-	mark : OrderedTable(k, v) -> { id : U64, start : U64, version : U64, epoch : U64 }
+	mark : OrderedTable(k, v) -> TableCore.Mark
 	mark = |ordered| TableCore.mark(ordered.table)
 
 	## For the engine: what a cell stores after a write of it (see
 	## `TableCore.kept`). A table stored as a whole rewrite drops its order
 	## changes with its rows'.
-	kept : OrderedTable(k, v), { id : U64, start : U64, version : U64, epoch : U64 } -> OrderedTable(k, v)
+	kept : OrderedTable(k, v), TableCore.Mark -> OrderedTable(k, v)
 	kept = |ordered, before| match ordered {
 		{ table, seq, log } =>
 			match TableCore.judge(table, before) {

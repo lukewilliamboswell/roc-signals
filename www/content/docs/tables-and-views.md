@@ -238,8 +238,8 @@ with two books under one id this way, and names the id.
 
 ### Whole rewrites
 
-`update_all`, a `set` of a new table (`Table.from_list(rows)`) and a
-generated reset replace every row. They do not record each key: every table view
+`update_all`, a `set` of a new table (`Table.from_list(rows)`),
+`replace_all` inside an `update` and a generated reset replace every row. They do not record each key: every table view
 of the table builds itself again, with a pass over the table and a sort.
 Rows that are in the window before and after are kept, not created again.
 
@@ -291,6 +291,49 @@ A selection read in a `state` nested in the row, or joined with another
 signal by `map2` or an interpolation, is an ordinary reading there: it is
 evaluated on every write of what the selection reads, and pruned. Read it
 directly in the row, and pass what it gives to the parts that need it.
+
+### Rows the user selects {#selected-rows}
+
+A set of keys suits a few picks. For a list in which the user selects rows
+and then acts on them, describe the table with its selection:
+
+```roc
+store = Engine.store(
+	Tag.App,
+	{
+		contacts: Engine.selectable_table({
+			rows: Table.empty({}),
+			selectable: |_, contact| !contact.is_heading,
+		}),
+	}.Engine.Cells,
+)
+
+cells : { contacts : Engine.Selectable(_, Table(U64, Contact), U64) }
+cells = store.cells()
+```
+
+`cells.contacts` is then a record of two cells. `contacts.rows` is an
+ordinary table cell, for writes and for a table view. `contacts.selection`
+is the selection:
+
+- `select(keys)`, `add(keys)`, `remove(keys)` and `clear()` are writes. They
+  are done when the event's other writes are in place, so a handler can
+  insert a row and select it in either order.
+- `rows()` is what each drawn row sees, a `Bool`: read it with `select()`, as
+  above.
+- `len_with_hidden()` is the number of selected rows. A label that stands
+  before the list has the new number in the same turn.
+
+A selected row stays selected when the list is sorted or a search hides it.
+It leaves the selection when it leaves the table, or when `selectable` no
+longer allows it. What counts is the end of an event: a handler that removes a
+row and puts it back has only edited it, and one that adds the key again in a
+later event has made another row, which isn't selected.
+
+Hide rows with the view's query, and not by setting a smaller table. A `set`
+keeps selected only the keys that the new table has. Use
+`Table.replace_all` for the same inside an `update`, because an `update` that
+returns another table stops the app when the table has a selection.
 
 ## A drawn row's own state {#row-state}
 

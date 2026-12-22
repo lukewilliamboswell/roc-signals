@@ -33,10 +33,11 @@ store = Engine.store(
 		c: Engine.cell(2.U64),
 		out: Engine.cell(Engine.outbox({})),
 		rows: Engine.table(first_rows),
+		list: Engine.selectable_table({ rows: first_rows, selectable: |_, row| row != 4 }),
 	}.Engine.Cells,
 )
 
-cells : { a : Engine.Cell(_, U64), b : Engine.Cell(_, U64), c : Engine.Cell(_, U64), out : Engine.Cell(_, Out), rows : Engine.Cell(_, Engine.Table(U64, U64)) }
+cells : { a : Engine.Cell(_, U64), b : Engine.Cell(_, U64), c : Engine.Cell(_, U64), out : Engine.Cell(_, Out), rows : Engine.Cell(_, Engine.Table(U64, U64)), list : Engine.Selectable(_, Engine.Table(U64, U64), U64) }
 cells = store.cells()
 
 first_rows : Engine.Table(U64, U64)
@@ -99,7 +100,7 @@ part_of = |{ kind, from, to }| {
 	other = cell(from + 1).signal()
 	target = cell(to)
 	writes = Engine.react(|_, result| [target.update(|held| add(held, got(result)))])
-	match kind % 17 {
+	match kind % 19 {
 		0 => shown(source.map2(other, |x, y| x * 10 + y))
 		1 => Engine.watch(source, |v| [ask(1, v)], writes)
 		2 => Engine.watch_latest(source, |v| [ask(2, v)], writes)
@@ -125,6 +126,23 @@ part_of = |{ kind, from, to }| {
 		)
 		# Several requests of one site.
 		15 => Engine.watch(source, |v| [ask(20, v), ask(22, v), ask(24, v), ask(26, v)], writes)
+		# A selection that one answer makes and another's rows leave.
+		17 => Engine.watch(source, |v| [ask(28, v), ask(30, v)], Engine.react(|_, result| picked(got(result))))
+		18 => {
+			selected = cells.list.selection.rows()
+			Engine.element(
+				"ul",
+				[],
+				[
+					shown(cells.list.selection.len_with_hidden()),
+					Engine.table_view(
+						cells.list.rows,
+						{ query: Engine.const(0.U64), plan: |_| { keep: |_, _| True, sort: |key, _| key }, window: Engine.const({ start: 0, count: 6 }) },
+						|_, row| Engine.element("li", [], [shown(row.signal()), shown(selected.select().map(|is| if (is) 1 else 0))]),
+					),
+				],
+			)
+		}
 		_ => Engine.when(source.map(|v| v == 0), || Engine.on_cleanup("gone", other, |v| [EngineHost.service_command({ kind: 1001, payload: payload(19, v), handles: [] })]), || Engine.text("gone"))
 	}
 }
@@ -156,6 +174,19 @@ changed = |rows, n| if n < 2 {
 	rows.remove(n - 2)
 } else {
 	rows.insert(n - 2, n)
+}
+
+## Select rows, take one out or put it back, or replace them all.
+picked : U64 -> List(Engine.Write(_))
+picked = |n| {
+	{ rows, selection } = cells.list
+	match n {
+		0 => []
+		1 => [rows.update(|held| if (held.contains(1)) held.remove(1) else held.insert(1, 1))]
+		2 => [selection.select([0, 1])]
+		3 => [rows.set(first_rows), selection.remove([0])]
+		_ => [rows.update(|held| held.update(1, |row| add(row, 3))), selection.add([1])]
+	}
 }
 
 button = |at| Engine.element("button", [Engine.on("click", Engine.handle(|_| [cell(at).update(|held| add(held, 1))]))], [])
@@ -336,6 +367,9 @@ examples = [
 	{ name: "a resource and a cell", case: { parts: [part(14, 0, 2), part(14, 2, 0)], steps: [all_of([1, 2, 4, 1]), all_of([1, 2, 1, 1])] } },
 	{ name: "four requests of a site", case: { parts: [part(15, 0, 1), part(1, 1, 2)], steps: [all_of([1, 1, 1, 1]), all_of([1, 2, 3, 4])] } },
 	{ name: "the first row of a list", case: { parts: [part(6, 0, 0), part(1, 2, 0), part(1, 2, 0)], steps: [all_of([4, 1])] } },
+	{ name: "a selection", case: { parts: [part(18, 0, 0), part(17, 0, 0), part(17, 0, 0)], steps: [all_of([2]), all_of([1, 1]), all_of([4])] } },
+	{ name: "a selected row that goes and returns", case: { parts: [part(18, 0, 0), part(17, 0, 0), part(17, 0, 0)], steps: [all_of([2, 1, 1]), all_of([4])] } },
+	{ name: "a selection in replaced rows", case: { parts: [part(18, 0, 0), part(17, 0, 0), part(17, 0, 0)], steps: [all_of([2, 3, 1, 3]), all_of([0, 2])] } },
 	{ name: "a superseded request", case: { parts: [part(2, 0, 1), part(1, 1, 0), part(2, 0, 2)], steps: [Answers([{ pick: 1, value: 1 }, { pick: 0, value: 2 }, { pick: 2, value: 2 }])] } },
 ]
 

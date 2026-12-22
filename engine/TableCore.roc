@@ -11,6 +11,27 @@ TableCore := [].{
 	## differs from the table's current stamp belongs to a row that has left.
 	Stamp : { epoch : U64, serial : U64 }
 
+	## What a table cell notes of its table before a write: see `mark`.
+	Mark : { id : U64, start : U64, version : U64, epoch : U64, watched : Bool }
+
+	## The serial of each row that a table's selection could hold and that was
+	## taken out since: a row that was there when the selection last followed
+	## the table, or when the table took another's place.
+	Left(k) : Dict(k, U64)
+
+	## What happened to a table whose rows can be selected since the selection
+	## last followed it, oldest first. The table keeps this record for the
+	## selection, because its changes can't serve: `update_all` drops them, and
+	## an ordered table does after many moves. `Since` starts the rows of one
+	## table and gives the serial from which its rows came later than the
+	## selection, `Went` is a row that was taken out, and `Replaced` is the
+	## table that another one took the place of.
+	##
+	## The record of any other table is empty and stays so. It is one list, so
+	## it adds little to the copies that a build which is not specialized makes
+	## of every table value.
+	Step(k, v) : [Since(U64), Went(k, U64), Replaced({ rows : Dict(k, { row : v, serial : U64 }), epoch : U64 })]
+
 	## Unordered rows (each with its entry serial) and one earlier entry per
 	## distinct key of the last writing turn. The private phase rearms clearing
 	## without changing an observation; `epoch` advances on whole replacement.
@@ -25,6 +46,7 @@ TableCore := [].{
 		next_serial : U64,
 		start_serial : U64,
 		epoch : U64,
+		gone : List(Step(k, v)),
 	}.{
 
 		## Build an unassigned, ready table with no recorded writes from keyed
@@ -45,12 +67,12 @@ TableCore := [].{
 				}
 				$serial = $serial + 1
 			}
-			Ok({ rows: $rows, record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: $serial, start_serial: $serial, epoch: 0 })
+			Ok({ rows: $rows, record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: $serial, start_serial: $serial, epoch: 0, gone: [] })
 		}
 
 		## An unassigned, ready table with no rows and no recorded writes.
 		empty : {} -> Table(k, v)
-		empty = |_| { rows: Dict.empty(), record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: 0, start_serial: 0, epoch: 0 }
+		empty = |_| { rows: Dict.empty(), record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: 0, start_serial: 0, epoch: 0, gone: [] }
 
 		## Read the dictionary count without walking rows or the change record.
 		len : Table(k, v) -> U64
@@ -111,9 +133,22 @@ TableCore := [].{
 		## the preceding change record.
 		update_all : Table(k, v), (k, v -> v) -> Table(k, v)
 		update_all = |table, change| {
-			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } = table
+			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } = table
 			next_whole = if (whole == Replaced) Replaced else UpdatedAll
-			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: next_whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
+			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: next_whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone }
+		}
+
+		## Put the rows of `next` in place of all the table's rows. The keys of
+		## `next` are its own, so what depends on a key's lifetime starts again,
+		## except the selection of a table whose rows can be selected: it keeps
+		## the keys that both tables have. Costs no copy of either table.
+		replace_all : Table(k, v), Table(k, v) -> Table(k, v)
+		replace_all = |table, next| match table {
+			{ rows: old, version: now, start, id, phase, epoch, gone, .. } => {
+				{ rows, next_serial, .. } = next
+				replaced = if (gone.is_empty()) gone else gone.append(Replaced({ rows: old, epoch })).append(Since(next_serial))
+				{ rows, record: Dict.empty(), whole: Replaced, version: now + 1, start, id, phase, next_serial, start_serial: next_serial, epoch: epoch + 1, gone: replaced }
+			}
 		}
 
 		## Walk the dictionary once in unspecified order, threading the
@@ -271,8 +306,9 @@ TableCore := [].{
 	## size of the table.
 	clear_changes : Table(k, v) -> Table(k, v)
 	clear_changes = |table| {
-		{ rows, record, version: now, id, next_serial, epoch, .. } = table
-		{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: Keyed, version: now, start: now, id, phase: Ready, next_serial, start_serial: next_serial, epoch }
+		{ rows, record, version: now, id, next_serial, epoch, gone: held, .. } = table
+		gone = emptied(held, next_serial)
+		{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: Keyed, version: now, start: now, id, phase: Ready, next_serial, start_serial: next_serial, epoch, gone }
 	}
 
 	## Start recording a turn once, before its first modifier. Retained
@@ -287,6 +323,47 @@ TableCore := [].{
 	finish_changes : Table(k, v) -> Table(k, v)
 	finish_changes = |table| { ..table, phase: Ready }
 
+	## For the engine: the same table, from now on with a record of the rows
+	## that leave it, which its selection needs.
+	watch : Table(k, v) -> Table(k, v)
+	watch = |table| if (table.gone.is_empty()) { ..table, gone: [Since(table.next_serial)] } else table
+
+	## For the engine: whether the table keeps a record of rows that left.
+	is_watched : Table(k, v) -> Bool
+	is_watched = |table| !table.gone.is_empty()
+
+	## For the engine: the tables that a turn went through, for the selection.
+	## `past` are those it replaced, oldest first, and `left` the rows that
+	## left the table as it is now.
+	went_through : Table(k, v) -> { past : List({ table : Table(k, v), left : Left(k) }), left : Left(k) }
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	went_through = |table| {
+		id = table.id
+		var $past = []
+		var $left = Dict.empty()
+		var $floor = 0.U64
+		for step in table.gone {
+			match step {
+				Since(floor) => {
+					$floor = floor
+				}
+				Went(key, serial) => {
+					if serial < $floor {
+						$left = $left.insert(key, serial)
+					}
+				}
+				Replaced({ rows, epoch }) => {
+					$past = $past.append({
+						table: { rows, record: Dict.empty(), whole: UpdatedAll, version: 0, start: 0, id, phase: Writing, next_serial: $floor, start_serial: $floor, epoch, gone: [] },
+						left: $left,
+					})
+					$left = Dict.empty()
+				}
+			}
+		}
+		{ past: $past, left: $left }
+	}
+
 	## The settled invariant checks that the root closed the writing turn.
 	is_ready : Table(k, v) -> Bool
 	is_ready = |table| table.phase == Ready
@@ -294,8 +371,8 @@ TableCore := [].{
 	## For the engine: the table as cell `id` of its store holds it.
 	with_id : Table(k, v), U64 -> Table(k, v)
 	with_id = |table, id| {
-		{ rows, record, whole, version: now, start, phase, next_serial, start_serial, epoch, .. } = table
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
+		{ rows, record, whole, version: now, start, phase, next_serial, start_serial, epoch, gone, .. } = table
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone }
 	}
 
 	## For the engine: what a table cell notes of the table its modifier
@@ -303,13 +380,27 @@ TableCore := [].{
 	## what the write leaves (`kept`). Within a turn the count can go down:
 	## a write that leaves another table stores the count after the mark,
 	## not the other table's own.
-	mark : Table(k, v) -> { id : U64, start : U64, version : U64, epoch : U64 }
-	mark = |table| { id: table.id, start: table.start, version: table.version, epoch: table.epoch }
+	mark : Table(k, v) -> TableCore.Mark
+	mark = |table| { id: table.id, start: table.start, version: table.version, epoch: table.epoch, watched: TableCore.is_watched(table) }
 
 	## For the engine: the serial below which every row lies that the table
 	## held when its writing turn began, or when it was stored as a rewrite.
+	## For a table whose rows can be selected it is the serial below which
+	## the selection can hold a row. Linear in the record of rows that left.
 	serials_start : Table(k, v) -> U64
-	serials_start = |table| table.start_serial
+	serials_start = |table| table.gone.fold(
+		table.start_serial,
+		|start, step| match step {
+			Since(floor) => floor
+			_ => start
+		},
+	)
+
+	## For the engine: whether the turn's changes start where the record of
+	## rows that left does. They don't once a selection has followed the table
+	## within the turn, as it does after each of several answers in one turn.
+	changes_match_left : Table(k, v) -> Bool
+	changes_match_left = |table| TableCore.serials_start(table) == table.start_serial
 
 	## For the engine: what a table cell stores after a write of it. Only the
 	## table the modifier received, changed by the operations above, keeps
@@ -334,19 +425,29 @@ TableCore := [].{
 	## changes' start holds the rows its writing turn began with, since every
 	## write adds one to the count and a whole rewrite stores the count after
 	## the mark.
-	kept : Table(k, v), { id : U64, start : U64, version : U64, epoch : U64 } -> Table(k, v)
+	kept : Table(k, v), TableCore.Mark -> Table(k, v)
 	kept = |table, before| TableCore.judge(table, before).table
+
+	## For the engine: the table once its selection has followed it: nothing
+	## left it since, and it replaced nothing.
+	followed : Table(k, v) -> Table(k, v)
+	followed = |table| match table {
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone: emptied(gone, next_serial) }
+	}
 
 	## For the engine: `kept`, and whether it kept the changes (`Own`) or
 	## stored the table as a whole rewrite (`Rewritten`). An ordered table
 	## keeps its order's changes beside the rows' and drops them with these.
-	judge : Table(k, v), { id : U64, start : U64, version : U64, epoch : U64 } -> { table : Table(k, v), how : [Own, Rewritten] }
+	judge : Table(k, v), TableCore.Mark -> { table : Table(k, v), how : [Own, Rewritten] }
 	judge = |table, before|
 		if table.id == before.id and table.start == before.start and table.phase == Writing {
 			{ table: { ..table, phase: Writing }, how: Own }
+		} else if before.watched {
+			# The rows the selection would follow are gone here.
+			crash "contract: an update of ${named(before.id)} returned ${named(table.id)}. The rows of the first can be selected, so replace them with `set`, or with `replace_all` inside the update: the selection then keeps the keys that both have"
 		} else {
 			{ rows, next_serial, .. } = table
-			{ table: { rows, record: Dict.empty(), whole: Replaced, version: before.version + 1, start: before.start, id: before.id, phase: Writing, next_serial, start_serial: next_serial, epoch: before.epoch + 1 }, how: Rewritten }
+			{ table: { rows, record: Dict.empty(), whole: Replaced, version: before.version + 1, start: before.start, id: before.id, phase: Writing, next_serial, start_serial: next_serial, epoch: before.epoch + 1, gone: [] }, how: Rewritten }
 		}
 
 	## For the engine: one more version, recording no row. An ordered table
@@ -354,7 +455,7 @@ TableCore := [].{
 	## do not name it, and the order's changes do.
 	touch : Table(k, v) -> Table(k, v)
 	touch = |table| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => { rows, record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => { rows, record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone }
 	}
 
 	## For the engine: `remove`, also answering the row it removed, which an
@@ -362,10 +463,10 @@ TableCore := [].{
 	pop : Table(k, v), k -> { table : Table(k, v), row : Try(v, [Missing]) }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	pop = |table, key| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => match rows.get(key) {
-			Err(_) => { table: { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }, row: Err(Missing) }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => match rows.get(key) {
+			Err(_) => { table: { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone }, row: Err(Missing) }
 			Ok(entry) => {
-				{ table: { rows: drop_key(rows, key), record: remember(record, whole, key, Was(entry)), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }, row: Ok(entry.row) }
+				{ table: { rows: drop_key(rows, key), record: remember(record, whole, key, Was(entry)), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone: leaves(gone, key, Was(entry)) }, row: Ok(entry.row) }
 			}
 		}
 	}
@@ -375,8 +476,8 @@ TableCore := [].{
 	## table collapses a turn whose order changes outgrow their bound.
 	forget : Table(k, v) -> Table(k, v)
 	forget = |table| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } =>
-			{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: if (whole == Replaced) Replaced else UpdatedAll, version: now, start, id, phase, next_serial, start_serial, epoch }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } =>
+			{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: if (whole == Replaced) Replaced else UpdatedAll, version: now, start, id, phase, next_serial, start_serial, epoch, gone }
 	}
 }
 
@@ -400,7 +501,7 @@ TableCore := [].{
 keyed_write : Table(k, v), k, [Insert(v), Put(v), Replace(v), Update, Remove], (v -> v) -> Table(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 keyed_write = |table, key, write, change| match table {
-	{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => {
+	{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => {
 		(before, after, next_id) = match rows.get(key) {
 			Ok(old) => (
 				Was(old),
@@ -422,12 +523,35 @@ keyed_write = |table, key, write, change| match table {
 			)
 		}
 		match after {
-			Keep => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
-			Store(entry) => { rows: rows.insert(key, entry), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial: next_id, start_serial, epoch }
-			Drop => { rows: drop_key(rows, key), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
+			Keep => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone }
+			Store(entry) => { rows: rows.insert(key, entry), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial: next_id, start_serial, epoch, gone }
+			Drop => { rows: drop_key(rows, key), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone: leaves(gone, key, before) }
 		}
 	}
 }
+
+## The record of rows that left, once `key` does.
+leaves : List(TableCore.Step(k, v)), k, [Absent, Was(TableCore.Entry(v))] -> List(TableCore.Step(k, v))
+leaves = |gone, key, before| if gone.is_empty() {
+	gone
+} else match before {
+	Was({ serial, .. }) => gone.append(Went(key, serial))
+	Absent => gone
+}
+
+## The record with nothing in it, for a selection that can hold the rows with
+## serials below `floor`.
+emptied : List(TableCore.Step(k, v)), U64 -> List(TableCore.Step(k, v))
+emptied = |gone, floor| match gone {
+	[] => gone
+	[Since(same)] if same == floor => gone
+	_ => [Since(floor)]
+}
+
+## A table in a message, by the cell its identity names (`Core.live_ids`
+## apart for a mounted store).
+named : U64 -> Str
+named = |id| if (id == 0) "a table that no cell holds" else "the table of the store's cell ${(id % 0x1_0000_0000 - 1).to_str()}"
 
 ## The `change` of a write that calls none.
 same_row : v -> v

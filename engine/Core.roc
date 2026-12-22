@@ -12,6 +12,7 @@ import Services
 import View
 import OrderedView
 import Reconcile
+import SelectionCore
 import MarkupAdvice
 import parser.Html as ParsedHtml
 import parser.Markup
@@ -257,11 +258,13 @@ Core := [].{
 	## One cell of a root store whose type is `st`, holding an `a`. [Cells]
 	## makes one for each `cell` it describes and [Store] gives them out
 	## (`cells`). `cell` is the cell's position in the store,
-	## which names it in a write set and gives its signature bit; `get` and
-	## `modify` are the lens [Cells] generated for that position. The cell
+	## which names it in a write set and gives its signature bit; `get`,
+	## `modify` and `put` are the lens [Cells] generated for that position.
+	## `put` replaces the value and is given the new one, because a table's
+	## cell must still see the old table then. The cell
 	## is valid in every context whose root holds `st`: reading or writing it
 	## needs no `lift`.
-	Cell(st, a) := { cell : U64, get : (st -> a), modify : (st, (a -> a) -> st) }.{
+	Cell(st, a) := { cell : U64, get : (st -> a), modify : (st, (a -> a) -> st), put : (st, a -> st) }.{
 
 		## The cell's current value, readable at any depth.
 		signal : Cell(st, a) -> Signal(ctx, a)
@@ -294,8 +297,8 @@ Core := [].{
 		## decision returns (`store_handler`, `store_reaction`).
 		set : Cell(st, a), a -> Write(st)
 		set = |c, value| {
-			m = c.modify
-			{ first: c.cell, count: 1, kind: Replace, apply: |st| m(st, |_| value) }
+			put = c.put
+			{ first: c.cell, count: 1, kind: Replace, apply: |st| put(st, value) }
 		}
 
 		## A [Write] that replaces the cell with `f` of it. `f` receives the
@@ -453,7 +456,7 @@ Core := [].{
 	## The description of one cell starting at `init`, which is also what a
 	## group's reset puts back in it.
 	cell : a -> Cells(whole, a, Cell(whole, a))
-	cell = |init| { init, count: 1, make: |base, get, modify| { cell: base, get, modify }, restart: |_| init, tables: |_, _, _| [] }
+	cell = |init| { init, count: 1, make: |base, get, modify| { cell: base, get, modify, put: |w, value| modify(w, |_| value) }, restart: |_| init, tables: |_, _, _| [] }
 
 	## What the root site needs of a table cell of the store `st`: the cell's
 	## position, `clear` for initialization, and `finish` to rearm the next
@@ -461,7 +464,18 @@ Core := [].{
 	## tell, for the settle check, whether it was rearmed. `stamp` gives a
 	## Store value its table identity; `live` gives mounted storage an
 	## identity no table read from a Store value carries.
-	TableCell(st) : { cell : U64, clear : (st -> st), stamp : (st -> st), live : (st -> st), finish : (st -> st), ready : (st -> Bool) }
+	##
+	## The cell of a selection is among them, right after its table's, because
+	## it ends its turn as a table does (`selectable`). `follow` is what a cell
+	## that takes part in a selection does when the writes of an event are in
+	## place, before any reader sees them; it names the cell it changed.
+	TableCell(st) : { cell : U64, clear : (st -> st), stamp : (st -> st), live : (st -> st), finish : (st -> st), ready : (st -> Bool), follow : Follow(st) }
+
+	## Whether a cell takes part in a selection, and its step if it does.
+	Follow(st) : [Alone, Follow((st -> { st : st, wrote : Sig.Wrote }))]
+
+	## A table cell whose rows can be selected, and the cell of its selection.
+	Selectable(st, wrapped, k) : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }
 
 	## The description of one cell holding a [Table], starting at `start`. It
 	## is an ordinary cell: a decision changes it with `Cell.update` and the
@@ -506,9 +520,10 @@ Core := [].{
 						wrap(TableCore.kept(unwrap(f(wrap(began))), before))
 					},
 				),
+				put: |w, next| modify(w, |t| wrap(TableCore.begin_changes(unwrap(t)).replace_all(unwrap(next)))),
 			},
-			restart: |t| wrap(TableCore.kept(unwrap(init), TableCore.mark(TableCore.begin_changes(unwrap(t))))),
-			tables: |base, get, modify| [{ cell: base, ready: |w| TableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(TableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(TableCore.finish_changes(unwrap(t)))) }],
+			restart: |t| wrap(TableCore.begin_changes(unwrap(t)).replace_all(unwrap(init))),
+			tables: |base, get, modify| [{ cell: base, ready: |w| TableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(TableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(TableCore.finish_changes(unwrap(t)))), follow: Alone }],
 		}
 	}
 
@@ -540,15 +555,99 @@ Core := [].{
 						wrap(OrderedTableCore.kept(unwrap(f(wrap(began))), before))
 					},
 				),
+				put: |w, next| modify(w, |t| wrap(OrderedTableCore.begin_changes(unwrap(t)).replace_all(unwrap(next)))),
 			},
-			restart: |t| wrap(OrderedTableCore.kept(unwrap(init), OrderedTableCore.mark(OrderedTableCore.begin_changes(unwrap(t))))),
-			tables: |base, get, modify| [{ cell: base, ready: |w| OrderedTableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(OrderedTableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(OrderedTableCore.finish_changes(unwrap(t)))) }],
+			restart: |t| wrap(OrderedTableCore.begin_changes(unwrap(t)).replace_all(unwrap(init))),
+			tables: |base, get, modify| [{ cell: base, ready: |w| OrderedTableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(OrderedTableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(OrderedTableCore.finish_changes(unwrap(t)))), follow: Alone }],
+		}
+	}
+
+	## The cells of a table whose rows can be selected: `table`, which describes
+	## the table's own cell and starts from a watched table (`TableCore.watch`),
+	## and beside it the cell of the selection. `rows_of` gives the rows, and
+	## `next` the table once its selection has followed it.
+	##
+	## A row is selected while it is in the table and `selectable` lets it.
+	## What the writes of an event did to the table is followed when all of
+	## them are in place, and then what they asked of the selection is done,
+	## so the order of the two in a decision doesn't matter. A reset gives the
+	## table its first rows again and keeps the selected keys among them.
+	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped -> wrapped), (k, v -> Bool) -> Cells(whole, (wrapped, SelectionCore.Picks(k)), Selectable(whole, wrapped, k))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selectable = |table_cells, rows_of, next, lets| {
+		make_table = table_cells.make
+		list_tables = table_cells.tables
+		restart_table = table_cells.restart
+		first_of = |get| |w| pair_first(get(w))
+		change_first = |modify| |w, f| modify(w, |(a, b)| (f(a), b))
+		{
+			init: (table_cells.init, SelectionCore.Picks.none(rows_of(table_cells.init))),
+			count: 2,
+			make: |base, get, modify| {
+				rows: make_table(base, first_of(get), change_first(modify)),
+				selection: {
+					cell: base + 1,
+					get: |w| pair_second(get(w)),
+					modify: |w, f| modify(w, |(a, b)| (a, f(b))),
+					put: |w, value| modify(w, |(a, _)| (a, value)),
+				},
+			},
+			restart: |(a, b)| (restart_table(a), b),
+			tables: |base, get, modify| {
+				stepped = |change| Follow(
+					|w| {
+						after = modify(w, change)
+						{ wrote: if (SelectionCore.Picks.is_changed(pair_second(get(after)))) Sig.one_cell(base + 1) else Sig.none, st: after }
+					},
+				)
+				follow_table = |(t, picks)| {
+					followed = SelectionCore.Picks.follow(picks, rows_of(t), lets)
+					(next(t), followed)
+				}
+				owned = |change| |w| modify(
+					change(w),
+					|(t, picks)| {
+						mine = SelectionCore.Picks.owned_by(picks, rows_of(t))
+						(t, mine)
+					},
+				)
+				list_tables(base, first_of(get), change_first(modify)).map(
+					|described| {
+						clear = described.clear
+						{
+							..described,
+							# A start that was given to the table is a change of it, which the
+							# selection follows before the change is forgotten.
+							clear: |w| clear(if (TableCore.is_ready(rows_of(pair_first(get(w))))) w else modify(w, follow_table)),
+							stamp: owned(described.stamp),
+							live: owned(described.live),
+							follow: stepped(follow_table),
+						}
+					},
+				).append({
+					cell: base + 1,
+					clear: |w| w,
+					stamp: |w| w,
+					live: |w| w,
+					finish: |w| modify(w, |(t, picks)| (t, SelectionCore.Picks.rest(picks))),
+					ready: |w| {
+						(t, picks) = get(w)
+						SelectionCore.Picks.is_ready(picks) and SelectionCore.Picks.drift(picks, rows_of(t), lets).is_empty()
+					},
+					follow: stepped(
+						|(t, picks)| {
+							answered = SelectionCore.Picks.answer(picks, rows_of(t), lets)
+							(t, answered)
+						},
+					),
+				})
+			},
 		}
 	}
 
 	## A program's store, built once from its [Cells]: the storage it starts
 	## with, its cells, and the bookkeeping for its table cells.
-	Store(st, h) := { init : st, cells : h, tables : Dict(U64, TableCell(st)), table_bits : Sig.Mask }.{
+	Store(st, h) := { init : st, cells : h, tables : Tables(st) }.{
 
 		## The record of cells the [Cells] described.
 		cells : Store(st, h) -> h
@@ -562,15 +661,15 @@ Core := [].{
 		## those writes in the changes and nothing else.
 		with_initial : Store(st, h), Cell(st, a), a -> Store(st, h)
 		with_initial = |s, c, value| {
-			m = c.modify
-			{ init: s.tables.fold(m(s.init, |_| value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables, table_bits: s.table_bits }
+			put = c.put
+			{ init: s.tables.cells.fold(put(s.init, value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables }
 		}
 
 		## What the root site starts with: storage whose tables have no changes
 		## and carry live identities, and its table-cell bookkeeping. Restamping
 		## only here keeps pure Store values out of the live identity space.
 		initial : Store(st, h) -> Start(st)
-		initial = |s| { st: s.tables.fold(s.init, |st, _, t| (t.live)((t.clear)(st))), tables: s.tables }
+		initial = |s| { st: s.tables.cells.fold(s.init, |st, _, t| (t.live)((t.clear)(st))), tables: s.tables }
 
 		## Apply one pure turn, validating the same-cell rule before any write.
 		## Generated table modifiers begin recording once; the live root's
@@ -580,10 +679,10 @@ Core := [].{
 		## A first modifier may reclaim its preceding writing turn's recorded
 		## keys before applying its function.
 		after : Store(st, h), List(Write(st)) -> Store(st, h)
-		after = |{ init, cells: handles, tables, table_bits }, writes| {
-			wrote = writes_cells(writes, After)
-			next = writes.fold(init, |st, w| (w.apply)(st))
-			{ init: end_tables(next, { cells: tables, written: table_bits }, wrote), cells: handles, tables, table_bits }
+		after = |{ init, cells: handles, tables }, writes| {
+			named = writes_cells(writes, After)
+			{ st: next, wrote } = follow_tables(writes.fold(init, |st, w| (w.apply)(st)), tables, named)
+			{ init: end_tables(next, tables, wrote), cells: handles, tables }
 		}
 
 		## What `c` holds in the store's starting storage: with `after`, what
@@ -593,11 +692,11 @@ Core := [].{
 	}
 
 	## What a root site starts with (see `Store.initial`).
-	Start(st) : { st : st, tables : Dict(U64, TableCell(st)) }
+	Start(st) : { st : st, tables : Tables(st) }
 
 	## The start of a program without a store.
 	no_store : Start({})
-	no_store = { st: {}, tables: Dict.empty() }
+	no_store = { st: {}, tables: index_tables(Dict.empty()) }
 
 	## The store the cells `d` describe, named by `tag`: a value of a type
 	## the app declares for this store and no other. Its storage is
@@ -613,7 +712,7 @@ Core := [].{
 			{ st: f(held) }
 		}
 		tables = (d.tables)(0, |w| w.st, over).fold(Dict.empty(), |index, descriptor| index.insert(descriptor.cell, descriptor))
-		{ init: tables.fold({ st: d.init }, |st, _, t| (t.stamp)(st)), cells: m(0, |w| w.st, over), tables, table_bits: tables.fold(Sig.empty, |bits, position, _| Sig.mask_or(bits, Sig.cell_bit(position))) }
+		{ init: tables.fold({ st: d.init }, |st, _, t| (t.stamp)(st)), cells: m(0, |w| w.st, over), tables: index_tables(tables) }
 	}
 
 	# Nominal rather than opaque (`::`): with the pinned compiler an opaque
@@ -998,6 +1097,31 @@ Core := [].{
 			mask: Sig.cell_bit(source.cell),
 			read: |e, key| see(get(e).get(key)),
 			tracker: table_tracker(get, Unknown),
+		}
+	}
+
+	## Whether each row is selected, for the rows of a table whose rows can be
+	## (`selectable`): what a drawn row reads through `select`. `serial_of`
+	## finds a row's serial in the store. A turn that names a few keys
+	## re-evaluates at most their rows.
+	picked_rows : Cell(st, SelectionCore.Picks(k)), (st, k -> Try(U64, [Missing])) -> Selection(ctx, k, Bool)
+		where [ctx.store : () -> StoreReach(ctx, st)]
+	picked_rows = |selection, serial_of| {
+		## The context's type, named so its method can be called.
+		Ctx : ctx
+		store_get = Ctx.store().get
+		cell_get = selection.get
+		{
+			mask: Sig.cell_bit(selection.cell),
+			read: |e, key| {
+				st = Box.unbox(store_get(e))
+				picks = cell_get(st)
+				match serial_of(st, key) {
+					Ok(serial) => SelectionCore.Picks.selected(picks).contains(serial)
+					Err(Missing) => False
+				}
+			},
+			tracker: picks_tracker(|e| cell_get(Box.unbox(store_get(e))), Unknown),
 		}
 	}
 
@@ -3452,6 +3576,45 @@ one_tracker = |selected, held| Tracker({
 		}
 	},
 	check: |e| if (selected(e) == held) "" else "a keyed selection holds ${Str.inspect(held)} but reads ${Str.inspect(selected(e))}",
+})
+
+## The tracker of `picked_rows`: the version of the selection its site last
+## saw, and from there the keys the selection says have changed.
+picks_tracker : (outer -> SelectionCore.Picks(k)), [Unknown, Seen(U64)] -> Tracker(outer, k)
+picks_tracker = |get, held| Tracker({
+	observe: |e| picks_tracker(get, Seen(SelectionCore.Picks.version_of(get(e)))),
+	changed: |e, drawn| {
+		picks = get(e)
+		marks = match held {
+			Unknown => All
+			Seen(seen) => match SelectionCore.Picks.changed_since(picks, seen) {
+				Many => All
+				Keys(keys) => if keys.len() >= drawn.count {
+					All
+				} else {
+					find = drawn.slot
+					var $slots = []
+					for key in keys {
+						match find(key) {
+							Ok(slot) => {
+								$slots = $slots.append(slot)
+							}
+							Err(Missing) => {}
+						}
+					}
+					Slots($slots)
+				}
+			}
+		}
+		(marks, picks_tracker(get, Seen(SelectionCore.Picks.version_of(picks))))
+	},
+	check: |e| {
+		now = SelectionCore.Picks.version_of(get(e))
+		match held {
+			Unknown => "the selected rows of a table were never observed"
+			Seen(seen) => if (seen == now) "" else "the selected rows were seen at change ${seen.to_str()}, and there were ${now.to_str()}"
+		}
+	},
 })
 
 ## The tracker of a table read as a selection: it keeps the version of the
@@ -6152,8 +6315,22 @@ expect {
 }
 
 ## The store's table cells, as the root site holds them: what it needs of
-## each, and the signature bits of all of them.
-Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask }
+## each, the signature bits of all of them, and those of the cells that take
+## part in a selection, so a store without one never looks for any.
+Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask, following : Sig.Mask }
+
+index_tables : Dict(U64, Core.TableCell(st)) -> Tables(st)
+index_tables = |cells| {
+	cells,
+	written: cells.fold(Sig.empty, |bits, position, _| Sig.mask_or(bits, Sig.cell_bit(position))),
+	following: cells.fold(
+		Sig.empty,
+		|bits, position, { follow, .. }| match follow {
+			Follow(_) => Sig.mask_or(bits, Sig.cell_bit(position))
+			Alone => bits
+		},
+	),
+}
 
 ## The end of a turn visits the existing exact write-set words, looking up
 ## only their set cell IDs in the immutable generated descriptor index. This
@@ -6179,13 +6356,44 @@ end_tables = |st, tables, wrote| {
 	}
 }
 
+## Once the writes of an event are in place, let the cells it wrote that take
+## part in a selection follow, and name the selections that changed too, so
+## their readers refresh in the same pass. Costs what `end_tables` does.
+follow_tables : st, Tables(st), Sig.Wrote -> { st : st, wrote : Sig.Wrote }
+follow_tables = |st, tables, wrote|
+	if !Sig.intersects(Sig.mask_of(wrote), tables.following) {
+		{ st, wrote }
+	} else {
+		Sig.fold_cells(
+			wrote,
+			{ st, wrote },
+			|{ st: state, wrote: so_far }, cell| match tables.cells.get(cell) {
+				Ok({ follow: Follow(step), .. }) => {
+					{ st: after, wrote: too } = step(state)
+					{ st: after, wrote: Sig.union(so_far, too) }
+				}
+				_ => { st: state, wrote: so_far }
+			},
+		)
+	}
+
 ## After an event, return its root environment intact to the instance and
 ## keep only the write set for end-of-turn table rearming. The turn moves that
 ## store into its one Changed pass before any later input can write again.
 store_settle : Block(Root(st)), Tables(st), Sig.Wrote, Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
 store_settle = |block, tables, before, out, tx, ingress| match out {
 	# Answers that share a turn end their tables together.
-	Pending(env, writes) => (store_inst(tables, if (answers_of(tx).open) Sig.union(before, writes) else writes, block, ingress), Pending(env, writes), tx)
+	Pending(env, named) => {
+		open = answers_of(tx).open
+		if !Sig.intersects(Sig.mask_of(named), tables.following) {
+			(store_inst(tables, if (open) Sig.union(before, named) else named, block, ingress), Pending(env, named), tx)
+		} else match env {
+			Root.({ store: boxed }) => {
+				{ st, wrote } = follow_tables(Box.unbox(boxed), tables, named)
+				(store_inst(tables, if (open) Sig.union(before, wrote) else wrote, block, ingress), Pending(Root.{ store: Box.box(st) }, wrote), tx)
+			}
+		}
+	}
 	_ => crash "internal: fire must hand the environment back"
 }
 
@@ -8758,7 +8966,7 @@ derive_settle = |input, block, depth, out, tx| {
 ## Mount `elem` with the in-flight bound `max` and the program's catalogue,
 ## running any follow-up turns the mount queued.
 mount_in : U64, Catalogue, st, Elem(Root(st)) -> App(st)
-mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: Dict.empty() }, elem)
+mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: index_tables(Dict.empty()) }, elem)
 
 ## `mount_in` for a root whose store starts as `start`: the root
 ## site also takes what it needs of the store's table cells.
@@ -8799,8 +9007,7 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, 
 	}
 	boxed = Box.box(st)
 	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, over: Sig.empty, enclosing }, tx1)
-	written = tables.fold(Sig.empty, |acc, cell, _| Sig.mask_or(acc, Sig.cell_bit(cell)))
-	initial = Core.App.(AppBody.{ store: Box.unbox(boxed), root: store_inst({ cells: tables, written }, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
+	initial = Core.App.(AppBody.{ store: Box.unbox(boxed), root: store_inst(tables, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
 	match cold {
 		Some(_) => {
 			Core.App.(AppBody.({ store, root, tx: waiting, programs: names })) = initial
@@ -10732,9 +10939,10 @@ expect {
 	edited = TableCore.begin_changes(Table.from_list([{ key: 1.U64, row: "a" }])?).update(1, |row| "${row}!")
 	tables = {
 		cells: Dict.empty()
-			.insert(6, { cell: 6, clear: |(a, b)| (TableCore.clear_changes(a), b), stamp: |st| st, live: |st| st, finish: |(a, b)| (TableCore.finish_changes(a), b), ready: |_| True })
-			.insert(262, { cell: 262, clear: |(a, b)| (a, TableCore.clear_changes(b)), stamp: |st| st, live: |st| st, finish: |(a, b)| (a, TableCore.finish_changes(b)), ready: |_| True }),
+			.insert(6, { cell: 6, clear: |(a, b)| (TableCore.clear_changes(a), b), stamp: |st| st, live: |st| st, finish: |(a, b)| (TableCore.finish_changes(a), b), ready: |_| True, follow: Alone })
+			.insert(262, { cell: 262, clear: |(a, b)| (a, TableCore.clear_changes(b)), stamp: |st| st, live: |st| st, finish: |(a, b)| (a, TableCore.finish_changes(b)), ready: |_| True, follow: Alone }),
 		written: Sig.cell_bit(6),
+		following: Sig.empty,
 	}
 	(first, second) = end_tables((edited, edited), tables, Sig.one_cell(262))
 	(untouched, _) = end_tables((edited, edited), tables, Sig.one_layer(6))
@@ -10746,10 +10954,10 @@ expect {
 ## cells 64 and 256 apart, and never invokes an unwritten or merely aliased cell.
 expect {
 	index = Dict.empty()
-		.insert(6.U64, { cell: 6, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a + 1, b), ready: |_| True })
-		.insert(70, { cell: 70, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a, b + 1), ready: |_| True })
-		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "internal: Core.expect: an unwritten table finalizer was invoked", ready: |_| True })
-	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)) }
+		.insert(6.U64, { cell: 6, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a + 1, b), ready: |_| True, follow: Alone })
+		.insert(70, { cell: 70, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a, b + 1), ready: |_| True, follow: Alone })
+		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "internal: Core.expect: an unwritten table finalizer was invoked", ready: |_| True, follow: Alone })
+	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)), following: Sig.empty }
 	wrote = Sig.union(Sig.one_cell(6), Sig.one_cell(70))
 	{
 		selected: end_tables((0.U64, 0.U64), tables, Sig.union(wrote, wrote)),
@@ -10879,7 +11087,7 @@ expect {
 	cell = store.cells()
 	snapshot = store.after([cell.update(|table| table.put(1, 11))]).after([cell.update(|table| table.put(2, 21))]).read(cell)
 	live = (cell.modify)(store.initial().st, |table| table.put(1, 111))
-	ended = store.tables.fold(live, |st, _, descriptor| (descriptor.finish)(st))
+	ended = store.tables.cells.fold(live, |st, _, descriptor| (descriptor.finish)(st))
 	before = TableCore.mark((cell.get)(ended))
 	loaded = (cell.get)((cell.modify)(ended, |_| snapshot))
 	{
