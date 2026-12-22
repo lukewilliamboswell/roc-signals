@@ -11,6 +11,7 @@ app [target] {
 	p16: "../dispose-scaling/fuzz-package.roc",
 	p17: "../row-width-scaling/fuzz-package.roc",
 	p18: "../mount-cost/fuzz-package.roc",
+	p19: "../settle-scaling/fuzz-package.roc",
 	p2: "../oracle-scaling/fuzz-package.roc",
 	p3: "../keyed-turn-scaling/fuzz-package.roc",
 	p4: "../ordered-write-scaling/fuzz-package.roc",
@@ -42,6 +43,7 @@ import p15.FuzzEachTurnScalingProperty
 import p16.FuzzDisposeScalingProperty
 import p17.FuzzRowWidthScalingProperty
 import p18.FuzzMountCostProperty
+import p19.FuzzSettleScalingProperty
 
 target = Star.suite([
 	FuzzRowMountScalingProperty.target,
@@ -63,4 +65,5 @@ target = Star.suite([
 	FuzzDisposeScalingProperty.target,
 	FuzzRowWidthScalingProperty.target,
 	FuzzMountCostProperty.target,
+	FuzzSettleScalingProperty.target,
 ])

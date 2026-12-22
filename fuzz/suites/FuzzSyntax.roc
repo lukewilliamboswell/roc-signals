@@ -10,6 +10,7 @@ app [target] {
 	p15: "../ordered-place-matrix/fuzz-package.roc",
 	p16: "../ordered-table-changes/fuzz-package.roc",
 	p17: "../turns/fuzz-package.roc",
+	p18: "../selected-rows/fuzz-package.roc",
 	p2: "../scm-parse/fuzz-package.roc",
 	p3: "../protocol-facts/fuzz-package.roc",
 	p4: "../url/fuzz-package.roc",
@@ -40,6 +41,7 @@ import p14.FuzzSelectionAlgebraProperty
 import p15.FuzzOrderedPlaceMatrixProperty
 import p16.FuzzOrderedTableChangesProperty
 import p17.FuzzTurnsProperty
+import p18.FuzzSelectedRowsProperty
 
 target = Star.suite([
 	FuzzLinksProperty.target,
@@ -60,4 +62,5 @@ target = Star.suite([
 	FuzzOrderedPlaceMatrixProperty.target,
 	FuzzOrderedTableChangesProperty.target,
 	FuzzTurnsProperty.target,
+	FuzzSelectedRowsProperty.target,
 ])

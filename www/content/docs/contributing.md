@@ -797,10 +797,12 @@ all), and `fuzz/table-write-matrix`
 (every single-key keyed write of `TableCore.Table` and `Engine.Table`, from
 every state one key can be in, against a pure reference),
 `fuzz/ordered-place-matrix` (every single write of an ordered table of up to
-four rows at every key and place, against a list, with its inverse) and
+four rows at every key and place, against a list, with its inverse),
 `fuzz/ordered-table-changes` (`OrderedTableCore`'s rows, order and changes
 over branching `Store.after` histories, with chunks of four keys and their
-structural invariants). `fuzz/ordered-view` drives the engine: an ordered
+structural invariants), and `fuzz/selected-rows` (`SelectionCore`'s selected
+rows of a table through writes, replacements, searches and gestures, against
+a list of keys). `fuzz/ordered-view` drives the engine: an ordered
 table drawn by `ordered_view`, counted and not, and
 `ordered_view_where`, checked against the `Dom.roc` oracle, the settle check
 and the exact rows created, removed and moved. `fuzz/view-ranges` asks a table
@@ -860,8 +862,8 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
-| `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
+| `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -1224,6 +1226,12 @@ drawn once), `view-selection-scaling` (a keyed selection over every row
 drawn re-evaluates the two rows it names) and `table-reclaim-scaling`
 (a writing turn reclaims the previous writing turn's changes in their
 size, not the table's).
+
+`settle-scaling` measures each rule of `SelectionCore` with no engine
+around it: a gesture, keys and the end of a turn cost a few words for each
+row they name, and a rewritten or replaced table a few words for each of
+its rows. Each is held to a bound of its own, so growth in the rows named
+shows as well as growth in the table.
 
 A compiler defect that makes a gate copy in some builds is declared in
 `Scaling.known_defects`, for an exact compiler (`roc version`), the

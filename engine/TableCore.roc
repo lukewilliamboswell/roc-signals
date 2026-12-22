@@ -306,6 +306,11 @@ TableCore := [].{
 	mark : Table(k, v) -> { id : U64, start : U64, version : U64, epoch : U64 }
 	mark = |table| { id: table.id, start: table.start, version: table.version, epoch: table.epoch }
 
+	## For the engine: the serial below which every row lies that the table
+	## held when its writing turn began, or when it was stored as a rewrite.
+	serials_start : Table(k, v) -> U64
+	serials_start = |table| table.start_serial
+
 	## For the engine: what a table cell stores after a write of it. Only the
 	## table the modifier received, changed by the operations above, keeps
 	## its changes: it has the cell's `id` and `start` and is still in the
