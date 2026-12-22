@@ -27,9 +27,10 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ##   with two orders, for the view or for one mounted later in its place;
 ## - a turn that changes no order (edits in place, moves of the window)
 ##   leaves every revision as it was, and writes no attribute for it;
-## - the keys at three windows, asked at that revision, are the model's
-##   slices: one inside, one over the window drawn, whose keys are also the
-##   rows drawn, and one past the end;
+## - the keys at windows asked at that revision are the model's slices: the
+##   window drawn, whose keys are also the rows drawn; the last two rows, asked
+##   past the end; and one row and three rows from every position, so that
+##   windows start in, end in and lie inside every run of tied rows;
 ## - an ask at the revision before a change is answered `OrderChanged`, with
 ##   no key;
 ## - an ask creates, moves and removes no row and evaluates no row;
@@ -360,13 +361,14 @@ run = |turns| {
 						crash "view-ranges: after ${Str.inspect(turn)} the ${list} view names ${Str.inspect(order)} with revision ${revision}, which named ${Str.inspect(named)}"
 					}
 				}
-				windows = [{ start: 1, count: 2 }, $m.window, { start: order.len().max(2) - 2, count: U64.highest }]
+				every_start = (0.U64).until(order.len()).fold([], |out, start| out.append({ start, count: 1 }).append({ start, count: 3 }))
+				windows = [$m.window, { start: order.len().max(2) - 2, count: U64.highest }].concat(every_start)
 				payload = |asked| Str.join_with([asked].concat(windows.map(|w| "${w.start.to_str()} ${w.count.to_str()}")), " ")
 				before = work($eng)
 				answered = fire($eng, $dom, list, "pick", payload(revision))
 				after = work(answered.eng)
 				got = Dom.attr_of(Dom.node(answered.dom, list_node(answered.dom, "found")), "title")
-				want = told(Ok([slice(order, { start: 1, count: 2 }), slice(order, $m.window), order.take_last(2)].map_with_index(|keys, tag| [tag.to_str()].concat(keys))))
+				want = told(Ok(windows.map_with_index(|window, tag| [tag.to_str()].concat(slice(order, window)))))
 				if got != want {
 					crash "view-ranges: after ${Str.inspect(turn)} the ${list} view answers ${got} for ${Str.inspect(windows)}, but its order ${Str.inspect(order)} gives ${want}"
 				}
@@ -418,6 +420,10 @@ fuzz_target = Fuzz.target_with!({
 	examples: [
 		# Keys 1, 2 and 3 tie; 1 leaves and comes back in one turn, then in two.
 		ex("a-tied-key-comes-back", [0, 1, 1, 0, 2, 1, 0, 3, 1, 10, 1, 0, 9, 2, 0, 0, 2, 1]),
+		# Ranks 0, four of 1, two of 2, under windows inside the four, over the
+		# edge between two ties, and across all: then the second of the four
+		# leaves and comes back last of them, and one of them joins the last tie.
+		ex("windows-in-and-over-ties", [0, 0, 0, 0, 1, 1, 0, 2, 1, 0, 3, 1, 0, 4, 1, 0, 5, 2, 0, 6, 2, 13, 2, 2, 13, 3, 3, 13, 0, 4, 10, 2, 0, 13, 2, 2, 5, 1, 2]),
 		# Six rows, a window of one: ranks and moves past it, an edit, a scroll.
 		ex("changes-outside-the-window", [0, 1, 0, 0, 2, 1, 0, 3, 1, 0, 4, 2, 0, 5, 2, 0, 6, 3, 13, 0, 1, 5, 6, 2, 7, 1, 6, 4, 6, 0, 13, 2, 3]),
 		# Rows, the query and the window two at a time: a row enters above the
