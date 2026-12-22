@@ -17,17 +17,20 @@ import pf.Dom
 ## both. Each page must also be settled after each turn, which finds a
 ## reader that was missed on both.
 ##
-## Each byte of `readers` is one reader: which of five cells and of a state
-## it reads, together, and whether it is a text, an attribute, or a `derive`
-## with a text below it. The page draws them once in the block of the state
-## and once in each of three rows, which also read their item; one kind of
-## reader reads, in a row, whether the row is the one picked. The five cells
-## lie in all four words of a signature, with cells that nothing reads
-## between them. Each byte of `events` writes some of the cells, the state
-## and an item in one turn, picks a row, or reports that a popover opened or
-## closed. One popover takes the report; the other refuses it and counts it
-## in the state, so nothing its own hole reads is written, and the pass must
-## visit that hole all the same to show it as it was.
+## Each byte of `readers` is one reader: which of five cells and of a
+## state it reads, together, and whether it is a text, an attribute, or a
+## `derive` with a text below it. The page draws them once in the block
+## of the state and once in each of three rows, which also read their
+## item; one kind of reader reads, in a row, whether the row is the one
+## picked. The five cells lie in two words of a signature and the state
+## in a third, with a group of 64 cells that nothing reads between the
+## first cell and the others. No smaller store has readers in two of the
+## words that hold cells; the tests in `engine/Readers.roc` cover the
+## others. Each byte of `events` writes some of the cells, the state and
+## an item in one turn, picks a row, or reports that a popover opened or
+## closed. One popover takes the report; the other refuses it and counts
+## it in the state, so nothing its own hole reads is written, and the
+## pass must visit that hole all the same to show it as it was.
 Input : { readers : List(U8), events : List(U8) }
 
 Room := [Room]
@@ -45,9 +48,7 @@ store = Engine.store(
 		a: Engine.cell(0.U64),
 		to_b: word({}),
 		b: Engine.cell(0.U64),
-		to_c: word({}),
 		c: Engine.cell(0.U64),
-		to_d: word({}),
 		d: Engine.cell(0.U64),
 		e: Engine.cell(0.U64),
 		quiet: Engine.cell(0.U64),
@@ -202,7 +203,7 @@ fuzz_target = Fuzz.target_with!({
 		example("near", { readers: [32, 96, 160, 33, 97, 161], events: [32, 64, 96, 33, 65] }),
 		# Refused, taken, and refused with what the popover already shows.
 		example("reports", { readers: [1, 129], events: [130, 131, 130, 1, 129, 128] }),
-		# The cells in the second, third and fourth word, one at a time.
+		# The cells in the second word, one at a time.
 		example("words", { readers: [2, 4, 8, 66, 68, 72, 130, 132, 136], events: [2, 4, 8, 14, 16] }),
 		# Another row picked, the same again, a key no row has, and back.
 		example("picks", { readers: [192, 225, 255, 1], events: [192, 192, 195, 193, 1, 194, 64] }),
