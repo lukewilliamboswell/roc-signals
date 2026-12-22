@@ -23,7 +23,38 @@ import engine.TableCore exposing [Table]
 ## - a command gets the selected rows shown, in the view's order.
 ##
 ## The session frees everything it allocated.
-Input : List({ kind : U8, value : U64 })
+##
+## `seed` stands for `length` more steps.
+Input : { steps : Steps, seed : U64, length : U8 }
+
+Steps : List({ kind : U8, value : U64 })
+
+steps_of : Input -> Steps
+steps_of = |{ steps, seed, length }| {
+	count = length.to_u64()
+	walk = seeded(seed, count * 3)
+	more = List.repeat({}, count).map_with_index(
+		|_, at| {
+			byte = |part| (walk.get(at * 3 + part) ?? 0).to_u64()
+			step((byte(0) % 18).to_u8_wrap(), byte(1) * 256 + byte(2))
+		},
+	)
+	# A mutated example can hold a value the generator never makes.
+	steps.map(|{ kind, value }| step(kind, value % 65_536)).concat(more)
+}
+
+## `count` bytes, the same for a seed in every run. A fuzzer makes short
+## inputs, and a seed stands for a long one.
+seeded : U64, U64 -> List(U8)
+seeded = |seed, count| {
+	var $x = seed
+	var $out = List.with_capacity(count)
+	while $out.len() < count {
+		$x = $x.times_wrap(6364136223846793005).plus_wrap(1442695040888963407)
+		$out = $out.append($x.shr_zf_wrap(40).to_u8_wrap())
+	}
+	$out
+}
 
 step : U8, U64 -> { kind : U8, value : U64 }
 step = |kind, value| { kind, value }
@@ -262,9 +293,8 @@ toggled : List(U64), U64 -> List(U64)
 toggled = |headings, key| if (headings.contains(key)) headings.keep_if(|other| other != key) else headings.append(key)
 
 test! : Input => Fuzz.Outcome
-test! = |given| {
-	# A mutated example can hold a value the generator never makes.
-	steps = given.map(|{ kind, value }| { kind, value: value % 65_536 })
+test! = |input| {
+	steps = steps_of(input)
 	Star.expect_no_leaks!(
 		|| match agrees(steps) {
 			Ok({}) => {}
@@ -274,36 +304,44 @@ test! = |given| {
 	Fuzz.keep
 }
 
+example : Str, Steps -> Fuzz.Example(Input)
+example = |name, steps| Fuzz.example({ name, revision: "1", make: || { steps, seed: 0, length: 0 } })
+
 fuzz_target = Fuzz.target_with!({
 	name: "selected-rows",
 	examples: [
 		# Select, search, and add a new match: no one order has them all.
-		Fuzz.example({ name: "two-searches", revision: "1", make: || [step(6, 3), step(11, 1), step(8, 0), step(11, 2), step(8, 1), step(11, 0)] }),
-		Fuzz.example({ name: "all-of-a-search", revision: "1", make: || [step(11, 1), step(9, 0), step(11, 0)] }),
+		example("two-searches", [step(6, 3), step(11, 1), step(8, 0), step(11, 2), step(8, 1), step(11, 0)]),
+		example("all-of-a-search", [step(11, 1), step(9, 0), step(11, 0)]),
 		# A key that leaves and comes back in a later turn, both ways.
-		Fuzz.example({ name: "returning-key", revision: "1", make: || [step(9, 0), step(1, 3), step(0, 3), step(3, 7), step(0, 3)] }),
+		example("returning-key", [step(9, 0), step(1, 3), step(0, 3), step(3, 7), step(0, 3)]),
 		# A key taken out and put back, then a new table in the same turn.
-		Fuzz.example({ name: "back-then-replaced", revision: "1", make: || [step(9, 0), step(2, 208)] }),
+		example("back-then-replaced", [step(9, 0), step(2, 208)]),
 		# The same, then every row rewritten.
-		Fuzz.example({ name: "back-then-rewritten", revision: "1", make: || [step(9, 0), step(2, 168)] }),
-		Fuzz.example({ name: "two-replacements", revision: "1", make: || [step(9, 0), step(3, 41)] }),
+		example("back-then-rewritten", [step(9, 0), step(2, 168)]),
+		example("two-replacements", [step(9, 0), step(3, 41)]),
 		# A row that the new table lacks and that comes back later in the turn.
-		Fuzz.example({ name: "lost-then-inserted", revision: "1", make: || [step(9, 0), step(4, 6893)] }),
-		Fuzz.example({ name: "replaced-then-back", revision: "1", make: || [step(9, 0), step(15, 3)] }),
-		Fuzz.example({ name: "heading-replaced-then-back", revision: "1", make: || [step(9, 0), step(16, 3)] }),
+		example("lost-then-inserted", [step(9, 0), step(4, 6893)]),
+		example("replaced-then-back", [step(9, 0), step(15, 3)]),
+		example("heading-replaced-then-back", [step(9, 0), step(16, 3)]),
 		# Select All in a search adds to the rows that the search hides.
-		Fuzz.example({ name: "all-beside-hidden", revision: "1", make: || [step(6, 0), step(11, 2), step(9, 0), step(11, 0)] }),
-		Fuzz.example({ name: "row-becomes-heading", revision: "1", make: || [step(9, 0), step(4, 118)] }),
-		Fuzz.example({ name: "app-selects-heading", revision: "1", make: || [step(17, 9)] }),
+		example("all-beside-hidden", [step(6, 0), step(11, 2), step(9, 0), step(11, 0)]),
+		example("row-becomes-heading", [step(9, 0), step(4, 118)]),
+		example("app-selects-heading", [step(17, 9)]),
 		# A row that was a heading when its table was replaced is not selected
 		# in the next, where it is an ordinary row again.
-		Fuzz.example({ name: "heading-then-replaced", revision: "1", make: || [step(9, 0), step(14, 3)] }),
-		Fuzz.example({ name: "across-chunks", revision: "1", make: || [step(13, 3), step(9, 0), step(7, 2), step(2, 5), step(8, 4)] }),
-		Fuzz.example({ name: "many-windows", revision: "1", make: || [step(6, 2562), step(8, 4803), step(7, 9285)] }),
+		example("heading-then-replaced", [step(9, 0), step(14, 3)]),
+		example("across-chunks", [step(13, 3), step(9, 0), step(7, 2), step(2, 5), step(8, 4)]),
+		example("many-windows", [step(6, 2562), step(8, 4803), step(7, 9285)]),
+		Fuzz.example({ name: "a-walk", revision: "1", make: || { steps: [], seed: 20_261_223, length: 200 } }),
 	],
-	generator: Fuzz.list(Fuzz.map2(Fuzz.u8_in(0, 17), Fuzz.u16, |kind, value| { kind, value: value.to_u64() }), 60),
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		steps: Fuzz.list(Fuzz.map2(Fuzz.u8_in(0, 17), Fuzz.u16, |kind, value| { kind, value: value.to_u64() }), 60),
+	}.Fuzz,
 	test!,
-	show: Str.inspect,
+	show: |input| Str.inspect({ input, steps: steps_of(input) }),
 })
 
 ## The same property, model and saved inputs used by the standalone app and suite.
