@@ -2856,7 +2856,7 @@ Core := [].{
 			$out = $out.append(work_get(tx.work, $i))
 			$i = $i + 1
 		}
-		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.observed.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56)])
+		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.observed.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested)])
 	}
 
 	# ------------------------------------------------------------------
@@ -4129,20 +4129,28 @@ fx_counters = |Core.App.(AppBody.({ tx, .. }))| {
 w_service_commands : U64
 w_service_commands = 40
 
+## Readers a pass went over to find the ones a write reaches: the holes and
+## child sites of each block it refreshes, and the template holes and nested
+## sites of each row it settles (design.md, "Work assertions"). Each loop adds
+## its readers once, after it.
+w_readers_tested : U64
+w_readers_tested = 57
+
 ## The number of counters in the work record: the work counters, the eight
 ## effect counters, platform service commands (40), property commands (41–42), and
 ## released registrations (43), live observations (44), marked batches (45),
-## guard commands (46) and accepted transfer progress turns (47).
+## guard commands (46), accepted transfer progress turns (47), comments (48),
+## startup and opportunity commands (49–56) and readers tested (57).
 w_record_count : U64
-w_record_count = w_count + 25
+w_record_count = w_count + 26
 
 ## The work counters as plain fields (`c01` is counter 1): bumping one
 ## updates a value in the accumulator and never allocates, so counting
 ## cannot cost an allocation or a copy on any path.
-Work : { c01 : U64, c02 : U64, c03 : U64, c04 : U64, c05 : U64, c06 : U64, c07 : U64, c08 : U64, c09 : U64, c10 : U64, c11 : U64, c12 : U64, c13 : U64, c14 : U64, c15 : U64, c16 : U64, c17 : U64, c18 : U64, c19 : U64, c20 : U64, c21 : U64, c22 : U64, c23 : U64, c24 : U64, c25 : U64, c26 : U64, c27 : U64, c28 : U64, c29 : U64, c30 : U64, c31 : U64, c40 : U64, c41 : U64, c42 : U64, c43 : U64, c45 : U64, c46 : U64, c47 : U64, c48 : U64, c49 : U64, c50 : U64, c51 : U64, c52 : U64, c53 : U64, c54 : U64, c55 : U64, c56 : U64 }
+Work : { c01 : U64, c02 : U64, c03 : U64, c04 : U64, c05 : U64, c06 : U64, c07 : U64, c08 : U64, c09 : U64, c10 : U64, c11 : U64, c12 : U64, c13 : U64, c14 : U64, c15 : U64, c16 : U64, c17 : U64, c18 : U64, c19 : U64, c20 : U64, c21 : U64, c22 : U64, c23 : U64, c24 : U64, c25 : U64, c26 : U64, c27 : U64, c28 : U64, c29 : U64, c30 : U64, c31 : U64, c40 : U64, c41 : U64, c42 : U64, c43 : U64, c45 : U64, c46 : U64, c47 : U64, c48 : U64, c49 : U64, c50 : U64, c51 : U64, c52 : U64, c53 : U64, c54 : U64, c55 : U64, c56 : U64, c57 : U64 }
 
 work_zero : Work
-work_zero = { c01: 0, c02: 0, c03: 0, c04: 0, c05: 0, c06: 0, c07: 0, c08: 0, c09: 0, c10: 0, c11: 0, c12: 0, c13: 0, c14: 0, c15: 0, c16: 0, c17: 0, c18: 0, c19: 0, c20: 0, c21: 0, c22: 0, c23: 0, c24: 0, c25: 0, c26: 0, c27: 0, c28: 0, c29: 0, c30: 0, c31: 0, c40: 0, c41: 0, c42: 0, c43: 0, c45: 0, c46: 0, c47: 0, c48: 0, c49: 0, c50: 0, c51: 0, c52: 0, c53: 0, c54: 0, c55: 0, c56: 0 }
+work_zero = { c01: 0, c02: 0, c03: 0, c04: 0, c05: 0, c06: 0, c07: 0, c08: 0, c09: 0, c10: 0, c11: 0, c12: 0, c13: 0, c14: 0, c15: 0, c16: 0, c17: 0, c18: 0, c19: 0, c20: 0, c21: 0, c22: 0, c23: 0, c24: 0, c25: 0, c26: 0, c27: 0, c28: 0, c29: 0, c30: 0, c31: 0, c40: 0, c41: 0, c42: 0, c43: 0, c45: 0, c46: 0, c47: 0, c48: 0, c49: 0, c50: 0, c51: 0, c52: 0, c53: 0, c54: 0, c55: 0, c56: 0, c57: 0 }
 
 ## Add `n` to counter `i`; counter 0 (and any index past the last) is the
 ## unused sink.
@@ -4195,6 +4203,7 @@ add_work = |w, i, n| match i {
 	54 => { ..w, c54: w.c54 + n }
 	55 => { ..w, c55: w.c55 + n }
 	56 => { ..w, c56: w.c56 + n }
+	57 => { ..w, c57: w.c57 + n }
 	_ => w
 }
 
@@ -4248,6 +4257,7 @@ work_get = |w, i| match i {
 	54 => w.c54
 	55 => w.c55
 	56 => w.c56
+	57 => w.c57
 	_ => 0
 }
 
@@ -5148,7 +5158,7 @@ refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, rea
 		}
 		$j = $j + 1
 	}
-	({ holes: $holes, handlers, children: $kids, child_reads, child_top, nodes, tops, reads }, $tx)
+	({ holes: $holes, handlers, children: $kids, child_reads, child_top, nodes, tops, reads }, bump($tx, w_readers_tested, $i + $j))
 }
 
 ## Route an event down the site path; the owning block runs the handler.
@@ -7171,6 +7181,8 @@ settle = |cfg, cols, env, pass, tx| {
 	var $tx = tx
 	# Hole evaluations, counted once after the loop.
 	var $evals = 0.U64
+	# Template holes and nested sites gone over, counted once after the loop.
+	var $tested = 0.U64
 	for slot in dirty {
 		start = $tx.observations.shown.len()
 		si = slot.to_u64()
@@ -7211,6 +7223,7 @@ settle = |cfg, cols, env, pass, tx| {
 			}
 			$hi = $hi + 1
 		}
+		$tested = $tested + $hi
 		kid_pass = match pass {
 			Check => Check
 			Turn(_) => Turn(m)
@@ -7226,13 +7239,14 @@ settle = |cfg, cols, env, pass, tx| {
 				$tx = probe_note(t2, Left)
 				$j = $j + 1
 			}
+			$tested = $tested + $j
 			$kids = kl.set(si, $rk) ?? crash "internal: Core.settle: kids"
 		}
 		{ list: maps, prev: row_shown } = $shown.replace(si, shown_empty) ?? crash "internal: Core.settle: shown column"
 		$shown = maps.set(si, shown_since(row_shown, start, $tx)) ?? crash "internal: Core.settle: shown column"
 		$tx = probe_note($tx, Left)
 	}
-	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, count_evals($tx, $evals))
+	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, bump(count_evals($tx, $evals), w_readers_tested, $tested))
 }
 
 ## A keyed selection changed: mark the rows each selector hole's change
@@ -10042,7 +10056,7 @@ work_bytes = |Core.App.(AppBody.({ tx, .. })), buf| {
 	$b = put_u64($b, work_get(counters, 47))
 	$b = put_u64($b, work_get(counters, 48))
 	var $startup_counter = 49.U64
-	while $startup_counter <= 56 {
+	while $startup_counter <= w_readers_tested {
 		$b = put_u64($b, work_get(counters, $startup_counter))
 		$startup_counter = $startup_counter + 1
 	}
@@ -10829,7 +10843,7 @@ expect encode_keymap(Core.Keymap.prevent([Core.Chord.plain("")]).concat(Core.Key
 expect read_key(put_str(put_str(put_str([0], "Escape"), "").append(0), "")).is_err()
 
 ## Serialized work retains RELEASE at counter 43 and starts the cleanup table
-## after all 57 counters, including a multibyte cleanup name and its run count.
+## after all 58 counters, including a multibyte cleanup name and its run count.
 expect {
 	mounted = Core.mount(
 		Core.state(
@@ -10859,7 +10873,7 @@ expect {
 	(name, after_name) = get_str(bytes, cleanup_at + 4, "cleanup name")
 	runs = get_u64(bytes, after_name, "cleanup runs")
 	{ count, counters_match: $decoded == counters, released: $decoded.get(43), names, name, runs, consumed: after_name + 8 == bytes.len() } == {
-		count: 57,
+		count: 58,
 		counters_match: True,
 		released: Ok(1),
 		names: 1,

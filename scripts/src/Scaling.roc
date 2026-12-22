@@ -67,6 +67,16 @@ Scaling := [].{
 			subjects: ["cell-flat", "state", "list-cell", "depth", "width", "fan-out", "decision"].map(|case| "cell-turn-scaling ${case}").concat(["state", "list-cell", "width"].map(|case| "cell-turn ${case}")),
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, the hole and child lists of each block on its path and a cell's written list under Boxy; fixed after 0.1.0",
 		},
+		# The same copy of a list in a turn. These cases pass in the
+		# development build of `nightly-2026-12-21-7b8f42a`. The other Boxy
+		# builds of 0.1.0 have not been run.
+		{
+			compiler: "0.1.0",
+			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["dev"],
+			subjects: ["cell-turn-scaling row-item", "cell-turn-scaling row-cell"],
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a view site whose rows change keeps more memory the more rows it has under Boxy; fixed after 0.1.0",
+		},
 		{
 			compiler: "0.1.0",
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],

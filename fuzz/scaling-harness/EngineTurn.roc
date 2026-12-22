@@ -126,6 +126,26 @@ EngineTurn := [].{
 		{}
 	}
 
+	## Crash, naming `name` and the rule `readers tested`, unless one turn of
+	## the page `setup` mounts at `n` and at `4n` goes over exactly
+	## `expected` of that size readers (`readers_tested`). A pass that tests
+	## readers and evaluates none allocates nothing, so only this count and
+	## the instructions show it.
+	tested : { name : Str, n : U64, setup : U64 -> Mounted(st), expected : U64 -> U64 } -> {}
+	tested = |{ name, n, setup, expected }| {
+		count = |size| {
+			page = setup(size)
+			before = Core.work_counters(page.page).get(57) ?? 0
+			(Core.work_counters(EngineTurn.turn(page).page).get(57) ?? 0) - before
+		}
+		small = count(n)
+		large = count(4 * n)
+		if small != expected(n) or large != expected(4 * n) {
+			crash "${name}: readers tested: a turn tested ${small.to_str()} readers at ${n.to_str()} and ${large.to_str()} at ${(4 * n).to_str()}, not ${expected(n).to_str()} and ${expected(4 * n).to_str()}"
+		}
+		{}
+	}
+
 	## What the engine counted for one turn of the aimed control: the
 	## change in all of its work counters (`Core.work_counters`) and the
 	## probe's event facts the turn noted (each pass, each child and row

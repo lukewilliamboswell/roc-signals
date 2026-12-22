@@ -12,8 +12,10 @@ import harness.EngineTurn
 ## of the same button first leaves the page in the state any later turn
 ## finds it in. The property measures the turn at n and 4n through the
 ## host's driver (`fuzz/scaling-harness`): its requested bytes, its
-## commands, what it retains, and the app closures it evaluates, which
-## must be exactly the readers of what it wrote at both sizes. The
+## commands, what it retains, the app closures it evaluates, which must be
+## exactly the readers of what it wrote at both sizes, and the readers its
+## pass goes over to find them, which today follow the width of a block
+## (`CellFlat`, `FanOut`) and of a row's template (`RowItem`, `RowCell`). The
 ## workloads fit its retired instructions over sizes a factor of 16 apart
 ## against the class the budget states.
 ##
@@ -61,6 +63,13 @@ import harness.EngineTurn
 ##   copied (roc-lang/roc#13374's shape), so the bytes are flat in n; the
 ##   pass tests each child's reads, so its instructions are linear in n.
 ##
+## Inside rows, whose template's holes are gone over for each row settled:
+##
+## - `RowItem`: one of four rows is written, whose template reads it once and
+##   an unrelated cell n times.
+## - `RowCell`: each of n rows reads the written cell once and an unrelated
+##   cell seven times: every row is a reader, so n evaluations.
+##
 ## Decisions and `also`:
 ##
 ## - `Decision`: a decision writes n distinct cells of a store of 32, each
@@ -73,7 +82,7 @@ import harness.EngineTurn
 ##   state read beside the cell and a `derive` of the cell read beside the
 ##   state each evaluate once, after every write (design.md, "Glitch
 ##   freedom and ordering").
-Case : [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
+Case : [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
 
 Input : { case : Case, n : U64 }
 
@@ -251,12 +260,41 @@ view = |case, n| match case {
 			grouped(n),
 		],
 	)
+	RowItem => Engine.element(
+		"div",
+		[],
+		[
+			button(Engine.does([cells.items.update(|table| table.update(0, inc))])),
+			drawn(|row| [reader(row.signal())].concat(repeat(n, |_| reader(cells.other.signal())))),
+		],
+	)
+	RowCell => Engine.element(
+		"div",
+		[],
+		[
+			button(Engine.does([cells.count.update(inc)])),
+			drawn(|_| [reader(cells.count.signal())].concat(repeat(7, |_| reader(cells.other.signal())))),
+		],
+	)
 }
+
+## The table drawn whole, each row holding `body` of its row.
+drawn = |body| Engine.element(
+	"ul",
+	[],
+	[
+		Engine.table_view(
+			cells.items,
+			{ query: cells.query.signal(), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(Engine.every_row) },
+			|_key, row| Engine.element("li", [], body(row)),
+		),
+	],
+)
 
 program : Input -> Engine.Program(_)
 program = |{ case, n }| Engine.program_store(
 	{},
-	|| store.with_initial(cells.items, rows(n)).with_initial(cells.values, List.repeat(0, n)),
+	|| store.with_initial(cells.items, rows(if (case == RowItem) 4 else n)).with_initial(cells.values, List.repeat(0, n)),
 	|| view(case, n),
 )
 
@@ -278,43 +316,50 @@ name_of = |case| match case {
 	Decision => "decision"
 	TwoCells => "two-cells"
 	Also => "also"
+	RowItem => "row-item"
+	RowCell => "row-cell"
 }
 
 ## What each case's gate holds: its bytes between n and 4n, its commands,
 ## the closures its turn evaluates (a function of n for `Decision`), the
+## readers its pass goes over, the
 ## class of its instructions, the sizes the workload sweeps and the two the
 ## fixed examples measure.
-Rule : { bytes : EngineTurn.Bytes, commands : EngineTurn.Commands, evals : U64 -> U64, growth : Target.Growth, cases : List(U64), examples : List(U64) }
+Rule : { bytes : EngineTurn.Bytes, commands : EngineTurn.Commands, evals : U64 -> U64, tested : U64 -> U64, growth : Target.Growth, cases : List(U64), examples : List(U64) }
 
 rule : Case -> Rule
 rule = |case| {
-	flat = { bytes: Flat(64), commands: Same, evals: |_| 1, growth: Constant, cases: EngineTurn.sizes, examples: [256, 1024] }
+	flat = { bytes: Flat(64), commands: Same, evals: |_| 1, tested: |_| 1, growth: Constant, cases: EngineTurn.sizes, examples: [256, 1024] }
 	match case {
-		Cell => flat
-		CellWord1 => flat
-		CellFlat => { ..flat, growth: Linear }
+		Cell => { ..flat, tested: |_| 2 }
+		CellWord1 => { ..flat, tested: |_| 3 }
+		CellFlat => { ..flat, tested: |n| n + 2, growth: Linear }
 		State => flat
-		NestedState => flat
+		NestedState => { ..flat, tested: |_| 2 }
 		ListCell => flat
-		Depth => { ..flat, bytes: Below(5), growth: Linear, cases: [32, 64, 128, 256, 512], examples: [16, 64] }
+		Depth => { ..flat, tested: |_| 2, bytes: Below(5), growth: Linear, cases: [32, 64, 128, 256, 512], examples: [16, 64] }
 		Width => flat
-		FanOut => { ..flat, growth: Linear }
-		Decision => { ..flat, bytes: Below(5), commands: Any, evals: |k| k, growth: Linear, cases: [2, 4, 8, 16, 32], examples: [2, 8] }
-		TwoCells => { ..flat, evals: |_| 3 }
-		Also => { ..flat, evals: |_| 7 }
+		FanOut => { ..flat, tested: |n| n + 2, growth: Linear }
+		Decision => { ..flat, bytes: Below(5), commands: Any, evals: |k| k, tested: |_| 32, growth: Linear, cases: [2, 4, 8, 16, 32], examples: [2, 8] }
+		TwoCells => { ..flat, evals: |_| 3, tested: |_| 4 }
+		Also => { ..flat, evals: |_| 7, tested: |_| 9 }
+		# A row's template holds at most 255 holes.
+		RowItem => { ..flat, evals: |_| 3, tested: |n| n + 2, growth: Linear, cases: [15, 30, 60, 120, 240], examples: [7, 60] }
+		RowCell => { ..flat, bytes: Below(5), commands: Any, evals: |n| n, tested: |n| 8 * n + 1, growth: Linear }
 	}
 }
 
 test! : Input => Fuzz.Outcome
 test! = |{ case, n }| {
 	name = "cell-turn-scaling ${name_of(case)}"
-	{ bytes, commands, evals, growth: _, cases: _, examples: _ } = rule(case)
+	{ bytes, commands, evals, tested, growth: _, cases: _, examples: _ } = rule(case)
 	EngineTurn.evaluated({ name, n, setup: mounted(case), expected: evals })
+	EngineTurn.tested({ name, n, setup: mounted(case), expected: tested })
 	EngineTurn.gate!({ name, n, setup: mounted(case), bytes, commands })
 }
 
 all : List(Case)
-all = [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also]
+all = [Cell, CellWord1, CellFlat, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
 
 fuzz_target = Fuzz.target_with!({
 	name: "cell-turn-scaling",

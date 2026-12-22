@@ -369,7 +369,7 @@ async function open(prelude = "") {
   // record: rows_created). Up to here the page has created exactly the rows
   // of its two selects' option `each`es, Fruit's two and Shade's three: the
   // root, the `when` branches and the events in between create no row.
-  check("work record: 57 counters (work, effects, ports, properties, releases, observations, guards, progress, comments and startup); one SETTEXT for one click; metric(16 + k) reads counter k; one INST per option row", work, [57, "1", true, "5"]);
+  check("work record: 58 counters (work, effects, ports, properties, releases, observations, guards, progress, comments, startup and readers tested); one SETTEXT for one click; metric(16 + k) reads counter k; one INST per option row", work, [58, "1", true, "5"]);
   await ctx.close();
 }
 
