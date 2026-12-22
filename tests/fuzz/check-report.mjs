@@ -144,7 +144,7 @@ export function compareProfiles(covered, plain) {
 }
 
 function argsOf(argv) {
-  const known = new Set(["report-dir", "target", "profile", "binary", "check-exit", "build-exit", "build-log", "check-log", "compiler-version", "build-cwd", "build-batch-ns", "check-batch-ns", "member-entry"]), options = {};
+  const known = new Set(["report-dir", "target", "profile", "binary", "check-exit", "build-exit", "build-log", "check-log", "compiler-version", "build-cwd", "build-batch-ns", "check-batch-ns", "member-entry", "requested"]), options = {};
   for (let index = 0; index < argv.length; index += 2) {
     const key = argv[index].replace(/^--/, "");
     if (key === "build-command") {
@@ -163,7 +163,8 @@ async function main(argv) {
   let options;
   try {
     options = argsOf(argv);
-    const optimizer = effectiveProfile({ compiler: options["compiler-version"], target: "native-fuzz", requested: "speed" });
+    need(options.requested === "speed" || options.requested === "dev", "a smoke build is requested at speed or dev");
+    const optimizer = effectiveProfile({ compiler: options["compiler-version"], target: "native-fuzz", requested: options.requested });
     const profile = optimizer === "speed" ? "fixed-examples-plain" : `fixed-examples-plain-${optimizer}`;
     need(options.profile === profile, "the smoke facade requires the actual plain fixed profile");
     need(options["build-exit"] === "0", `compiler/linker exited ${options["build-exit"]}`);
@@ -185,7 +186,7 @@ async function main(argv) {
     // This records the known entry and command, not a discovered dependency
     // graph or executable cache. Final matched proofs supply frozen manifests.
     fs.writeFileSync(path.join(path.dirname(path.resolve(options["report-dir"])), "validation.json"), stringify(summary) + "\n");
-    console.log(`${options.target}: ${result.fixed_examples} fixed examples passed (plain optimized)`);
+    console.log(`${options.target}: ${result.fixed_examples} fixed examples passed (plain --opt=${optimizer})`);
   } catch (error) {
     const failure = { passed: false, error: String(error.message ?? error) };
     if (options?.["report-dir"]) fs.writeFileSync(path.join(path.dirname(path.resolve(options["report-dir"])), "validation.json"), stringify(failure) + "\n");

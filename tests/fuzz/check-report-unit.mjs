@@ -63,6 +63,7 @@ function cli(test, overrides = {}) {
     "--binary", options.binary, "--check-exit", String(options.exitCode), "--build-exit", String(overrides.buildExit ?? 0),
     "--build-log", path.join(test.directory, "build.log"), "--check-log", path.join(test.directory, "check.log"),
     "--member-entry", "entry.roc", "--compiler-version", overrides.compilerVersion ?? "unit-test", "--build-cwd", test.directory, "--build-batch-ns", "42", "--check-batch-ns", "7",
+    "--requested", overrides.requested ?? "speed",
     "--build-command", "roc", "build", ...(overrides.covered ? ["--fuzz"] : []), `--opt=${overrides.optimizer ?? "speed"}`, ...(overrides.cacheFlags ?? []), "--timings", entry, `--output=${test.binary}`, ...(overrides.compilerFlags ?? []),
   ], { encoding: "utf8" });
 }
@@ -183,6 +184,18 @@ try {
     assert.equal(validation.passed, expected === 0);
     if (expected === 0) assert.equal(validation.build.optimizer, "size");
     checks++;
+  }
+  // A development build passes only where the run asked for one, and its
+  // report carries its own profile, so it never stands for the speed build.
+  for (const [profile, requested, optimizer, expected] of [
+    ["fixed-examples-plain-dev", "dev", "dev", 0],
+    ["fixed-examples-plain-dev", "speed", "dev", 1],
+    ["fixed-examples-plain", "dev", "dev", 1],
+    ["fixed-examples-plain", "speed", "dev", 1],
+    ["fixed-examples-plain-size", "size", "size", 1],
+  ]) {
+    const result = cli(fixture({ profile }), { requested, optimizer });
+    assert.equal(result.status, expected, result.stderr); checks++;
   }
   // The smoke build's flags are exactly the plain profile's: an added
   // lowering flag is refused on every compiler and every suite.

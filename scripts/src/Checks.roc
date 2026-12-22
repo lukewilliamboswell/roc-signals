@@ -29,7 +29,7 @@ Checks := [].{
 		if !cache.notice.is_empty() {
 			Proc.note!(cache.notice)
 		}
-		Ok({ root, build_dir, compiler: "roc", nightly, tooling: "roc-stable", zig: "zig", node: "node", chrome: "google-chrome", filter, target: "x64musl" })
+		Ok({ root, build_dir, compiler: "roc", nightly, tooling: "roc-stable", zig: "zig", node: "node", chrome: "google-chrome", filter, target: "x64musl", fuzz_opt: "speed" })
 	}
 
 	prepare_platform! : SpecSuite.Options => Try({}, _)
@@ -232,6 +232,14 @@ Checks := [].{
 			{ name: "construction-raw-svg-colon", expectation: Compiles },
 			{ name: "construction-raw-svg-colon-refused", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: raw <:foo> cannot be created under <svg>", "must begin with an ASCII letter", "at site / (element /0)"] }) },
 			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a held view at site /0"] }) },
+			{ name: "view-ranges", expectation: Compiles },
+			{ name: "view-ranges-second-handler", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },
+			{ name: "view-ranges-two-views-one-event", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },
+			{ name: "view-ranges-two-views-one-order", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>", "a view's `ranges` names its order in it"] }) },
+			{ name: "view-ranges-order-counted", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>"] }) },
+			{ name: "view-ranges-order-on-element", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>"] }) },
+			{ name: "view-ranges-no-parent", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "place it inside an element"] }) },
+			{ name: "view-ranges-one-attribute", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view's count and its order cannot both be the attribute \"data-order\""] }) },
 			{ name: "construction-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now at site /0"] }) },
 			{ name: "construction-row-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now in the row template of an each at site /0"] }) },
 		]

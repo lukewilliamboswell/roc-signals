@@ -500,9 +500,8 @@ keeps, in the query's order, and of those only the rows inside a window.
   a mount creates them, and then the marked rows' holes are refreshed. For
   rows that own requests that is the order the requests are issued in, and
   so which are refused at the in-flight bound.
-- **The count of rows kept.** `Engine.table_view_counted(table, props,
-  name, template)` is a table view whose site also sets the attribute
-  `name` of its parent element to the number of rows the query keeps, in
+- **The count of rows kept.** With `count: Counted(name)` in its props a
+  view's site also sets the attribute `name` of its parent element to the number of rows the query keeps, in
   decimal: one `ATTR` at mount, after the rows the mount creates, and one
   in each pass that changes that number, after the change of the rows
   drawn and before the marked rows' holes are refreshed. The number is the
@@ -517,8 +516,43 @@ keeps, in the query's order, and of those only the rows inside a window.
   (whose template places its sites by anchor), names no parent, and a
   counted view there is a contract error at mount, naming the site. The
   attribute is the view's; an app that also writes it on the element gets
-  whichever was written last. `Engine.table_view` is the same site with no
-  count, and emits nothing more.
+  whichever was written last. A view whose `count` is left out emits nothing
+  more.
+- **Keys at positions of the order.** With `ranges: Ranged(view_ranges({
+  event, order, read, on_keys }))` in its props a view turns positions in its
+  order into keys, for a page that lets the user name rows it has not drawn.
+  The site listens for `event` on its parent element. A turn of that event
+  parses the text with `read` into the order it speaks of and any number of
+  tagged windows, reads the keys at each window from the site's ordered keys,
+  and runs `on_keys` with them before anything is written. The site's keys
+  are then exactly those of the last pass, so the answer is about the view
+  the page shows, its ties included.
+  - *The order has a name.* The site sets the attribute `order` of its
+    parent to a revision: the number of the turn that last changed its
+    order. It emits one `ATTR` at mount, for an empty view too, and one in
+    each pass that may have changed the order: a key placed, entered or left
+    anywhere in it, a changed query, or a view built again. It is emitted
+    with the count, in the batch that holds the pass's row commands. An
+    edit that leaves every row in place and a change of the window emit none.
+    Turn numbers only rise, so a revision never names two orders, also when a
+    site is disposed and mounted again.
+  - *Another order is an answer.* When the event names a revision other than
+    the site's, `on_keys` is given `Err(OrderChanged)` and no key. The site
+    keeps one order and cannot answer for an earlier one.
+  - *The cost.* The keys returned, and one pass over the chunks of the order
+    to find the positions, the pass a scroll makes: linear in the number of
+    chunks, not logarithmic, and shared by windows in ascending order. No
+    row is evaluated and the table is not read. The report is one box in
+    the site that only a ranged view has.
+  - *One handler and one writer.* The parent is under the rules of the
+    count. The element's own handlers and the site's live in different
+    blocks, so the parent checks both at mount: a second handler of `event`,
+    the element's or another view's, is a contract error. So is anything else
+    that sets the attribute `order`: the element, another view's order, or a
+    count, this view's own included. The page would otherwise send back a
+    number that is not this order's, and never get a key. The site's `LISTEN` carries a handler number of
+    2³¹ plus the site's index in its block, which routes the event to the
+    site instead of to one of the block's handlers.
 - **Rows are found by the typed key.** The site indexes its rows by the
   table's key, through the key's own equality and hash. It never makes a
   text of a key to find a row: an inspected value is a debugging
@@ -715,9 +749,12 @@ rows drawn, its count and its settle check are the same.
   written are marked. A move within the window is one `MOVE`, an insert
   one `INST`, a write of a row's value no structural command and an
   evaluation of that row's holes that read it.
-- **Counted.** `ordered_view_counted` and `ordered_view_where_counted` set
-  their parent element's attribute to the number of rows the view keeps,
-  under the rules of `table_view_counted`.
+- **Counted and ranged.** `count` and `ranges` in their props mean what they
+  mean for a table view: the number of rows the view keeps, and the keys at
+  positions of its order. An `ordered_view` reads those keys from the table's
+  order, and its revision changes when a turn places, inserts or removes a
+  key, or sets a new table. An `ordered_view_where`'s changes only for keys
+  it keeps or kept, and for a change of query.
 
 **Known limits.**
 
@@ -1397,6 +1434,7 @@ keys a turn wrote in a table.
 | Mount, scroll, rewrite or miss writes of an `ordered_view` | O(W + T/chunk) | O(T) |
 | Change an `ordered_view_where`'s query, rewrite its table, mount it | O(T) with `keep`, in order, no sort | — |
 | Change a table view's window | O(old window + new window), plus the chunk count to find the position | touching the ordered keys or the table |
+| Read the keys at windows of a view's order (`view_ranges`) | O(keys returned), plus one pass over the chunks of the order for windows in ascending order; one evaluation, of the page's handler | reading the table; evaluating, creating or moving a row; an array of the whole order |
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |

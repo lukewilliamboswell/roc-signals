@@ -76,10 +76,9 @@ Scores := [League].{
 		Html.ul(
 			[Engine.test_id("board")],
 			[
-				Engine.table_view_counted(
+				Engine.table_view(
 					Scores.cells.league.players,
-					{ query: Scores.cells.listing.signal(), plan: Scores.plan, window: Scores.cells.window.signal() },
-					"data-count",
+					{ query: Scores.cells.listing.signal(), plan: Scores.plan, window: Scores.cells.window.signal(), count: Counted("data-count") },
 					|key, player| Scores.row(key, player),
 				),
 			],

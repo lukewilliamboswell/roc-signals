@@ -1,3 +1,5 @@
+import Seq
+
 ## The order of a hand-ordered table: its keys in the order the app placed
 ## them, as chunks of at most `limit` keys, each found by a stable id.
 ##
@@ -191,6 +193,15 @@ PosSeq(k) :: {
 			}
 		}
 		$out
+	}
+
+	## The keys at each of `windows`, in the order asked (`Seq.keys_at`,
+	## whose costs these are).
+	keys_at : PosSeq(k), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	keys_at = |seq, windows| {
+		chunks = seq.chunks
+		order = seq.order
+		Seq.read_windows({ count: seq.count, chunk: |spot| chunk_at(chunks, order.get(spot) ?? crash "internal: PosSeq.keys_at: order"), key: |key| key }, windows)
 	}
 
 	## Every key in order.
@@ -648,6 +659,7 @@ expect {
 		\\neighbours 8: ${Str.inspect(seq.neighbours(8))}
 		\\compare 7 3: ${Str.inspect(seq.compare_order(7, 3))}
 		\\slice: ${Str.inspect(seq.slice({ start: 2, count: 3 }))}
+		\\windows: ${Str.inspect(seq.keys_at([{ start: 1, count: 3 }, { start: 5, count: 9 }, { start: 0, count: 1 }]).keys)}
 		\\evens: ${Str.inspect(evens.to_list())}
 	expected =
 		\\neighbours 9: Ok({ after: Ok(1), before: Ok(3) })
@@ -655,6 +667,7 @@ expect {
 		\\neighbours 8: Ok({ after: Err(Last), before: Ok(2) })
 		\\compare 7 3: After
 		\\slice: [9, 1, 7]
+		\\windows: [[3, 9, 1], [2, 8], [5]]
 		\\evens: [2, 4, 6, 8]
 	actual == expected
 }

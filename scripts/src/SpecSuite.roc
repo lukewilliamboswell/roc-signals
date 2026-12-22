@@ -141,7 +141,7 @@ SpecSuite := [].{
 
 	## `root` and `build_dir` are absolute. `target` is the system the
 	## native spec runners are built for, one of `native_targets`.
-	Options : { root : Str, build_dir : Str, compiler : Str, nightly : Str, tooling : Str, zig : Str, node : Str, chrome : Str, filter : Str, target : Str }
+	Options : { root : Str, build_dir : Str, compiler : Str, nightly : Str, tooling : Str, zig : Str, node : Str, chrome : Str, filter : Str, target : Str, fuzz_opt : Str }
 
 	# -------------------------------------------------------------- files
 
@@ -749,7 +749,7 @@ expect SpecSuite.selection_problems("nothing*", 0).len() == 1 and SpecSuite.sele
 ## specialized where a compiler crashes lowering it with Boxy, Boxy on any
 ## other compiler.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-12-09-43f9ac8", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-2026-12-09-43f9ac8", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac", fuzz_opt: "speed" }
 	main = "tests/apps/runtime-scaling/main.roc"
 	[
 		SpecSuite.lowering_of(o, main, "dev"),
@@ -763,7 +763,7 @@ expect {
 ## With no development-Wasm substitution for the compiler, the allocation
 ## guard measures a development and a shipping build, under the app's name.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-next", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-next", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac", fuzz_opt: "speed" }
 	SpecSuite.allocation_builds(o, "fixture") == [{ opt: "dev", wasm: "/build/wasm/fixture/app.wasm" }, { opt: "size", wasm: "/build/wasm-size/fixture/app.wasm" }]
 		and SpecSuite.browser_label(o, "fixture") == "fixture"
 }
@@ -773,7 +773,7 @@ expect {
 ## artifact, measured once with size's guarantees; any other development
 ## mode is a build of its own.
 expect {
-	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-old", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac" }
+	o = { root: "/root", build_dir: "/build", compiler: "roc", nightly: "nightly-old", tooling: "roc-stable", zig: "zig", node: "node", chrome: "chrome", filter: "*", target: "arm64mac", fuzz_opt: "speed" }
 	[
 		SpecSuite.allocation_builds_at(o, "fixture", "size"),
 		SpecSuite.allocation_builds_at(o, "fixture", "speed"),

@@ -137,7 +137,7 @@ These are the development environment's Blueprint tasks, not an app's
 | `blueprint run jfb` | Build the js-framework-benchmark app as the benchmark measures it (`--opt=speed`) and check its operations in Chrome |
 | `blueprint run workers-scaling` | Measure worker jobs in Chrome on both candidate shipping builds of the Worker Lab: correctness (its drawn picture included), the time to draw a picture by pool size, speedup by pool size, responsiveness, payloads, robustness sequences and memory, as tables for a pull request |
 | `blueprint run startup-browsers -- [--with-deps]` | The small startup boundary corpus in Chromium, Firefox and WebKit: independent malformed-wire/native-state controls plus native prerendered HTML adopted by the same typed app compiled to Wasm. Builds only that app; the full SCM suite keeps its native/Chrome validation |
-| `blueprint run fuzz-smoke -- [TARGET...]` | Every registered fuzz target's fixed examples on plain optimized native builds, or the named targets; `-- --shard K/N` runs shard K of N, as CI does; never explores |
+| `blueprint run fuzz-smoke -- [TARGET...]` | Every registered fuzz target's fixed examples on plain optimized native builds, or the named targets; `-- --shard K/N` runs shard K of N, as CI does; `-- --dev` first replays on development builds instead; never explores |
 | `blueprint run sizes -- [--runtime-only]` | Check shipped JavaScript Brotli sizes (gzip is reported); without the flag, also build and report each example's shipping module and development-only scripts |
 | `blueprint run scaling -- [--smoke] [--lowering LABEL]... [GATE...]` | The engine's scaling gates (`fuzz/suites/EngineBench.roc`), local only: builds the suite in each lowering (`size`, `dev`, `speed-specialize-no`, `speed`) with the `roc` on PATH, checks each gate's fixed examples and runs every `bench` workload against its `max_growth`, then prints a growth table; `--smoke` runs the fixed examples only (see [Scaling gates](#scaling-gates)) |
 | `blueprint run runtime-scaling` | The browser runtime's and the Wasm host's work for a batch, counted at large sizes, and the js-framework-benchmark's per-operation counts on its `--opt=size` build, local only (see [The runtime's scaling guards](#the-runtimes-scaling-guards)) |
@@ -799,9 +799,12 @@ four rows at every key and place, against a list, with its inverse) and
 `fuzz/ordered-table-changes` (`OrderedTableCore`'s rows, order and changes
 over branching `Store.after` histories, with chunks of four keys and their
 structural invariants). `fuzz/ordered-view` drives the engine: an ordered
-table drawn by `ordered_view_counted`, `ordered_view` and
+table drawn by `ordered_view`, counted and not, and
 `ordered_view_where`, checked against the `Dom.roc` oracle, the settle check
-and the exact rows created, removed and moved. `fuzz/structure` also
+and the exact rows created, removed and moved. `fuzz/view-ranges` asks a table
+view and both ordered views for the keys at windows of their orders, against
+the model's sorted, filtered slices, and holds that a revision never names
+two orders. `fuzz/structure` also
 holds its models and the engine to the traces the turn kernel writes
 ([The reference models](#the-reference-models)). `fuzz/table-changes` and
 `fuzz/view-follow` also run their turns as a `Model.Machine` under
@@ -850,7 +853,7 @@ standalone builds use their own app as the suite root.
 | Suite | Members |
 |---|---|
 | `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
-| `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view` |
+| `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes` |
 | `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `table-write-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
@@ -1001,6 +1004,13 @@ at `--opt=speed` without coverage instrumentation, then runs their actual
 leak checks. Compiler, linker, replay and report failures fail the task.
 It neither explores new inputs nor replaces an applicable fixed replay with
 a compiler check or an `expect`.
+
+While you work, put `--dev` first (`fuzz-smoke -- --dev controls`): it makes
+the same replays, judged the same way, on `--opt=dev` builds, which compile in
+a fraction of the time. It leaves out the other lowerings of
+`fuzz/suites/FuzzScaling.roc`, with a `SKIP` line, and is not the gate: CI
+replays every target optimized.
+
 Ordinary nonzero compiler, linker, replay and report outcomes are accumulated
 while independent targets continue. Process spawn, polling, capture and
 filesystem errors fail the batch immediately; that failure never claims all
@@ -1198,7 +1208,9 @@ The table view's gates hold the rest of its budget the same way, and
 also hold each turn's work counters to the exact counts the design names
 at both sizes (`EngineTurn.work`: evaluations, rows created, moved and
 removed): `view-window-scaling` (a change of the window, constant in the
-table and linear in the window; a move within it), `view-query-scaling`
+table and linear in the window; a move within it; a read of the keys at
+three windows of the order, which draws nothing and passes over the order's
+chunks once), `view-query-scaling`
 (a change of query rebuilds in `NLogN` of the table with no row of an
 unchanged window evaluated; an equal query or window is pruned; an event
 writing the table, the query and the window together changes the rows

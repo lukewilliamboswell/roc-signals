@@ -1,0 +1,27 @@
+app [main] { pf: platform "<PLATFORM>" }
+
+import pf.Engine
+
+Brand := [Ranges]
+
+empty : Engine.Table(U64, Str)
+empty = Engine.Table.empty({})
+
+store = Engine.store(Ranges, Engine.table(empty))
+
+main : Engine.Program
+main = Engine.program_store({}, |_| store, |_| Engine.element("ul", [Engine.attr("data-order", "7")], [Engine.table_view(store.cells(), {
+    query: Engine.const({}),
+    plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key },
+    window: Engine.const(Engine.every_row),
+    ranges: Ranged(Engine.view_ranges({
+        event: "select-range",
+        order: "data-order",
+        read: |_| { order: 0, windows: [{ tag: {}, window: { start: 0, count: 2 } }] },
+        on_keys: Engine.handle(|_| []),
+    })),
+}, |_, _| Engine.element("li", [], []))]))
+
+## Check the view's report to its parent at the default mount.
+mounted : U64
+mounted = Engine.mounts(main)

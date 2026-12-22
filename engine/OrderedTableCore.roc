@@ -286,6 +286,10 @@ OrderedTableCore := [].{
 	slice_keys : OrderedTable(k, v), { start : U64, count : U64 } -> List(k)
 	slice_keys = |ordered, window| ordered.seq.slice(window)
 
+	## For the engine: the keys at each of `windows` (`PosSeq.keys_at`).
+	keys_at : OrderedTable(k, v), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	keys_at = |ordered, windows| ordered.seq.keys_at(windows)
+
 	## For the engine: whether `a` comes before, at or after `b`, both held.
 	compare_order : OrderedTable(k, v), k, k -> [Before, Same, After]
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]

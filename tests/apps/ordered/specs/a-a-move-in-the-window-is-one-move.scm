@@ -16,10 +16,15 @@
     (expect-metric-delta rows_moved 1)
     (expect-metric-delta rows_created 0)
     (expect-metric-delta rows_removed 0)
-    ; A move after the window draws nothing.
+    ; A move after the window draws nothing. The one patch is the number that
+    ; names the order, which the list's `ranges` sets on it.
     (mark-metrics)
     (click (role button :name "Move 900 last"))
-    (expect-metric-delta patches_emitted 0)
+    (expect-metric-delta patches_emitted 1)
+    (expect-metric-delta rows_moved 0)
+    (expect-metric-delta rows_created 0)
+    (expect-metric-delta rows_removed 0)
+    (expect-metric-delta set_text 0)
     (expect-metric-delta derived_calls_into_roc 1)
     ; A move to where the row already is writes nothing and wakes no one.
     (mark-metrics)

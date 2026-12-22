@@ -58,10 +58,9 @@ template)` is its site:
 
 {{ sample(file="scores/Scores.roc", region="board") }}
 
-This board uses `Engine.table_view_counted`, a table view that also counts
-the rows its query keeps into an attribute of the list ([Counting the rows
-kept](#counting-the-rows-kept)); `Engine.table_view` takes the same
-arguments without the name.
+This board also sets `count`, which can be left out: the view counts the
+rows its query keeps into an attribute of the list ([Counting the rows
+kept](#counting-the-rows-kept)).
 
 The table view keeps the place of every row the query keeps. When a row is
 written, it works out that row's place again and touches only that row on
@@ -138,9 +137,8 @@ describes size/seen observations and their lifetimes.
 
 A window draws a few rows, and the page sometimes needs to know how many
 the query keeps in all: to size a scroller for every row, or to say "3 of
-1,200". `Engine.table_view_counted(table, props, name, template)` is a
-table view that sets the attribute `name` of its parent element to that
-number, in decimal. The board above sets `data-count` on its list: `6` at
+1,200". With `count: Counted(name)` beside its `window`, a view sets the
+attribute `name` of its parent element to that number, in decimal. The board above sets `data-count` on its list: `6` at
 first, `3` once only the red team is shown, `4` when a red player joins.
 The attribute is written when the view mounts and again in each turn that
 changes the number; the view already holds the number, so counting costs
@@ -153,6 +151,40 @@ to. Placed anywhere else, it stops the app when it mounts, with an error
 naming the site. The attribute is the view's: do not set it on the element
 as well, or the two overwrite each other. A spec reads it with
 `expect-attr`.
+
+### Which rows are at these positions? {#ranges}
+
+A list that draws a small window can let the user select rows far outside
+it: hold Shift and scroll, or drag past the end. The control then knows the
+first and last positions, and only the view knows whose rows those are. Do not
+filter and sort the table again to find out. With `ranges:
+Ranged(Engine.view_ranges({ event, order, read, on_keys }))` beside its
+`window`, the view answers with their keys:
+
+- `event` is the event of the parent element that asks. Its text is the
+  element's `value`, as for `Engine.on`, so a custom element can say what it
+  likes there.
+- `order` is an attribute that the view sets on the parent to a number that
+  names its present order. The control sends it back with the positions.
+- `read` turns the event's text into that number and the windows to read. Each
+  window has a `tag` of your own, such as whether to add its rows to the
+  selection or take them away.
+- `on_keys` is the handler. It gets `Ok` with the keys at each window, or
+  `Err(OrderChanged)`.
+
+The keys are those of the rows the view would draw there, with ties in the
+same places. If a row has entered, left or moved since the control read the
+number, or the query has changed, the positions mean other rows. The handler
+then gets `OrderChanged` and no keys, so it never acts on the wrong rows;
+leave the selection as it was, and let the user choose again. An edit that
+leaves a row in its place keeps the number, and so does scrolling.
+
+A read costs the keys it returns and a pass over the blocks of about a
+thousand keys the view keeps its order in, as a scroll does. It evaluates
+and draws no row. The view needs a parent element as for `count`, and that
+element can have no other handler of the same event and nothing else that sets
+the `order` attribute, so two views in one element need two of each. The
+[API reference](@/docs/reference.md) has the types.
 
 ## A drawn row is handed its row
 
@@ -338,8 +370,8 @@ an insert creates one row; a write of a row's value re-evaluates that row
 and moves nothing; a move after the window draws nothing. An
 `ordered_view` keeps no order of its own, so mounting it, scrolling and
 setting a new table cost the rows drawn, however long the table.
-`ordered_view_counted` and `ordered_view_where_counted` set their parent's
-attribute to the number of rows, as `table_view_counted` does.
+Both take `count` and `ranges` as a table view does, for the [number of
+rows](#counting-the-rows-kept) and the [keys at positions](#ranges).
 
 ### Undo
 

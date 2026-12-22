@@ -680,7 +680,7 @@ list_of = |name, counted, table, listing, window| Engine.element(
 	[name],
 	[
 		match counted {
-			Counted => Engine.table_view_counted(table, { query: listing, plan: query_plan, window }, "data-kept", |key, row| row_view(table, key, row))
+			Counted => Engine.table_view(table, { query: listing, plan: query_plan, window, count: Counted("data-kept") }, |key, row| row_view(table, key, row))
 			Uncounted => Engine.table_view(table, { query: listing, plan: query_plan, window }, |key, row| row_view(table, key, row))
 		},
 	],

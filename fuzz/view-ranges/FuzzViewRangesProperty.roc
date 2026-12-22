@@ -1,0 +1,438 @@
+import star.Fuzz
+import star.Star
+import engine.Core
+import pf.Dom
+import engine.Engine exposing [Elem, OrderedTable, Table]
+
+## Keys at windows of a view's order: bytes decode into a session over one
+## page of ranged views, and after every turn each view must answer for any
+## window with exactly the keys a plain list gives there.
+##
+## The page draws two tables through a window, inside a `when`: a table keyed
+## by text, filtered and sorted by a rank of four values, so most rows tie
+## (`table`), and an ordered table, whole (`every`) and filtered (`where`).
+## Each view reports its order's revision on its list and answers the list's
+## `pick` event. A step inserts, edits, ranks, moves, removes or recycles a
+## row (removed and inserted again in one turn), rewrites both tables whole,
+## changes the query, moves the window, or hides or shows the views. Any
+## number of steps may share one turn, so that the rows, the query and the
+## window change together.
+##
+## The model keeps the table's rows as a list in the order their keys
+## entered it, and reads a view's order as that list filtered and gathered
+## rank by rank. It uses no sort and none of the engine's sequences.
+##
+## After every turn, for each view:
+## - the revision on the page names the order: one revision is never seen
+##   with two orders, for the view or for one mounted later in its place;
+## - a turn that changes no order (edits in place, moves of the window)
+##   leaves every revision as it was, and writes no attribute for it;
+## - the keys at three windows, asked at that revision, are the model's
+##   slices: one inside, one over the window drawn, whose keys are also the
+##   rows drawn, and one past the end;
+## - an ask at the revision before a change is answered `OrderChanged`, with
+##   no key;
+## - an ask creates, moves and removes no row and evaluates no row;
+## - the engine is settled, and live allocations return to where they were.
+
+Tag := [ViewRanges]
+
+Op : [Insert(U64, U64), Edit(U64), Rank(U64, U64), Move(U64, Engine.Place(U64)), Remove(U64), Recycle(U64), Rewrite(U64), Query(U64), Scroll({ start : U64, count : U64 }), Show, Hide]
+
+Row : { rank : U64, edits : U64 }
+
+key_space : U64
+key_space = 12
+
+name_of : U64 -> Str
+name_of = |key| "k${key.to_str()}"
+
+store = Engine.store(
+	Tag.ViewRanges,
+	{
+		items: Engine.table(Table.empty({})),
+		steps: Engine.ordered_table(OrderedTable.empty({})),
+		query: Engine.cell(0.U64),
+		window: Engine.cell({ start: 0.U64, count: 3.U64 }),
+		shown: Engine.cell(True),
+		found: Engine.cell(""),
+	}.Engine.Cells,
+)
+
+cells = store.cells()
+
+## Whether query `q` keeps a row.
+keeps : U64 -> (U64, U64 -> Bool)
+keeps = |q| |key, rank| match q % 3 {
+	0 => True
+	1 => key % 3 != 0
+	_ => rank > 0
+}
+
+number_of : Str -> U64
+number_of = |name| U64.from_str(name.drop_prefix("k")) ?? crash "view-ranges: a key is k and its number"
+
+op_of : U8, U8, U8 -> Op
+op_of = |a, b, c| {
+	key = b.to_u64() % key_space
+	other = c.to_u64()
+	match a % 16 {
+		0 | 1 | 2 | 3 => Insert(key, other % 4)
+		4 => Edit(key)
+		5 | 6 => Rank(key, other % 4)
+		7 | 8 => Move(key, if (other % 14 == 12) First else if (other % 14 == 13) Last else After(other % 14))
+		9 => Remove(key)
+		10 => Recycle(key)
+		11 => Rewrite(b.to_u64() * 256 + other)
+		12 => Query(other % 3)
+		13 => Scroll({ start: b.to_u64() % 6, count: other % 5 })
+		14 => Show
+		_ => Hide
+	}
+}
+
+## What a step writes: the tables, the query, the window or whether the views
+## show; and whether it sets that whole.
+written : Op -> { part : U64, whole : Bool }
+written = |op| match op {
+	Rewrite(_) => { part: 0, whole: True }
+	Query(_) => { part: 1, whole: True }
+	Scroll(_) => { part: 2, whole: True }
+	Show | Hide => { part: 3, whole: True }
+	_ => { part: 0, whole: False }
+}
+
+## The turns of a session. A step whose first byte is 128 or more shares
+## its turn with the step after it, unless that one would set whole what the
+## turn has already written, which a decision may not do.
+turns_of : List(U8) -> List(List(Op))
+turns_of = |bytes| {
+	var $turns = []
+	var $ops = []
+	var $i = 0.U64
+	while $i + 2 < bytes.len() {
+		first = bytes.get($i) ?? 0
+		op = op_of(first, bytes.get($i + 1) ?? 0, bytes.get($i + 2) ?? 0)
+		{ part, whole } = written(op)
+		if whole and $ops.any(|earlier| written(earlier).part == part) {
+			$turns = $turns.append($ops)
+			$ops = []
+		}
+		$ops = $ops.append(op)
+		$i = $i + 3
+		if first < 128 {
+			$turns = $turns.append($ops)
+			$ops = []
+		}
+	}
+	if ($ops.is_empty()) $turns else $turns.append($ops)
+}
+
+## The keys a rewrite holds: those whose bit `seed` sets, from the last.
+rewritten : U64 -> List(U64)
+rewritten = |seed| {
+	var $out = []
+	var $bit = 1.U64
+	for key in 0.U64..<key_space {
+		if (seed // $bit) % 2 == 1 {
+			$out = [key].concat($out)
+		}
+		$bit = $bit * 2
+	}
+	$out
+}
+
+decide : Op -> List(Engine.Write(_))
+decide = |op| match op {
+	Insert(key, rank) => [cells.items.update(|t| t.insert(name_of(key), { rank, edits: 0 })), cells.steps.update(|t| t.insert_at(key, { rank, edits: 0 }, First))]
+	Edit(key) => [cells.items.update(|t| t.update(name_of(key), |row| { ..row, edits: row.edits + 1 })), cells.steps.update(|t| t.update(key, |row| { ..row, edits: row.edits + 1 }))]
+	Rank(key, rank) => [cells.items.update(|t| t.update(name_of(key), |row| { ..row, rank })), cells.steps.update(|t| t.update(key, |row| { ..row, rank }))]
+	Move(key, place) => [cells.steps.update(|t| t.move(key, place))]
+	Remove(key) => [cells.items.update(|t| t.remove(name_of(key))), cells.steps.update(|t| t.remove(key))]
+	Recycle(key) => [cells.items.update(|t| if (t.contains(name_of(key))) t.remove(name_of(key)).insert(name_of(key), { rank: 1, edits: 0 }) else t)]
+	Rewrite(seed) => {
+		keys = rewritten(seed)
+		[
+			cells.items.set(Table.from_list(keys.map(|key| { key: name_of(key), row: { rank: key % 2, edits: 0 } })) ?? crash "view-ranges: distinct keys"),
+			cells.steps.set(OrderedTable.from_list(keys.map(|key| { key, row: { rank: key % 2, edits: 0 } })) ?? crash "view-ranges: distinct keys"),
+		]
+	}
+	Query(q) => [cells.query.set(q)]
+	Scroll(at) => [cells.window.set(at)]
+	Show => [cells.shown.set(True)]
+	Hide => [cells.shown.set(False)]
+}
+
+## An asked event's text: the revision, then a start and a count a window.
+read_ask : Str -> Engine.AskedRanges(U64)
+read_ask = |text| {
+	numbers = text.split_on(" ").map(|word| U64.from_str(word) ?? crash "view-ranges: a number")
+	order = numbers.first() ?? crash "view-ranges: a revision"
+	var $windows = []
+	var $i = 1.U64
+	while $i + 1 < numbers.len() {
+		$windows = $windows.append({ tag: $i // 2, window: { start: numbers.get($i) ?? 0, count: numbers.get($i + 1) ?? 0 } })
+		$i = $i + 2
+	}
+	{ order, windows: $windows }
+}
+
+## What the page keeps of an answer: each window's tag and keys, or that the
+## order had changed.
+told : Try(List(List(Str)), [OrderChanged]) -> Str
+told = |found| match found {
+	Err(OrderChanged) => "changed"
+	Ok(windows) => Str.join_with(windows.map(|keys| "${Str.join_with(keys, ",")};"), "")
+}
+
+ranges_of : (k -> Str) -> Engine.RowRanges(ctx, k)
+	where [ctx.store : () -> Engine.Reach(ctx, _)]
+ranges_of = |show| Ranged(
+	Engine.view_ranges({
+		event: "pick",
+		order: "data-order",
+		read: read_ask,
+		on_keys: Engine.handle(|found| [cells.found.set(told(found.map_ok(|windows| windows.map(|{ tag, keys }| [tag.to_str()].concat(keys.map(show))))))]),
+	}),
+)
+
+row_view : (k -> Str) -> (Engine.Signal(Engine.ViewRow(ctx, k), k), Engine.State(Engine.ViewRow(ctx, k), Row) -> Elem(Engine.ViewRow(ctx, k)))
+row_view = |show| |key, row| Engine.element("li", [Engine.test_id_s(key.map(show))], [Engine.text_s(row.signal().map(|r| r.edits.to_str()))])
+
+page : List(List(Op)) -> Elem(Engine.StoreRoot(_))
+page = |turns| Engine.element(
+	"main",
+	[],
+	[
+		Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(|payload| (turns.get(U64.from_str(payload) ?? 0) ?? []).map(decide).join()))], []),
+		Engine.element("p", [Engine.test_id("found"), Engine.attr_s("title", cells.found.signal())], []),
+		Engine.when(
+			cells.shown.signal(),
+			|| Engine.element(
+				"div",
+				[],
+				[
+					# This list handles an event of its own beside its view's.
+					Engine.element(
+						"ul",
+						[Engine.test_id("table"), Engine.on("click", Engine.does([cells.found.set("clicked")]))],
+						[
+							Engine.element("p", [], []),
+							Engine.table_view(
+								cells.items,
+								{ query: cells.query.signal(), plan: |q| { keep: |key, row| keeps(q)(number_of(key), row.rank), sort: |_, row| row.rank }, window: cells.window.signal(), count: Counted("data-count"), ranges: ranges_of(|key| key) },
+								row_view(|key| key),
+							),
+						],
+					),
+					Engine.element("ul", [Engine.test_id("every")], [Engine.ordered_view(cells.steps, { window: cells.window.signal(), ranges: ranges_of(name_of) }, row_view(name_of))]),
+					Engine.element("ul", [Engine.test_id("where")], [Engine.ordered_view_where(cells.steps, { query: cells.query.signal(), keep: |q| |key, row| keeps(q)(key, row.rank), window: cells.window.signal(), ranges: ranges_of(name_of) }, row_view(name_of))]),
+				],
+			),
+			|| Engine.text(""),
+		),
+	],
+)
+
+lists : List(Str)
+lists = ["table", "every", "where"]
+
+## Whether a step can change no order.
+keeps_order : Op -> Bool
+keeps_order = |op| match op {
+	Edit(_) | Scroll(_) => True
+	_ => False
+}
+
+## The model: the table's rows in the order their keys entered it, and the
+## ordered table's rows in their order.
+Model : { items : List({ key : U64, rank : U64 }), steps : List({ key : U64, rank : U64 }), query : U64, window : { start : U64, count : U64 }, shown : Bool }
+
+model_after : Model, Op -> Model
+model_after = |m, op| {
+	holds = |rows, key| rows.any(|r| r.key == key)
+	ranked = |rows, key, rank| rows.map(|r| if (r.key == key) { key, rank } else r)
+	without = |rows, key| rows.drop_if(|r| r.key == key)
+	match op {
+		Insert(key, rank) => {
+			..m,
+			items: if (holds(m.items, key)) m.items else m.items.append({ key, rank }),
+			steps: if (holds(m.steps, key)) m.steps else [{ key, rank }].concat(m.steps),
+		}
+		Edit(_) => m
+		Rank(key, rank) => { ..m, items: ranked(m.items, key, rank), steps: ranked(m.steps, key, rank) }
+		Move(key, place) => match m.steps.find_first(|r| r.key == key) {
+			Err(_) => m
+			Ok(row) => {
+				rest = without(m.steps, key)
+				match place {
+					First => { ..m, steps: [row].concat(rest) }
+					Last => { ..m, steps: rest.append(row) }
+					Before(_) => crash "view-ranges: no step places a row before another"
+					After(anchor) => if (holds(rest, anchor)) { ..m, steps: rest.fold([], |out, r| if (r.key == anchor) out.append(r).append(row) else out.append(r)) } else m
+				}
+			}
+		}
+		Remove(key) => { ..m, items: without(m.items, key), steps: without(m.steps, key) }
+		Recycle(key) => if (holds(m.items, key)) { ..m, items: without(m.items, key).append({ key, rank: 1 }) } else m
+		Rewrite(seed) => {
+			rows = rewritten(seed).map(|key| { key, rank: key % 2 })
+			{ ..m, items: rows, steps: rows }
+		}
+		Query(q) => { ..m, query: q }
+		Scroll(at) => { ..m, window: at }
+		Show => { ..m, shown: True }
+		Hide => { ..m, shown: False }
+	}
+}
+
+## The order of each view, by list name.
+model_orders : Model -> List(List(Str))
+model_orders = |m| {
+	kept = |rows| rows.keep_if(|r| keeps(m.query)(r.key, r.rank))
+	names = |rows| rows.map(|r| name_of(r.key))
+	by_rank = [0.U64, 1, 2, 3].map(|rank| kept(m.items).keep_if(|r| r.rank == rank)).join()
+	[names(by_rank), names(m.steps), names(kept(m.steps))]
+}
+
+slice : List(Str), { start : U64, count : U64 } -> List(Str)
+slice = |keys, { start, count }| keys.drop_first(start).take_first(count)
+
+list_node : Dom.Model, Str -> U64
+list_node = |dom, list| Dom.by_attr(dom, "data-testid", list) ?? crash "view-ranges: no ${list} on the page"
+
+revision_of : Dom.Model, Str -> Str
+revision_of = |dom, list| Dom.attr_of(Dom.node(dom, list_node(dom, list)), "data-order")
+
+drawn : Dom.Model, Str -> List(Str)
+drawn = |dom, list| Dom.node(dom, list_node(dom, list)).kids.keep_if(|kid| Dom.node(dom, kid).tag == "li").map(|kid| Dom.attr_of(Dom.node(dom, kid), "data-testid"))
+
+fire : Core.App(st), Dom.Model, Str, Str, Str -> { eng : Core.App(st), dom : Dom.Model }
+fire = |eng, dom, id, event, payload| {
+	target = Dom.target(dom, list_node(dom, id), event, Bool.True) ?? crash "view-ranges: ${id} does not handle ${event}"
+	(next, cmds) = Core.take_cmds(Core.event(eng, target.node, target.handler, payload), [])
+	{ eng: next, dom: Dom.apply(dom, cmds) }
+}
+
+## The rows created, removed and moved, and the closures evaluated.
+work : Core.App(st) -> { rows : List(U64), evals : U64 }
+work = |eng| {
+	w = Core.work_counters(eng)
+	{ rows: [1, 22, 4].map(|i| w.get(i) ?? 0), evals: Core.evals(eng) }
+}
+
+run : List(List(Op)) -> {}
+run = |turns| {
+	program = Engine.program_store({ max_inflight: 8 }, || store, || page(turns))
+	(eng0, cmds0, _) = (Core.driver(program).init)([])
+	var $eng = eng0
+	var $dom = Dom.apply(Dom.new({}), cmds0)
+	var $m = { items: [], steps: [], query: 0, window: { start: 0, count: 3 }, shown: True }
+	# Every revision a list has shown, with the order it named.
+	var $seen = lists.map(|list| [(revision_of($dom, list), [])])
+	var $i = 0.U64
+	for turn in turns {
+		attrs = Core.work_counters($eng).get(9) ?? 0
+		stepped = fire($eng, $dom, "control", "input", $i.to_str())
+		$eng = stepped.eng
+		$dom = stepped.dom
+		$m = turn.fold($m, model_after)
+		match Core.settled($eng) {
+			Ok(_) => {}
+			Err({ note, .. }) => crash "view-ranges: after ${Str.inspect(turn)} the engine is not settled: ${note}"
+		}
+		if turn.all(keeps_order) {
+			# A row that enters writes its attributes by another command.
+			now = Core.work_counters($eng).get(9) ?? 0
+			if now != attrs {
+				crash "view-ranges: ${Str.inspect(turn)} wrote ${(now - attrs).to_str()} attributes, and it changed no order"
+			}
+		}
+		if $m.shown {
+			orders = model_orders($m)
+			for at in 0.U64..<lists.len() {
+				list = lists.get(at) ?? ""
+				order = orders.get(at) ?? []
+				history = $seen.get(at) ?? []
+				revision = revision_of($dom, list)
+				for (earlier, named) in history {
+					if earlier == revision and named != order {
+						crash "view-ranges: after ${Str.inspect(turn)} the ${list} view names ${Str.inspect(order)} with revision ${revision}, which named ${Str.inspect(named)}"
+					}
+				}
+				windows = [{ start: 1, count: 2 }, $m.window, { start: order.len().max(2) - 2, count: U64.highest }]
+				payload = |asked| Str.join_with([asked].concat(windows.map(|w| "${w.start.to_str()} ${w.count.to_str()}")), " ")
+				before = work($eng)
+				answered = fire($eng, $dom, list, "pick", payload(revision))
+				after = work(answered.eng)
+				got = Dom.attr_of(Dom.node(answered.dom, list_node(answered.dom, "found")), "title")
+				want = told(Ok([slice(order, { start: 1, count: 2 }), slice(order, $m.window), order.take_last(2)].map_with_index(|keys, tag| [tag.to_str()].concat(keys))))
+				if got != want {
+					crash "view-ranges: after ${Str.inspect(turn)} the ${list} view answers ${got} for ${Str.inspect(windows)}, but its order ${Str.inspect(order)} gives ${want}"
+				}
+				if drawn($dom, list) != slice(order, $m.window) {
+					crash "view-ranges: after ${Str.inspect(turn)} the ${list} view draws ${Str.inspect(drawn($dom, list))}, not the keys it answers for its window"
+				}
+				# The one evaluation is the page's reading of the answer.
+				if after.rows != before.rows or after.evals != before.evals + 1 {
+					crash "view-ranges: an ask of the ${list} view did work: ${Str.inspect(before)} to ${Str.inspect(after)}"
+				}
+				stale = match history.last() {
+					Ok((earlier, _)) if earlier != revision => fire(answered.eng, answered.dom, list, "pick", payload(earlier))
+					_ => fire(answered.eng, answered.dom, list, "pick", payload("99999999"))
+				}
+				refused = Dom.attr_of(Dom.node(stale.dom, list_node(stale.dom, "found")), "title")
+				if refused != "changed" {
+					crash "view-ranges: after ${Str.inspect(turn)} the ${list} view answered an ask of an order it no longer has with ${refused}"
+				}
+				$eng = stale.eng
+				$dom = stale.dom
+				$seen = $seen.set(at, if (history.any(|(earlier, _)| earlier == revision)) history else history.append((revision, order))) ?? $seen
+			}
+			clicked = fire($eng, $dom, "table", "click", "")
+			if Dom.attr_of(Dom.node(clicked.dom, list_node(clicked.dom, "found")), "title") != "clicked" {
+				crash "view-ranges: the list's own click did not reach its handler"
+			}
+			$eng = clicked.eng
+			$dom = clicked.dom
+		}
+		$i = $i + 1
+	}
+	{}
+}
+
+Input : { events : List(U8) }
+
+test! : Input => Fuzz.Outcome
+test! = |{ events }| {
+	Star.expect_no_leaks!(|| run(turns_of(events)))
+	Fuzz.keep
+}
+
+## A saved session, by its bytes.
+ex : Str, List(U8) -> Fuzz.Example(Input)
+ex = |name, bytes| Fuzz.example({ name, revision: "1", make: || { events: bytes } })
+
+fuzz_target = Fuzz.target_with!({
+	name: "view-ranges",
+	examples: [
+		# Keys 1, 2 and 3 tie; 1 leaves and comes back in one turn, then in two.
+		ex("a-tied-key-comes-back", [0, 1, 1, 0, 2, 1, 0, 3, 1, 10, 1, 0, 9, 2, 0, 0, 2, 1]),
+		# Six rows, a window of one: ranks and moves past it, an edit, a scroll.
+		ex("changes-outside-the-window", [0, 1, 0, 0, 2, 1, 0, 3, 1, 0, 4, 2, 0, 5, 2, 0, 6, 3, 13, 0, 1, 5, 6, 2, 7, 1, 6, 4, 6, 0, 13, 2, 3]),
+		# Rows, the query and the window two at a time: a row enters above the
+		# window as it moves, a query changes as it moves, a row moves under
+		# another query, and all three.
+		ex("two-writes-in-one-turn", [11, 15, 170, 128, 0, 1, 13, 1, 2, 140, 0, 1, 13, 2, 3, 133, 3, 0, 12, 0, 2, 135, 5, 12, 140, 0, 0, 13, 0, 4]),
+		# A query, a rewrite, a rewrite to the same rows, hidden, changed while hidden, shown.
+		ex("query-rewrite-and-remount", [11, 15, 255, 12, 0, 1, 11, 15, 255, 11, 15, 255, 15, 0, 0, 0, 3, 2, 9, 1, 0, 14, 0, 0, 15, 0, 0, 14, 0, 0, 12, 0, 2]),
+	],
+	generator: Fuzz.map(Fuzz.list(Fuzz.u8, 120), |bytes| { events: bytes }),
+	test!,
+	show: |{ events }| Str.inspect(turns_of(events)),
+})
+
+## The same property, model and saved inputs used by the standalone app and suite.
+FuzzViewRangesProperty := [].{
+	target = fuzz_target
+}

@@ -597,11 +597,113 @@ Engine := [].{
 	every_row : Window
 	every_row = { start: 0, count: U64.highest }
 
+	## Whether a view also sets the attribute of this name on its parent
+	## element to the number of rows it keeps, in decimal:
+	##
+	## ```
+	## Engine.element(
+	##     "ul",
+	##     [],
+	##     [Engine.table_view(todos, { query, plan: Todo.plan, window, count: Counted("data-count") }, |key, todo| Todo.row(key, todo))],
+	## )
+	## ```
+	##
+	## Use it for a long list drawn through a small `window`, when the page
+	## must know how many rows there are in all, to size a scroller or to
+	## say "12 of 3,400". The attribute is set at mount and again in each
+	## turn that changes the number, which the view already holds, so
+	## counting costs nothing per row; a reader of the table that counted
+	## the rows itself would pass over the table on every write.
+	##
+	## The view must sit directly inside an element of your view, outside
+	## the rows of an `each` or another table view: a counted view with no
+	## such parent stops the app when it mounts, naming the site. The
+	## attribute belongs to the view: do not also set it on the element,
+	## or the two overwrite each other.
+	RowCount : [Uncounted, Counted(AttrName)]
+
+	## Whether a view also answers an event of its parent element that names
+	## rows by position: see [view_ranges].
+	RowRanges(ctx, k) : [Unranged, Ranged(ViewRanges(ctx, k))]
+
+	## An event of a view's parent element that the view answers with keys,
+	## made by [view_ranges].
+	ViewRanges(ctx, k) :: { r : Core.ViewRanges(ctx, k) }
+
+	## What a page asks of a view's order: the order it saw, as the view's
+	## `order` attribute names it, and the windows of it to read. `tag` says
+	## what each window is for, and comes back with its keys.
+	AskedRanges(t) : { order : U64, windows : List({ tag : t, window : Window }) }
+
+	## The keys at one asked window, in the view's order.
+	RangeKeys(t, k) : { tag : t, keys : List(k) }
+
+	## `view_ranges({ event, order, read, on_keys })` turns positions in a
+	## view into its rows' keys. A list that draws a small window can let the
+	## user select a range far outside it: the page then knows where the range
+	## starts and ends, and only the view knows whose rows those are.
+	##
+	## ```
+	## Engine.table_view(
+	##     contacts,
+	##     {
+	##         query,
+	##         plan,
+	##         window,
+	##         ranges: Ranged(
+	##             Engine.view_ranges({
+	##                 event: "select-range",
+	##                 order: "data-order",
+	##                 read: |text| Range.read(text),
+	##                 on_keys: Engine.handle(|found| match found {
+	##                     Ok(ranges) => [picked.set(ranges.map(|{ keys, .. }| keys).join())]
+	##                     Err(OrderChanged) => []
+	##                 }),
+	##             }),
+	##         ),
+	##     },
+	##     template,
+	## )
+	## ```
+	##
+	## The view listens for `event` on its parent element. `read` takes the
+	## event's text, as an [on] handler receives it, and answers which windows
+	## of the order it asks for. `on_keys` then runs once, in the same turn,
+	## with the keys at each window, in the order asked. They are the keys of
+	## the rows the view would draw there, rows with equal sort values
+	## included, for the table, query and plan the page last showed. A window
+	## that reaches past the last row gives the keys there are.
+	##
+	## The view sets the attribute `order` of its parent to a number that
+	## names its order. The page sends that number back with the positions.
+	## The number changes in every turn that may change the order anywhere,
+	## inside the window or not: a row that enters, leaves or moves, another
+	## query, or a whole new table. It does not change when a row is edited in
+	## its place or the window moves, and it is never used twice while the app
+	## runs. If the number sent is not the current one, the positions mean
+	## other rows now, and `on_keys` is given `OrderChanged` and no key. Only
+	## compare the number for equality.
+	##
+	## Reading costs the keys returned, plus a pass over the chunks the view
+	## keeps its order in (up to 1,024 keys each, or 512 in an ordered table),
+	## as scrolling does. All the windows share the pass if they are in
+	## ascending order. No row is evaluated or drawn, and the table is not
+	## read.
+	##
+	## The view must sit directly inside an element, as for [RowCount]. The
+	## attribute and the event belong to the view: anything else that sets the
+	## attribute on that element, or handles the event there, stops the app
+	## when it mounts. Two views in one element need two of each.
+	view_ranges : { event : EventType, order : AttrName, read : (Str -> AskedRanges(t)), on_keys : HandlerOf(ctx, Try(List(RangeKeys(t, k)), [OrderChanged])) } -> ViewRanges(ctx, k)
+	view_ranges = |{ event, order, read, on_keys }| { r: Core.view_ranges({ event: event.text(), order, read, on_keys: HandlerCore.unwrap(on_keys) }) }
+
 	## What a `table_view` shows of its table. `query` is plain data
 	## the site can compare (the filter and order the user chose) and
 	## `plan` turns it into the [QueryPlan] that selects and orders rows;
-	## `window` is the part of that order to draw.
-	TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
+	## `window` is the part of that order to draw. `count` and `ranges` can be
+	## left out: they let the parent element know how many rows there are
+	## ([RowCount]) and ask which rows are at positions ([view_ranges]).
+	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
 
 	## `table_view(table, props, template)` renders one row for each
 	## row of `table` in the window of a filtered, sorted view of it:
@@ -650,35 +752,12 @@ Engine := [].{
 	## contract error.
 	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view = |{ c }, { query, plan, window }, template| Core.table_view(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
+	table_view = |{ c }, props, template| Core.table_view(inner_cell(c), { query: core_signal(props.query), plan: props.plan, window: core_signal(props.window), count: props.count, ranges: core_ranges(props.ranges) }, |key, row| template(SignalCore.varying(key), { s: row }))
 
-	## `table_view_counted(table, props, name, template)` is a `table_view`
-	## that also sets the attribute `name` of its parent element to the
-	## number of rows its query keeps, in decimal:
-	##
-	## ```
-	## Engine.element(
-	##     "ul",
-	##     [],
-	##     [Engine.table_view_counted(todos, { query, plan: Todo.plan, window }, "data-count", |key, todo| Todo.row(key, todo))],
-	## )
-	## ```
-	##
-	## Use it for a long list drawn through a small `window`, when the page
-	## must know how many rows there are in all, to size a scroller or to
-	## say "12 of 3,400". The attribute is set at mount and again in each
-	## turn that changes the number, which the view already holds, so
-	## counting costs nothing per row; a reader of the table that counted
-	## the rows itself would pass over the table on every write.
-	##
-	## The view must sit directly inside an element of your view, outside
-	## the rows of an `each` or another table view: a counted view with no
-	## such parent stops the app when it mounts, naming the site. The
-	## attribute belongs to the view: do not also set it on the element,
-	## or the two overwrite each other.
-	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view_counted = |{ c }, { query, plan, window }, name, template| Core.table_view_counted(inner_cell(c), { query: core_signal(query), plan, window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
+	## What an `ordered_view` shows of its table: `window` is the part of its
+	## order to draw. `count` and `ranges` can be left out, as in
+	## [TableViewProps].
+	OrderedViewProps(ctx, k) := { window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
 
 	## `ordered_view(table, { window }, template)` renders one row for each
 	## row of an ordered table cell in `window` of the table's own order,
@@ -693,17 +772,15 @@ Engine := [].{
 	## one move of its nodes, keeping its state, and an inserted row is one
 	## new row. One outside the window draws nothing. Selections read in the
 	## rows (`Selection.select`) work as in a table view.
-	ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view = |{ c }, { window }, template| Core.ordered_view(ordered_inner_cell(c), { window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
+	ordered_view = |{ c }, props, template| Core.ordered_view(ordered_inner_cell(c), { window: core_signal(props.window), count: props.count, ranges: core_ranges(props.ranges) }, |key, row| template(SignalCore.varying(key), { s: row }))
 
-	## `ordered_view_counted(table, { window }, name, template)` is an
-	## `ordered_view` whose site also sets the attribute `name` of its
-	## parent element to the number of rows of the table, as
-	## `table_view_counted` does, with the same rule for its parent.
-	ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view_counted = |{ c }, { window }, name, template| Core.ordered_view_counted(ordered_inner_cell(c), { window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
+	## What an `ordered_view_where` shows of its table. `query` is plain data
+	## the site can compare, and `keep` turns it into the test a row must pass;
+	## `window` is the part of the rows kept to draw. `count` and `ranges` can
+	## be left out, as in [TableViewProps], and are of the rows kept.
+	OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
 
 	## `ordered_view_where(table, { query, keep, window }, template)` draws
 	## the rows of an ordered table that `keep(query)` lets through, in the
@@ -716,16 +793,9 @@ Engine := [].{
 	## found its place by a search against the table's order, so a turn
 	## costs the keys it wrote. A change of `query` to an unequal value, a
 	## whole rewrite and changes large next to the table pass over the table.
-	ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view_where : Cell(st, OrderedTable(k, v)), OrderedViewWhereProps(ctx, q, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_where = |{ c }, { query, keep, window }, template| Core.ordered_view_where(ordered_inner_cell(c), { query: core_signal(query), keep, window: core_signal(window) }, |key, row| template(SignalCore.varying(key), { s: row }))
-
-	## `ordered_view_where_counted(table, props, name, template)` is an
-	## `ordered_view_where` whose site also sets the attribute `name` of its
-	## parent element to the number of rows `keep` lets through.
-	ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_where_counted = |{ c }, { query, keep, window }, name, template| Core.ordered_view_where_counted(ordered_inner_cell(c), { query: core_signal(query), keep, window: core_signal(window) }, name, |key, row| template(SignalCore.varying(key), { s: row }))
+	ordered_view_where = |{ c }, props, template| Core.ordered_view_where(ordered_inner_cell(c), { query: core_signal(props.query), keep: props.keep, window: core_signal(props.window), count: props.count, ranges: core_ranges(props.ranges) }, |key, row| template(SignalCore.varying(key), { s: row }))
 
 	## An app's store: the cells it holds, their starting values, and the
 	## cells it gives to readers. Build it once with `store`, as a top-level value a
@@ -1797,6 +1867,13 @@ expect {
 	plan : Engine.QueryPlan(U64, I64, I64)
 	plan = { keep: |_key, score| score >= 0.I64, sort: |_key, score| score }
 	{ kept: (plan.keep)(1, 2), excluded: (plan.keep)(1, -1), placed: (plan.sort)(9, 2) } == { kept: True, excluded: False, placed: 2 }
+}
+
+## The engine's own form of a view's ranges.
+core_ranges : Engine.RowRanges(ctx, k) -> Core.RowRanges(ctx, k)
+core_ranges = |ranges| match ranges {
+	Unranged => Unranged
+	Ranged({ r }) => Ranged(r)
 }
 
 ## Convert the public representation only at an engine boundary. Constants

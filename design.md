@@ -4724,7 +4724,7 @@ know nothing of the platform.
   must be exactly the readers of what it wrote at both sizes.
   `fuzz/view-window-scaling`, `fuzz/view-query-scaling`,
   `fuzz/view-selection-scaling` and `fuzz/table-reclaim-scaling` hold
-  table-view window changes, query changes and pruning, keyed selection
+  table-view window changes, reads of keys by position, query changes and pruning, keyed selection
   changes over every row drawn, and delayed table-change reclamation to
   their budgets and exact work counts. `fuzz/effects-scaling` holds
   in-flight effect turns (admit, deliver, cancel, stale, tick, refuse,
@@ -5312,17 +5312,22 @@ Selection.select : Selection(outer, k, v) -> Signal(row, v)
     where [row.row_key : () -> KeyReach(row, outer, k)]               # directly in a row whose key is k
 Selection.lift : Selection(ctx, k, v) -> Selection(In(ctx, s), k, v)
 Selection.lift_row : Selection(ctx, k, v) -> Selection(row, k, v) where [row.row_key : () -> KeyReach(row, ctx, j)]
-TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
+TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window),
+            count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+RowCount : [Uncounted, Counted(AttrName)]                              # rows kept, in an attribute of the parent
+RowRanges(ctx, k) : [Unranged, Ranged(ViewRanges(ctx, k))]
+view_ranges : { event : EventType, order : AttrName, read : (Str -> AskedRanges(t)),
+            on_keys : HandlerOf(ctx, Try(List(RangeKeys(t, k)), [OrderChanged])) } -> ViewRanges(ctx, k)
+AskedRanges(t) : { order : U64, windows : List({ tag : t, window : Window }) }
+RangeKeys(t, k) : { tag : t, keys : List(k) }
 table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq, s has order_relative_to
-table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName,
-            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) },
+OrderedViewProps(ctx, k) := { window : Signal(ctx, Window), count, ranges as above }
+ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k),
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # the table's order
-ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, AttrName, (template as above) -> Elem(ctx)
-ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) },
+OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count, ranges as above }
+ordered_view_where : Cell(st, OrderedTable(k, v)), OrderedViewWhereProps(ctx, q, k, v),
             (template as above) -> Elem(ctx)                                                        # q has is_eq
-ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query, keep, window } as above, AttrName, (template as above) -> Elem(ctx)
 QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s }        # ties broken by table entry serial
 Order.Pair(a, b), Order.Direction(a), Order.Utf8
 Order.pair : a, b -> Pair(a, b)
@@ -6098,7 +6103,8 @@ An event is `event(node, handler)` with the payload staged first:
 
 - **Text-kind DOM events:** `node` is the nearest engine node id at or above the handler
   element, `handler` the handler number from `LISTEN` or the template's event
-  hole. Payload (UTF-8): `click`/`submit` → empty (and the runtime prevents
+  hole. The host sends it back as it came: an element's handlers count up
+  from 0, and 2³¹ and above are a view's own (`view_ranges`). Payload (UTF-8): `click`/`submit` → empty (and the runtime prevents
   the default of every `submit` that reaches the mount root); `input` → the
   target's value; `change` → `"true"`/`"false"` for a checkbox or radio, else the value;
   `focus`/`blur` (listened as

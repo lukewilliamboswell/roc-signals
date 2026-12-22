@@ -57,29 +57,31 @@ OrderedView(k, v) :: {
 	## the window. A rewrite, missed writes and changes large next to the
 	## table build the kept keys again.
 	##
-	## `drawn` says whether the site draws a row of a key.
-	follow : OrderedView(k, v), OrderedTable(k, v), (k -> Bool) -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+	## `drawn` says whether the site draws a row of a key. `reordered` says
+	## whether the order of the kept keys may differ from the one before,
+	## wherever the window is.
+	follow : OrderedView(k, v), OrderedTable(k, v), (k -> Bool) -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	follow = |view, table, drawn|
 		if view.version == OrderedTableCore.version(table) {
-			{ view, how: Unchanged, placed: 0, reached: False, touched: [], wrote: NoRow }
+			{ view, how: Unchanged, placed: 0, reached: False, touched: [], reordered: False, wrote: NoRow }
 		} else if view.version != OrderedTableCore.changes_start(table) {
 			again = rebuilt(view, table)
-			{ view: again.view, how: Rebuilt(Behind), placed: again.placed, reached: True, touched: [], wrote: EveryRow }
+			{ view: again.view, how: Rebuilt(Behind), placed: again.placed, reached: True, touched: [], reordered: True, wrote: EveryRow }
 		} else {
 			match OrderedTableCore.entry_changes(table) {
 				Rewritten => {
 					again = rebuilt(view, table)
-					{ view: again.view, how: Rebuilt(Rewritten), placed: again.placed, reached: True, touched: [], wrote: EveryRow }
+					{ view: again.view, how: Rebuilt(Rewritten), placed: again.placed, reached: True, touched: [], reordered: True, wrote: EveryRow }
 				}
 				Keyed(record) => {
 					placed_keys = OrderedTableCore.relocated(table)
 					if (record.len() + placed_keys.len()) * rebuild_ratio > table.len() + rebuild_floor {
 						again = rebuilt(view, table)
-						{ view: again.view, how: Rebuilt(Many), placed: again.placed, reached: True, touched: [], wrote: Rows(record) }
+						{ view: again.view, how: Rebuilt(Many), placed: again.placed, reached: True, touched: [], reordered: True, wrote: Rows(record) }
 					} else {
 						absorbed = absorb(view, table, record, placed_keys, drawn)
-						{ view: absorbed.view, how: Absorbed, placed: absorbed.placed, reached: absorbed.reached, touched: absorbed.touched, wrote: Rows(record) }
+						{ view: absorbed.view, how: Absorbed, placed: absorbed.placed, reached: absorbed.reached, touched: absorbed.touched, reordered: absorbed.reordered, wrote: Rows(record) }
 					}
 				}
 			}
@@ -114,6 +116,14 @@ OrderedView(k, v) :: {
 	## The keys in the window, in order.
 	shown_keys : OrderedView(k, v) -> List(k)
 	shown_keys = |view| view.shown
+
+	## The keys at each of `windows` of the view's order, whatever window it
+	## draws (`Seq.keys_at`). The view must be up to date with the table.
+	keys_at : OrderedView(k, v), OrderedTable(k, v), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	keys_at = |view, table, windows| match view.filter {
+		Every => OrderedTableCore.keys_at(table, windows)
+		Kept({ seq, .. }) => seq.keys_at(windows)
+	}
 
 	## The window.
 	window_of : OrderedView(k, v) -> { start : U64, count : U64 }
@@ -225,7 +235,7 @@ rebuilt = |view, table| {
 	{ view: { site, filter: held, window, shown, count: kept_count(held, table), version: OrderedTableCore.version(table) }, placed }
 }
 
-absorb : OrderedView(k, v), OrderedTable(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]), List(k), (k -> Bool) -> { view : OrderedView(k, v), reached : Bool, touched : List(k), placed : U64 }
+absorb : OrderedView(k, v), OrderedTable(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]), List(k), (k -> Bool) -> { view : OrderedView(k, v), reached : Bool, touched : List(k), reordered : Bool, placed : U64 }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 absorb = |view, table, record, placed_keys, drawn| match view {
 	# Taken apart by `match`, so the kept keys stay uniquely held and change
@@ -260,6 +270,7 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 					view: { site, filter: Every, window, shown, count: table.len(), version: now_version },
 					reached,
 					touched: if (reached) [] else written.keep_if(drawn),
+					reordered: !placed_keys.is_empty(),
 					placed: 0,
 				}
 			}
@@ -273,10 +284,12 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 				# the table's order and a search against it finds each place.
 				var $seq = seq
 				var $reached = False
+				var $reordered = False
 				for key in moving.to_list() {
 					if $seq.contains(key) {
 						$reached = $reached or reaches($seq, key)
 						$seq = $seq.remove(key)
+						$reordered = True
 					}
 				}
 				precedes = |key| |other| OrderedTableCore.compare_order(table, other, key) == Before
@@ -299,8 +312,10 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 						} else if was {
 							$reached = $reached or reaches($seq, key)
 							$seq = $seq.remove(key)
+							$reordered = True
 						} else if now {
 							$seq = $seq.insert_by(key, precedes(key))
+							$reordered = True
 							$reached = $reached or reaches($seq, key)
 						}
 					}
@@ -311,6 +326,7 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 							$placed = $placed + 1
 							if keep(key, row) {
 								$seq = $seq.insert_by(key, precedes(key))
+								$reordered = True
 								$reached = $reached or reaches($seq, key)
 							}
 						}
@@ -321,6 +337,7 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 					view: { site, filter: Kept({ keep, seq: $seq }), window, shown, count: $seq.len(), version: now_version },
 					reached: $reached,
 					touched: if ($reached) [] else $touched,
+					reordered: $reordered,
 					placed: $placed,
 				}
 			}
@@ -372,4 +389,43 @@ expect {
 		\\shown: [8, 2, 12]
 		\\drift: "its table was not rearmed when the last writing turn ended"
 	actual == expected
+}
+
+## `reordered` says that any key the view keeps entered, left or was placed
+## again, however the view takes the changes and wherever its window is. A
+## written row that stays kept leaves the order alone, and so does a move of
+## a row the view does not keep.
+expect {
+	start = OrderedTableCore.begin_changes(OrderedTableCore.from_list_limit(upto(200), 8)?)
+	keep = |_, row| row % 2 == 0
+	reordered = |filter, table| {
+		view = OrderedView.build(start, { filter, window: { start: 0, count: 2 }, limit: 8, site: "ordered expect" }).view
+		view.follow(table, |key| key < 2).reordered
+	}
+	tables = [
+		start,
+		start.update(150, |row| row + 2),
+		start.update(150, |row| row + 1),
+		start.move(150, Last),
+		start.move(151, Last),
+		start.insert_at(300, 300, Last),
+		start.remove(150),
+		upto(80).fold(start, |acc, { key, .. }| acc.remove(key + 100)),
+		start.update_all(|_, row| row),
+	]
+	(tables.map(|table| reordered(Every, table)), tables.map(|table| reordered(Kept(keep), table)))
+		== (
+			[False, False, False, True, True, True, True, True, True],
+			[False, False, True, True, False, True, True, True, True],
+		)
+}
+
+## `n` rows, each its own key.
+upto : U64 -> List({ key : U64, row : U64 })
+upto = |n| {
+	var $out = List.with_capacity(n)
+	for key in 0.U64..<n {
+		$out = $out.append({ key, row: key })
+	}
+	$out
 }

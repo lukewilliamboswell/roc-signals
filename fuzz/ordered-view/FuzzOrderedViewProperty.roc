@@ -10,7 +10,7 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ## change exactly as the window before and after require.
 ##
 ## The app draws one ordered table cell (keys 0 to 15, a number per row)
-## three times, inside a `when`: every row through `ordered_view_counted`
+## three times, inside a `when`: every row through `ordered_view`
 ## (its count on the list's `data-count`), a window of it through
 ## `ordered_view`, and the same window of the rows a query keeps through
 ## `ordered_view_where` (every row, rows holding an even number, or keys not
@@ -189,7 +189,7 @@ page = |pending| {
 					"div",
 					[],
 					[
-						Engine.element("ul", [Engine.test_id("every")], [Engine.ordered_view_counted(cells.items, { window: Engine.const(Engine.every_row) }, "data-count", row_view(picked))]),
+						Engine.element("ul", [Engine.test_id("every")], [Engine.ordered_view(cells.items, { window: Engine.const(Engine.every_row), count: Counted("data-count") }, row_view(picked))]),
 						Engine.element("ul", [Engine.test_id("windowed")], [Engine.ordered_view(cells.items, { window: cells.window.signal() }, row_view(picked))]),
 						Engine.element("ul", [Engine.test_id("filtered")], [Engine.ordered_view_where(cells.items, { query: cells.query.signal(), keep: keeps, window: cells.window.signal() }, row_view(picked))]),
 					],

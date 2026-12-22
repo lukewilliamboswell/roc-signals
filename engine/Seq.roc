@@ -173,6 +173,60 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		$out
 	}
 
+	## The keys at each of `windows`, in the order asked, each clamped as
+	## `slice` clamps. Windows that start in ascending order share one pass
+	## over the chunk sizes; one that starts before the chunk the pass has
+	## reached begins it again. `passed` counts the chunks the passes
+	## visited, for tests: the cost is those and the keys returned, never a
+	## search, a comparison or an entry outside the windows.
+	keys_at : Seq(k, s), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	keys_at = |seq, windows| {
+		chunks = seq.chunks
+		Seq.read_windows({ count: seq.count, chunk: |at| chunks.get(at) ?? crash "internal: Seq.keys_at: chunk index", key: |entry| entry.key }, windows)
+	}
+
+	## The one reading of windows from a sequence held as chunks: `chunk` is
+	## the chunk at a position of the sequence's order, none of them empty,
+	## and `count` the entries they hold. `PosSeq.keys_at` reads with it too.
+	read_windows : { count : U64, chunk : (U64 -> List(e)), key : (e -> k) }, List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	read_windows = |{ count: total, chunk, key }, windows| {
+		var $out = List.with_capacity(windows.len())
+		var $at = 0
+		var $before = 0
+		var $passed = 0
+		for { start, count } in windows {
+			if start < $before {
+				$at = 0
+				$before = 0
+			}
+			want = count.min(total - start.min(total))
+			var $keys = List.with_capacity(want)
+			while $keys.len() < want {
+				current = chunk($at)
+				size = current.len()
+				$passed = $passed + 1
+				next = start + $keys.len()
+				if $before + size > next {
+					from = next - $before
+					end = from + (want - $keys.len()).min(size - from)
+					var $i = from
+					while $i < end {
+						$keys = $keys.append(key(current.get($i) ?? crash "internal: Seq.read_windows: entry index"))
+						$i = $i + 1
+					}
+				}
+				# A window that ends inside a chunk leaves the pass there for
+				# the next one.
+				if $keys.len() < want {
+					$at = $at + 1
+					$before = $before + size
+				}
+			}
+			$out = $out.append($keys)
+		}
+		{ keys: $out, passed: $passed }
+	}
+
 	## The entries just before and just after the entry at `place` (`sort` and
 	## `serial`), which must be held. Costs the two binary searches of a lookup.
 	neighbours : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> { before : Try({ sort : s, serial : U64, key : k }, [First]), after : Try({ sort : s, serial : U64, key : k }, [Last]) }
@@ -390,4 +444,16 @@ expect {
 	seq.slice({ start: 0, count: U64.highest }).map(|e| e.key) == upto(0, 50)
 		and seq.slice({ start: 47, count: U64.highest }).map(|e| e.key) == [47, 48, 49]
 		and seq.slice({ start: U64.highest, count: U64.highest }).is_empty()
+}
+
+## Windows are read in the order asked, across chunks, clamped at the end,
+## equal to a slice each: ascending ones in one pass over the chunks, and one
+## that starts earlier by beginning again.
+expect {
+	seq = Seq.from_sorted(upto(0, 50).map(|i| { sort: i, serial: i, key: i }), 8)
+	windows = [{ start: 4, count: 10 }, { start: 14, count: 0 }, { start: 15, count: 2 }, { start: 47, count: U64.highest }, { start: 60, count: 3 }, { start: 5, count: 1 }]
+	read = seq.keys_at(windows)
+	read.keys == windows.map(|window| seq.slice(window).map(|e| e.key))
+		and read.keys == [upto(4, 14), [], [15, 16], [47, 48, 49], [], [5]]
+		and seq.keys_at([{ start: 1, count: 1 }, { start: 3, count: 1 }, { start: 49, count: 1 }]).passed == seq.chunk_count() + 2
 }

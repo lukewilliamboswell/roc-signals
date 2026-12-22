@@ -1040,6 +1040,10 @@ Core := [].{
 		Element({ name : Web.Tag, container : [Children, TemplateContent] }, List(Attr(ctx)), List(Elem(ctx))),
 		Comment(Str),
 		Placed(List([Svg]), Elem(ctx)),
+
+		## A view's site that sets attributes of its parent element, or hears
+		## an event on it.
+		Reporting(Box(Reported), Elem(ctx)),
 		Text(Str),
 		Fragment(List(Elem(ctx))),
 		TextV(Signal(ctx, Str)),
@@ -1211,11 +1215,56 @@ Core := [].{
 	## `start` of the view's order.
 	Window : { start : U64, count : U64 }
 
+	## Whether a view site also sets the attribute of this name on its parent
+	## element to the number of rows it keeps, in decimal.
+	RowCount : [Uncounted, Counted(Web.AttrName)]
+
+	## Whether a view site also answers an event of its parent element with
+	## the keys at windows of its order ([Core.view_ranges]).
+	RowRanges(ctx, k) : [Unranged, Ranged(ViewRanges(ctx, k))]
+
+	## An event of a view's parent element that the view's site answers:
+	## `ask` reads the event's text into the order it was made against, the
+	## windows, and the handler that takes their keys. The windows' tags stay
+	## inside `ask`, so a site needs no type for them.
+	ViewRanges(ctx, k) : { order : Web.AttrName, event : Str, ask : (Payload, List(U32) -> { order : U64, windows : List(Window), answer : (ctx, Try(List(List(k)), [OrderChanged]), HandlerAt -> (ctx, Sig.Wrote)) }) }
+
+	## Keys at windows of a view's order, for an event that names rows by
+	## position. The site sets the attribute `order` of its parent element to
+	## its order's revision, listens there for `event`, and runs `on_keys`
+	## with the keys at the windows `read` finds in the event's text, or with
+	## `OrderChanged` when the text names another revision.
+	view_ranges : { event : Str, order : Web.AttrName, read : (Str -> { order : U64, windows : List({ tag : t, window : Window }) }), on_keys : HandlerOf(ctx, Try(List({ tag : t, keys : List(k) }), [OrderChanged])) } -> ViewRanges(ctx, k)
+	view_ranges = |{ event: heard, order, read, on_keys: { run } }| {
+		order,
+		event: heard,
+		ask: |payload, site| {
+			asked = read((text_kind.decode)(payload, site))
+			{
+				order: asked.order,
+				windows: asked.windows.map(|{ window, .. }| window),
+				answer: |env, found, at| run(env, found.map_ok(|lists| List.map2(asked.windows, lists, |{ tag, .. }, keys| { tag, keys })), at),
+			}
+		},
+	}
+
 	## What a `table_view` site shows of its table. `query` is plain
 	## data the site can compare (a filter and an order the user chose),
 	## and `plan` turns it into the [QueryPlan] that selects and orders rows;
-	## `window` is the part of that order to draw.
-	TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
+	## `window` is the part of that order to draw. `count` and `ranges` are
+	## what the site does with its parent element ([RowCount], [RowRanges]):
+	## the parent must be an element the site's own block mounts. A site at
+	## the top of a branch or of the page, or anywhere in a drawn row, knows
+	## only an anchor, and using either there is a contract error at mount, as
+	## is a reserved transport name.
+	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+
+	## What an `ordered_view` site shows of its table.
+	OrderedViewProps(ctx, k) := { window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
+
+	## What an `ordered_view_where` site shows of its table: the rows
+	## `keep(query)` lets through.
+	OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k) ?? Unranged }
 
 	## `table_view(table, props, template)` renders one row for each
 	## row of `table` in the window of a filtered, sorted view of it
@@ -1244,39 +1293,14 @@ Core := [].{
 	## the key.
 	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view = |source, props, template| Core.table_view_site(source, props, Uncounted, template)
-
-	## `table_view_counted(table, props, name, template)` is a `table_view`
-	## whose site also sets the attribute `name` of its parent element to
-	## the number of rows its query keeps, in decimal (`ATTR`): at mount,
-	## and in each pass that changes that number, which the site reads
-	## from its view's ordered keys, so the count costs no pass over the
-	## table. The parent must be an element the site's own block mounts: a
-	## site at the top of a branch or of the page, or anywhere in a drawn
-	## row, knows only an anchor, and a counted view there is a contract
-	## error at mount, as is a reserved transport name.
-	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view_counted = |source, props, name, template| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
-		}
-		Core.table_view_site(source, props, Counted(name), template)
-	}
-
-	## The site of a table view, counted into its parent's attribute or not
-	## (see [Core.table_view_counted]). An uncounted site emits exactly what
-	## a view without a count emits.
-	table_view_site : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view_site = |source, props, counted, template| {
+	table_view = |source, props, template| {
 		plan = props.plan
 		view_site(
 			{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| TableCore.read_or_was(held, key), write: |held, key, f| held.update(key, f), kind: "table_view" }) },
 			{
 				query: props.query,
 				window: props.window,
-				counted,
+				report: view_report(props.count, props.ranges),
 				kind: "held view",
 				name: "table_view",
 				orphan_stamp: |held, key| TableCore.orphan_stamp(held, key),
@@ -1286,8 +1310,8 @@ Core := [].{
 					{ view: built, placed: held.len() }
 				},
 				follow: |view, held, _drawn| {
-					{ view: followed, placed, reached, touched, wrote, .. } = view.follow(held)
-					{ view: followed, placed, reached, touched, wrote }
+					{ view: followed, placed, reached, touched, reordered, wrote, .. } = view.follow(held)
+					{ view: followed, placed, reached, touched, reordered, wrote }
 				},
 				draw: |view, held, { query, window, wrote }| match query {
 					Same => {
@@ -1303,6 +1327,7 @@ Core := [].{
 				kept: |view| view.len(),
 				window_of: |view| view.window_of(),
 				shown: |view| view.shown_keys(),
+				keys_at: |view, _held, windows| view.keys_at(windows).keys,
 				drift: |view, held, q, window| {
 					fresh = View.build(held, { query: plan(q), window, limit: view_chunk, site: "" })
 					if !TableCore.is_ready(held) {
@@ -1333,20 +1358,9 @@ Core := [].{
 	## reaches the window, changes the rows drawn once, from the window
 	## before to the window after. The template is a table view's: a row's
 	## key and a [State] of its row.
-	ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view = |source, { window }, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window }, Uncounted, template)
-
-	## `ordered_view` whose site also counts the rows into an attribute of
-	## its parent element, as `table_view_counted` does.
-	ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view_counted = |source, { window }, name, template| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
-		}
-		Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window }, Counted(name), template)
-	}
+	ordered_view = |source, props, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window: props.window }, view_report(props.count, props.ranges), template)
 
 	## `ordered_view_where(table, { query, keep, window }, template)` draws
 	## the rows of an ordered table that `keep(query)` lets through, in the
@@ -1355,39 +1369,31 @@ Core := [].{
 	## a key the turn placed is found its place again by a search against the
 	## table's order. A change of `query` (to an unequal value), a whole
 	## rewrite and changes large next to the table pass over the table.
-	ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view_where : Cell(st, OrderedTable(k, v)), OrderedViewWhereProps(ctx, q, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_where = |source, { query, keep, window }, template| Core.ordered_view_site(source, { query, filter: |q| Kept(keep(q)), window }, Uncounted, template)
-
-	## `ordered_view_where` whose site also counts the rows its query keeps
-	## into an attribute of its parent element.
-	ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_where_counted = |source, { query, keep, window }, name, template| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
-		}
-		Core.ordered_view_site(source, { query, filter: |q| Kept(keep(q)), window }, Counted(name), template)
+	ordered_view_where = |source, props, template| {
+		keep = props.keep
+		Core.ordered_view_site(source, { query: props.query, filter: |q| Kept(keep(q)), window: props.window }, view_report(props.count, props.ranges), template)
 	}
 
-	## The site of an ordered view, filtered or not, counted or not: the
+	## The site of an ordered view, filtered or not: the
 	## view site of every table view, over an [OrderedView].
-	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewReport(ctx, k), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_site = |source, { query, filter, window }, counted, template| view_site(
+	ordered_view_site = |source, { query, filter, window }, report, template| view_site(
 		{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| OrderedTableCore.read_or_was(held, key), write: |held, key, f| held.update(key, f), kind: "ordered_view" }) },
 		{
 			query,
 			window,
-			counted,
+			report,
 			kind: "ordered view",
 			name: "ordered_view",
 			orphan_stamp: |held, key| OrderedTableCore.orphan_stamp(held, key),
 			live_stamp: |held, key| OrderedTableCore.stamp_of(held, key),
 			build: |held, q, shown_window, site| OrderedView.build(held, { filter: filter(q), window: shown_window, limit: ordered_chunk, site }),
 			follow: |view, held, drawn| {
-				{ view: followed, placed, reached, touched, wrote, .. } = view.follow(held, drawn)
-				{ view: followed, placed, reached, touched, wrote }
+				{ view: followed, placed, reached, touched, reordered, wrote, .. } = view.follow(held, drawn)
+				{ view: followed, placed, reached, touched, reordered, wrote }
 			},
 			draw: |view, held, { query: asked, window: shown_window, wrote }|
 				view.draw(
@@ -1404,6 +1410,7 @@ Core := [].{
 			kept: |view| view.len(),
 			window_of: |view| view.window_of(),
 			shown: |view| view.shown_keys(),
+			keys_at: |view, held, windows| view.keys_at(held, windows).keys,
 			drift: |view, held, q, shown_window| view.drift(held, filter(q), shown_window),
 		},
 		template,
@@ -2751,10 +2758,11 @@ Core := [].{
 		# O(1): the route gives a static node's block path or a row's site and
 		# slot (the site's path + slot). The handler number comes from the host
 		# (LISTEN or the template carried it per event name), so an element
-		# with several handlers reaches each one. A freed node id has NoRoute.
+		# with several handlers reaches each one, and one a view site hears
+		# for its parent names that site. A freed node id has NoRoute.
 		target = match tx.routes.get(node.to_u64()) ?? NoRoute {
 			NoRoute => Err(Stale)
-			Route(path, _) => Ok((path, handler))
+			Route(path, _) => Ok(handler_route(path, handler))
 			RowOf(site, slot) => {
 				match tx.paths.get(site.to_u64()) {
 					Ok(path) => if (path.is_empty()) Err(Stale) else Ok((path.append(slot), handler))
@@ -4640,7 +4648,7 @@ first_static_text = |elem| match elem {
 		""
 	}
 	Comment(_) | TextV(_) | Site(_, _) => ""
-	Placed(_, child) => first_static_text(child)
+	Placed(_, child) | Reporting(_, child) => first_static_text(child)
 }
 
 ## Prefer explicit static addresses in a fixed order, then static text. A
@@ -4669,7 +4677,7 @@ element_hint = |elem| {
 static_element_path : Elem(ctx), U64 -> [Found(List(U64)), Remaining(U64)]
 static_element_path = |elem, ordinal| match elem {
 	Site(_, _) => Remaining(ordinal)
-	Placed(_, child) => static_element_path(child, ordinal)
+	Placed(_, child) | Reporting(_, child) => static_element_path(child, ordinal)
 	Fragment(kids) => static_child_path(kids, ordinal)
 	Element(_, _, kids) => if ordinal == 0 {
 		Found([])
@@ -4812,6 +4820,69 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 	}
 }
 
+## Reject an element whose view hears an event the element, or another of its
+## views, already handles: one handler per event, whoever attaches it. Reject
+## it too when anything else sets the attribute a view names its order in:
+## the page would send back a number that is not that view's, and its ranges
+## would never be answered.
+check_reports : List(Attr(ctx)), List(Elem(ctx)), Web.Tag, List(U32), (() -> Str) -> {}
+check_reports = |attrs, kids, tag, path, describe| {
+	var $reports = []
+	var $ranged = False
+	for kid in kids {
+		match kid {
+			Reporting(boxed, _) => {
+				report = Box.unbox(boxed)
+				$ranged = $ranged or report.ranges != Unheard
+				$reports = $reports.append(report)
+			}
+			_ => {}
+		}
+	}
+	if !$ranged {
+		return {}
+	}
+	location = || "on one <${tag.local()}> at site ${show_path(path)}${describe()}"
+	var $heard = []
+	var $orders = []
+	var $others = []
+	for attribute in attrs {
+		match attribute {
+			On(declaration, _) => {
+				$heard = $heard.append(declaration.event)
+			}
+			Static(name, _) | Dyn(name, _) => {
+				$others = $others.append(resolve_attribute(name, tag))
+			}
+			_ => {}
+		}
+	}
+	for { count, ranges } in $reports {
+		match count {
+			Uncounted => {}
+			Counted(name) => {
+				$others = $others.append(resolve_attribute(name, tag))
+			}
+		}
+		match ranges {
+			Unheard => {}
+			Heard({ event, order }) => {
+				if $heard.contains(event) {
+					crash "contract: two handlers for the \"${event}\" event ${location()}: a view's `ranges` handles it, so nothing else on its parent element can"
+				}
+				$heard = $heard.append(event)
+				$orders = $orders.append(resolve_attribute(order, tag))
+			}
+		}
+	}
+	for order in $orders {
+		if $others.contains(order) or $orders.keep_if(|other| other == order).len() > 1 {
+			crash "contract: the attribute ${Str.inspect(order.text())} is set twice ${location()}: a view's `ranges` names its order in it, so nothing else on its parent element can set it"
+		}
+	}
+	{}
+}
+
 ## Mount one authored node into the block. The block is taken apart with
 ## `match` and put back together before anything else reads it: without
 ## that, `--opt=speed` builds of some programs (nightly-2026-11-30-67e986d,
@@ -4832,6 +4903,7 @@ mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sol
 			check_parent(allowed, scope.enclosing, path)
 			mount_elem(block, env, root_elem, child, depth, path, parent, before, top, sole, scope, tx)
 		}
+		Reporting(_, child) => mount_elem(block, env, root_elem, child, depth, path, parent, before, top, sole, scope, tx)
 		Comment(value) => mount_comment(block, value, path, parent, at, top, scope, tx)
 		Fragment(children) => children.fold((block, tx), |(held, acc), child| mount_elem(held, env, root_elem, child, depth, path, parent, at, top, sole and children.len() == 1, scope, acc))
 		Text(s) => mount_text(block, s, path, parent, at, top, scope, tx)
@@ -4855,6 +4927,7 @@ mount_element = |block, env, root_elem, elem, authored, attrs, kids, depth, path
 	container = checked_container(tag, authored.container)
 	children_context = child_enclosing(scope.enclosing, { name: tag, site: path, placement: "", describe: || static_element_place(root_elem, block.nodes.len(), elem) })
 	check_element_attrs(attrs, tag, "", path, || static_element_place(root_elem, block.nodes.len(), elem))
+	check_reports(attrs, kids, tag, path, || static_element_place(root_elem, block.nodes.len(), elem))
 	if tx.fx.startup.pending {
 		problem = initial_attribute_problem(tag, attrs)
 		if !problem.is_empty() {
@@ -6160,6 +6233,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			check_parent(allowed, enclosing, site)
 			compile_elem(plan, child, path, depth, site, placed, enclosing)
 		}
+		Reporting(_, child) => compile_elem(plan, child, path, depth, site, placed, enclosing)
 		Comment(value) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (comment)" })
 			{ ..plan, tree: put_str(plan.tree.append(3), value) }
@@ -7446,29 +7520,32 @@ ordered_chunk : U64
 ordered_chunk = 512
 
 ## What a view site (`table_view`, `ordered_view`) needs of the kind of
-## view it keeps, fixed per site: the query and the window, the attribute
-## that counts the rows the query keeps, if any, and the operations of its
-## view (`vw`) on its table (`tb`). `build` makes the view at mount and
+## view it keeps, fixed per site: the query and the window, what it reports
+## to its parent element, if anything, and the operations of its view (`vw`)
+## on its table (`tb`). `build` makes the view at mount and
 ## answers how many rows it placed with the query; `follow` brings it up
 ## to date with the table, `draw` changes the rows drawn once, `drift` is
 ## the settle check against a view built from scratch. `drawn` (an
-## argument of `follow`) says whether the site draws a row of a key. The
+## argument of `follow`) says whether the site draws a row of a key, and
+## `reordered` (of its answer) whether the view's order may have changed
+## anywhere. `keys_at` reads the keys at windows of that order. The
 ## site itself is one for every kind: its rows, its selection, its one
 ## change of the rows drawn and its settle check do not depend on it.
 ViewParts(ctx, q, k, v, tb, vw) : {
 	query : Signal(ctx, q),
 	window : Signal(ctx, Core.Window),
-	counted : ViewCount,
+	report : ViewReport(ctx, k),
 	kind : Str,
 	name : Str,
 	orphan_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
 	live_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
 	build : (tb, q, Core.Window, Str -> { view : vw, placed : U64 }),
-	follow : (vw, tb, (k -> Bool) -> { view : vw, placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
+	follow : (vw, tb, (k -> Bool) -> { view : vw, placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
 	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
 	kept : (vw -> U64),
 	window_of : (vw -> Core.Window),
 	shown : (vw -> List(k)),
+	keys_at : (vw, tb, List(Core.Window) -> List(List(k))),
 	drift : (vw, tb, q, Core.Window -> Str),
 }
 
@@ -7480,79 +7557,189 @@ Shows(ctx, q, k, v, tb, vw) : { get : (ctx -> tb), parts : ViewParts(ctx, q, k, 
 ## row is handed.
 view_site : { cell : U64, get : (st -> tb), row : (U64, List(U32) -> State(ViewRow(ctx, k), v)) }, ViewParts(ctx, q, k, v, tb, vw), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 	where [ctx.store : () -> Core.StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-view_site = |source, parts, template| Site(
-	Mount(
-		|env, args, tx| {
-			get = {
-				## The context's type, named so its method can be called.
-				Ctx : ctx
-				store_get = Ctx.store().get
-				cell_get = source.get
-				|e| cell_get(Box.unbox(store_get(e)))
-			}
-			depth = Sig.layer(args.depth)
-			plan = compile(template(view_key({}), (source.row)(depth, args.path)), depth, args.path, "a ${parts.kind}", args.enclosing)
-			if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
-				crash "contract: ${plan.initial_problem} at site ${show_path(args.path)}"
-			}
-			if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
-				crash "contract: ${plan.adoption_problem} at site ${show_path(args.path)}"
-			}
-			(site, tx1) = alloc_site(tx, args.path)
-			tpl = template_bytes(plan)
-			tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, site), tpl.len().to_u32_wrap()).concat(tpl))
-			(anchor, tx3) = if args.sole {
-				(0, tx2)
-			} else {
-				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
-				(a, t) = alloc_id(tx2)
-				before = args.before
-				(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
-			}
-			var $om = Sig.empty
-			var $sm = Sig.empty
-			for h in plan.holes {
-				$om = Sig.mask_or($om, h.mask)
-				$sm = Sig.mask_or($sm, h.smask)
-			}
-			outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
-			smask_all = $sm
-			dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-			cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
-			q = (parts.query.read)(env)
-			window = (parts.window.read)(env)
-			rows = get(env)
-			{ view, placed } = (parts.build)(rows, q, window, show_path(args.path))
-			# The query, the window, and the rows the build placed with the query.
-			(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan_selectors(plan)), |_, key| ViewRow.{ outer: env, key }, (parts.shown)(view), count_evals(tx3, 2 + placed))
-			base_reads = Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window))
-			reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
-			if parts.counted != Uncounted and args.parent == 0 {
-				crash "contract: a counted ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
-			}
-			shows = { get, parts }
-			# The probe's `Mounted` fact, built only while a harness records.
-			mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
-			(view_inst(cfg, shows, q, view, [], cols, slots), reads, view_count(shows, cfg.parent, (parts.kept)(view), mounted))
+view_site = |source, parts, template| reporting(
+	parts.report,
+	Site(
+		Mount(
+			|env, args, tx| {
+				get = {
+					## The context's type, named so its method can be called.
+					Ctx : ctx
+					store_get = Ctx.store().get
+					cell_get = source.get
+					|e| cell_get(Box.unbox(store_get(e)))
+				}
+				depth = Sig.layer(args.depth)
+				plan = compile(template(view_key({}), (source.row)(depth, args.path)), depth, args.path, "a ${parts.kind}", args.enclosing)
+				if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
+					crash "contract: ${plan.initial_problem} at site ${show_path(args.path)}"
+				}
+				if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
+					crash "contract: ${plan.adoption_problem} at site ${show_path(args.path)}"
+				}
+				(site, tx1) = alloc_site(tx, args.path)
+				tpl = template_bytes(plan)
+				tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, site), tpl.len().to_u32_wrap()).concat(tpl))
+				(anchor, tx3) = if args.sole {
+					(0, tx2)
+				} else {
+					check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
+					(a, t) = alloc_id(tx2)
+					before = args.before
+					(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
+				}
+				var $om = Sig.empty
+				var $sm = Sig.empty
+				for h in plan.holes {
+					$om = Sig.mask_or($om, h.mask)
+					$sm = Sig.mask_or($sm, h.smask)
+				}
+				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
+				smask_all = $sm
+				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
+				q = (parts.query.read)(env)
+				window = (parts.window.read)(env)
+				rows = get(env)
+				{ view, placed } = (parts.build)(rows, q, window, show_path(args.path))
+				# The query, the window, and the rows the build placed with the query.
+				(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan_selectors(plan)), |_, key| ViewRow.{ outer: env, key }, (parts.shown)(view), count_evals(tx3, 2 + placed))
+				base_reads = Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window))
+				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
+				if args.parent == 0 and reports(parts.report) {
+					crash "contract: a counted or ranged ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
+				}
+				shows = { get, parts: { ..parts, report: revised(parts.report, tx4) } }
+				# The probe's `Mounted` fact, built only while a harness records.
+				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
+				told = view_listen(shows, cfg.parent, args.path, view_order(shows, cfg.parent, view_count(shows, cfg.parent, (parts.kept)(view), mounted)))
+				(view_inst(cfg, shows, q, view, [], cols, slots), reads, told)
+			},
+		),
+		|d| {
+			d1 = Sig.layer(d)
+			Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window)), Sig.mask_and(elem_reads(template(view_key({}), (source.row)(d1, [])), d1), Sig.above_bits(d1)))
 		},
 	),
-	|d| {
-		d1 = Sig.layer(d)
-		Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window)), Sig.mask_and(elem_reads(template(view_key({}), (source.row)(d1, [])), d1), Sig.above_bits(d1)))
-	},
 )
 
-## Whether a view site counts the rows its query keeps into an attribute
-## of its parent element.
-ViewCount : [Uncounted, Counted(Web.AttrName)]
+## What a view site tells its parent element, and hears from it: nothing;
+## the number of rows it keeps; or, with a number or without, the revision of
+## its order, and an event that asks for keys at windows of that order. The
+## last is boxed, so a site without it holds no more than it did.
+ViewReport(ctx, k) : [Silent, Counting(Web.AttrName), Ranging(Box({ count : Core.RowCount, ranges : Core.ViewRanges(ctx, k), revision : U64 }))]
+
+## What the parent element's checks need of a view's report.
+Reported : { count : Core.RowCount, ranges : [Unheard, Heard({ event : Str, order : Web.AttrName })] }
+
+## A view's report from its props, with its attribute names checked where the
+## view is described.
+view_report : Core.RowCount, Core.RowRanges(ctx, k) -> ViewReport(ctx, k)
+view_report = |count, ranges| {
+	reserved = |name| if Core.attribute_reserved(name) {
+		crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+	} else {}
+	match count {
+		Uncounted => {}
+		Counted(name) => reserved(name)
+	}
+	match ranges {
+		Unranged => match count {
+			Uncounted => Silent
+			Counted(name) => Counting(name)
+		}
+		Ranged(asked) => {
+			reserved(asked.order)
+			if count == Counted(asked.order) {
+				crash "contract: a view's count and its order cannot both be the attribute ${Str.inspect(asked.order.text())}"
+			}
+			Ranging(Box.box({ count, ranges: asked, revision: 0 }))
+		}
+	}
+}
+
+## Whether a view site needs a parent element.
+reports : ViewReport(ctx, k) -> Bool
+reports = |report| match report {
+	Silent => False
+	_ => True
+}
+
+## The element of a view's site, with what it sets on its parent and hears
+## from it, so the parent can refuse a second use of either
+## ([check_reports]).
+reporting : ViewReport(ctx, k), Elem(ctx) -> Elem(ctx)
+reporting = |report, site| match report {
+	Silent => site
+	Counting(name) => Reporting(Box.box({ count: Counted(name), ranges: Unheard }), site)
+	Ranging(boxed) => {
+		{ count, ranges, .. } = Box.unbox(boxed)
+		Reporting(Box.box({ count, ranges: Heard({ event: ranges.event, order: ranges.order }) }), site)
+	}
+}
+
+## The report with its order at the revision of this turn, for a view whose
+## order is new or may have changed. The revision is the number of the turn
+## that last changed the order, so it never repeats in an instance: not for
+## one view, and not for a view mounted later in the same place. The page
+## sees a turn's commands only when the turn is over, so two changes in one
+## turn are one.
+revised : ViewReport(ctx, k), Tx -> ViewReport(ctx, k)
+revised = |report, tx| match report {
+	Ranging(boxed) => Ranging(Box.box({ ..Box.unbox(boxed), revision: tx.work.c30 }))
+	_ => report
+}
 
 ## Set a counted view's parent attribute to `count`, the number of rows its
 ## query keeps (one `ATTR`); nothing for a view that is not counted.
 view_count : Shows(ctx, q, k, v, tb, vw), U32, U64, Tx -> Tx
-view_count = |shows, parent, count, tx| match shows.parts.counted {
-	Uncounted => tx
-	Counted(name) => emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, parent), name), Present(count.to_str())))
+view_count = |shows, parent, count, tx| {
+	counted = match shows.parts.report {
+		Silent => Uncounted
+		Counting(name) => Counted(name)
+		Ranging(boxed) => Box.unbox(boxed).count
+	}
+	match counted {
+		Uncounted => tx
+		Counted(name) => emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, parent), name), Present(count.to_str())))
+	}
 }
+
+## Set a ranged view's parent attribute to its order's revision (one `ATTR`);
+## nothing for a view that is not ranged.
+view_order : Shows(ctx, q, k, v, tb, vw), U32, Tx -> Tx
+view_order = |shows, parent, tx| match shows.parts.report {
+	Ranging(boxed) => {
+		{ ranges, revision, .. } = Box.unbox(boxed)
+		emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, parent), ranges.order), Present(revision.to_str())))
+	}
+	_ => tx
+}
+
+## Listen on a ranged view's parent for its event. The parent's events route
+## to the block that mounts it, so the handler number names the site by its
+## place in that block ([view_handlers]).
+view_listen : Shows(ctx, q, k, v, tb, vw), U32, List(U32), Tx -> Tx
+view_listen = |shows, parent, path, tx| match shows.parts.report {
+	Ranging(boxed) => {
+		at = path.last() ?? crash "internal: Core.view_listen: a site has a place in its block"
+		event = Box.unbox(boxed).ranges.event
+		h = view_handlers + at
+		listened = emit_op(tx, 11, |c| put_u32(put_str(put_u32(put_u32(c, parent), h), event).append(text_kind.code), 0))
+		set_route(listened, parent, path.drop_last(1), h)
+	}
+	_ => tx
+}
+
+## Handler numbers from here on are not of the routed block: `view_handlers`
+## plus n is the event that the block's site n hears on its parent element.
+view_handlers : U32
+view_handlers = 2147483648
+
+## Where a static node's event goes: a handler of the node's block, or the
+## view site below it that hears the event.
+handler_route : List(U32), U32 -> (List(U32), U32)
+handler_route = |path, handler| if (handler >= view_handlers) (path.append(handler - view_handlers), 0) else (path, handler)
 
 ## A view row's key. It is fixed for the row's lifetime, so it never
 ## triggers a refresh.
@@ -7787,7 +7974,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					kept = (parts.kept)(view)
 					# `view` moves into `follow` and is not used again, so what it
 					# keeps is changed in place.
-					{ view: v1, placed, reached, touched, wrote } = (parts.follow)(view, table, |key| found.contains(key))
+					{ view: v1, placed, reached, touched, reordered, wrote } = (parts.follow)(view, table, |key| found.contains(key))
 					# The pass names what it brings of the query and the window. It
 					# carries every write of the event that this site can read: a
 					# layer written with the table joined the pass at its own site,
@@ -7814,9 +8001,18 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					# A counted view's parent learns the rows its query keeps when
 					# their number changed, after the rows drawn.
 					t4c = if ((parts.kept)(v2) == kept) t4 else view_count(shows, cfg.parent, (parts.kept)(v2), t4)
-					(c5, t5) = settle(cfg, c4, mk, pass, t4c)
+					# A ranged view's learns of any change of the order, inside
+					# the window or not, in the batch that makes it.
+					(shows2, t4o) = match parts.report {
+						Ranging(_) if reordered or q2 != q => {
+							later = { ..shows, parts: { ..parts, report: revised(parts.report, t4c) } }
+							(later, view_order(later, cfg.parent, t4c))
+						}
+						_ => (shows, t4c)
+					}
+					(c5, t5) = settle(cfg, c4, mk, pass, t4o)
 					(c6, orph) = take_dropped_view(c5, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
-					(view_inst(cfg, shows, q2, v2, adopted.concat(orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
+					(view_inst(cfg, shows2, q2, v2, adopted.concat(orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
 					slot = path.get(pos) ?? 0
@@ -7826,6 +8022,21 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						res = fx ?? crash "internal: Core.view_inst: fx"
 						(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
 						(view_inst(cfg, shows, q, view, ad2, cols, slots), out, t2)
+					} else if pos >= path.len() and fires(payload) {
+						# The site's own event, heard on its parent element. The
+						# keys are read before the handler writes, of the view as
+						# the last pass left it, which is the one the page shows.
+						match shows.parts.report {
+							Ranging(boxed) => {
+								{ ranges, revision, .. } = Box.unbox(boxed)
+								{ order, windows, answer } = (ranges.ask)(payload, cfg.path)
+								found = if (order == revision) Ok((shows.parts.keys_at)(view, (shows.get)(env), windows)) else Err(OrderChanged)
+								next = view_inst(cfg, shows, q, view, adopted, cols, slots)
+								(env2, wrote) = answer(env, found, Site(cfg.path))
+								(next, Pending(env2, wrote), tx)
+							}
+							_ => (view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(env, Sig.none), tx)
+						}
 					} else if !is_live(cols, si) {
 						# No such row any more, or a `Settle` come as far as a row's
 						# handler: nothing to run.
@@ -7897,7 +8108,7 @@ elem_reads = |elem, depth| match elem {
 	}
 	Fragment(children) => children.fold(Sig.empty, |mask, child| Sig.mask_or(mask, elem_reads(child, depth)))
 	Text(_) | Comment(_) => Sig.empty
-	Placed(_, child) => elem_reads(child, depth)
+	Placed(_, child) | Reporting(_, child) => elem_reads(child, depth)
 	TextV(v) => eff_mask(v)
 	Site(_, rf) => rf(depth)
 }

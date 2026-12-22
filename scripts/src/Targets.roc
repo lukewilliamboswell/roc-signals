@@ -45,6 +45,7 @@ Targets := [].{
 		{ name: "ordered-place-matrix", main: "fuzz/ordered-place-matrix/main.roc", property: "fuzz/ordered-place-matrix/FuzzOrderedPlaceMatrixProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "ordered-table-changes", main: "fuzz/ordered-table-changes/main.roc", property: "fuzz/ordered-table-changes/FuzzOrderedTableChangesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "ordered-view", main: "fuzz/ordered-view/main.roc", property: "fuzz/ordered-view/FuzzOrderedViewProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "view-ranges", main: "fuzz/view-ranges/main.roc", property: "fuzz/view-ranges/FuzzViewRangesProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
 		{ name: "result-readers", main: "fuzz/result-readers/main.roc", property: "fuzz/result-readers/FuzzResultReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "handoff-wire", main: "fuzz/handoff-wire/main.roc", property: "fuzz/handoff-wire/FuzzHandoffWireProperty.roc", suite: "fuzz/handoff-wire/main.roc" },
 		{ name: "port-json", main: "fuzz/port-json/main.roc", property: "fuzz/port-json/FuzzPortJsonProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
@@ -152,9 +153,10 @@ Targets := [].{
 
 	## Exact compiler compatibility is shared with the CLI and Node drivers:
 	## a `native-fuzz` row of `cli/compiler-profiles.tsv` names a compiler
-	## whose speed build of a fuzz target cannot be used.
+	## whose speed build of a fuzz target cannot be used. Every run asks for
+	## speed but `fuzz-smoke -- --dev`, which asks for a development build.
 	fuzz_opt : SpecSuite.Options -> Str
-	fuzz_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-fuzz", requested: "speed" })
+	fuzz_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-fuzz", requested: o.fuzz_opt })
 
 	fuzz_profile : SpecSuite.Options -> Str
 	fuzz_profile = |o| if Targets.fuzz_opt(o) == "speed" {
@@ -165,7 +167,7 @@ Targets := [].{
 
 	fuzz_notice! : SpecSuite.Options => {}
 	fuzz_notice! = |o| {
-		notice = CompilerProfile.notice({ compiler: o.nightly, target: "native-fuzz", requested: "speed" })
+		notice = CompilerProfile.notice({ compiler: o.nightly, target: "native-fuzz", requested: o.fuzz_opt })
 		if !notice.is_empty() {
 			Proc.note!(notice)
 		}
@@ -438,6 +440,8 @@ Targets := [].{
 						outcome.target.property,
 						"--profile",
 						Targets.fuzz_profile(o),
+						"--requested",
+						o.fuzz_opt,
 						"--binary",
 						Targets.smoke_exe_of(o, outcome.target),
 						"--build-exit",
@@ -490,9 +494,16 @@ Targets := [].{
 	## Build each selected member's lowered suite once per lowering and
 	## replay the member's fixed examples on each build. A failed build, or
 	## a replay that does not pass, is a problem of the member; the profile
-	## its own replay used is still judged by `fuzz_smoke_all!`.
+	## its own replay used is still judged by `fuzz_smoke_all!`. A run that
+	## asked for a development build replays that build alone, and says so.
 	lowered_replays! : SpecSuite.Options, List(Fuzz) => Try(List({ name : Str, problems : List(Str) }), _)
 	lowered_replays! = |o, fuzzes| {
+		if o.fuzz_opt == "dev" {
+			for entry in Targets.lowered_suites.keep_if(|entry| fuzzes.any(|member| member.suite == entry.suite)) {
+				Proc.note!("SKIP ${entry.suite} (${Str.join_with(entry.builds.map(|build| build.label).drop_if(|label| label == "dev"), ", ")}): --dev replays the development build alone; CI replays every lowering")
+			}
+			return Ok([])
+		}
 		var $builds = []
 		for entry in Targets.lowered_suites {
 			if fuzzes.any(|member| member.suite == entry.suite) {
