@@ -390,7 +390,7 @@ file_names! = || {
 	for dir in source_dirs {
 		$files = $files.concat(SpecSuite.files_under!(dir, "")?)
 	}
-	Ok(case_collisions($files))
+	Ok(case_collisions($files).concat(Release.list_problems!({})?))
 }
 
 ## One problem for each pair of paths that are equal once letter case is

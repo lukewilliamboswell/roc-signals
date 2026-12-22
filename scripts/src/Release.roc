@@ -46,6 +46,27 @@ Release := [].{
 	engine_files : List(Str)
 	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "Layout", "MarkupAdvice", "OrderedTableCore", "OrderedView", "PosSeq", "Readers", "ReadyIndex", "Reconcile", "Seq", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "WireCodec"].map(|name| "${name}.roc")
 
+	## One problem for each Roc file that a release would leave out, and for
+	## each it names that is gone. `engine_files` and `bundle_files` are
+	## written out, so that the tool can hold them as values, and each must
+	## name every module of its folder but the roots that no app builds with.
+	list_problems! : {} => Try(List(Str), _)
+	list_problems! = |_| {
+		engine_modules = SpecSuite.files_with!("engine", ".roc")?
+		platform_modules = SpecSuite.files_with!("platform", ".roc")?
+		Ok(
+			Release.unequal({ name: "engine_files", listed: Release.engine_files.map(|file| "engine/${file}"), found: engine_modules.drop_if(|file| file == "engine/main.roc" or file == "engine/main-fuzz.roc") })
+				.concat(Release.unequal({ name: "bundle_files", listed: Release.bundle_files.keep_if(|file| file.ends_with(".roc")).map(|file| "platform/${file}"), found: platform_modules.drop_if(|file| file == "platform/crypto-abi.roc" or file == "platform/main-fuzz.roc") })),
+		)
+	}
+
+	unequal : { name : Str, listed : List(Str), found : List(Str) } -> List(Str)
+	unequal = |{ name, listed, found }| {
+		left_out = found.drop_if(|file| listed.contains(file)).map(|file| "Release.${name} leaves out ${file}, so a release would not carry it")
+		gone = listed.drop_if(|file| found.contains(file)).map(|file| "Release.${name} names ${file}, which is not there")
+		left_out.concat(gone)
+	}
+
 	engine_bundle! : SpecSuite.Options, Str => Try(Str, _)
 	engine_bundle! = |o, out| {
 		stage = "${o.build_dir}/release-engine"
@@ -423,6 +444,10 @@ expect {
 	markers = [":never-drawn)", ":never-written)", ":never-runs)", ":never-started`"]
 	text.contains("\n## Upgrading specs\n") and steps.all(|step| text.contains("`${step}`")) and markers.all(|marker| text.contains(marker))
 }
+
+## A module that a release would leave out is a problem, and so is one it
+## names that is gone.
+expect Release.unequal({ name: "files", listed: ["a.roc", "b.roc"], found: ["b.roc", "c.roc"] }) == ["Release.files leaves out c.roc, so a release would not carry it", "Release.files names a.roc, which is not there"]
 
 ## The entry point and its modules are archived; a fuzz target is not.
 expect [Release.is_archived("e/main.roc"), Release.is_archived("e/fuzz-csv.roc"), Release.is_archived("e/Api.roc"), Release.is_archived("e/Fuzzy.roc")] == [True, False, True, True]

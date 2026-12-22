@@ -220,7 +220,9 @@ problems found before it.
 1. Every script names the `roc-stable` release that `Blueprint.roc` pins,
    except `scripts/unicode_symbols.roc`, which `roc` builds and which names
    no compiler, and no other Roc file names a compiler; no two source paths differ only
-   in letter case, which a checkout on macOS or Windows would merge; and
+   in letter case, which a checkout on macOS or Windows would merge; the two
+   lists of modules that a release carries (`scripts/src/Release.roc`) name
+   every module of `engine/` and `platform/`; and
    every script a `Blueprint.roc` task starts (the first element of its
    `Run`) is tracked by git as executable (mode 100755), since most tasks
    never run in CI to show one that is not.
