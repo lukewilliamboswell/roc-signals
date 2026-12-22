@@ -76,7 +76,7 @@ archive or the site:
 - [roc-star 0.9.0](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.9.0),
   the platform of every fuzz target. Copyright (c) 2023 Brendan Hansknecht,
   Copyright (c) 2026 Luke Boswell; MIT License.
-- [basic-cli 0.28.1](https://github.com/roc-lang/basic-cli/releases/tag/0.28.1),
+- [basic-cli 0.29.0](https://github.com/roc-lang/basic-cli/releases/tag/0.29.0),
   the scripts' platform. Copyright © 2022 Richard Feldman and subsequent
   basic-cli authors; UPL Version 1.0.
 - [roc-lang/http 1.0.0](https://github.com/roc-lang/http/releases/tag/1.0.0),

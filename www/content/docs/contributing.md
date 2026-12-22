@@ -1377,7 +1377,7 @@ The tooling compiler is Roc 0.1.0, the first numbered Roc release, from
 [roc-lang/roc's releases](https://github.com/roc-lang/roc/releases/tag/0.1.0).
 The scripts that read Roc source or markup import roc-parser, so
 `roc-stable` moves only to a release the pinned parser release checks on.
-The scripts and the `signals.roc` tool use basic-cli 0.28.1, which checks
+The scripts and the `signals.roc` tool use basic-cli 0.29.0, which checks
 without warnings on the tooling compiler. `Blueprint.lock` records the
 published archive digests for each supported system.
 
