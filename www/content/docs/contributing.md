@@ -896,6 +896,7 @@ evaluate exactly its readers at both sizes; the effect channel's turns
 (`effects-scaling`: admitting, answering, cancelling and refusing one
 request, a stale result, a subscription's message, a reference's command
 and a document key, with k requests in flight and with n unrelated sites,
+answering the oldest and the newest of k requests that one owner waits for,
 and disposing a scope that owns k requests, which must stay below five
 times the bytes at 4k), held to the same rules and to exact effect
 counters; and a boot of n and 4n initial rows, declaration bytes and

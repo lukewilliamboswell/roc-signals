@@ -119,7 +119,7 @@ Scaling := [].{
 			compiler: "0.1.0",
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight"].map(|op| "effects-scaling ${op}").concat(["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight"].map(|op| "effects ${op}")),
+			subjects: in_flight_turns.map(|op| "effects-scaling ${op}").concat(in_flight_turns.map(|op| "effects ${op}")),
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an effect turn copies and retains the in-flight request table under Boxy; fixed after 0.1.0",
 		},
 		{
@@ -525,6 +525,10 @@ scaled = |words, at| {
 		Err(NoUnit) => Ok((value, at + 1))
 	}
 }
+
+## The turns that write the in-flight request table.
+in_flight_turns : List(Str)
+in_flight_turns = ["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight", "oldest-watched", "newest-watched", "oldest-latest", "newest-latest", "oldest-adopted", "newest-adopted"]
 
 ## The ordered-turn gate's turns whose writes Roc 0.1.0's Boxy copies:
 ## every keyed write, and the query's rebuild, whose turn retains the copy.

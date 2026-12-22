@@ -26,10 +26,17 @@ import harness.EngineTurn
 ## - `dispose`: the scope owning k requests kept on disposal
 ##   (`dispose: Keep`) disposed, each request reparented to the nearest
 ##   surviving ancestor;
+## - `oldest`, `newest`: the answer of the first or the last of the k
+##   requests that one site owns (`watch` and `watch_latest`), or that one
+##   ancestor adopted from a scope disposed before the turn;
 ## - `focus`: a `Focus` command naming one reference among n;
 ## - `key`: a document key delivered with n rows mounted.
 ##
-## Two axes are measured. Along `Flight`, k grows (n is 8), with the
+## Along `Flight` each holder is a site with one request. Along `Watched`,
+## `Latest` and `Adopted` one owner holds all k, so the turn also has to find
+## and take the request among those its owner still waits for.
+##
+## The other axes are two. Along `Flight`, k grows (n is 8), with the
 ## program's in-flight cap raised above it (`max_inflight`, a per-program
 ## setting; `refuse` sets it to exactly the requests live, so the table is
 ## full): the in-flight table is keyed by request id, so every turn but
@@ -43,16 +50,16 @@ import harness.EngineTurn
 ## O(live document-key handlers), at most 32.
 ##
 ## The property measures each turn at a size and four times it: the same
-## commands (along `Flight`, `admit` and `cancel` name a request id that
+## commands (where k grows, `admit` and `cancel` name a request id that
 ## follows k, and are not compared), no more retained and at most a fixed
 ## 64 more bytes requested; `dispose` requests and retains less than five
 ## times as many bytes at 4k (its orphans are carried to the ancestor). At
 ## both sizes the effect counters move by exactly what the turn did
 ## (`dispose` reparents exactly k). The workloads fit retired instructions
 ## over five sizes against the budget's class.
-Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Focus, Key]
+Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Focus, Key, Oldest, Newest]
 
-Axis : [Flight, Sites]
+Axis : [Flight, Sites, Watched, Latest, Adopted]
 
 Input : { op : Op, axis : Axis, size : U64 }
 
@@ -64,7 +71,7 @@ cells = store.cells()
 
 ## The page's shape: `holders` requests in flight from mount, subscriptions
 ## or one-shots kept on disposal, `rows` unrelated rows, and the cap.
-Shape : { holders : U64, rows : U64, sub : Bool, keep : Bool, cap : U64 }
+Shape : { holders : U64, owner : [Each, Watch, WatchLatest], rows : U64, sub : Bool, keep : Bool, cap : U64 }
 
 ## A request of the test platform's service 1000, which this harness
 ## answers itself: an answer with tag 1 and no payload.
@@ -96,6 +103,16 @@ button = |id, writes| Engine.element("button", [Engine.test_id(id), Engine.on("c
 
 holder = |shape, index| Engine.watch(Engine.const(index), |_| [ask(shape.sub, shape.keep)], counted({}))
 
+## The holders' requests: a site for each, or all of them at one site.
+held_by = |shape| {
+	asks = |_| (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, _| acc.append(ask(shape.sub, shape.keep)))
+	match shape.owner {
+		Each => (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, i| acc.append(holder(shape, i)))
+		Watch => [Engine.watch(Engine.const(0.U64), asks, counted({}))]
+		WatchLatest => [Engine.watch_latest(Engine.const(0.U64), asks, counted({}))]
+	}
+}
+
 names : U64 -> List(Str)
 names = |n| (0.U64).until(n).fold(List.with_capacity(n), |acc, i| acc.append("r${i.to_str()}"))
 
@@ -115,7 +132,7 @@ program = |shape| Engine.program_store(
 			Engine.watch_changes(cells.asked.signal(), |a| if (a == 0) [] else [ask(Bool.False, Bool.False)], counted({})),
 			Engine.when(
 				cells.show.signal(),
-				|| Engine.element("div", [], (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, i| acc.append(holder(shape, i)))),
+				|| Engine.element("div", [], held_by(shape)),
 				|| Engine.text(""),
 			),
 			Engine.watch_latest(cells.stop.signal(), |stopped| if (stopped) [] else [ask(Bool.False, Bool.False)], counted({})),
@@ -129,15 +146,20 @@ program = |shape| Engine.program_store(
 shape_of : Op, Axis, U64 -> Shape
 shape_of = |op, axis, size| {
 	(holders, rows) = match axis {
-		Flight => (size, 8)
+		Flight | Watched | Latest | Adopted => (size, 8)
 		Sites => (16, size)
 	}
 	sub = op == Tick
-	keep = op == Dispose
+	keep = op == Dispose or axis == Adopted
+	owner = match axis {
+		Watched => Watch
+		Latest => WatchLatest
+		Flight | Sites | Adopted => Each
+	}
 	# The holders and the cancelling site are live after mount; a refusal
 	# needs the table exactly full, every other op room for two admissions.
 	cap = if (op == Refuse) holders + 1 else if (axis == Sites) 32 else holders + 8
-	{ holders, rows, sub, keep, cap }
+	{ holders, owner, rows, sub, keep, cap }
 }
 
 ## The key the document handler hears: `k`, no modifiers.
@@ -166,6 +188,14 @@ middle = |at| {
 first : EngineTurn.Mounted(st) -> U32
 first = |at| Core.fx_live(at.page).first() ?? crash "effects-scaling: no request in flight"
 
+## The id of the last of the `holders` requests. The cancelling site's own
+## request, issued after them at mount, is the one behind it.
+newest : EngineTurn.Mounted(st) -> U32
+newest = |at| {
+	live = Core.fx_live(at.page)
+	live.get(live.len() - 2) ?? crash "effects-scaling: no request in flight"
+}
+
 ## Mount the page of `op` at `size` along `axis`, warm it up as a session
 ## would have (an earlier turn of the same kind), and aim at the measured
 ## turn.
@@ -188,6 +218,11 @@ mounted = |op, axis| |size| {
 			at = EngineTurn.result(EngineTurn.mount(page, { before: [], aimed: "admit" }), never_issued, answer(Bool.True))
 			EngineTurn.turn(at)
 		}
+		Oldest | Newest => {
+			at = EngineTurn.mount(page, { before: if (axis == Adopted) ["dispose"] else [], aimed: "admit" })
+			warm = EngineTurn.turn(EngineTurn.result(at, middle(at), answer(Bool.True)))
+			EngineTurn.result(warm, if (op == Oldest) first(warm) else newest(warm), answer(Bool.True))
+		}
 		Deliver | Tick => {
 			final = op == Deliver
 			at = EngineTurn.mount(page, { before: [], aimed: "admit" })
@@ -203,7 +238,7 @@ Counts : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled 
 expected : Op, Shape, Counts -> Counts
 expected = |op, shape, c| match op {
 	Admit => { ..c, issued: c.issued + 1, live: c.live + 1 }
-	Deliver => { ..c, delivered: c.delivered + 1, live: c.live - 1 }
+	Deliver | Oldest | Newest => { ..c, delivered: c.delivered + 1, live: c.live - 1 }
 	Cancel => { ..c, cancelled: c.cancelled + 1, live: c.live - 1 }
 	Stale => { ..c, stale: c.stale + 1 }
 	Tick => { ..c, delivered: c.delivered + 1 }
@@ -236,12 +271,17 @@ op_name = |op| match op {
 	Dispose => "dispose"
 	Focus => "focus"
 	Key => "key"
+	Oldest => "oldest"
+	Newest => "newest"
 }
 
 axis_name : Axis -> Str
 axis_name = |axis| match axis {
 	Flight => "in-flight"
 	Sites => "sites"
+	Watched => "watched"
+	Latest => "latest"
+	Adopted => "adopted"
 }
 
 label : Op, Axis -> Str
@@ -254,7 +294,7 @@ test! = |{ op, axis, size }| {
 	if op == Dispose {
 		linear!(label(op, axis), size, mounted(op, axis))
 	} else {
-		commands = if (axis == Flight and (op == Admit or op == Cancel)) Any else Same
+		commands = if (axis != Sites and (op == Admit or op == Cancel)) Any else Same
 		EngineTurn.gate!({ name: label(op, axis), n: size, setup: mounted(op, axis), bytes: Flat(64), commands })
 	}
 }
@@ -295,33 +335,53 @@ kept = |stats| if (stats.exit_live_bytes > stats.entry_live_bytes) stats.exit_li
 
 ## The ops measured along each axis: k requests in flight, n unrelated sites.
 cases : List((Op, Axis))
-cases = [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose].map(|op| (op, Flight)).concat([Admit, Deliver, Cancel, Stale, Tick, Refuse, Focus, Key].map(|op| (op, Sites)))
+cases = [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose].map(|op| (op, Flight)).concat([Admit, Deliver, Cancel, Stale, Tick, Refuse, Focus, Key].map(|op| (op, Sites))).concat(owned_cases)
+
+## One owner of k requests: its oldest and its newest are answered.
+owned_cases : List((Op, Axis))
+owned_cases = [(Oldest, Watched), (Newest, Watched), (Oldest, Latest), (Newest, Latest), (Oldest, Adopted), (Newest, Adopted)]
 
 ## Example sizes: small along `Flight`, where every holder is a site that
 ## mounts and a request in flight, and larger along `Sites`.
 example_size : Axis -> U64
 example_size = |axis| match axis {
-	Flight => 64
+	Flight | Watched | Latest | Adopted => 64
 	Sites => 256
 }
 
+## The turns of one owner also at the ends of the range: 16 and 64, and
+## 1,024 and 4,096 requests.
+ends : List({ op : Op, axis : Axis, size : U64 })
+ends = [16, 1024].fold([], |all, size| all.concat(owned_cases.map(|(op, axis)| { op, axis, size })))
+
 fuzz_target = Fuzz.target_with!({
 	name: "effects-scaling",
-	examples: cases.map(|(op, axis)| Fuzz.example({ name: "${op_name(op)}-${axis_name(axis)}", revision: "1", make: || { op, axis, size: example_size(axis) } })),
+	examples: cases.map(|(op, axis)| Fuzz.example({ name: "${op_name(op)}-${axis_name(axis)}", revision: "1", make: || { op, axis, size: example_size(axis) } })).concat(ends.map(|input| Fuzz.example({ name: "${op_name(input.op)}-${axis_name(input.axis)}-${input.size.to_str()}", revision: "1", make: || input }))),
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 7 {
+			|byte| match byte % 9 {
 				0 => Admit
 				1 => Deliver
 				2 => Cancel
 				3 => Stale
 				4 => Tick
 				5 => Refuse
+				6 => Oldest
+				7 => Newest
 				_ => Dispose
 			},
 		),
-		axis: Fuzz.map(Fuzz.u8, |byte| if (byte % 2 == 0) Flight else Sites),
+		axis: Fuzz.map(
+			Fuzz.u8,
+			|byte| match byte % 5 {
+				0 => Flight
+				1 => Sites
+				2 => Watched
+				3 => Latest
+				_ => Adopted
+			},
+		),
 		size: Fuzz.u64_in(8, 128),
 	}.Fuzz,
 	test!,
@@ -331,7 +391,7 @@ fuzz_target = Fuzz.target_with!({
 ## The sizes a workload sweeps: a factor of 16, doubling.
 sizes : Axis -> List(U64)
 sizes = |axis| match axis {
-	Flight => [128, 256, 512, 1024, 2048]
+	Flight | Watched | Latest | Adopted => [128, 256, 512, 1024, 2048]
 	Sites => [1536, 3072, 6144, 12288, 24576]
 }
 

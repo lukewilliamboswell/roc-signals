@@ -9308,6 +9308,41 @@ check_site_plan = |planned, { site, path }| {
 	planned
 }
 
+## Where the request `id` lies among those one owner waits for. Ids are given
+## out in ascending order, so the lists of a site are sorted unless it mixes
+## requests with follow-ups, and those of an ancestor unless it adopts an
+## older scope after a newer one. A binary search finds an entry of a sorted
+## list. Any other is walked.
+waiting_at : List({ id : U32, .. }), U32 -> Try(U64, [NotFound])
+waiting_at = |entries, id| {
+	var $from = 0.U64
+	var $to = entries.len()
+	while $from < $to {
+		middle = ($from + $to) // 2
+		at_middle = entries.get(middle).map_ok(|entry| entry.id) ?? crash "internal: Core.waiting_at: entry"
+		if at_middle == id {
+			return Ok(middle)
+		}
+		if at_middle < id {
+			$from = middle + 1
+		} else {
+			$to = middle
+		}
+	}
+	entries.find_first_index(|entry| entry.id == id)
+}
+
+## Every entry is found in a sorted list and in any other, and no other id is.
+expect {
+	orders = [[], [4.U32], [1, 2, 5, 6, 9], [5, 6, 1, 2, 9], [9, 6, 5, 2, 1]]
+	orders.all(
+		|ids| {
+			entries = ids.map(|id| { id, held: id * 10 })
+			ids.map_with_index(|id, at| waiting_at(entries, id) == Ok(at)).all(|found| found) and waiting_at(entries, 3).is_err() and waiting_at(entries, 10).is_err()
+		},
+	)
+}
+
 ## Move the policy out before mutating its index. Keeping the old cfg beside
 ## a Dict.remove would make every final result copy the current-id set.
 retire_current : EffectCfg(ctx, a, h), { id : U32, input : EffectInput } -> EffectCfg(ctx, a, h)
@@ -9625,7 +9660,7 @@ leaf_fx = |path, pos, payload| {
 ## skipped. An id this site does not hold is dropped and counted stale.
 adopt_deliver : List(Orphan(ctx)), ctx, U32, EffectInput, Tx -> (List(Orphan(ctx)), Out(ctx), Tx)
 adopt_deliver = |adopted, env, id, res, tx| {
-	match adopted.find_first_index(|o| o.id == id) {
+	match waiting_at(adopted, id) {
 		Ok(i) => {
 			o = adopted.get(i) ?? crash "internal: Core.adopt_deliver: adopted"
 			run = o.run
@@ -9877,7 +9912,7 @@ effect_inst = |cfg0, last0, owned0| {
 effect_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
 effect_deliver = |cfg, last, owned, env, id, res, tx| {
-	match owned.find_first_index(|o| o.id == id) {
+	match waiting_at(owned, id) {
 		Ok(i) => {
 			entry = owned.get(i) ?? crash "internal: Core.effect_deliver: owned"
 			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
@@ -9973,7 +10008,7 @@ latest_inst = |cfg0, last0, owned0| {
 latest_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
 latest_deliver = |cfg, last, owned, env, id, res, tx| {
-	match owned.find_first_index(|o| o.id == id) {
+	match waiting_at(owned, id) {
 		Ok(i) => {
 			entry = owned.get(i) ?? crash "internal: Core.latest_deliver: owned"
 			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
@@ -10230,7 +10265,7 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), [Settled, Waiting], ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
 resource_deliver = |rc, last, s, owned, block, waits, env, id, fx_input, tx| {
-	match owned.find_first_index(|o| o.id == id) {
+	match waiting_at(owned, id) {
 		Ok(i) => {
 			entry = owned.get(i) ?? crash "internal: Core.resource_deliver: owned"
 			kept = if (keeps_owned(fx_input)) owned else owned.drop_at(i)
