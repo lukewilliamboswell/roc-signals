@@ -5867,7 +5867,7 @@ Link form 2 carries `scheme:str`. Each entry is an absolute URL path.
 The section is at most 65,536 bytes.
 
 Section 12 is one deterministic CBOR item, encoded with the content-addressed
-roc-cbor 0.6.3 release named in both platform roots. Its root map has exactly
+roc-cbor 0.6.4-rc.1 release named in both platform roots. Its root map has exactly
 the eleven fields `ops`, `kinds`, `policies`, `properties`, `http_cache`,
 `http_credentials`, `namespaces`, `text_entry_excluded`, `fault_classes`,
 `template_nodes` and `child_containers`. These field names and their types
