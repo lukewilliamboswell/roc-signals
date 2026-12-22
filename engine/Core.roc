@@ -4799,9 +4799,16 @@ static_element_place = |root, ordinal, elem| match static_element_path(root, ord
 	Remaining(_) => crash "internal: rejected element has no static construction position"
 }
 
-## What a check found wrong with an element, in the words before and after
-## where the element is, which whoever mounts it adds.
-Refusal : { what : Str, then : Str }
+## What a check found wrong with an element: whose fault it is, and the
+## words before and after where the element is, which whoever mounts it adds.
+Refusal : { fault : [Contract, Internal], what : Str, then : Str }
+
+## Stop at an element that a check refused, `place` being where it is.
+refuse_element : Refusal, Str -> _
+refuse_element = |{ fault, what, then }, place| match fault {
+	Contract => crash "contract: ${what}${place}${then}"
+	Internal => crash "internal: ${what}${place}${then}"
+}
 
 ## Check an element, and answer what its children are inside.
 checked_element : Enclosing, Web.Tag, List(Attr(ctx)), List(Elem(ctx)) -> Try(Enclosing, Refusal)
@@ -4839,9 +4846,9 @@ check_element_attrs = |attrs, resolved| {
 	if controlled {
 		for attribute in attrs {
 			match attribute {
-				On(event, _) if event.event == "beforetoggle" => return Err({ what: "contract: beforetoggle is not supported on a controlled shown element", then: "" })
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => return Err({ what: "contract: popover and closedby are not supported on a controlled dialog", then: "" })
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => return Err({ what: "contract: attribute open is owned by the controlled dialog", then: "" })
+				On(event, _) if event.event == "beforetoggle" => return Err({ fault: Contract, what: "beforetoggle is not supported on a controlled shown element", then: "" })
+				Static(name, _) | Dyn(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => return Err({ fault: Contract, what: "popover and closedby are not supported on a controlled dialog", then: "" })
+				Static(name, _) | Dyn(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => return Err({ fault: Contract, what: "attribute open is owned by the controlled dialog", then: "" })
 				_ => {}
 			}
 		}
@@ -4864,7 +4871,7 @@ check_element_attrs = |attrs, resolved| {
 				_ => False
 			},
 		) {
-			return Err({ what: "contract: the controlled popover owns one static popover declaration", then: "" })
+			return Err({ fault: Contract, what: "the controlled popover owns one static popover declaration", then: "" })
 		}
 	}
 	var $properties = []
@@ -4878,29 +4885,29 @@ check_element_attrs = |attrs, resolved| {
 				# whose from_str and from_quote refuse these names, and the
 				# platform's own handlers name neither.
 				if declaration.kind == 1 and (declaration.event == "keydown" or declaration.event == "keyup") {
-					return Err({ what: "internal: check_element_attrs: a text handler on ${declaration.event}", then: "; Web.EventType refuses it" })
+					return Err({ fault: Internal, what: "check_element_attrs: a text handler on ${declaration.event}", then: "; Web.EventType refuses it" })
 				}
 				if declaration.event.ends_with(":prevent") or declaration.event.ends_with(":files") {
-					return Err({ what: "internal: check_element_attrs: a retired event suffix in \"${declaration.event}\"", then: "; Web.EventType refuses it" })
+					return Err({ fault: Internal, what: "check_element_attrs: a retired event suffix in \"${declaration.event}\"", then: "; Web.EventType refuses it" })
 				}
 			}
 			Property(index, _) | PropertyV(index, _) => {
 				row = property_row(index)
 				if !row.elements.is_empty() and (!html or !row.elements.contains(tag)) {
-					return Err({ what: "contract: property \"${row.name}\" is not allowed on <${tag}>", then: "" })
+					return Err({ fault: Contract, what: "property \"${row.name}\" is not allowed on <${tag}>", then: "" })
 				}
 				if $properties.contains(index) {
-					return Err({ what: "contract: property \"${row.name}\" is declared twice on <${tag}>", then: "" })
+					return Err({ fault: Contract, what: "property \"${row.name}\" is declared twice on <${tag}>", then: "" })
 				}
 				$properties = $properties.append(index)
 			}
 			Static(name, _) | Dyn(name, _) => {
 				effective = resolve_attribute(name, resolved)
 				if Core.attribute_reserved(effective) {
-					return Err({ what: "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport", then: "" })
+					return Err({ fault: Contract, what: "attribute ${Str.inspect(name.text())} is reserved for startup transport", then: "" })
 				}
 				match Core.attribute_claim(resolved, effective) {
-					Claimed(_) => return Err({ what: "contract: attribute \"${name.text()}\" on <${tag}> is claimed by a property", then: "; use prop or prop_s" })
+					Claimed(_) => return Err({ fault: Contract, what: "attribute \"${name.text()}\" on <${tag}> is claimed by a property", then: "; use prop or prop_s" })
 					Unclaimed => {}
 				}
 			}
@@ -4912,7 +4919,7 @@ check_element_attrs = |attrs, resolved| {
 		return Ok({})
 	}
 	match twice_handled(attrs) {
-		Ok(ev) => Err({ what: "contract: two handlers for the \"${ev}\" event on one <${tag}>", then: ": an element takes one handler per event; run both from one with Handler.also" })
+		Ok(ev) => Err({ fault: Contract, what: "two handlers for the \"${ev}\" event on one <${tag}>", then: ": an element takes one handler per event; run both from one with Handler.also" })
 		Err(Distinct) => Ok({})
 	}
 }
@@ -4968,7 +4975,7 @@ check_reports = |attrs, kids, tag| {
 			Unheard => {}
 			Heard({ event, order }) => {
 				if $heard.contains(event) {
-					return Err({ what: "contract: two handlers for the \"${event}\" event ${element}", then: ": a view's `ranges` handles it, so nothing else on its parent element can" })
+					return Err({ fault: Contract, what: "two handlers for the \"${event}\" event ${element}", then: ": a view's `ranges` handles it, so nothing else on its parent element can" })
 				}
 				$heard = $heard.append(event)
 				$orders = $orders.append(resolve_attribute(order, tag))
@@ -4977,7 +4984,7 @@ check_reports = |attrs, kids, tag| {
 	}
 	for order in $orders {
 		if $others.contains(order) or $orders.keep_if(|other| other == order).len() > 1 {
-			return Err({ what: "contract: the attribute ${Str.inspect(order.text())} is set twice ${element}", then: ": a view's `ranges` names its order in it, so nothing else on its parent element can set it" })
+			return Err({ fault: Contract, what: "the attribute ${Str.inspect(order.text())} is set twice ${element}", then: ": a view's `ranges` names its order in it, so nothing else on its parent element can set it" })
 		}
 	}
 	Ok({})
@@ -4989,7 +4996,7 @@ expect {
 		name = resolve_element(Web.Tag.from_str(tag) ?? crash "internal: Core.expect: test tag", root_enclosing)
 		match checked_element(root_enclosing, name, attrs, []) {
 			Ok(_) => "accepted"
-			Err({ what, then }) => "${what} HERE${then}"
+			Err({ fault, what, then }) => "${Str.inspect(fault)}: ${what} HERE${then}"
 		}
 	}
 	handler = protocol_handler({})
@@ -5002,10 +5009,10 @@ expect {
 	]
 		== [
 			"accepted",
-			"contract: attribute \"VALUE\" on <input> is claimed by a property HERE; use prop or prop_s",
-			"contract: property \"value\" is not allowed on <p> HERE",
-			"contract: property \"value\" is declared twice on <input> HERE",
-			"contract: two handlers for the \"click\" event on one <p> HERE: an element takes one handler per event; run both from one with Handler.also",
+			"Contract: attribute \"VALUE\" on <input> is claimed by a property HERE; use prop or prop_s",
+			"Contract: property \"value\" is not allowed on <p> HERE",
+			"Contract: property \"value\" is declared twice on <input> HERE",
+			"Contract: two handlers for the \"click\" event on one <p> HERE: an element takes one handler per event; run both from one with Handler.also",
 		]
 }
 
@@ -5053,7 +5060,7 @@ mount_element = |block, env, root_elem, elem, authored, attrs, kids, depth, path
 	container = checked_container(tag, authored.container)
 	children_context = match checked_element(scope.enclosing, tag, attrs, kids) {
 		Ok(context) => context
-		Err({ what, then }) => crash "${what} at site ${show_path(path)}${static_element_place(root_elem, block.nodes.len(), elem)}${then}"
+		Err(refusal) => refuse_element(refusal, " at site ${show_path(path)}${static_element_place(root_elem, block.nodes.len(), elem)}")
 	}
 	if tx.fx.startup.pending {
 		problem = initial_attribute_problem(tag, attrs)
@@ -6328,7 +6335,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			container = checked_container(tag, authored.container)
 			children_context = match checked_row_element(enclosing, tag, attrs) {
 				Ok(context) => context
-				Err({ what, then }) => crash "${what}${placed} at site ${show_path(site)}${element_place(elem, path.map(|step| step.index.to_u64()))}${then}"
+				Err(refusal) => refuse_element(refusal, "${placed} at site ${show_path(site)}${element_place(elem, path.map(|step| step.index.to_u64()))}")
 			}
 			value_control = declares_value(attrs)
 			var $nstatic = 0.U64
@@ -11939,7 +11946,7 @@ child_enclosing = |parent, name| {
 			Err(NotATag(note)) => note
 			Ok(_) => crash "internal: construction requires a resolved name"
 		}
-		return Err({ what: "contract: raw <${name.text()}> cannot be created under <${parent.local}>: ${refusal}; write the name in lowercase starting with a letter, or qualify it with Web.Tag.in_namespace", then: "" })
+		return Err({ fault: Contract, what: "raw <${name.text()}> cannot be created under <${parent.local}>: ${refusal}; write the name in lowercase starting with a letter, or qualify it with Web.Tag.in_namespace", then: "" })
 	}
 	construction = match ParsedHtml.RepairContext.child(
 		parent.construction,
@@ -11953,7 +11960,7 @@ child_enclosing = |parent, name| {
 		}),
 	) {
 		Ok(context) => context
-		Err(InvalidConstruction(error)) => return Err({ what: "contract: ${construction_problem(error.problem)}", then: "" })
+		Err(InvalidConstruction(error)) => return Err({ fault: Contract, what: "${construction_problem(error.problem)}", then: "" })
 	}
 	namespace = match name.namespace() {
 		Explicit(value) => value
