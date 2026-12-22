@@ -192,13 +192,13 @@ test = |input| {
 }
 
 ## A small signature drawn from three bits, which parts share.
-bits : Fuzz.Generator(Sig.Mask)
-bits = Fuzz.map(Fuzz.u64_in(1, 7), |word| { layers: word, c0: 0, c1: 0, c2: 0, c3: 0 })
+any_bits : Fuzz.Generator(Sig.Mask)
+any_bits = Fuzz.map(Fuzz.u64_in(1, 7), |word| { layers: word, c0: 0, c1: 0, c2: 0, c3: 0 })
 
-part : Fuzz.Generator(Part)
-part = Fuzz.map2(
+any_part : Fuzz.Generator(Part)
+any_part = Fuzz.map2(
 	Fuzz.u64_in(0, 2),
-	bits,
+	any_bits,
 	|kind, b| match kind {
 		0 => Constant
 		1 => Reading(b)
@@ -206,8 +206,8 @@ part = Fuzz.map2(
 	},
 )
 
-combinator : Fuzz.Generator(Combinator)
-combinator = Fuzz.map(
+any_combinator : Fuzz.Generator(Combinator)
+any_combinator = Fuzz.map(
 	Fuzz.u64_in(0, 4),
 	|n| match n {
 		0 => Map
@@ -238,7 +238,7 @@ every_combination = {
 
 fuzz_target = Fuzz.target_with({
 	name: "selection-algebra",
-	generator: { lhs: part, rhs: part, combinator, keys: Fuzz.list(Fuzz.u8, 24) }.Fuzz,
+	generator: { lhs: any_part, rhs: any_part, combinator: any_combinator, keys: Fuzz.list(Fuzz.u8, 24) }.Fuzz,
 	test,
 	show: Str.inspect,
 	examples: every_combination.concat([

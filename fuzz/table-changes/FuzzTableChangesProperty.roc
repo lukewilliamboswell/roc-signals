@@ -525,7 +525,7 @@ check_identity = |name, table, held| {
 check_orphan_writing : Table(U64, U64), List({ value : _, model : Expected }), List(Write), Held -> Try({}, Str)
 check_orphan_writing = |base_rows, kept, writes, model_rows| {
 	wrote_rows = writes.any(
-		|w| match w {
+		|write| match write {
 			Rows(_, _) => Bool.True
 			Spare(_) => Bool.False
 		},
@@ -700,8 +700,8 @@ advance = |kept, step| {
 first_kept = [{ value: store, model: model_start }]
 
 ## Run one session; the first broken rule crashes with the step it broke at.
-run : List(Step) -> {}
-run = |steps| {
+run_steps : List(Step) -> {}
+run_steps = |steps| {
 	var $kept = first_kept
 	var $n = 0
 	for step in steps {
@@ -910,7 +910,7 @@ series : U64 -> {}
 series = |count| {
 	var $k = 0
 	while $k < count {
-		run(steps_of(seeded($k + 1, 400)))
+		run_steps(steps_of(seeded($k + 1, 400)))
 		$k = $k + 1
 	}
 	{}
@@ -927,7 +927,7 @@ test! = |{ mode, events }| {
 	if mode == 1 and events.is_empty() {
 		Star.expect_no_leaks!(|| series(200))
 	} else {
-		Star.expect_no_leaks!(|| run(steps_of(events)))
+		Star.expect_no_leaks!(|| run_steps(steps_of(events)))
 	}
 	Fuzz.keep
 }

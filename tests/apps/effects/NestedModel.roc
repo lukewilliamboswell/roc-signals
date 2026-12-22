@@ -127,7 +127,7 @@ plan_of = |policy, scope| |v| {
 
 result_code : Core.Result -> U64
 result_code = |result| match EngineHost.service_outcome(result) {
-	Ok(Answered({ payload: [code], .. })) => code.to_u64()
+	Ok(Answered({ payload: [byte], .. })) => byte.to_u64()
 	Ok(Refused) => 4
 	_ => 5
 }
@@ -142,10 +142,10 @@ answer = |r| match r {
 }
 
 site : Policy, Core.Signal(ctx, V), (V -> List(Core.Ask(U64, []))), Core.Reaction(ctx, V, Try(U64, [])) -> Core.Elem(ctx)
-site = |policy, v, plan, react| match policy {
-	Watch => Core.watch(v, plan, react)
-	Latest => Core.watch_latest(v, plan, react)
-	Current => Core.keep_current(v, plan, react)
+site = |policy, v, plan, reaction| match policy {
+	Watch => Core.watch(v, plan, reaction)
+	Latest => Core.watch_latest(v, plan, reaction)
+	Current => Core.keep_current(v, plan, reaction)
 }
 
 button : Str, Core.HandlerOf(ctx, Str) -> Core.Elem(ctx)
@@ -240,8 +240,8 @@ page = |policies, writes_to| {
 get_or : List(a), U64, a -> a
 get_or = |list, i, fallback| list.get(i) ?? fallback
 
-policy : M, U64 -> Policy
-policy = |m, scope| get_or(m.policies, scope, Watch)
+policy_of : M, U64 -> Policy
+policy_of = |m, scope| get_or(m.policies, scope, Watch)
 
 ## Whether scope `scope`'s site is mounted: B only inside a shown A.
 alive : M, U64 -> Bool
@@ -278,7 +278,7 @@ react = |m, req, rc| {
 ## runs only its latest step's, and its orphan only one current when it was
 ## disposed whose question still has the value it was issued for.
 runs : M, Req -> Bool
-runs = |m, req| match policy(m, req.scope) {
+runs = |m, req| match policy_of(m, req.scope) {
 	Current =>
 		if req.holder == Own {
 			req.step == get_or(m.steps, req.scope, 0)
@@ -299,7 +299,7 @@ issue = |m0, scope| {
 	var $m = m
 	var $refusals = []
 	var $at = 0.U64
-	for kind in kinds_of(policy(m, scope), v.plan) {
+	for kind in kinds_of(policy_of(m, scope), v.plan) {
 		id = $m.next
 		req = { id, scope, mount, v, step, kind, holder: Own, eligible: True }
 		if $m.live.len().to_u64() >= $m.cap {
@@ -338,7 +338,7 @@ bump = |m, scope, plan| {
 	m1 = { ..m, values: m.values.set(scope, { n: old.n + 1, plan }) ?? m.values }
 	if !alive(m1, scope) {
 		m1
-	} else if policy(m1, scope) == Latest {
+	} else if policy_of(m1, scope) == Latest {
 		issue(supersede(m1, scope), scope)
 	} else {
 		issue(m1, scope)
@@ -476,7 +476,7 @@ check_probe = |engine, m, what| {
 	}
 	# latestOwnsOnlyCurrent
 	for scope in [0, 1, 2] {
-		if alive(m, scope) and policy(m, scope) == Latest {
+		if alive(m, scope) and policy_of(m, scope) == Latest {
 			v = get_or(m.values, scope, { n: 0, plan: 0 })
 			mount = get_or(m.mounts, scope, 0)
 			for r in m.live.keep_if(|x| x.scope == scope and x.holder == Own) {

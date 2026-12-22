@@ -45,10 +45,10 @@ model_without = |a, b| {
 	c3: a.c3.bitwise_and(b.c3.bitwise_not()),
 }
 
-## The model's signature bit of layer `index`: bit `index % 64` of the
+## The model's signature bit of layer `layer`: bit `layer % 64` of the
 ## layers word, written from the representation design.md states, not from Sig.
 model_bit : U64 -> ModelMask
-model_bit = |index| { layers: (1.U64).shl_wrap((index % 64).to_u8_wrap()), c0: 0, c1: 0, c2: 0, c3: 0 }
+model_bit = |layer| { layers: (1.U64).shl_wrap((layer % 64).to_u8_wrap()), c0: 0, c1: 0, c2: 0, c3: 0 }
 
 ## The model's signature bit of store cell `cell`: bit `cell % 64` of cell
 ## word `(cell / 64) % 4` (256 exact cell bits).

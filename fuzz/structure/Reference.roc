@@ -291,16 +291,16 @@ held_value = |held, at| match held.find_first(|(name, _)| name == at) {
 	Err(_) => 0
 }
 
-seen : Scope, U64 -> Val
-seen = |scope, i| Reference.pick(scope.vals, i, { value: 0, deps: { direct: [], derived: [] } })
+val_of : Scope, U64 -> Val
+val_of = |scope, i| Reference.pick(scope.vals, i, { value: 0, deps: { direct: [], derived: [] } })
 
 ## What a structural reader follows.
 chosen : Scope, Reference.Sel -> Val
 chosen = |scope, sel| match sel {
-	One(i) => seen(scope, i)
+	One(i) => val_of(scope, i)
 	Two(i, j) => {
-		a = seen(scope, i)
-		b = seen(scope, j)
+		a = val_of(scope, i)
+		b = val_of(scope, j)
 		{ value: a.value + b.value, deps: { direct: a.deps.direct.concat(b.deps.direct), derived: a.deps.derived.concat(b.deps.derived) } }
 	}
 }
@@ -338,13 +338,13 @@ drawn_list = |ns, scope, level, at, held| {
 
 drawn : Reference.Node, Scope, Level, Str, Reference.Held -> List(Reference.Leaf)
 drawn = |n, scope, level, at, held| match n {
-	Show(i) => [Text(seen(scope, i).value.to_str())]
+	Show(i) => [Text(val_of(scope, i).value.to_str())]
 	Guard(_) | Control(_) | Watch(_, _) => []
 	Bump(i) => if (scope.wrs.is_empty()) [Text("-")] else [Button("+", [wrote(scope, i)])]
 	Bump2(i, j) => if (scope.wrs.is_empty()) [Text("-")] else [Button("++", [wrote(scope, i), wrote(scope, j)])]
 	Pair(i, j) => {
-		x = seen(scope, i).value
-		[Text("pair ${x.to_str()}~${(x * 2 + 1).to_str()}~${seen(scope, j).value.to_str()}")]
+		x = val_of(scope, i).value
+		[Text("pair ${x.to_str()}~${(x * 2 + 1).to_str()}~${val_of(scope, j).value.to_str()}")]
 	}
 	When(sel, yes, no) => {
 		v = chosen(scope, sel)
@@ -363,7 +363,7 @@ drawn = |n, scope, level, at, held| match n {
 				own = { value, deps: { direct: [at], derived: [] } }
 				[Live(at, value), Text(value.to_str()), Button("+", [at])].concat(drawn_list(body, { vals: scope.vals.append(own), wrs: scope.wrs.append(at) }, below.layer, at, held))
 			} else {
-				x = seen(scope, i)
+				x = val_of(scope, i)
 				v = derived_from(if (kind % 5 == 1) Reference.derived(kind, x.value) else x.value + 7, x)
 				[Text(v.value.to_str())].concat(drawn_list(body, { vals: scope.vals.append(v), wrs: scope.wrs }, below.layer, at, held))
 			}

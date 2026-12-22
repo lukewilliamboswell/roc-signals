@@ -294,7 +294,7 @@ Log := [].{
 		if high - low + 1 > Log.most_buckets {
 			return Log.placed(widened(timeline), { minute, level, line })
 		}
-		grown =
+		spanned =
 			if at < start {
 				List.repeat(empty_bucket, start - at).concat(buckets)
 			} else if at >= start + buckets.len() {
@@ -302,7 +302,7 @@ Log := [].{
 			} else {
 				buckets
 			}
-		counted_in = grown.update(at - low, |bucket| { tally: counted(bucket.tally, level), first: earlier(bucket.first, Line(line)) }) ?? crash "Log.placed: bucket ${(at - low).to_str()} is past the grown timeline"
+		counted_in = spanned.update(at - low, |bucket| { tally: counted(bucket.tally, level), first: earlier(bucket.first, Line(line)) }) ?? crash "Log.placed: bucket ${(at - low).to_str()} is past the grown timeline"
 		{ width, start: low, buckets: counted_in }
 	}
 

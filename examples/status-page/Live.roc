@@ -318,8 +318,8 @@ seconds_text = |ms| {
 	}
 }
 
-reading : { seq : U32, api : U32 } -> Latency.Message
-reading = |{ seq, api }| Event({ seq, at_ms: 1_762_852_800_000 + seq.to_i64() * 250, p95_ms: { api, web: 140, database: 110, notifications: 180 }, dropped: 0 })
+reading_at : { seq : U32, api : U32 } -> Latency.Message
+reading_at = |{ seq, api }| Event({ seq, at_ms: 1_762_852_800_000 + seq.to_i64() * 250, p95_ms: { api, web: 140, database: 110, notifications: 180 }, dropped: 0 })
 
 ## Backoff doubles its base and never adds over one quarter in jitter.
 expect {
@@ -332,7 +332,7 @@ expect Live.seeded({ seed: 0x10000000000000007, visible: True }).rng == 6
 ## Opened is not data. The first accepted Event makes the feed live.
 expect {
 	connecting = Live.receive(Live.init, Ok(Opened))
-	taken = Live.receive(connecting, Ok(reading({ seq: 1, api: 120 })))
+	taken = Live.receive(connecting, Ok(reading_at({ seq: 1, api: 120 })))
 	(connecting.retry, taken.retry, taken.received, last_seq(taken.window)) == (Connecting(0), Live, 1, 1)
 }
 
@@ -354,7 +354,7 @@ expect {
 
 ## A reopen asks after the last kept reading, and pausing catches the chart up.
 expect {
-	taken = Live.receive(Live.init, Ok(reading({ seq: 9, api: 120 })))
+	taken = Live.receive(Live.init, Ok(reading_at({ seq: 9, api: 120 })))
 	(Live.reconnect(taken).after, Live.toggle_mode(taken).drawn.len()) == (9, 1)
 }
 

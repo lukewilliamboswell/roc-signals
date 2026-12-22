@@ -1062,7 +1062,7 @@ longest_run = |values| {
 		$runs = $runs.append($run)
 		$i = $i + 1
 	}
-	$runs.fold(0, |best, run| if (run > best) run else best)
+	$runs.fold(0, |best, length| if (length > best) length else best)
 }
 
 ## What a turn asks of the rows drawn: how many are created and how many

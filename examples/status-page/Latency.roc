@@ -136,8 +136,8 @@ admit = |window, reading| {
 	}
 }
 
-reading : U32, U32 -> Latency.Reading
-reading = |seq, api| { seq, at_ms: 1_762_852_800_000 + seq.to_i64() * 250, p95_ms: { api, web: 140, database: 110, notifications: 180 }, dropped: 0 }
+reading_at : U32, U32 -> Latency.Reading
+reading_at = |seq, api| { seq, at_ms: 1_762_852_800_000 + seq.to_i64() * 250, p95_ms: { api, web: 140, database: 110, notifications: 180 }, dropped: 0 }
 
 ## The window after `readings` arrive in turn, skipping any the door refuses.
 window_of : List(Latency.Reading) -> List(Latency.Point)
@@ -146,11 +146,11 @@ window_of = |readings| readings.fold([], |window, message| Latency.taken(window,
 ## Consecutive readings join; a missing sequence number breaks the line;
 ## a reading that does not come after the newest is refused at the door.
 expect {
-	window = window_of([reading(1, 120), reading(2, 130), reading(5, 140)])
+	window = window_of([reading_at(1, 120), reading_at(2, 130), reading_at(5, 140)])
 	actual =
 		\\kept: ${Str.inspect(window.map(|p| p.seq))}
 		\\joins: ${Str.inspect(window.map(|p| p.from_previous))}
-		\\late: ${Str.inspect(Latency.taken(window, reading(4, 150)).map_ok(|w| w.len()))}
+		\\late: ${Str.inspect(Latency.taken(window, reading_at(4, 150)).map_ok(|w| w.len()))}
 	expected =
 		\\kept: [1, 2, 5]
 		\\joins: [Connected, Connected, Gap]
@@ -162,7 +162,7 @@ expect {
 expect {
 	var $window = []
 	for seq in 1.U32..=200 {
-		$window = Latency.taken($window, reading(seq, 120)) ?? $window
+		$window = Latency.taken($window, reading_at(seq, 120)) ?? $window
 	}
 	actual = "${$window.len().to_str()} from ${Str.inspect($window.first().map_ok(|p| p.seq))}"
 	actual == "120 from Ok(81)"
@@ -171,7 +171,7 @@ expect {
 ## A stretch over the objective is a band from its first reading over to
 ## the first back under; a gap ends one; one still open ends at the newest.
 expect {
-	window = window_of([reading(1, 120), reading(2, 400), reading(3, 500), reading(4, 200), reading(6, 450), reading(8, 600), reading(9, 700)])
+	window = window_of([reading_at(1, 120), reading_at(2, 400), reading_at(3, 500), reading_at(4, 200), reading_at(6, 450), reading_at(8, 600), reading_at(9, 700)])
 	actual = Latency.breaches(window).map(|band| "${band.start.to_str()}..${band.end.to_str()}")
 	actual
 		== [

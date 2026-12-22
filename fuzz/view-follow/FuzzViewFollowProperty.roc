@@ -555,7 +555,7 @@ first_session = {
 ## One turn of a session: the session after it, or the first rule it broke.
 advance : Session, Step -> Try(Session, Str)
 advance = |session, step| {
-	writes = step.fresh.is_ok() or !step.ops.is_empty()
+	writing = step.fresh.is_ok() or !step.ops.is_empty()
 	start = match step.fresh {
 		Ok(seed) => {
 			seeded_rows = serialised(fresh_rows(seed))
@@ -564,9 +564,9 @@ advance = |session, step| {
 		Err(Kept) => { rows: session.rows, next_serial: session.next_serial, keys: [], whole: Bool.False }
 	}
 	model = step.ops.fold(start, model_op)
-	table = if (writes) write_table(session.table, step) else session.table
-	since = if (writes) session.since.append(model) else session.since
-	if step.skip and writes {
+	table = if (writing) write_table(session.table, step) else session.table
+	since = if (writing) session.since.append(model) else session.since
+	if step.skip and writing {
 		Ok({ ..session, table, rows: model.rows, next_serial: model.next_serial, since })
 	} else {
 		q2 = step.query ?? session.site.q

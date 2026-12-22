@@ -157,14 +157,14 @@ never_issued = 2000000000
 
 ## The id of the holder in the middle of the in-flight table.
 middle : EngineTurn.Mounted(st) -> U32
-middle = |mounted| {
-	live = Core.fx_live(mounted.page)
+middle = |at| {
+	live = Core.fx_live(at.page)
 	live.get(live.len() // 2) ?? crash "effects-scaling: no request in flight"
 }
 
 ## The id of the first holder, for a warm-up result.
 first : EngineTurn.Mounted(st) -> U32
-first = |mounted| Core.fx_live(mounted.page).first() ?? crash "effects-scaling: no request in flight"
+first = |at| Core.fx_live(at.page).first() ?? crash "effects-scaling: no request in flight"
 
 ## Mount the page of `op` at `size` along `axis`, warm it up as a session
 ## would have (an earlier turn of the same kind), and aim at the measured
