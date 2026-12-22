@@ -145,18 +145,47 @@ shown_of = |{ keys, order, search, .. }| keys.keep_if(|key| matches(search, key)
 	},
 )
 
-agrees : List({ kind : U8, value : U64 }) -> Try({}, Str)
+## What a session did.
+Tally : { steps : U64, most : U64, dropped : U64 }
+
+no_tally : Tally
+no_tally = { steps: 0, most: 0, dropped: 0 }
+
+## What some walks must do, by name. A run whose sessions never do one of
+## these fails, so a search that tries nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "50 steps applied", reached: tally.steps >= 50 },
+	{ name: "ten rows selected", reached: tally.most >= 10 },
+	{ name: "ten turns that took a selected row away", reached: tally.dropped >= 10 },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
+	}
+}
+
+agrees : List({ kind : U8, value : U64 }) -> Try(Tally, Str)
 agrees = |steps| {
 	start = first_keys
 	var $s = { cell: cell_of(rows_of(start, first_headings)), keys: start, chosen: [], order: 0, search: 0, headings: first_headings }
+	var $tally = no_tally
 	for { kind, value } in steps {
+		was = $s.chosen.len()
 		$s = after($s, kind, value)
+		now = $s.chosen.len()
+		writes = kind <= 5 or (kind >= 13 and kind <= 16)
+		$tally = { steps: $tally.steps + 1, most: U64.max($tally.most, now), dropped: $tally.dropped + (if (writes and now < was) 1 else 0) }
 		found = holds_same($s)
 		if !found.is_empty() {
 			return Err("${found} after ${Str.inspect({ kind, value })}: ${Str.inspect({ keys: $s.keys, chosen: $s.chosen, shown: shown_of($s) })}")
 		}
 	}
-	Ok({})
+	Ok($tally)
 }
 
 holds_same : State -> Str
@@ -297,7 +326,7 @@ test! = |input| {
 	steps = steps_of(input)
 	Star.expect_no_leaks!(
 		|| match agrees(steps) {
-			Ok({}) => {}
+			Ok(tally) => mark!(tally)
 			Err(why) => crash "selected-rows: ${why}"
 		},
 	)
@@ -342,7 +371,7 @@ fuzz_target = Fuzz.target_with!({
 	}.Fuzz,
 	test!,
 	show: |input| Str.inspect({ input, steps: steps_of(input) }),
-})
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzSelectedRowsProperty := [].{
