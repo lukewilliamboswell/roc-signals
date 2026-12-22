@@ -868,10 +868,11 @@ rows drawn, its count and its settle check are the same.
   order, and its revision changes when a turn leaves the keys in another
   order. The view keeps no order of its own and asks the table, which undoes
   the turn's changes of the order on the neighbours of the keys they name
-  (`OrderedTableCore.reordered`). After so many changes that the table
-  stopped naming them, or after another table was set, it compares the keys
-  with the order the turn began with. An `update` that returns another table
-  has lost that order, so it always gives a new revision. An
+  (`OrderedTableCore.reordered`). It asks only if the view has ranges,
+  because that costs every change of the order. After so many changes that
+  the table stopped naming them, or after another table was set, it compares
+  the keys with the order the turn began with. An `update` that returns
+  another table has lost that order, so it always gives a new revision. An
   `ordered_view_where`'s changes only for keys it keeps or kept, and for a
   change of query.
 

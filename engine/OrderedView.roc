@@ -61,23 +61,25 @@ OrderedView(k, v) :: {
 	## whether the order of the kept keys differs from the one before,
 	## wherever the window is, as `View.follow` does. A view of every row
 	## keeps no order to compare, so there it says what the table knows
-	## (`OrderedTableCore.reordered`).
-	follow : OrderedView(k, v), OrderedTable(k, v), (k -> Bool) -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+	## (`OrderedTableCore.reordered`). That costs the turn's changes of the
+	## order, so it is asked only if `ranged`, for a view whose order the page
+	## hears of. Without, a view of every row answers False.
+	follow : OrderedView(k, v), OrderedTable(k, v), { drawn : (k -> Bool), ranged : Bool } -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	follow = |view, table, drawn|
+	follow = |view, table, { drawn, ranged }|
 		if view.version == OrderedTableCore.version(table) {
 			{ view, how: Unchanged, placed: 0, reached: False, touched: [], reordered: False, wrote: NoRow }
 		} else if view.version != OrderedTableCore.changes_start(table) {
-			again(view, table, Behind, EveryRow)
+			again(view, table, Behind, EveryRow, ranged)
 		} else {
 			match OrderedTableCore.entry_changes(table) {
-				Rewritten => again(view, table, Rewritten, EveryRow)
+				Rewritten => again(view, table, Rewritten, EveryRow, ranged)
 				Keyed(record) => {
 					placed_keys = OrderedTableCore.relocated(table)
 					if (record.len() + placed_keys.len()) * rebuild_ratio > table.len() + rebuild_floor {
-						again(view, table, Many, Rows(record))
+						again(view, table, Many, Rows(record), ranged)
 					} else {
-						absorbed = absorb(view, table, record, placed_keys, drawn)
+						absorbed = absorb(view, table, record, placed_keys, { drawn, ranged })
 						{ view: absorbed.view, how: Absorbed, placed: absorbed.placed, reached: absorbed.reached, touched: absorbed.touched, reordered: absorbed.reordered, wrote: Rows(record) }
 					}
 				}
@@ -221,14 +223,14 @@ slice_of = |view, table, window| match view.filter {
 
 ## What `follow` answers when it builds the view again, for the reason
 ## `why`. A view of every row that missed writes can't tell what they did.
-again : OrderedView(k, v), OrderedTable(k, v), [Many, Rewritten, Behind], [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+again : OrderedView(k, v), OrderedTable(k, v), [Many, Rewritten, Behind], [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow], Bool -> { view : OrderedView(k, v), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-again = |view, table, why, wrote| {
+again = |view, table, why, wrote, ranged| {
 	before = view.filter
 	next = rebuilt(view, table)
 	reordered = match (before, next.view.filter) {
 		(Kept(old), Kept(new)) => !old.seq.same_keys(new.seq)
-		_ => why == Behind or OrderedTableCore.reordered(table)
+		_ => ranged and (why == Behind or OrderedTableCore.reordered(table))
 	}
 	{ view: next.view, how: Rebuilt(why), placed: next.placed, reached: True, touched: [], reordered, wrote }
 }
@@ -246,9 +248,9 @@ rebuilt = |view, table| {
 	{ view: { site, filter: held, window, shown, count: kept_count(held, table), version: OrderedTableCore.version(table) }, placed }
 }
 
-absorb : OrderedView(k, v), OrderedTable(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]), List(k), (k -> Bool) -> { view : OrderedView(k, v), reached : Bool, touched : List(k), reordered : Bool, placed : U64 }
+absorb : OrderedView(k, v), OrderedTable(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]), List(k), { drawn : (k -> Bool), ranged : Bool } -> { view : OrderedView(k, v), reached : Bool, touched : List(k), reordered : Bool, placed : U64 }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-absorb = |view, table, record, placed_keys, drawn| match view {
+absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 	# Taken apart by `match`, so the kept keys stay uniquely held and change
 	# in place (destructure-sharing; see design.md's compiler limitations).
 	{ site, filter, window, shown, .. } => {
@@ -281,7 +283,7 @@ absorb = |view, table, record, placed_keys, drawn| match view {
 					view: { site, filter: Every, window, shown, count: table.len(), version: now_version },
 					reached,
 					touched: if (reached) [] else written.keep_if(drawn),
-					reordered: OrderedTableCore.reordered(table),
+					reordered: ranged and OrderedTableCore.reordered(table),
 					placed: 0,
 				}
 			}
@@ -385,12 +387,12 @@ expect {
 	built = OrderedView.build(start, { filter: Every, window: { start: 0, count: 4 }, limit: 4, site: "ordered expect" }).view
 	drawn = |key| key < 4
 	moved = start.move(3, First)
-	after_move = built.follow(moved, drawn)
+	after_move = built.follow(moved, { drawn, ranged: True })
 	drawn_move = after_move.view.draw(moved, { query: Same, window: { start: 0, count: 4 }, wrote: after_move.wrote })
 	valued = start.update(2, |row| row + 10)
-	after_value = built.follow(valued, drawn)
+	after_value = built.follow(valued, { drawn, ranged: True })
 	later = start.move(6, Last)
-	after_later = built.follow(later, drawn)
+	after_later = built.follow(later, { drawn, ranged: True })
 	actual =
 		\\move: ${Str.inspect(after_move.reached)} ${Str.inspect(drawn_move.changes)}
 		\\value: ${Str.inspect(after_value.reached)} ${Str.inspect(after_value.touched)}
@@ -410,7 +412,7 @@ expect {
 	even = |_key, row| row % 2 == 0
 	built = OrderedView.build(start, { filter: Kept(even), window: { start: 0, count: 3 }, limit: 4, site: "ordered expect" }).view
 	wrote = start.move(8, First).insert_at(12, 12, After(3)).remove(4).update(5, |row| row + 1).update(0, |row| row + 1).move(1, Last)
-	followed = built.follow(wrote, |key| key == 0 or key == 2 or key == 4)
+	followed = built.follow(wrote, { drawn: |key| key == 0 or key == 2 or key == 4, ranged: True })
 	drawn = followed.view.draw(wrote, { query: Same, window: { start: 0, count: 3 }, wrote: followed.wrote })
 	actual =
 		\\keys: ${Str.inspect(followed.view.keys(wrote))}
@@ -434,7 +436,7 @@ expect {
 	keep = |_, row| row % 2 == 0
 	reordered = |filter, table| {
 		view = OrderedView.build(start, { filter, window: { start: 0, count: 2 }, limit: 8, site: "ordered expect" }).view
-		view.follow(table, |key| key < 2).reordered
+		view.follow(table, { drawn: |key| key < 2, ranged: True }).reordered
 	}
 	tables = [
 		start,
@@ -460,11 +462,15 @@ expect {
 		upto(80).fold(start, |acc, { key, .. }| acc.move(key + 100, First).move(key + 100, Before(key + 101))),
 		upto(80).fold(start, |acc, { key, .. }| acc.move(key + 100, First)).replace_all(start),
 		start.replace_all(start.move(150, Last)).update_all(|_, row| row),
+		start.insert_at(300, 300, Last).insert_at(301, 301, Last),
+		start.remove(198).remove(199),
+		start.move(150, Last).replace_all(start),
+		start.move(150, Last).replace_all(start.move(150, Last)),
 	]
 	(tables.map(|table| reordered(Every, table)), tables.map(|table| reordered(Kept(keep), table)))
 		== (
-			[False, False, False, True, True, True, True, True, False, True, True, False, True, False, False, True, False, False, True, False, False, False, True],
-			[False, False, True, True, False, True, True, True, False, True, True, False, False, False, False, True, False, False, False, False, False, False, True],
+			[False, False, False, True, True, True, True, True, False, True, True, False, True, False, False, True, False, False, True, False, False, False, True, True, True, False, True],
+			[False, False, True, True, False, True, True, True, False, True, True, False, False, False, False, True, False, False, False, False, False, False, True, True, True, False, True],
 		)
 }
 

@@ -1438,7 +1438,7 @@ Core := [].{
 					built = View.build(held, { query: plan(q), window, limit: view_chunk, site })
 					{ view: built, placed: held.len() }
 				},
-				follow: |view, held, _drawn| {
+				follow: |view, held, _asked| {
 					{ view: followed, placed, reached, touched, reordered, wrote, .. } = view.follow(held)
 					{ view: followed, placed, reached, touched, reordered, wrote }
 				},
@@ -1520,8 +1520,8 @@ Core := [].{
 			orphan_stamp: |held, key| OrderedTableCore.orphan_stamp(held, key),
 			live_stamp: |held, key| OrderedTableCore.stamp_of(held, key),
 			build: |held, q, shown_window, site| OrderedView.build(held, { filter: filter(q), window: shown_window, limit: ordered_chunk, site }),
-			follow: |view, held, drawn| {
-				{ view: followed, placed, reached, touched, reordered, wrote, .. } = view.follow(held, drawn)
+			follow: |view, held, asked| {
+				{ view: followed, placed, reached, touched, reordered, wrote, .. } = view.follow(held, asked)
 				{ view: followed, placed, reached, touched, reordered, wrote }
 			},
 			draw: |view, held, { query: asked, window: shown_window, wrote }|
@@ -8076,8 +8076,8 @@ ordered_chunk = 512
 ## to date with the table, `draw` changes the rows drawn once, `drift` is
 ## the settle check against a view built from scratch. `drawn` (an
 ## argument of `follow`) says whether the site draws a row of a key, and
-## `reordered` (of its answer) whether the view's order has changed
-## anywhere. `keys_at` reads the keys at windows of that order. The
+## `ranged` whether the page hears of the view's order. If it does,
+## `reordered` (of the answer) says whether the order has changed anywhere. `keys_at` reads the keys at windows of that order. The
 ## site itself is one for every kind: its rows, its selection, its one
 ## change of the rows drawn and its settle check do not depend on it.
 ViewParts(ctx, q, k, v, tb, vw) : {
@@ -8089,7 +8089,7 @@ ViewParts(ctx, q, k, v, tb, vw) : {
 	orphan_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
 	live_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
 	build : (tb, q, Core.Window, Str -> { view : vw, placed : U64 }),
-	follow : (vw, tb, (k -> Bool) -> { view : vw, placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
+	follow : (vw, tb, { drawn : (k -> Bool), ranged : Bool } -> { view : vw, placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
 	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
 	kept : (vw -> U64),
 	window_of : (vw -> Core.Window),
@@ -8212,6 +8212,13 @@ reports : ViewReport(ctx, k) -> Bool
 reports = |report| match report {
 	Silent => False
 	_ => True
+}
+
+## Whether the page hears of the view's order.
+is_ranged : ViewReport(ctx, k) -> Bool
+is_ranged = |report| match report {
+	Ranging(_) => True
+	_ => False
 }
 
 ## The element of a view's site, with what it sets on its parent and hears
@@ -8523,7 +8530,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					kept = (parts.kept)(view)
 					# `view` moves into `follow` and is not used again, so what it
 					# keeps is changed in place.
-					{ view: v1, placed, reached, touched, reordered, wrote } = (parts.follow)(view, table, |key| found.contains(key))
+					{ view: v1, placed, reached, touched, reordered, wrote } = (parts.follow)(view, table, { drawn: |key| found.contains(key), ranged: is_ranged(parts.report) })
 					# The pass names what it brings of the query and the window. It
 					# carries every write of the event that this site can read: a
 					# layer written with the table joined the pass at its own site,

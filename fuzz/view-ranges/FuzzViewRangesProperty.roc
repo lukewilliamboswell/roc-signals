@@ -13,7 +13,8 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ## (`table`), and an ordered table, whole (`every`) and filtered (`where`).
 ## Each view reports its order's revision on its list and answers the list's
 ## `pick` event. A step inserts, edits, ranks, moves, removes or recycles a
-## row (removed and inserted again in one turn), rewrites both tables whole,
+## row (removed and inserted again in one turn), puts another ordered table
+## with the same rows in its place, rewrites both tables whole,
 ## changes the query, moves the window, or hides or shows the views. Any
 ## number of steps may share one turn, so that the rows, the query and the
 ## window change together.
@@ -41,7 +42,7 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 
 Tag := [ViewRanges]
 
-Op : [Insert(U64, U64), Edit(U64), Rank(U64, U64), Move(U64, Engine.Place(U64)), Remove(U64), Recycle(U64), Rewrite(U64), Query(U64), Scroll({ start : U64, count : U64 }), Show, Hide]
+Op : [Insert(U64, U64), Edit(U64), Rank(U64, U64), Move(U64, Engine.Place(U64)), Remove(U64), Recycle(U64), Renew, Rewrite(U64), Query(U64), Scroll({ start : U64, count : U64 }), Show, Hide]
 
 Row : { rank : U64, edits : U64 }
 
@@ -73,6 +74,10 @@ keeps = |q| |key, rank| match q % 3 {
 	_ => rank > 0
 }
 
+## Where a new row goes in the ordered table: the rows of rank 3 last.
+end_of : U64 -> Engine.Place(U64)
+end_of = |rank| if (rank == 3) Last else First
+
 number_of : Str -> U64
 number_of = |name| U64.from_str(name.drop_prefix("k")) ?? crash "view-ranges: a key is k and its number"
 
@@ -81,7 +86,8 @@ op_of = |a, b, c| {
 	key = b.to_u64() % key_space
 	other = c.to_u64()
 	match a % 16 {
-		0 | 1 | 2 | 3 => Insert(key, other % 4)
+		0 | 1 | 2 => Insert(key, other % 4)
+		3 => Renew
 		4 => Edit(key)
 		5 | 6 => Rank(key, other % 4)
 		7 | 8 => Move(key, if (other % 14 == 12) First else if (other % 14 == 13) Last else After(other % 14))
@@ -148,12 +154,13 @@ rewritten = |seed| {
 
 decide : Op -> List(Engine.Write(_))
 decide = |op| match op {
-	Insert(key, rank) => [cells.items.update(|t| t.insert(name_of(key), { rank, edits: 0 })), cells.steps.update(|t| t.insert_at(key, { rank, edits: 0 }, First))]
+	Insert(key, rank) => [cells.items.update(|t| t.insert(name_of(key), { rank, edits: 0 })), cells.steps.update(|t| t.insert_at(key, { rank, edits: 0 }, end_of(rank)))]
 	Edit(key) => [cells.items.update(|t| t.update(name_of(key), |row| { ..row, edits: row.edits + 1 })), cells.steps.update(|t| t.update(key, |row| { ..row, edits: row.edits + 1 }))]
 	Rank(key, rank) => [cells.items.update(|t| t.update(name_of(key), |row| { ..row, rank })), cells.steps.update(|t| t.update(key, |row| { ..row, rank }))]
 	Move(key, place) => [cells.steps.update(|t| t.move(key, place))]
 	Remove(key) => [cells.items.update(|t| t.remove(name_of(key))), cells.steps.update(|t| t.remove(key))]
 	Recycle(key) => [cells.items.update(|t| if (t.contains(name_of(key))) t.remove(name_of(key)).insert(name_of(key), { rank: 1, edits: 0 }) else t)]
+	Renew => [cells.steps.update(|t| t.replace_all(OrderedTable.from_list(t.to_list()) ?? crash "view-ranges: distinct keys"))]
 	Rewrite(seed) => {
 		keys = rewritten(seed)
 		[
@@ -268,9 +275,9 @@ model_after = |m, op| {
 		Insert(key, rank) => {
 			..m,
 			items: if (holds(m.items, key)) m.items else m.items.append({ key, rank }),
-			steps: if (holds(m.steps, key)) m.steps else [{ key, rank }].concat(m.steps),
+			steps: if (holds(m.steps, key)) m.steps else if (end_of(rank) == Last) m.steps.append({ key, rank }) else [{ key, rank }].concat(m.steps),
 		}
-		Edit(_) => m
+		Edit(_) | Renew => m
 		Rank(key, rank) => { ..m, items: ranked(m.items, key, rank), steps: ranked(m.steps, key, rank) }
 		Move(key, place) => match m.steps.find_first(|r| r.key == key) {
 			Err(_) => m
@@ -440,14 +447,19 @@ test! = |{ events, seed, length }| {
 ex : Str, List(U8) -> Fuzz.Example(Input)
 ex = |name, bytes| Fuzz.example({ name, revision: "1", make: || { events: bytes, seed: 0, length: 0 } })
 
-## The bytes of `length` writes, the same for a seed in every run.
+## The bytes of `length` writes, the same for a seed in every run. An odd
+## seed makes long turns: seven of eight steps write rows and share
+## theirs with the next, so the ordered table stops naming the changes of its
+## order.
 walk : U64, U8 -> List(U8)
 walk = |seed, length| {
 	var $state = seed % 2_147_483_648
 	var $bytes = []
-	for _ in 0.U64..<(length.to_u64() * 3) {
+	for at in 0.U64..<(length.to_u64() * 3) {
 		$state = ($state * 1_103_515_245 + 12_345) % 2_147_483_648
-		$bytes = $bytes.append((($state // 65_536) % 256).to_u8_wrap())
+		byte = ($state // 65_536) % 256
+		shares = seed % 2 == 1 and at % 3 == 0 and ($state // 16_777_216) % 8 != 0
+		$bytes = $bytes.append((if (shares) 128 + byte % 11 else byte).to_u8_wrap())
 	}
 	$bytes
 }
@@ -472,7 +484,8 @@ fuzz_target = Fuzz.target_with!({
 		# Keys 1 and 2; then 3 enters and leaves in one turn, and 1 leaves and
 		# comes back where it was, last, in another.
 		ex("a-key-that-comes-and-goes", [0, 2, 0, 0, 1, 1, 128, 3, 1, 9, 3, 0, 137, 1, 0, 0, 1, 1]),
-		Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 87112487, length: 200 } }),
+		Fuzz.example({ name: "a-walk-with-long-turns", revision: "1", make: || { events: [], seed: 134628389, length: 200 } }),
+		Fuzz.example({ name: "a-walk-with-longer-turns", revision: "1", make: || { events: [], seed: 1797684959, length: 200 } }),
 	],
 	generator: {
 		seed: Fuzz.u64_in(0, 2_147_483_647),
