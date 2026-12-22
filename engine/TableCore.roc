@@ -76,69 +76,34 @@ TableCore := [].{
 		## `update` of a missing key does.
 		insert : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		insert = |table, key, row| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(_) => Keep
-				Err(_) => Write(Absent, Fresh(row))
-			},
-		)
+		insert = |table, key, row| keyed_write(table, key, Insert(row), same_row)
 
 		## Capture the current row or absence for the shared write path, which
 		## keeps the first earlier row even when this key is written again. An
 		## existing key keeps its entry serial; an absent key gets a fresh one.
 		put : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		put = |table, key, row| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Set({ row, serial: old.serial }))
-				Err(_) => Write(Absent, Fresh(row))
-			},
-		)
+		put = |table, key, row| keyed_write(table, key, Put(row), same_row)
 
 		## Record and replace an existing row, keeping its entry serial. A
 		## missing key is inert because an earlier operation in the same event
 		## may have removed it.
 		replace : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		replace = |table, key, row| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Set({ row, serial: old.serial }))
-				Err(_) => Keep
-			},
-		)
+		replace = |table, key, row| keyed_write(table, key, Replace(row), same_row)
 
 		## Apply the modifier to the current row while preserving its entry
 		## serial and the first earlier row for this turn. A missing key invokes
 		## no modifier.
 		update : Table(k, v), k, (v -> v) -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		update = |table, key, change| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Set({ row: change(old.row), serial: old.serial }))
-				Err(_) => Keep
-			},
-		)
+		update = |table, key, change| keyed_write(table, key, Update, change)
 
 		## Record an existing row before deletion, retaining it in the change
 		## record until the next recording phase or holder disposal.
 		remove : Table(k, v), k -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		remove = |table, key| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Remove)
-				Err(_) => Keep
-			},
-		)
+		remove = |table, key| keyed_write(table, key, Remove, same_row)
 
 		## Map every row, keeping each key's entry serial, and replace keyed
 		## history with a whole rewrite. Preserve cell identity, phase and epoch
@@ -395,11 +360,7 @@ TableCore := [].{
 		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => match rows.get(key) {
 			Err(_) => { table: { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }, row: Err(Missing) }
 			Ok(entry) => {
-				next_record = match whole {
-					UpdatedAll | Replaced => record
-					Keyed => if (record.contains(key)) record else record.insert(key, Was(entry))
-				}
-				{ table: { rows: drop_key(rows, key), record: next_record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }, row: Ok(entry.row) }
+				{ table: { rows: drop_key(rows, key), record: remember(record, whole, key, Was(entry)), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }, row: Ok(entry.row) }
 			}
 		}
 	}
@@ -414,52 +375,71 @@ TableCore := [].{
 	}
 }
 
-## Look `key` up and let `decide` choose the write: `Keep` leaves the table
-## as it was, `Write(before, after)` remembers `before` as the key's state
-## when the turn began (its first write wins) and applies `after`:
-## `Set(entry)` stores the entry keeping its serial, `Fresh(row)` inserts
-## the row with a new monotonic entry serial, `Remove` deletes the key.
+## Every keyed write of a table: find the entry, let `write` say what the key
+## holds next, and record what it held when the turn began. A held key keeps
+## its entry serial and an absent one gets a new one. A write that does not
+## apply leaves the table as it was. Only `Update` calls `change`.
 ##
-## The table is taken apart by `match` before anything reads it, and the
-## lookup and the write use its parts. Under Boxy (`--specialize=no`), a
-## generic function outside the root module that read a field of the table
-## (`table.rows.get(key)`) and then passed the table on to be written lost
-## its unique hold on the rows, so each keyed write from an app copied every
-## row and a fold of writes was quadratic (roc-lang/roc#13624).
-## A destructuring statement left the dictionaries shared until the function
-## returned, so the parts come from `match` (destructure-sharing). The
-## changes take the key with `contains` and `insert`, not `Dict.update`,
-## which copied the changes it shared when they grew (dict-update-sharing).
-## A removal goes through `Dict.update` in a function of its own
-## (`drop_key`): `Dict.remove` copies the rows on every removal under Boxy
-## (roc-lang/roc#13087), and the same `Dict.update` written inline here
-## copied them under `--opt=speed`. A removal never grows the rows. All are
-## compiler behaviour (see design.md's compiler limitations); the meaning
-## is the same.
-keyed_write : Table(k, v), k, (Try(TableCore.Entry(v), [KeyNotFound]) -> [Keep, Write([Absent, Was(TableCore.Entry(v))], [Set(TableCore.Entry(v)), Fresh(v), Remove])]) -> Table(k, v)
+## Three compiler defects set its shape. Keep it until they are fixed (see
+## "Compiler Limitations" in design.md):
+##
+## - The table is taken apart by `match`, and the lookup and the write use its
+##   parts. Reading a field first (`table.rows.get(key)`), or taking the table
+##   apart in a statement, keeps the rows shared, so each write copies every
+##   row and a fold of writes is quadratic (roc-lang/roc#13624).
+## - `remember` uses `contains` and `insert`, not `Dict.update`, which copies
+##   the changes when they grow.
+## - The write is a tag, with `change` beside it. A closure that decides, or a
+##   tag that holds `change`, is allocated on every write in a build that is
+##   not specialized.
+keyed_write : Table(k, v), k, [Insert(v), Put(v), Replace(v), Update, Remove], (v -> v) -> Table(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-keyed_write = |table, key, decide| match table {
-	{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => match decide(rows.get(key)) {
-		Keep => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
-		Write(before, after) => {
-			next_record = match whole {
-				UpdatedAll | Replaced => record
-				Keyed => if (record.contains(key)) record else record.insert(key, before)
-			}
-			(next_rows, next_id) = match after {
-				Set(entry) => (rows.insert(key, entry), next_serial)
-				Fresh(row) => (rows.insert(key, { row, serial: next_serial }), next_serial + 1)
-				Remove => (drop_key(rows, key), next_serial)
-			}
-			{ rows: next_rows, record: next_record, whole, version: now + 1, start, id, phase, next_serial: next_id, start_serial, epoch }
+keyed_write = |table, key, write, change| match table {
+	{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => {
+		(before, after, next_id) = match rows.get(key) {
+			Ok(old) => (
+				Was(old),
+				match write {
+					Insert(_) => Keep
+					Put(row) | Replace(row) => Store({ row, serial: old.serial })
+					Update => Store({ row: change(old.row), serial: old.serial })
+					Remove => Drop
+				},
+				next_serial,
+			)
+			Err(_) => (
+				Absent,
+				match write {
+					Insert(row) | Put(row) => Store({ row, serial: next_serial })
+					Replace(_) | Update | Remove => Keep
+				},
+				next_serial + 1,
+			)
+		}
+		match after {
+			Keep => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
+			Store(entry) => { rows: rows.insert(key, entry), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial: next_id, start_serial, epoch }
+			Drop => { rows: drop_key(rows, key), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
 		}
 	}
 }
 
-## Remove `key` from the rows, as `Dict.remove` would; see `keyed_write`
-## for why it is spelled through `Dict.update` (roc-lang/roc#13087) and kept
-## behind a self-recursive boundary so `--opt=speed` cannot inline it into
-## `keyed_write`, where inlining `Dict.update` after `rows.get` copied `rows`.
+## The `change` of a write that calls none.
+same_row : v -> v
+same_row = |row| row
+
+## The changes of a turn once `key`, which was `before`, is written. The
+## first write of a key wins, and a whole rewrite records no key.
+remember : Dict(k, [Absent, Was(TableCore.Entry(v))]), [Keyed, UpdatedAll, Replaced], k, [Absent, Was(TableCore.Entry(v))] -> Dict(k, [Absent, Was(TableCore.Entry(v))])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+remember = |record, whole, key, before| match whole {
+	UpdatedAll | Replaced => record
+	Keyed => if (record.contains(key)) record else record.insert(key, before)
+}
+
+## Remove `key` from the rows, as `Dict.remove` would. It calls itself so
+## that it is not inlined into `remove` (roc-lang/roc#13087; see "Compiler
+## Limitations" in design.md).
 drop_key : Dict(k, v), k -> Dict(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 drop_key = |rows, key| drop_key_once(rows, key, Bool.True)

@@ -584,8 +584,7 @@ insert_at = |list, spot, item| {
 
 ## Remove `key` from the index, as `Dict.remove` would. It is spelled
 ## through `Dict.update` in a function of its own because `Dict.remove`
-## copies the dictionary on every removal under Boxy (roc-lang/roc#13087);
-## see `TableCore.keyed_write`.
+## copies the dictionary on every removal under Boxy (roc-lang/roc#13087).
 drop_key : Dict(k, U32), k -> Dict(k, U32)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 drop_key = |index, key| index.update(key, |_| Err(Missing))

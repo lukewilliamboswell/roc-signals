@@ -317,7 +317,9 @@ Engine := [].{
 		replace = |{ t }, key, row| { t: t.replace(key, row) }
 
 		## Change an existing row with a pure function. A missing key leaves the
-		## table unchanged. Use it inside the table cell’s update decision.
+		## table unchanged. Use it inside the table cell’s update decision. A
+		## function that captures a value can allocate at each call in a build
+		## that is not specialized.
 		update : Table(k, v), k, (v -> v) -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		update = |{ t }, key, change| { t: t.update(key, change) }
@@ -517,7 +519,8 @@ Engine := [].{
 		replace = |{ t }, key, row| { t: t.replace(key, row) }
 
 		## Change a held key's row with a pure function, keeping its place. A
-		## missing key leaves the table as it was.
+		## missing key leaves the table as it was. A function that captures a
+		## value can allocate at each call in a build that is not specialized.
 		update : OrderedTable(k, v), k, (v -> v) -> OrderedTable(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		update = |{ t }, key, change| { t: t.update(key, change) }

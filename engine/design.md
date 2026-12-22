@@ -828,6 +828,13 @@ ownership law that makes this hold is:
   while recording the first earlier value for that key in one writing turn. The
   next writing turn pays for releasing the previous record, O(J_previous);
   retaining changes delays that cleanup rather than making it constant.
+- **A keyed write allocates only for what it stores.** An app folds
+  `insert`, `put`, `replace`, `update` and `remove` over many keys, so an
+  allocation of the write's own would be paid for each key. The function an
+  app passes to `update` is the app's: when it captures a value, a build that
+  is not specialized can still allocate for it at each write. How the shared
+  write is written to hold this is a workaround (see
+  [Compiler Limitations](../design.md#compiler-limitations)).
 
 Patterns that hold this law against current compiler behaviour (returning a
 rebuilt site from each branch directly, holding the instance and its sites

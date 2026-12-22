@@ -10,6 +10,9 @@ import engine.Engine
 ## n fold (a fold that copies the rows on every write requests about
 ## sixteen times), every allocation it makes must be released when it
 ## returns, and the rows it leaves must be the ones the writes describe.
+## A write allocates nothing of its own: the 4n fold over a table made before
+## the measurement must allocate less than a fixed number of times, which the
+## steps of the tables' growth use.
 ##
 ## The folds run in this module, outside the engine, as an app's would:
 ## the lost hold on the rows that made them quadratic showed only for a
@@ -28,20 +31,52 @@ full = |n| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |
 puts : U64 -> List([Put(U64, U64), Remove(U64)])
 puts = |n| (0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(Put(k, k + 1)))
 
+## What a fold writes to, an empty table or a full one, and what it goes
+## over: a list of keys, or `apply`'s writes. The keys are a list because a
+## range allocates for each number in a build that is not specialized.
+Start : { table : Engine.Table(U64, U64), keys : List(U64), writes : List([Put(U64, U64), Remove(U64)]) }
+
+start : Input -> Start
+start = |{ op, count }| {
+	keys = (0.U64).until(count).fold(List.with_capacity(count), |acc, k| acc.append(k))
+	match op {
+		Insert | Put => { table: Engine.Table.empty({}), keys, writes: [] }
+		Replace | Update | Remove => { table: full(count), keys, writes: [] }
+		Apply => { table: Engine.Table.empty({}), keys: [], writes: puts(count) }
+	}
+}
+
+folded : Input, Start -> Engine.Table(U64, U64)
+folded = |{ op, .. }, { table, keys, writes }| match op {
+	Insert => keys.fold(table, |t, k| t.insert(k, k + 1))
+	Put => keys.fold(table, |t, k| t.put(k, k + 1))
+	Replace => keys.fold(table, |t, k| t.replace(k, k + 1))
+	Update => keys.fold(table, |t, k| t.update(k, |row| row + 1))
+	Remove => keys.fold(table, |t, k| t.remove(k))
+	Apply => table.apply(writes)
+}
+
 ## The rows the fold leaves, as their count and the sum of key and row.
 written : Input -> { len : U64, sum : U64 }
-written = |{ op, count }| {
-	keys = (0.U64).until(count)
-	table = match op {
-		Insert => keys.fold(Engine.Table.empty({}), |t, k| t.insert(k, k + 1))
-		Put => keys.fold(Engine.Table.empty({}), |t, k| t.put(k, k + 1))
-		Replace => keys.fold(full(count), |t, k| t.replace(k, k + 1))
-		Update => keys.fold(full(count), |t, k| t.update(k, |row| row + 1))
-		Remove => keys.fold(full(count), |t, k| t.remove(k))
-		Apply => Engine.Table.empty({}).apply(puts(count))
-	}
+written = |input| {
+	table = folded(input, start(input))
 	{ len: table.len(), sum: table.fold(0, |acc, key, row| acc + key + row) }
 }
+
+## The allocations of the fold alone.
+fold_allocs! : Input => U64
+fold_allocs! = |input| {
+	from = start(input)
+	m = Star.start_measure!("fold")
+	table = folded(input, from)
+	stats = m.finish!()
+	if (table.len() == expected(input).len) stats.allocs else crash "table-write-scaling: the measured fold left another table"
+}
+
+## The allocations a fold may make at any count, for the steps in which its
+## tables grow.
+growth_allocs : U64
+growth_allocs = 64
 
 ## What the writes describe: every key 0..n holds k + 1, or, after
 ## `remove`, no row is left.
@@ -79,6 +114,10 @@ test! = |input| {
 	large = measured!({ ..input, count: input.count * 4 }, "large")
 	if large.requested_bytes >= small.requested_bytes * bound {
 		crash "table-write-scaling: ${Str.inspect(input.op)} over ${(input.count * 4).to_str()} keys requested ${large.requested_bytes.to_str()} bytes, at least ${bound.to_str()} times the ${small.requested_bytes.to_str()} of ${input.count.to_str()} keys"
+	}
+	allocs = fold_allocs!({ ..input, count: input.count * 4 })
+	if allocs >= growth_allocs {
+		crash "table-write-scaling: ${Str.inspect(input.op)} over ${(input.count * 4).to_str()} keys allocated ${allocs.to_str()} times, at least ${growth_allocs.to_str()}, so its writes allocate"
 	}
 	Fuzz.keep
 }
