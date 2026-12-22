@@ -114,6 +114,7 @@ Readers :: [Each, Indexed(Box(Index))].{
 	## how many of the `Listed` it has taken.
 	At : { at : U64, taken : U64 }
 
+	## The position of no reader: where a pass is after its last one.
 	beyond : U64
 	beyond = 0xFFFF_FFFF_FFFF_FFFF
 
