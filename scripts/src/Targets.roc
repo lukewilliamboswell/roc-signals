@@ -83,6 +83,7 @@ Targets := [].{
 		{ name: "boot-scaling", main: "fuzz/boot-scaling/main.roc", property: "fuzz/boot-scaling/FuzzBootScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "each-turn-scaling", main: "fuzz/each-turn-scaling/main.roc", property: "fuzz/each-turn-scaling/FuzzEachTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "mount-cost", main: "fuzz/mount-cost/main.roc", property: "fuzz/mount-cost/FuzzMountCostProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
@@ -473,7 +474,8 @@ Targets := [].{
 		for outcome in List.map2($ready.drop_if(|t| $known.any(|k| k.name == t.name)), judged, |target, result| { target, code: result.code, output: result.output }) {
 			$outcomes = $outcomes.append({ name: outcome.target.name, problems: if (outcome.code == 0) [] else ["fuzz smoke ${outcome.target.name}: ${outcome.output.trim()}; see ${o.build_dir}/fuzz-smoke/${outcome.target.name}"] })
 		}
-		lowered = Targets.lowered_replays!(o, fuzzes)?
+		mounted = Targets.mount_problems!($ready.map(|target| { name: target.name, label: Targets.fuzz_opt(o), report: "${o.build_dir}/fuzz-smoke/${target.name}/report" }), o.nightly)
+		lowered = Targets.lowered_replays!(o, fuzzes)?.concat(mounted)
 		Ok($outcomes.map(|outcome| { ..outcome, problems: outcome.problems.concat(lowered.keep_if(|l| l.name == outcome.name).map(|l| l.problems).join()) }))
 	}
 
@@ -547,7 +549,26 @@ Targets := [].{
 			}
 			$problems = $problems.append({ name: r.name, problems: found })
 		}
-		Ok($problems)
+		Ok($problems.concat(Targets.mount_problems!($replays.map(|r| { name: r.name, label: r.label, report: r.report }), o.nightly)))
+	}
+
+	## Judge what a view costs to mount in each build that ran the
+	## `mount-cost` gate, printing each part's cost beside its limit
+	## (`Scaling.judge_mount`).
+	mount_problems! : List({ name : Str, label : Str, report : Str }), Str => List({ name : Str, problems : List(Str) })
+	mount_problems! = |replays, compiler| {
+		var $found = []
+		for { name, label, report } in replays {
+			if name == "mount-cost" {
+				json = Path.read_utf8!(Path.utf8("${report}/report.json")) ?? ""
+				verdict = Scaling.judge_mount({ lowering: label, build: "${label}, ${compiler}", report: json })
+				for note in verdict.notes {
+					Proc.note!(note)
+				}
+				$found = $found.append({ name, problems: verdict.problems })
+			}
+		}
+		$found
 	}
 
 	## Judge a scaling gate's replay against the known compiler defects of

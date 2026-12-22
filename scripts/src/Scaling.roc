@@ -211,6 +211,51 @@ Scaling := [].{
 		{ notes, problems: unexpected.concat(gone).concat(silent) }
 	}
 
+	## The most one more part of a view may cost to mount, for the
+	## `mount-cost` gate (engine/design.md, "Cost of a mounted view"). Each is
+	## the cost measured in the builds it judges, raised to a whole number: a
+	## page's lists grow with its parts, which adds a fraction to each.
+	MountLimit : { part : Str, general : MountCost, specialized : MountCost }
+
+	MountCost : { allocs : U64, bytes : U64 }
+
+	mount_limits : List(MountLimit)
+	mount_limits = [
+		{ part: "element", general: { allocs: 2, bytes: 473 }, specialized: { allocs: 0, bytes: 185 } },
+		{ part: "attribute", general: { allocs: 2, bytes: 297 }, specialized: { allocs: 0, bytes: 121 } },
+		{ part: "fixed-text", general: { allocs: 1, bytes: 457 }, specialized: { allocs: 0, bytes: 185 } },
+		{ part: "read-text", general: { allocs: 7, bytes: 1451 }, specialized: { allocs: 2, bytes: 907 } },
+		{ part: "handler", general: { allocs: 8, bytes: 788 }, specialized: { allocs: 3, bytes: 444 } },
+	]
+
+	## Judge what each part of a view costs to mount in the build `lowering`,
+	## from the `report.json` of the `mount-cost` gate: the difference of its
+	## two regions `mount <part> <count>` over the difference of their
+	## counts. The notes give each part's cost beside its limit, so a limit
+	## can follow a cost down.
+	judge_mount : { lowering : Str, build : Str, report : Str } -> Verdict
+	judge_mount = |{ lowering, build, report }| mount_limits.fold(
+		{ notes: [], problems: [] },
+		|verdict, { part, general, specialized }| {
+			limit = if (lowering == "speed") specialized else general
+			match mounts_of(report, part) {
+				[few, many] if many.count > few.count => {
+					added = many.count - few.count
+					allocs = many.allocs.to_i64_wrap() - few.allocs.to_i64_wrap()
+					bytes = many.bytes.to_i64_wrap() - few.bytes.to_i64_wrap()
+					over = allocs > (limit.allocs * added).to_i64_wrap() or bytes > (limit.bytes * added).to_i64_wrap()
+					line = "mount-cost ${part} (${build}): ${each_of(allocs, added)} allocations and ${each_of(bytes, added)} bytes each, of at most ${limit.allocs.to_str()} and ${limit.bytes.to_str()}"
+					if over {
+						{ ..verdict, problems: verdict.problems.append(line) }
+					} else {
+						{ ..verdict, notes: verdict.notes.append(line) }
+					}
+				}
+				_ => { ..verdict, problems: verdict.problems.append("mount-cost ${part} (${build}): its two mounts are not in the report") }
+			}
+		},
+	)
+
 	## Judge one `bench` workload's run (`bench WORKLOAD --fail-on=max-growth,super-linear`)
 	## from its exit status and its report text. The instructions' ceiling
 	## is the workload's `max_growth`, judged by `bench`; requested bytes,
@@ -404,6 +449,37 @@ Scaling := [].{
 	}
 }
 
+## The regions `mount <part> <count>` of a report's first example that has
+## them, in order.
+mounts_of : Str, Str -> List({ count : U64, allocs : U64, bytes : U64 })
+mounts_of = |report, part| match report.split_on("\"observations\":").find_first(|example| example.contains("\"name\":\"mount ${part} ")) {
+	Err(_) => []
+	Ok(example) => {
+		observed = example.split_on("\"diagnostics\":").first() ?? ""
+		observed.split_on("\"name\":\"mount ${part} ").drop_first(1).fold(
+			[],
+			|found, region| match (U64.from_str(region.split_on("\"").first() ?? ""), number_after(region, "\"allocs\":"), number_after(region, "\"requested_bytes\":")) {
+				(Ok(count), Ok(allocs), Ok(bytes)) => found.append({ count, allocs, bytes })
+				_ => found
+			},
+		)
+	}
+}
+
+## The whole number that follows `name` in `text`.
+number_after : Str, Str -> Try(U64, [NotThere])
+number_after = |text, name| match text.split_on(name).get(1) {
+	Ok(rest) => U64.from_str(rest.split_on(",").first() ?? "").map_err(|_| NotThere)
+	Err(_) => Err(NotThere)
+}
+
+## `total` over `count`, to one decimal.
+each_of : I64, U64 -> Str
+each_of = |total, count| {
+	tenths = total * 10 // count.to_i64_wrap()
+	"${(tenths // 10).to_str()}.${(tenths.abs() % 10).to_str()}"
+}
+
 ## The case lines of `bench`'s table, smallest first.
 cases_of : Str -> List({ size : F64, instructions : F64, bytes : F64 })
 cases_of = |block| block.split_on("\n").fold(
@@ -591,4 +667,20 @@ expect {
 	linear = Str.join_with([line("1536", "20.00"), line("12288", "125.39"), line("98304", "972.22")], "\n")
 	sorting = Str.join_with([line("1536", "42.96"), line("12288", "366.39"), line("98304", "3250.0")], "\n")
 	(Scaling.straight_over(linear), Scaling.straight_over(sorting).len()) == ([], 1)
+}
+
+## A part's cost is the difference of its two mounts over the parts added.
+## A cost over the limit of its build fails, and a cost within it is a note.
+expect {
+	region = |name, allocs, bytes| "{\"id\":2,\"parent_id\":1,\"name\":\"${name}\",\"stats\":{\"allocs\":${allocs},\"reallocs\":0,\"requested_bytes\":${bytes},\"exit_live_bytes\":0}}"
+	report = "\"observations\":[${region("$property", "9", "9")},${region("mount element 32", "100", "1000")},${region("mount element 64", "164", "12200")}],\"diagnostics\":{\"regions\":[${region("mount element 32", "100", "1000")}]}"
+	general = Scaling.judge_mount({ lowering: "dev", build: "dev", report })
+	specialized = Scaling.judge_mount({ lowering: "speed", build: "speed", report })
+	general.notes == ["mount-cost element (dev): 2.0 allocations and 350.0 bytes each, of at most 2 and 473"] and specialized.notes.is_empty() and specialized.problems.first() == Ok("mount-cost element (speed): 2.0 allocations and 350.0 bytes each, of at most 0 and 185")
+}
+
+## A part that the report does not measure is a problem, not a pass.
+expect {
+	v = Scaling.judge_mount({ lowering: "dev", build: "dev", report: "" })
+	v.notes.is_empty() and v.problems.len() == Scaling.mount_limits.len()
 }

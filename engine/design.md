@@ -1439,6 +1439,46 @@ spec while holding or leaving the document while holding is a step error.
 `manualWork` and `manualIntervals` alone leave reports on the browser's
 frame schedule.
 
+### Cost of a mounted view
+
+A page is mounted from descriptions that are thrown away in the same turn, so
+what one view allocates is what a page of them allocates. The complexity
+budget below does not see it: a page grows in proportion to its views, however
+much each one asks for. These rules keep the cost of one view small.
+
+- **A name is one text and one word.** A name keeps whether it holds an ASCII
+  capital, which decides if an HTML element reads it in another case. An
+  ordinary name is therefore resolved without building it again. A namespace
+  or a prefix is boxed, because few names have one.
+- **An attribute is no wider than a fixed one, a name and a text.** Every
+  form takes the room of the widest, and authors copy lists of attributes as
+  they build them. A signal, a value paired with its handler and an edited
+  value are boxed. A handler is not, but what the few handlers of a shown
+  control hold more than the others is, so a handler is no wider than a
+  fixed attribute.
+- **An element keeps the list its author gave it.** Only an element with a
+  paired attribute gets a new list, where the pair is its value and its
+  handler.
+- **A check says what is wrong, and not where.** Only a refused element is
+  given a place, by whoever mounts it. A function that describes the place
+  would hold the whole description of every element that passes.
+- **An element's own lists are walked by position.** A `for` loop allocates
+  its iterator in a build of general functions, three for each element.
+- **A check walks a list only when it has to.** The handlers of an element
+  are compared when it has two or more, and the reports of its children are
+  collected when one of them has a range.
+- **The commands of an element, an attribute, a text and a listener are
+  written directly.** The other commands go through `emit_op`, whose `write` is a
+  value that a build of general functions allocates.
+
+`fuzz/mount-cost` mounts a page with fewer and with more of one part, and
+holds the allocations and requested bytes of each part added to a limit. A
+build of general functions (`--specialize=no`, the default of `dev` and
+`size`) boxes values that a specialized one passes directly, so each has
+limits of its own, in `Scaling.mount_limits`. A limit is not a known defect: a
+change that lands below one lowers it. The gate prints each cost beside its
+limit.
+
 ### Complexity budget
 
 The scaling claim must hold in the data structures. N is the total mounted

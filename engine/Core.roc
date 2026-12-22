@@ -1030,7 +1030,10 @@ Core := [].{
 	## `ctx`. Make one with `attr`, `attr_s`, `attr_presence`, `class`,
 	## `class_s`, `test_id`,
 	## `test_id_s`, `on`, `on_click`, `ref` or `ref_s`.
-	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Signal(ctx, [Absent, Present(Str)])), On(EventDecl, RoutedHandler(ctx)), KeyOn(EventDecl, RoutedHandler(ctx), Signal(ctx, Str)), ShownOn(U8, Signal(ctx, Str), HandlerOf(ctx, Bool), Str), Property(U8, Str), PropertyV(U8, Signal(ctx, Str)), Ref(Signal(ctx, Str))]
+	##
+	## What is wider than a fixed attribute is boxed: engine/design.md, "Cost
+	## of a mounted view".
+	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Box(Signal(ctx, [Absent, Present(Str)]))), On(EventDecl, RoutedHandler(ctx)), KeyOn(Box({ event : EventDecl, handler : RoutedHandler(ctx), keymap : Signal(ctx, Str) })), ShownOn(Box({ property : U8, value : Signal(ctx, Str), handler : HandlerOf(ctx, Bool), showing : Str })), Property(U8, Str), PropertyV(U8, Box(Signal(ctx, Str))), Ref(Box(Signal(ctx, Str)))]
 
 	## A piece of UI in context `ctx`: an element, a text node or a dynamic site
 	## (`state`, `derive`, `resource`, `when`, `switch`, `remount_on`, `each`,
@@ -1176,7 +1179,7 @@ Core := [].{
 					check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
 					(a, t) = alloc_id(tx2)
 					before = args.before
-					(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
+					(a, emit_text(t, { id: a, parent: args.parent, at: before }, ""))
 				}
 				var $om = Sig.empty
 				var $sm = Sig.empty
@@ -1428,7 +1431,7 @@ Core := [].{
 				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
 				(anchor, tx1) = alloc_id(tx)
 				before = args.before
-				tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, anchor), args.parent), before), ""))
+				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
 				c = (cond.read)(env)
 				elem = if (c) yes() else no()
 				(block, tx3) = mount_block(env, elem, args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
@@ -1458,7 +1461,7 @@ Core := [].{
 			|env, args, tx| {
 				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (placeholder anchor)" })
 				(anchor, tx1) = alloc_id(tx)
-				tx2 = emit_op(tx1, 10, |bytes| put_str(put_u32(put_u32(put_u32(bytes, anchor), args.parent), args.before), ""))
+				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: args.before }, "")
 				id = tx2.fx.startup.next
 				if id == 18446744073709551615 {
 					crash "resource_limit: placeholder lifetime address exhausted"
@@ -1491,7 +1494,7 @@ Core := [].{
 				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
 				(anchor, tx1) = alloc_id(tx)
 				before = args.before
-				tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, anchor), args.parent), before), ""))
+				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
 				k = switch_value(sel, cases, env, args.path)
 				(block, tx3) = mount_block(env, body(k), args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
 				reads = if (Sig.any_bit(args.cap)) args.cap else switch_reads(sel, cases, body, args.depth)
@@ -1526,7 +1529,7 @@ Core := [].{
 				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
 				(anchor, tx1) = alloc_id(tx)
 				before = args.before
-				tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, anchor), args.parent), before), ""))
+				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
 				k = (key.read)(env)
 				(block, tx3) = mount_block(env, body(), args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
 				reads = if (Sig.any_bit(args.cap)) args.cap else Sig.mask_or(eff_mask(key), block.reads)
@@ -2253,14 +2256,7 @@ Core := [].{
 	element_named : Web.Tag, List(Attr(ctx)), List(Elem(ctx)) -> Elem(ctx)
 	element_named = |tag, attrs, kids| Element(
 		{ name: tag, container: Children },
-		attrs.fold(
-			[],
-			|out, attribute| match attribute {
-				KeyOn(key_event, handler, keymap) => out.concat([PropertyV(if (key_event.event == "keydown") 4 else 5, keymap), On(key_event, handler)])
-				ShownOn(index, value, handler, showing) => out.concat([PropertyV(index, value), attach_open(index, showing, handler)])
-				_ => out.append(attribute)
-			},
-		),
+		if (attrs.any(is_pair)) attrs.fold(List.with_capacity(attrs.len() + 1), unpaired) else attrs,
 		kids,
 	)
 
@@ -2276,11 +2272,13 @@ Core := [].{
 				Static(_, html) => Property(8, html)
 				Dyn(_, value) => PropertyV(
 					8,
-					value.map(
-						|presence| match presence {
-							Present(html) => html
-							Absent => crash "internal: Html.unsafe_html requires present content"
-						},
+					Box.box(
+						Box.unbox(value).map(
+							|presence| match presence {
+								Present(html) => html
+								Absent => crash "internal: Html.unsafe_html requires present content"
+							},
+						),
 					),
 				)
 				_ => crash "internal: Html.unsafe_html content carrier"
@@ -2306,7 +2304,7 @@ Core := [].{
 	controlled_dialog : { label : Str, open : Signal(ctx, Bool), on_close : HandlerOf(ctx, Bool), modal : [Modal, NonModal], attrs : List(Attr(ctx)), children : List(Elem(ctx)) } -> Elem(ctx)
 	controlled_dialog = |props| Core.element(
 		"dialog",
-		[ShownOn(6, props.open.map(|open| if (!open) "hidden" else if (props.modal == Modal) "modal" else "open"), props.on_close, if (props.modal == Modal) "modal" else "open"), Core.attr("aria-label", props.label)].concat(props.attrs),
+		[ShownOn(Box.box({ property: 6, value: props.open.map(|open| if (!open) "hidden" else if (props.modal == Modal) "modal" else "open"), handler: props.on_close, showing: if (props.modal == Modal) "modal" else "open" })), Core.attr("aria-label", props.label)].concat(props.attrs),
 		[Core.when(props.open, || Fragment(props.children), || Fragment([]))],
 	)
 
@@ -2314,7 +2312,7 @@ Core := [].{
 	controlled_popover : { label : Str, open : Signal(ctx, Bool), on_toggle : HandlerOf(ctx, Bool), dismiss : [Auto, Manual], attrs : List(Attr(ctx)), children : List(Elem(ctx)) } -> Elem(ctx)
 	controlled_popover = |props| Core.element(
 		"div",
-		[Core.attr("popover", if (props.dismiss == Auto) "auto" else "manual"), ShownOn(7, props.open.map(|open| if (open) "true" else "false"), props.on_toggle, "true"), Core.attr("aria-label", props.label)].concat(props.attrs),
+		[Core.attr("popover", if (props.dismiss == Auto) "auto" else "manual"), ShownOn(Box.box({ property: 7, value: props.open.map(|open| if (open) "true" else "false"), handler: props.on_toggle, showing: "true" })), Core.attr("aria-label", props.label)].concat(props.attrs),
 		props.children,
 	)
 
@@ -2382,13 +2380,13 @@ Core := [].{
 		if resolved.namespace() != Explicit(Html) {
 			return Unclaimed
 		}
-		for index in [1.U8, 2] {
-			row = property_row(index)
-			if row.elements.contains(resolved.local()) and ordinary_attribute_is(attribute, row.name) {
-				return Claimed(row.name)
-			}
+		if property_claims(1, resolved, attribute) {
+			Claimed(property_row(1).name)
+		} else if property_claims(2, resolved, attribute) {
+			Claimed(property_row(2).name)
+		} else {
+			Unclaimed
 		}
-		Unclaimed
 	}
 
 	## One ordinary attribute reader with an explicitly checked name.
@@ -2409,7 +2407,7 @@ Core := [].{
 		if Core.attribute_reserved(name) {
 			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
 		}
-		Dyn(name, value)
+		Dyn(name, Box.box(value))
 	}
 
 	## A static `class` attribute.
@@ -2586,7 +2584,7 @@ Core := [].{
 
 	## Follow a signal with a property, pruning equal encoded values at its hole.
 	prop_s : Prop(a), Signal(ctx, a) -> Attr(ctx)
-	prop_s = |{ index, encode }, value| PropertyV(index, value.map(encode))
+	prop_s = |{ index, encode }, value| PropertyV(index, Box.box(value.map(encode)))
 
 	## Listen for a text event with no synchronous browser policy.
 	on : Str, Handler(ctx) -> Attr(ctx)
@@ -2659,13 +2657,13 @@ Core := [].{
 	## among live elements and released with the element. An empty name names
 	## nothing. Use `ref_s` when the name depends on a signal or row key.
 	ref : Str -> Attr(ctx)
-	ref = |name| Ref(Core.const(name))
+	ref = |name| Ref(Box.box(Core.const(name)))
 
 	## Name this element from a signal, including a row key. An empty name
 	## registers nothing; two live elements with one name are a contract error
 	## checked at the end of the turn. Changing a name emits no DOM command.
 	ref_s : Signal(ctx, Str) -> Attr(ctx)
-	ref_s = |value| Ref(value)
+	ref_s = |value| Ref(Box.box(value))
 
 	## Receive the click's modifiers and nearest link facts captured at dispatch.
 	on_click : HandlerOf(ctx, Click) -> Attr(ctx)
@@ -3624,8 +3622,14 @@ expect {
 }
 
 ## A handler in a mounted block has already fixed its payload kind. It
-## decodes once at this boundary and then calls its typed handler.
-RoutedHandler(ctx) : { run : (ctx, Payload, List(U32) -> (ctx, Sig.Wrote)), echo : [NoEcho, Echo({ property : U8, hole : U64, showing : Str })] }
+## decodes once at this boundary and then calls its typed handler. Few
+## handlers have an echo, so it is boxed: a handler takes no more room in a
+## list of attributes than a fixed attribute.
+RoutedHandler(ctx) : { run : (ctx, Payload, List(U32) -> (ctx, Sig.Wrote)), echo : [NoEcho, Echo(Box(Echo))] }
+
+## The property that a control has already changed when its event arrives,
+## and the hole that holds it.
+Echo : { property : U8, hole : U64, showing : Str }
 
 EventDecl : { event : Str, kind : U8, policies : U32 }
 
@@ -3633,8 +3637,30 @@ EventDecl : { event : Str, kind : U8, policies : U32 }
 attach_open : U8, Str, Core.HandlerOf(ctx, Bool) -> Core.Attr(ctx)
 attach_open = |property, showing, { run }| On(
 	{ event: if (property == 6) "close" else "toggle", kind: 5, policies: 0 },
-	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site), Site(site)), echo: Echo({ property, hole: 0, showing }) },
+	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site), Site(site)), echo: Echo(Box.box({ property, hole: 0, showing })) },
 )
+
+## Whether an attribute is a value paired with a handler, which an element
+## holds as two attributes.
+is_pair : Core.Attr(ctx) -> Bool
+is_pair = |attribute| match attribute {
+	KeyOn(_) | ShownOn(_) => True
+	_ => False
+}
+
+## `attribute` at the end of `out`, a pair as its value and its handler.
+unpaired : List(Core.Attr(ctx)), Core.Attr(ctx) -> List(Core.Attr(ctx))
+unpaired = |out, attribute| match attribute {
+	KeyOn(pair) => {
+		{ event, handler, keymap } = Box.unbox(pair)
+		out.append(PropertyV(if (event.event == "keydown") 4 else 5, Box.box(keymap))).append(On(event, handler))
+	}
+	ShownOn(pair) => {
+		{ property, value, handler, showing } = Box.unbox(pair)
+		out.append(PropertyV(property, Box.box(value))).append(attach_open(property, showing, handler))
+	}
+	_ => out.append(attribute)
+}
 
 open_kind : Core.Kind(Bool)
 open_kind = {
@@ -3743,7 +3769,13 @@ pointer_kind = |event| {
 attach_key : Core.Signal(ctx, Core.Keymap), [Down, Up], Bool, Bool, Core.HandlerOf(ctx, Core.Key) -> Core.Attr(ctx)
 attach_key = |map, phase, stop, document, handler| {
 	{ run } = handler
-	KeyOn({ event: if (phase == Down) "keydown" else "keyup", kind: 4, policies: (if (stop) 2.U32 else 0).bitwise_or(if (document) 16 else 0) }, { run: |env, payload, site| run(env, (key_kind.decode)(payload, site), Site(site)), echo: NoEcho }, map.map(encode_keymap))
+	KeyOn(
+		Box.box({
+			event: { event: if (phase == Down) "keydown" else "keyup", kind: 4, policies: (if (stop) 2.U32 else 0).bitwise_or(if (document) 16 else 0) },
+			handler: { run: |env, payload, site| run(env, (key_kind.decode)(payload, site), Site(site)), echo: NoEcho },
+			keymap: map.map(encode_keymap),
+		}),
+	)
 }
 
 ## Serialize only through the internal attach path; apps cannot inspect this encoding.
@@ -3860,7 +3892,7 @@ protocol_handler = |_| { run: |context, _, _| (context, Sig.none) }
 protocol_policy : Core.Attr(ctx) -> U32
 protocol_policy = |attribute| match attribute {
 	On(declaration, _) => declaration.policies
-	KeyOn(declaration, _, _) => declaration.policies
+	KeyOn(pair) => Box.unbox(pair).event.policies
 	_ => crash "internal: protocol probe requires a listener"
 }
 
@@ -4321,6 +4353,20 @@ put_presence = |bytes, presence| match presence {
 emit_op : Tx, U8, (List(U8) -> List(U8)) -> Tx
 emit_op = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, op, write| { cmds: write(cmds.append(op)), next, free, routes, work: add_work(work, if (op == 21) 41 else if (op == 22) 42 else if (op == 23) 43 else if (op == 25) 46 else if (op == 26) 48 else if (op >= 28 and op <= 31) op.to_u64() + 21 else op.to_u64(), 1), paths, site_free, observations, fx, probe }
 
+## The commands that an element, an attribute, a text node and a listener are made of.
+## See engine/design.md, "Cost of a mounted view".
+emit_element : Tx, { id : U32, parent : U32, at : U32 }, Web.Tag, U8 -> Tx
+emit_element = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, { id, parent, at }, tag, container| { cmds: put_element_name(put_u32(put_u32(put_u32(cmds.append(8), id), parent), at), tag).append(container), next, free, routes, work: add_work(work, 8, 1), paths, site_free, observations, fx, probe }
+
+emit_attribute : Tx, U32, Web.AttrName, [Absent, Present(Str)] -> Tx
+emit_attribute = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, id, name, value| { cmds: put_presence(put_attribute_name(put_u32(cmds.append(9), id), name), value), next, free, routes, work: add_work(work, 9, 1), paths, site_free, observations, fx, probe }
+
+emit_text : Tx, { id : U32, parent : U32, at : U32 }, Str -> Tx
+emit_text = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, { id, parent, at }, value| { cmds: put_str(put_u32(put_u32(put_u32(cmds.append(10), id), parent), at), value), next, free, routes, work: add_work(work, 10, 1), paths, site_free, observations, fx, probe }
+
+emit_listener : Tx, { id : U32, handler : U32 }, EventDecl -> Tx
+emit_listener = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, { id, handler }, { event, kind, policies, .. }| { cmds: put_u32(put_str(put_u32(put_u32(cmds.append(11), id), handler), event).append(kind), policies), next, free, routes, work: add_work(work, 11, 1), paths, site_free, observations, fx, probe }
+
 ## Add `n` to work counter `i`.
 bump : Tx, U64, U64 -> Tx
 bump = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, i, n| { cmds, next, free, routes, work: add_work(work, i, n), paths, site_free, observations, fx, probe }
@@ -4343,6 +4389,13 @@ property_row = |index| match index {
 	7 => { name: "popover_shown", elements: [], counter: 0 }
 	8 => { name: "inner_html", elements: [], counter: 0 }
 	_ => crash "internal: unknown property row ${index.to_str()}"
+}
+
+## Whether the property of row `index` stands for this attribute on the element.
+property_claims : U8, Web.Tag, Web.AttrName -> Bool
+property_claims = |index, element, attribute| {
+	row = property_row(index)
+	ordinary_attribute_is(attribute, row.name) and row.elements.contains(element.local())
 }
 
 ## Only control properties have a dedicated counter; every property command
@@ -4746,16 +4799,37 @@ static_element_place = |root, ordinal, elem| match static_element_path(root, ord
 	Remaining(_) => crash "internal: rejected element has no static construction position"
 }
 
+## What a check found wrong with an element, in the words before and after
+## where the element is, which whoever mounts it adds.
+Refusal : { what : Str, then : Str }
+
+## Check an element, and answer what its children are inside.
+checked_element : Enclosing, Web.Tag, List(Attr(ctx)), List(Elem(ctx)) -> Try(Enclosing, Refusal)
+checked_element = |enclosing, tag, attrs, kids| {
+	context = child_enclosing(enclosing, tag)?
+	check_element_attrs(attrs, tag)?
+	check_reports(attrs, kids, tag)?
+	Ok(context)
+}
+
+## `checked_element` for an element of a row template, where a view that
+## reports to its parent is refused by its site.
+checked_row_element : Enclosing, Web.Tag, List(Attr(ctx)) -> Try(Enclosing, Refusal)
+checked_row_element = |enclosing, tag, attrs| {
+	context = child_enclosing(enclosing, tag)?
+	check_element_attrs(attrs, tag)?
+	Ok(context)
+}
+
 ## Reject element contracts before allocating its nodes: one handler per
 ## bare event type (no retired suffix, an invariant `Web.EventType`
 ## keeps), and properties used only on their
 ## declared elements without duplicates or claimed ordinary attributes.
 ## Both plain blocks and row templates use this construction-site check.
-check_element_attrs : List(Attr(ctx)), Web.Tag, Str, List(U32), (() -> Str) -> {}
-check_element_attrs = |attrs, resolved, placed, path, describe| {
+check_element_attrs : List(Attr(ctx)), Web.Tag -> Try({}, Refusal)
+check_element_attrs = |attrs, resolved| {
 	tag = resolved.local()
 	html = resolved.namespace() == Explicit(Html)
-	location = || "${placed} at site ${show_path(path)}${describe()}"
 	controlled = attrs.any(
 		|attribute| match attribute {
 			PropertyV(index, _) => index == 6 or index == 7
@@ -4765,9 +4839,9 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 	if controlled {
 		for attribute in attrs {
 			match attribute {
-				On(event, _) if event.event == "beforetoggle" => crash "contract: beforetoggle is not supported on a controlled shown element${location()}"
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => crash "contract: popover and closedby are not supported on a controlled dialog${location()}"
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => crash "contract: attribute open is owned by the controlled dialog${location()}"
+				On(event, _) if event.event == "beforetoggle" => return Err({ what: "contract: beforetoggle is not supported on a controlled shown element", then: "" })
+				Static(name, _) | Dyn(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => return Err({ what: "contract: popover and closedby are not supported on a controlled dialog", then: "" })
+				Static(name, _) | Dyn(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => return Err({ what: "contract: attribute open is owned by the controlled dialog", then: "" })
 				_ => {}
 			}
 		}
@@ -4790,49 +4864,56 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 				_ => False
 			},
 		) {
-			crash "contract: the controlled popover owns one static popover declaration${location()}"
+			return Err({ what: "contract: the controlled popover owns one static popover declaration", then: "" })
 		}
 	}
 	var $properties = []
-	for attribute in attrs {
-		match attribute {
+	var $handlers = 0.U64
+	var $at = 0.U64
+	while $at < attrs.len() {
+		match attrs.get($at) ?? crash "internal: check_element_attrs" {
 			On(declaration, _) => {
+				$handlers = $handlers + 1
 				# Cannot occur: every public text handler takes a Web.EventType,
 				# whose from_str and from_quote refuse these names, and the
 				# platform's own handlers name neither.
 				if declaration.kind == 1 and (declaration.event == "keydown" or declaration.event == "keyup") {
-					crash "internal: check_element_attrs: a text handler on ${declaration.event}${location()}; Web.EventType refuses it"
+					return Err({ what: "internal: check_element_attrs: a text handler on ${declaration.event}", then: "; Web.EventType refuses it" })
 				}
 				if declaration.event.ends_with(":prevent") or declaration.event.ends_with(":files") {
-					crash "internal: check_element_attrs: a retired event suffix in \"${declaration.event}\"${location()}; Web.EventType refuses it"
+					return Err({ what: "internal: check_element_attrs: a retired event suffix in \"${declaration.event}\"", then: "; Web.EventType refuses it" })
 				}
 			}
 			Property(index, _) | PropertyV(index, _) => {
 				row = property_row(index)
 				if !row.elements.is_empty() and (!html or !row.elements.contains(tag)) {
-					crash "contract: property \"${row.name}\" is not allowed on <${tag}>${location()}"
+					return Err({ what: "contract: property \"${row.name}\" is not allowed on <${tag}>", then: "" })
 				}
 				if $properties.contains(index) {
-					crash "contract: property \"${row.name}\" is declared twice on <${tag}>${location()}"
+					return Err({ what: "contract: property \"${row.name}\" is declared twice on <${tag}>", then: "" })
 				}
 				$properties = $properties.append(index)
 			}
 			Static(name, _) | Dyn(name, _) => {
 				effective = resolve_attribute(name, resolved)
 				if Core.attribute_reserved(effective) {
-					crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport${location()}"
+					return Err({ what: "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport", then: "" })
 				}
 				match Core.attribute_claim(resolved, effective) {
-					Claimed(_) => crash "contract: attribute \"${name.text()}\" on <${tag}> is claimed by a property${location()}; use prop or prop_s"
+					Claimed(_) => return Err({ what: "contract: attribute \"${name.text()}\" on <${tag}> is claimed by a property", then: "; use prop or prop_s" })
 					Unclaimed => {}
 				}
 			}
 			_ => {}
 		}
+		$at = $at + 1
+	}
+	if $handlers < 2 {
+		return Ok({})
 	}
 	match twice_handled(attrs) {
-		Ok(ev) => crash "contract: two handlers for the \"${ev}\" event on one <${tag}>${location()}: an element takes one handler per event; run both from one with Handler.also"
-		Err(Distinct) => {}
+		Ok(ev) => Err({ what: "contract: two handlers for the \"${ev}\" event on one <${tag}>", then: ": an element takes one handler per event; run both from one with Handler.also" })
+		Err(Distinct) => Ok({})
 	}
 }
 
@@ -4841,24 +4922,27 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 ## it too when anything else sets the attribute a view names its order in:
 ## the page would send back a number that is not that view's, and its ranges
 ## would never be answered.
-check_reports : List(Attr(ctx)), List(Elem(ctx)), Web.Tag, List(U32), (() -> Str) -> {}
-check_reports = |attrs, kids, tag, path, describe| {
+check_reports : List(Attr(ctx)), List(Elem(ctx)), Web.Tag -> Try({}, Refusal)
+check_reports = |attrs, kids, tag| {
+	ranged = kids.any(
+		|kid| match kid {
+			Reporting(boxed, _) => Box.unbox(boxed).ranges != Unheard
+			_ => False
+		},
+	)
+	if !ranged {
+		return Ok({})
+	}
 	var $reports = []
-	var $ranged = False
 	for kid in kids {
 		match kid {
 			Reporting(boxed, _) => {
-				report = Box.unbox(boxed)
-				$ranged = $ranged or report.ranges != Unheard
-				$reports = $reports.append(report)
+				$reports = $reports.append(Box.unbox(boxed))
 			}
 			_ => {}
 		}
 	}
-	if !$ranged {
-		return {}
-	}
-	location = || "on one <${tag.local()}> at site ${show_path(path)}${describe()}"
+	element = "on one <${tag.local()}>"
 	var $heard = []
 	var $orders = []
 	var $others = []
@@ -4884,7 +4968,7 @@ check_reports = |attrs, kids, tag, path, describe| {
 			Unheard => {}
 			Heard({ event, order }) => {
 				if $heard.contains(event) {
-					crash "contract: two handlers for the \"${event}\" event ${location()}: a view's `ranges` handles it, so nothing else on its parent element can"
+					return Err({ what: "contract: two handlers for the \"${event}\" event ${element}", then: ": a view's `ranges` handles it, so nothing else on its parent element can" })
 				}
 				$heard = $heard.append(event)
 				$orders = $orders.append(resolve_attribute(order, tag))
@@ -4893,10 +4977,36 @@ check_reports = |attrs, kids, tag, path, describe| {
 	}
 	for order in $orders {
 		if $others.contains(order) or $orders.keep_if(|other| other == order).len() > 1 {
-			crash "contract: the attribute ${Str.inspect(order.text())} is set twice ${location()}: a view's `ranges` names its order in it, so nothing else on its parent element can set it"
+			return Err({ what: "contract: the attribute ${Str.inspect(order.text())} is set twice ${element}", then: ": a view's `ranges` names its order in it, so nothing else on its parent element can set it" })
 		}
 	}
-	{}
+	Ok({})
+}
+
+## Each refusal says what is wrong in the words before and after the place.
+expect {
+	says = |tag, attrs| {
+		name = resolve_element(Web.Tag.from_str(tag) ?? crash "internal: Core.expect: test tag", root_enclosing)
+		match checked_element(root_enclosing, name, attrs, []) {
+			Ok(_) => "accepted"
+			Err({ what, then }) => "${what} HERE${then}"
+		}
+	}
+	handler = protocol_handler({})
+	[
+		says("p", [Core.attr("CLASS", "a"), Core.on("click", handler)]),
+		says("input", [Core.attr("VALUE", "a")]),
+		says("p", [Property(1, "a")]),
+		says("input", [Property(1, "a"), Property(1, "b")]),
+		says("p", [Core.on("click", handler), Core.on("click", handler)]),
+	]
+		== [
+			"accepted",
+			"contract: attribute \"VALUE\" on <input> is claimed by a property HERE; use prop or prop_s",
+			"contract: property \"value\" is not allowed on <p> HERE",
+			"contract: property \"value\" is declared twice on <input> HERE",
+			"contract: two handlers for the \"click\" event on one <p> HERE: an element takes one handler per event; run both from one with Handler.also",
+		]
 }
 
 ## Mount one authored node into the block. The block is taken apart with
@@ -4941,9 +5051,10 @@ mount_element : Block(ctx), ctx, Elem(ctx), Elem(ctx), { name : Web.Tag, contain
 mount_element = |block, env, root_elem, elem, authored, attrs, kids, depth, path, parent, at, top, scope, tx| {
 	tag = resolve_element(authored.name, scope.enclosing)
 	container = checked_container(tag, authored.container)
-	children_context = child_enclosing(scope.enclosing, { name: tag, site: path, placement: "", describe: || static_element_place(root_elem, block.nodes.len(), elem) })
-	check_element_attrs(attrs, tag, "", path, || static_element_place(root_elem, block.nodes.len(), elem))
-	check_reports(attrs, kids, tag, path, || static_element_place(root_elem, block.nodes.len(), elem))
+	children_context = match checked_element(scope.enclosing, tag, attrs, kids) {
+		Ok(context) => context
+		Err({ what, then }) => crash "${what} at site ${show_path(path)}${static_element_place(root_elem, block.nodes.len(), elem)}${then}"
+	}
 	if tx.fx.startup.pending {
 		problem = initial_attribute_problem(tag, attrs)
 		if !problem.is_empty() {
@@ -4957,20 +5068,26 @@ mount_element = |block, env, root_elem, elem, authored, attrs, kids, depth, path
 		}
 	}
 	(id, tx1) = alloc_id(tx)
-	tx2 = emit_op(tx1, 8, |c| put_element_name(put_u32(put_u32(put_u32(c, id), parent), at), tag).append(container))
+	tx2 = emit_element(tx1, { id, parent, at }, tag, container)
 	var $b = add_node(block, id, top)
 	var $t = tx2
 	value_control = declares_value(attrs)
-	for attr in attrs {
+	var $at = 0.U64
+	while $at < attrs.len() {
+		attr = attrs.get($at) ?? crash "internal: mount_element: attribute"
 		(b2, t2) = mount_attr($b, env, attr, id, path, value_control, tag, $t)
 		$b = b2
 		$t = t2
+		$at = $at + 1
 	}
 	kid_sole = kids.len() == 1
-	for kid in kids {
+	$at = 0
+	while $at < kids.len() {
+		kid = kids.get($at) ?? crash "internal: mount_element: child"
 		(b3, t3) = mount_elem($b, env, root_elem, kid, depth, path, id, 0, False, kid_sole, { ..scope, enclosing: children_context }, $t)
 		$b = b3
 		$t = t3
+		$at = $at + 1
 	}
 	($b, $t)
 }
@@ -4987,44 +5104,54 @@ mount_text : Block(ctx), Str, List(U32), U32, U32, Bool, Scope, Tx -> (Block(ctx
 mount_text = |block, s, path, parent, at, top, scope, tx| {
 	check_construction_text(scope.enclosing.construction, { value: s, site: path, placement: "" })
 	(id, tx1) = alloc_id(tx)
-	tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, id), parent), at), s))
+	tx2 = emit_text(tx1, { id, parent, at }, s)
 	(add_node(block, id, top), tx2)
 }
 
 mount_text_v : Block(ctx), ctx, Signal(ctx, Str), List(U32), U32, U32, Bool, Scope, Tx -> (Block(ctx), Tx)
 mount_text_v = |block, env, v, path, parent, at, top, scope, tx| {
-	check_text_hole(scope.enclosing.construction, { varies: Sig.any_bit(eff_mask(v)), site: path, placement: "" })
+	mask = eff_mask(v)
+	varies = Sig.any_bit(mask)
+	check_text_hole(scope.enclosing.construction, { varies, site: path, placement: "" })
 	(id, tx1) = alloc_id(tx)
-	read = checked_text_read(v.read, { context: scope.enclosing.construction, site: path, placement: "" })
+	read = v.read
 	s = read(env)
-	tx2 = emit_op(count_evals(tx1, 1), 10, |c| put_str(put_u32(put_u32(put_u32(c, id), parent), at), s))
+	# A hole that varies is checked for any text above. Another holds this
+	# text for as long as it is mounted.
+	if !varies {
+		check_construction_text(scope.enclosing.construction, { value: s, site: path, placement: "" })
+	}
+	tx2 = emit_text(count_evals(tx1, 1), { id, parent, at }, s)
 	b1 = add_node(block, id, top)
-	(add_hole(b1, { node: id, mask: eff_mask(v), attr: NoAttribute, reference: NotReference, property: 0, read: |context| Present(read(context)), last: Present(s), dirty: False }), tx2)
+	(add_hole(b1, { node: id, mask, attr: NoAttribute, reference: NotReference, property: 0, read: |context| Present(read(context)), last: Present(s), dirty: False }), tx2)
 }
 
 mount_attr : Block(ctx), ctx, Attr(ctx), U32, List(U32), Bool, Web.Tag, Tx -> (Block(ctx), Tx)
 mount_attr = |block, env, attr, id, path, value_control, element_name, tx| {
 	match attr {
-		KeyOn(_, _, _) | ShownOn(_, _, _, _) => crash "internal: paired declaration was not lowered by element"
+		KeyOn(_) | ShownOn(_) => crash "internal: paired declaration was not lowered by element"
 		Static(authored, value) => {
 			name = resolve_attribute(authored, element_name)
-			(block, emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, id), name), Present(value))))
+			(block, emit_attribute(tx, id, name, Present(value)))
 		}
-		Dyn(authored, v) => {
+		Dyn(authored, held) => {
+			v = Box.unbox(held)
 			name = resolve_attribute(authored, element_name)
 			read = v.read
 			value = read(env)
-			tx1 = emit_op(count_evals(tx, 1), 9, |c| put_presence(put_attribute_name(put_u32(c, id), name), value))
+			tx1 = emit_attribute(count_evals(tx, 1), id, name, value)
 			(add_hole(block, { node: id, mask: eff_mask(v), attr: Attribute(name), reference: NotReference, property: 0, read, last: value, dirty: False }), tx1)
 		}
 		Property(index, value) => (block, emit_op(count_property(tx, index), 21, |commands| put_str(put_u32(commands, id).append(index), value)))
-		PropertyV(index, value) => {
+		PropertyV(index, held) => {
+			value = Box.unbox(held)
 			encoded = (value.read)(env)
 			next = shown_fact(emit_op(count_property(count_evals(tx, 1), index), 21, |commands| put_str(put_u32(commands, id).append(index), encoded)), id, 256, index, encoded)
 			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: NotReference, property: index, read: |context| Present((value.read)(context)), last: Present(encoded), dirty: False }), next)
 		}
 		On(ev, handler) => mount_handler(block, ev, handler, id, path, tx)
-		Ref(value) => {
+		Ref(held) => {
+			value = Box.unbox(held)
 			ref_path = path.append(block.holes.len().to_u32_wrap())
 			name = (value.read)(env)
 			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: Reference(ref_path, value_control), property: 0, read: |context| Present((value.read)(context)), last: Present(name), dirty: False }), with_fx(count_evals(tx, 1), |fx| add_ref(fx, { name, node: id, path: ref_path, value_control })))
@@ -5047,7 +5174,7 @@ mount_handler = |block, ev, handler, id, path, tx| {
 	} else tx
 	h = block.handlers.len().to_u32_wrap()
 	registered = if (ev.kind == 7 or ev.kind == 8) observe_node(tx0, id) else tx0
-	tx1 = emit_op(registered, 11, |c| put_u32(put_str(put_u32(put_u32(c, id), h), ev.event).append(ev.kind), ev.policies))
+	tx1 = emit_listener(registered, { id, handler: h }, ev)
 	(add_handler(block, bind_block_echo(handler, block.holes)), set_route(tx1, id, path, h))
 }
 
@@ -5168,7 +5295,7 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 					Reference(path, value_control) => with_fx(t1, |fx| add_ref(drop_name(fx, { node, name: observed_text(last), path }), { name: observed_text(v), node, path, value_control }))
 					NotReference => match attr {
 						NoAttribute => emit_op(t1, 12, |c| put_str(put_u32(c, node), observed_text(v)))
-						Attribute(name) => emit_op(t1, 9, |c| put_presence(put_attribute_name(put_u32(c, node), name), v))
+						Attribute(name) => emit_attribute(t1, node, name, v)
 					}
 				}
 				$holes = list.set(at, { node, mask: m, attr, reference, property, read, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
@@ -5227,7 +5354,8 @@ fire_leaf = |block, env, h, payload, site, tx| {
 		Ok(handler) => {
 			(block2, prepared, tx2) = match handler.echo {
 				NoEcho => (block, payload, tx)
-				Echo(echo) => {
+				Echo(boxed) => {
+					echo = Box.unbox(boxed)
 					open = (open_kind.decode)(payload, site)
 					value = if (open) echo.showing else if (echo.property == 6) "hidden" else "false"
 					{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
@@ -5248,12 +5376,13 @@ fire_leaf = |block, env, h, payload, site, tx| {
 bind_block_echo : RoutedHandler(ctx), List(Hole(ctx)) -> RoutedHandler(ctx)
 bind_block_echo = |handler, holes| match handler.echo {
 	NoEcho => handler
-	Echo(echo) => {
+	Echo(boxed) => {
+		echo = Box.unbox(boxed)
 		hole = holes.last() ?? crash "internal: shown handler needs its property"
 		if hole.property != echo.property {
 			crash "internal: shown handler and property disagree"
 		}
-		{ ..handler, echo: Echo({ ..echo, hole: holes.len() - 1 }) }
+		{ ..handler, echo: Echo(Box.box({ ..echo, hole: holes.len() - 1 })) }
 	}
 }
 
@@ -5261,12 +5390,13 @@ bind_block_echo = |handler, holes| match handler.echo {
 bind_row_echo : RoutedHandler(ctx), List(RHole(ctx)) -> RoutedHandler(ctx)
 bind_row_echo = |handler, holes| match handler.echo {
 	NoEcho => handler
-	Echo(echo) => {
+	Echo(boxed) => {
+		echo = Box.unbox(boxed)
 		hole = holes.last() ?? crash "internal: shown row handler needs its property"
 		if hole.property != echo.property {
 			crash "internal: shown row handler and property disagree"
 		}
-		{ ..handler, echo: Echo({ ..echo, hole: holes.len() - 1 }) }
+		{ ..handler, echo: Echo(Box.box({ ..echo, hole: holes.len() - 1 })) }
 	}
 }
 
@@ -6196,8 +6326,10 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 		Element(authored, attrs, kids) => {
 			tag = resolve_element(authored.name, enclosing)
 			container = checked_container(tag, authored.container)
-			children_context = child_enclosing(enclosing, { name: tag, site, placement: placed, describe: || element_place(elem, path.map(|step| step.index.to_u64())) })
-			check_element_attrs(attrs, tag, placed, site, || element_place(elem, path.map(|step| step.index.to_u64())))
+			children_context = match checked_row_element(enclosing, tag, attrs) {
+				Ok(context) => context
+				Err({ what, then }) => crash "${what}${placed} at site ${show_path(site)}${element_place(elem, path.map(|step| step.index.to_u64()))}${then}"
+			}
 			value_control = declares_value(attrs)
 			var $nstatic = 0.U64
 			for a0 in attrs {
@@ -6226,11 +6358,12 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			var $ncols = ncols
 			for a in attrs {
 				match a {
-					KeyOn(_, _, _) | ShownOn(_, _, _, _) => crash "internal: paired declaration was not lowered by element"
+					KeyOn(_) | ShownOn(_) => crash "internal: paired declaration was not lowered by element"
 					Static(name, value) => {
 						$tree = put_str(put_attribute_name($tree, resolve_attribute(name, tag)), value)
 					}
-					Dyn(name, v) => {
+					Dyn(name, held) => {
+						v = Box.unbox(held)
 						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
@@ -6242,7 +6375,8 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 						$holes = r.holes
 						$ncols = r.ncols
 					}
-					PropertyV(index, value) => {
+					PropertyV(index, held) => {
+						value = Box.unbox(held)
 						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: value.map(|encoded| Present(encoded)), extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
@@ -6254,7 +6388,8 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
 						$handlers = $handlers.append(bound)
 					}
-					Ref(value) => {
+					Ref(held) => {
+						value = Box.unbox(held)
 						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 5, value: value.map(|encoded| Present(encoded)), extra: put_path([], 5, path), counter: if (value_control) 1 else 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
@@ -6493,7 +6628,8 @@ clear_row_echo = |pending, slot| match pending {
 row_echo : Cols(r, item), Plan(r), U32, RoutedHandler(r), Payload, List(U32), Tx -> (Cols(r, item), Payload, Tx)
 row_echo = |cols, plan, slot, handler, payload, path, tx| match handler.echo {
 	NoEcho => (cols, payload, tx)
-	Echo(echo) => {
+	Echo(boxed) => {
+		echo = Box.unbox(boxed)
 		open = (open_kind.decode)(payload, path)
 		value = if open {
 			echo.showing
@@ -7656,7 +7792,7 @@ view_site = |source, parts, template| reporting(
 					check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
 					(a, t) = alloc_id(tx2)
 					before = args.before
-					(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
+					(a, emit_text(t, { id: a, parent: args.parent, at: before }, ""))
 				}
 				var $om = Sig.empty
 				var $sm = Sig.empty
@@ -7771,7 +7907,7 @@ view_count = |shows, parent, count, tx| {
 	}
 	match counted {
 		Uncounted => tx
-		Counted(name) => emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, parent), name), Present(count.to_str())))
+		Counted(name) => emit_attribute(tx, parent, name, Present(count.to_str()))
 	}
 }
 
@@ -7781,7 +7917,7 @@ view_order : Shows(ctx, q, k, v, tb, vw), U32, Tx -> Tx
 view_order = |shows, parent, tx| match shows.parts.report {
 	Ranging(boxed) => {
 		{ ranges, revision, .. } = Box.unbox(boxed)
-		emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, parent), ranges.order), Present(revision.to_str())))
+		emit_attribute(tx, parent, ranges.order, Present(revision.to_str()))
 	}
 	_ => tx
 }
@@ -8163,10 +8299,10 @@ elem_reads = |elem, depth| match elem {
 		for a in attrs {
 			match a {
 				Dyn(_, v) => {
-					$m = Sig.mask_or($m, eff_mask(v))
+					$m = Sig.mask_or($m, eff_mask(Box.unbox(v)))
 				}
 				PropertyV(_, v) | Ref(v) => {
-					$m = Sig.mask_or($m, eff_mask(v))
+					$m = Sig.mask_or($m, eff_mask(Box.unbox(v)))
 				}
 				_ => {}
 			}
@@ -10413,7 +10549,7 @@ expect {
 	h : Handler({})
 	h = { run: |e, _, _| (e, Sig.none) }
 	distinct : List(Attr({}))
-	distinct = [Core.on("click", h), Core.attr("class", "x"), Core.on("input", h), Ref(Core.const("r"))]
+	distinct = [Core.on("click", h), Core.attr("class", "x"), Core.on("input", h), Ref(Box.box(Core.const("r")))]
 	twice : List(Attr({}))
 	twice = [Core.on("click", h), Core.on("input", h), Core.attr_presence("title", Core.const(Present("t"))), Core.on("click", h)]
 	(twice_handled(distinct), twice_handled(twice)) == (Err(Distinct), Ok("click"))
@@ -11783,8 +11919,7 @@ resolve_element = |name, enclosing| match name.namespace() {
 	Inherit => {
 		namespace = if (name.local() == "svg") Svg else enclosing.raw_namespace
 		if namespace == Html {
-			local = ascii_name_lower(name.local())
-			(Web.Tag.from_str(local) ?? crash "internal: folded HTML name").in_namespace({ namespace: Html }) ?? crash "internal: unprefixed HTML name"
+			name.lowered().in_namespace({ namespace: Html }) ?? crash "internal: unprefixed HTML name"
 		} else {
 			# A colon in a raw name is local text, never a prefix (reference.md,
 			# "Browser names and methods"). A name the foreign empty-node factory
@@ -11797,14 +11932,14 @@ resolve_element = |name, enclosing| match name.namespace() {
 
 ## Descendants inherit the raw API's SVG/foreignObject rule. Actual parent
 ## identity stays available separately for literal placement checks.
-child_enclosing : Enclosing, { name : Web.Tag, site : List(U32), placement : Str, describe : () -> Str } -> Enclosing
-child_enclosing = |parent, { name, site, placement, describe }| {
+child_enclosing : Enclosing, Web.Tag -> Try(Enclosing, Refusal)
+child_enclosing = |parent, name| {
 	if name.namespace() == Inherit {
 		refusal = match name.in_namespace({ namespace: parent.raw_namespace }) {
 			Err(NotATag(note)) => note
 			Ok(_) => crash "internal: construction requires a resolved name"
 		}
-		crash "contract: raw <${name.text()}> cannot be created under <${parent.local}>: ${refusal}; write the name in lowercase starting with a letter, or qualify it with Web.Tag.in_namespace${placement} at site ${show_path(site)}${describe()}"
+		return Err({ what: "contract: raw <${name.text()}> cannot be created under <${parent.local}>: ${refusal}; write the name in lowercase starting with a letter, or qualify it with Web.Tag.in_namespace", then: "" })
 	}
 	construction = match ParsedHtml.RepairContext.child(
 		parent.construction,
@@ -11818,13 +11953,13 @@ child_enclosing = |parent, { name, site, placement, describe }| {
 		}),
 	) {
 		Ok(context) => context
-		Err(InvalidConstruction(error)) => crash "contract: ${construction_problem(error.problem)}${placement} at site ${show_path(site)}${describe()}"
+		Err(InvalidConstruction(error)) => return Err({ what: "contract: ${construction_problem(error.problem)}", then: "" })
 	}
 	namespace = match name.namespace() {
 		Explicit(value) => value
 		Inherit => crash "internal: child context requires a resolved element"
 	}
-	{ namespace, prefix: name.prefix(), local: name.local(), raw_namespace: if (namespace == Svg and name.local() != "foreignObject") Svg else Html, construction }
+	Ok({ namespace, prefix: name.prefix(), local: name.local(), raw_namespace: if (namespace == Svg and name.local() != "foreignObject") Svg else Html, construction })
 }
 
 ## Raw attributes follow HTML's ASCII name folding. Explicit qualification
@@ -11834,17 +11969,13 @@ resolve_attribute = |name, element| {
 	if name.is_qualified() {
 		return name
 	}
-	local = if (element.namespace() == Explicit(Html)) ascii_name_lower(name.local()) else name.local()
-	(Web.AttrName.from_str(local) ?? crash "internal: folded attribute name").in_namespace({ namespace: None }) ?? crash "internal: ordinary raw attribute name"
+	read = if (element.namespace() == Explicit(Html)) name.lowered() else name
+	read.in_namespace({ namespace: None }) ?? crash "internal: ordinary raw attribute name"
 }
 
 ## Only ordinary unnamespaced attributes can claim a control's HTML names.
 ordinary_attribute_is : Web.AttrName, Str -> Bool
 ordinary_attribute_is = |name, expected| name.namespace() == None and name.prefix() == Unprefixed and name.local() == expected
-
-## ASCII folding is construction work only; attribute values remain verbatim.
-ascii_name_lower : Str -> Str
-ascii_name_lower = |text| Str.from_utf8(text.to_utf8().map(|byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte)) ?? crash "internal: ASCII folding preserves UTF-8"
 
 ## A compact namespace tag followed by an exact URI for extensions. URI
 ## identity, not a catalogue entry or prefix, identifies the namespace.
@@ -11861,11 +11992,12 @@ put_namespace = |bytes, namespace| match namespace {
 ## Empty prefix means no prefix; a local colon remains local data.
 put_expanded_name : List(U8), Web.Namespace, Web.Prefix, Str -> List(U8)
 put_expanded_name = |bytes, namespace, prefix, local| {
-	written_prefix = match prefix {
-		Unprefixed => ""
-		Prefix(value) => value
+	placed = put_namespace(bytes, namespace)
+	prefixed = match prefix {
+		Unprefixed => put_u32(placed, 0)
+		Prefix(value) => put_str(placed, value)
 	}
-	put_str(put_str(put_namespace(bytes, namespace), written_prefix), local)
+	put_str(prefixed, local)
 }
 
 ## The emitted element name is resolved before this boundary; no receiver
@@ -12045,7 +12177,7 @@ expect {
 ## says. A name SVG's empty-node factory cannot keep stays unresolved, which
 ## child_enclosing refuses with the construction site.
 expect {
-	svg = child_enclosing(root_enclosing, { name: resolve_element(Web.Tag.from_str("svg")?, root_enclosing), site: [], placement: "", describe: || "" })
+	svg = child_enclosing(root_enclosing, resolve_element(Web.Tag.from_str("svg")?, root_enclosing))?
 	locals = ["xlink:x", "xml:foo", "xmlns:foo"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "internal: Core.expect: test: raw name", svg))
 	refused = [":foo", "Xlink:x", "_a:b"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "internal: Core.expect: test: raw name", svg))
 	locals.all(|name| name.namespace() == Explicit(Svg) and name.prefix() == Unprefixed and name.local().contains(":")) and refused.all(|name| name.namespace() == Inherit)

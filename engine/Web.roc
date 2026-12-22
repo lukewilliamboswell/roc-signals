@@ -79,17 +79,21 @@ Web := [].{
 	## An element name. Computed text checks DOM grammar; literals also use the
 	## parser's HTML and SVG vocabulary. Raw names inherit construction context;
 	## in_namespace supplies explicit namespace, prefix and local identity.
-	Tag :: { local : Str, namespace : [Inherit, Explicit(Namespace)], prefix : Prefix }.{
+	##
+	## `form` keeps the namespace of most elements in the tag, and boxes the
+	## rest, so that a name is one text and one word. `Lower` and `Cased` are
+	## raw names, and say if the text holds an ASCII capital.
+	Tag :: { local : Str, form : [Lower, Cased, InHtml, InSvg, Qualified(Box({ namespace : Namespace, prefix : Prefix }))] }.{
 
 		## Check an authored name without restricting unknown or custom elements.
 		from_str : Str -> Try(Tag, [NotATag(Str)])
 		from_str = |spelling| match spelling.to_utf8() {
 			[] => Err(NotATag("${Str.inspect(spelling)} is not an element name: a name must not be empty"))
 			[first, ..] if is_ascii_alpha(first) => if spelling.to_utf8().all(|byte| !is_ascii_whitespace(byte) and byte != 0 and byte != '/' and byte != '>') {
-				Ok(Tag.({ local: spelling, namespace: Inherit, prefix: Unprefixed }))
+				Ok(Tag.({ local: spelling, form: if (has_capital(spelling)) Cased else Lower }))
 			} else Err(NotATag("${Str.inspect(spelling)} is not an element name: it holds ASCII whitespace, NUL, / or >, which the DOM refuses"))
 			[first, ..] if first == ':' or first == '_' or first >= 128 => if spelling.to_utf8().all(|byte| is_ascii_alpha(byte) or (byte >= '0' and byte <= '9') or "-.:_".to_utf8().contains(byte) or byte >= 128) {
-				Ok(Tag.({ local: spelling, namespace: Inherit, prefix: Unprefixed }))
+				Ok(Tag.({ local: spelling, form: if (has_capital(spelling)) Cased else Lower }))
 			} else Err(NotATag("${Str.inspect(spelling)} is not an element name: after this initial character only letters, digits, -, ., :, _, and non-ASCII characters are allowed"))
 			_ => Err(NotATag("${Str.inspect(spelling)} is not an element name: an element's name starts with a letter, :, _, or a non-ASCII character"))
 		}
@@ -119,7 +123,7 @@ Web := [].{
 
 		## Recover the exact authored spelling for a boundary or an application log.
 		text : Tag -> Str
-		text = |Tag.(name)| written_name(name.local, name.prefix)
+		text = |name| written_name(name.local(), name.prefix())
 
 		## The local spelling, independent of a prefix. Raw HTML names may themselves
 		## contain a colon, which remains local text until explicitly qualified.
@@ -129,11 +133,27 @@ Web := [].{
 		## Whether construction inherits the raw svg/foreignObject context or
 		## uses an explicit namespace. Moving a drawn element never changes this.
 		namespace : Tag -> [Inherit, Explicit(Namespace)]
-		namespace = |Tag.(name)| name.namespace
+		namespace = |Tag.(name)| match name.form {
+			Lower | Cased => Inherit
+			InHtml => Explicit(Html)
+			InSvg => Explicit(Svg)
+			Qualified(held) => Explicit(Box.unbox(held).namespace)
+		}
 
 		## The explicitly supplied prefix; raw constructors supply none.
 		prefix : Tag -> Prefix
-		prefix = |Tag.(name)| name.prefix
+		prefix = |Tag.(name)| match name.form {
+			Qualified(held) => Box.unbox(held).prefix
+			_ => Unprefixed
+		}
+
+		## The name with its ASCII capitals in lower case, as HTML reads a raw
+		## one. A qualified name keeps its case.
+		lowered : Tag -> Tag
+		lowered = |Tag.(name)| match name.form {
+			Cased => Tag.({ local: Spelling.ascii_lower(name.local), form: Lower })
+			_ => Tag.(name)
+		}
 
 		## Qualify this local name with explicit namespace facts. This checks modern
 		## DOM name and reserved xml/xmlns rules, not XML QName vocabulary. Prefix
@@ -144,21 +164,40 @@ Web := [].{
 		in_namespace = |Tag.(name), props| {
 			ns = normalized_namespace(props.namespace)
 			selected_prefix = props.prefix
+			lower = match name.form {
+				Lower => True
+				_ => False
+			}
+			if lower and ns == Html and selected_prefix == Unprefixed {
+				# Nothing `check_qualified` refuses: only a capital beside a colon
+				# would be, and most elements are made here.
+				return Ok(Tag.({ local: name.local, form: InHtml }))
+			}
 			check_qualified(name.local, ns, selected_prefix, True).map_err(|note| NotATag(note))?
-			Ok(Tag.({ local: name.local, namespace: Explicit(ns), prefix: selected_prefix }))
+			form = match (ns, selected_prefix) {
+				(Html, Unprefixed) => InHtml
+				(Svg, Unprefixed) => InSvg
+				_ => Qualified(Box.box({ namespace: ns, prefix: selected_prefix }))
+			}
+			Ok(Tag.({ local: name.local, form }))
 		}
 
 		## Names compare by their local spelling, namespace selection and prefix.
-		is_eq : _
+		is_eq : Tag, Tag -> Bool
+		is_eq = |a, b| a.local() == b.local() and a.namespace() == b.namespace() and a.prefix() == b.prefix()
 	}
 
 	## An attribute name, unnamespaced until explicitly qualified. Its text alone
 	## never supplies a prefix or namespace.
-	AttrName :: { local : Str, namespace : Namespace, prefix : Prefix, exact : Bool }.{
+	##
+	## `form` is `Lower` or `Cased` for a raw name, which say if the text holds
+	## an ASCII capital. `Exact` is a name whose case is decided, with neither
+	## a namespace nor a prefix, and a name that has either boxes them.
+	AttrName :: { local : Str, form : [Lower, Cased, Exact, Qualified(Box({ namespace : Namespace, prefix : Prefix }))] }.{
 
 		## Check only the DOM grammar, including explicitly computed class names.
 		from_str : Str -> Try(AttrName, [NotAnAttribute(Str)])
-		from_str = |spelling| if (is_attribute(spelling)) Ok(AttrName.({ local: spelling, namespace: None, prefix: Unprefixed, exact: False })) else Err(NotAnAttribute("${Str.inspect(spelling)} is not a valid attribute local name"))
+		from_str = |spelling| if (is_attribute(spelling)) Ok(AttrName.({ local: spelling, form: if (has_capital(spelling)) Cased else Lower })) else Err(NotAnAttribute("${Str.inspect(spelling)} is not a valid attribute local name"))
 
 		## Literals check aria-* names against the parser's ARIA vocabulary and
 		## direct class and test-id names to their dedicated builders. An HTML
@@ -198,7 +237,7 @@ Web := [].{
 
 		## Recover the exact authored spelling for a boundary or an application log.
 		text : AttrName -> Str
-		text = |AttrName.(name)| written_name(name.local, name.prefix)
+		text = |name| written_name(name.local(), name.prefix())
 
 		## The local spelling used with its namespace to identify this attribute.
 		## An unqualified raw name retains its complete text, including any colon.
@@ -207,16 +246,33 @@ Web := [].{
 
 		## The explicit namespace, or None for ordinary raw attributes.
 		namespace : AttrName -> Namespace
-		namespace = |AttrName.(name)| name.namespace
+		namespace = |AttrName.(name)| match name.form {
+			Qualified(held) => Box.unbox(held).namespace
+			_ => None
+		}
 
 		## The explicit prefix retained when the attribute is set.
 		prefix : AttrName -> Prefix
-		prefix = |AttrName.(name)| name.prefix
+		prefix = |AttrName.(name)| match name.form {
+			Qualified(held) => Box.unbox(held).prefix
+			_ => Unprefixed
+		}
 
 		## Explicit qualification preserves exact local case. Raw names instead
 		## follow the eventual element's HTML attribute-name case folding.
 		is_qualified : AttrName -> Bool
-		is_qualified = |AttrName.(name)| name.exact
+		is_qualified = |AttrName.(name)| match name.form {
+			Lower | Cased => False
+			Exact | Qualified(_) => True
+		}
+
+		## The name with its ASCII capitals in lower case, as an HTML element
+		## reads a raw one. A qualified name keeps its case.
+		lowered : AttrName -> AttrName
+		lowered = |AttrName.(name)| match name.form {
+			Cased => AttrName.({ local: Spelling.ascii_lower(name.local), form: Lower })
+			_ => AttrName.(name)
+		}
 
 		## Qualify a local attribute name without guessing a namespace from its
 		## text. Checks DOM namespace pairings; values and vocabulary stay separate.
@@ -224,12 +280,18 @@ Web := [].{
 		in_namespace = |AttrName.(name), props| {
 			ns = normalized_namespace(props.namespace)
 			selected_prefix = props.prefix
+			if ns == None and selected_prefix == Unprefixed {
+				# `check_qualified` refuses no attribute without a namespace and
+				# a prefix, and most attributes are made here.
+				return Ok(AttrName.({ local: name.local, form: Exact }))
+			}
 			check_qualified(name.local, ns, selected_prefix, False).map_err(|note| NotAnAttribute(note))?
-			Ok(AttrName.({ local: name.local, namespace: ns, prefix: selected_prefix, exact: True }))
+			Ok(AttrName.({ local: name.local, form: Qualified(Box.box({ namespace: ns, prefix: selected_prefix })) }))
 		}
 
 		## Names compare local spelling, namespace, prefix and raw/exact construction intent.
-		is_eq : _
+		is_eq : AttrName, AttrName -> Bool
+		is_eq = |a, b| a.local() == b.local() and a.is_qualified() == b.is_qualified() and a.namespace() == b.namespace() and a.prefix() == b.prefix()
 	}
 
 	## An open event type for a text handler (`on`, `on_with`): any nonempty
@@ -276,6 +338,10 @@ Web := [].{
 
 is_ascii_alpha : U8 -> Bool
 is_ascii_alpha = |byte| (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z')
+
+## Whether an HTML element reads this name in another case.
+has_capital : Str -> Bool
+has_capital = |text| text.to_utf8().any(|byte| byte >= 'A' and byte <= 'Z')
 
 is_ascii_whitespace : U8 -> Bool
 is_ascii_whitespace = |byte| [9.U8, 10, 12, 13, 32].contains(byte)
@@ -495,6 +561,17 @@ xml_factory_uri = |uri| !uri.to_utf8().any(|byte| byte < 32 and byte != 9 and by
 expect {
 	name = Web.Tag.from_str("entry")?.in_namespace({ namespace: Uri("urn:entry"), prefix: Prefix("e") })?
 	name.local() == "entry" and name.text() == "e:entry" and name.prefix() == Prefix("e") and name.namespace() == Explicit(Uri("urn:entry"))
+}
+
+## Lower case is given to a raw name alone, and names are equal by what they
+## say and not by how they were made.
+expect {
+	raw = Web.AttrName.from_str("viewBox")?
+	exact = raw.in_namespace({ namespace: None })?
+	linked = Web.AttrName.from_str("Href")?.in_namespace({ namespace: Uri("urn:l"), prefix: Prefix("l") })?
+	tag = Web.Tag.from_str("DIV")?
+	html = tag.lowered().in_namespace({ namespace: Html })?
+	raw.lowered() == Web.AttrName.from_str("viewbox")? and exact.lowered() == exact and exact != raw and linked.lowered() == linked and linked == Web.AttrName.from_str("Href")?.in_namespace({ namespace: Uri("urn:l"), prefix: Prefix("l") })? and html == Web.Tag.from_str("div")?.in_namespace({ namespace: Html })? and html.lowered() == html and html != tag and html != Web.Tag.from_str("div")?.in_namespace({ namespace: Svg })?
 }
 
 ## A raw colon-bearing attribute never guesses XLink identity, while an
