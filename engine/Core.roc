@@ -1033,7 +1033,7 @@ Core := [].{
 	##
 	## What is wider than a fixed attribute is boxed: engine/design.md, "Cost
 	## of a mounted view".
-	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Box(Signal(ctx, [Absent, Present(Str)]))), On(EventDecl, RoutedHandler(ctx)), KeyOn(Box({ event : EventDecl, handler : RoutedHandler(ctx), keymap : Signal(ctx, Str) })), ShownOn(Box({ property : U8, value : Signal(ctx, Str), handler : HandlerOf(ctx, Bool), showing : Str })), Property(U8, Str), PropertyV(U8, Box(Signal(ctx, Str))), Ref(Box(Signal(ctx, Str)))]
+	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Box(Signal(ctx, [Absent, Present(Str)]))), On(EventDecl, RoutedHandler(ctx)), KeyOn(Box({ event : EventDecl, handler : RoutedHandler(ctx), keymap : Signal(ctx, Str) })), ShownOn(Box({ property : U8, value : Signal(ctx, Str), handler : HandlerOf(ctx, Bool), showing : Str })), EditedOn(Box({ name : Web.AttrName, value : Signal(ctx, Str), event : Str, shown : (Str -> Str), handler : HandlerOf(ctx, Str) })), Property(U8, Str), PropertyV(U8, Box(Signal(ctx, Str))), Ref(Box(Signal(ctx, Str)))]
 
 	## A piece of UI in context `ctx`: an element, a text node or a dynamic site
 	## (`state`, `derive`, `resource`, `when`, `switch`, `remount_on`, `each`,
@@ -2321,6 +2321,11 @@ Core := [].{
 	comment : Str -> Elem(ctx)
 	comment = |value| Comment(value)
 
+	## An attribute that is what a control shows and the user edits, with the
+	## event that reports an edit. See [Engine.attr_edited].
+	attr_edited : { name : Web.AttrName, value : Signal(ctx, Str), event : Str, shown : (Str -> Str), on_edit : HandlerOf(ctx, Str) } -> Attr(ctx)
+	attr_edited = |{ name, value, event: reported, shown, on_edit }| EditedOn(Box.box({ name, value, event: reported, shown, handler: on_edit }))
+
 	## Select an HTML template's inert content fragment for its authored children.
 	## The choice belongs to the description; ordinary element construction keeps
 	## ordinary children, even on a template. Name validation waits for resolution.
@@ -3507,7 +3512,7 @@ Mount(ctx) := [Mount((ctx, Args, Tx -> (Inst(ctx), Sig.Mask, Tx)))]
 ## the written layers below it (`Sig.at_state`). Each of them joined that
 ## pass if the pass reached its site; the walk refreshes, at its own site,
 ## each one the pass did not reach, and stops at the deepest of them.
-Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
+Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), TextState(Str), Activate(U64)]
 
 ## Whether a payload is a `Settle` walk, and if so whether it names a
 ## layer below index `depth`, so that it goes on past the state site there.
@@ -3625,7 +3630,7 @@ expect {
 ## decodes once at this boundary and then calls its typed handler. Few
 ## handlers have an echo, so it is boxed: a handler takes no more room in a
 ## list of attributes than a fixed attribute.
-RoutedHandler(ctx) : { run : (ctx, Payload, List(U32) -> (ctx, Sig.Wrote)), echo : [NoEcho, Echo(Box(Echo))] }
+RoutedHandler(ctx) : { run : (ctx, Payload, List(U32) -> (ctx, Sig.Wrote)), echo : [NoEcho, Echo(Box(Echo)), Edit(Box({ hole : U64, shown : (Str -> Str) }))] }
 
 ## The property that a control has already changed when its event arrives,
 ## and the hole that holds it.
@@ -3644,7 +3649,7 @@ attach_open = |property, showing, { run }| On(
 ## holds as two attributes.
 is_pair : Core.Attr(ctx) -> Bool
 is_pair = |attribute| match attribute {
-	KeyOn(_) | ShownOn(_) => True
+	KeyOn(_) | ShownOn(_) | EditedOn(_) => True
 	_ => False
 }
 
@@ -3659,7 +3664,37 @@ unpaired = |out, attribute| match attribute {
 		{ property, value, handler, showing } = Box.unbox(pair)
 		out.append(PropertyV(property, Box.box(value))).append(attach_open(property, showing, handler))
 	}
+	EditedOn(pair) => {
+		{ name, value, event, shown, handler: { run } } = Box.unbox(pair)
+		text = Box.box(value.map(|held| Present(held)))
+		edit = { run: |env, payload, site| run(env, (text_kind.decode)(payload, site), Site(site)), echo: Edit(Box.box({ hole: 0, shown })) }
+		out.append(Dyn(name, text)).append(On({ event, kind: text_kind.code, policies: edited_policy }, edit))
+	}
 	_ => out.append(attribute)
+}
+
+## Tells a host that its control shows an edit before the app hears of it, so
+## that no command after the event means the edit stands.
+edited_policy : U32
+edited_policy = 64
+
+## What a paired control shows once its event is reported: the hole that
+## holds it, and the event as its handler takes it. `Unpaired` for a handler
+## with no such hole.
+echo_of : RoutedHandler(ctx), Payload, List(U32) -> [Unpaired, Shows({ hole : U64, property : U8, value : Str, reported : Payload })]
+echo_of = |{ echo, .. }, payload, site| match echo {
+	NoEcho => Unpaired
+	Echo(boxed) => {
+		{ property, hole, showing } = Box.unbox(boxed)
+		open = (open_kind.decode)(payload, site)
+		value = if (open) showing else if (property == 6) "hidden" else "false"
+		Shows({ hole, property, value, reported: OpenState(open) })
+	}
+	Edit(boxed) => {
+		{ hole, shown } = Box.unbox(boxed)
+		text = (text_kind.decode)(payload, site)
+		Shows({ hole, property: 0, value: shown(text), reported: TextState(text) })
+	}
 }
 
 open_kind : Core.Kind(Bool)
@@ -3678,6 +3713,7 @@ text_kind : Core.Kind(Str)
 text_kind = {
 	code: 1,
 	decode: |payload, site| match payload {
+		TextState(text) => text
 		Ev(bytes) => Str.from_utf8(bytes) ?? crash "contract: text event payload is not UTF-8 at site ${show_path(site)}"
 		_ => crash "contract: event payload does not match text kind at site ${show_path(site)}"
 	},
@@ -5136,7 +5172,7 @@ mount_text_v = |block, env, v, path, parent, at, top, scope, tx| {
 mount_attr : Block(ctx), ctx, Attr(ctx), U32, List(U32), Bool, Web.Tag, Tx -> (Block(ctx), Tx)
 mount_attr = |block, env, attr, id, path, value_control, element_name, tx| {
 	match attr {
-		KeyOn(_) | ShownOn(_) => crash "internal: paired declaration was not lowered by element"
+		KeyOn(_) | ShownOn(_) | EditedOn(_) => crash "internal: paired declaration was not lowered by element"
 		Static(authored, value) => {
 			name = resolve_attribute(authored, element_name)
 			(block, emit_attribute(tx, id, name, Present(value)))
@@ -5359,17 +5395,14 @@ fire_leaf = |block, env, h, payload, site, tx| {
 	}
 	match block.handlers.get(h.to_u64()) {
 		Ok(handler) => {
-			(block2, prepared, tx2) = match handler.echo {
-				NoEcho => (block, payload, tx)
-				Echo(boxed) => {
-					echo = Box.unbox(boxed)
-					open = (open_kind.decode)(payload, site)
-					value = if (open) echo.showing else if (echo.property == 6) "hidden" else "false"
+			(block2, prepared, tx2) = match echo_of(handler, payload, site) {
+				Unpaired => (block, payload, tx)
+				Shows({ hole, property, value, reported }) => {
 					{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
-					{ list, prev } = holes.replace(echo.hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
+					{ list, prev } = holes.replace(hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
 					next = { ..prev, last: Present(value), dirty: True }
-					fact = shown_fact(tx, prev.node, 256, echo.property, value)
-					({ holes: list.set(echo.hole, next) ?? crash "internal: paired shown hole", handlers, children, child_facts, nodes, tops, reads, readers }, OpenState(open), { ..fact, observations: { ..fact.observations, echo: InBlock(echo.hole) } })
+					fact = shown_fact(tx, prev.node, 256, property, value)
+					({ holes: list.set(hole, next) ?? crash "internal: paired shown hole", handlers, children, child_facts, nodes, tops, reads, readers }, reported, { ..fact, observations: { ..fact.observations, echo: InBlock(hole) } })
 				}
 			}
 			(next, wrote) = (handler.run)(env, prepared, site)
@@ -5391,6 +5424,15 @@ bind_block_echo = |handler, holes| match handler.echo {
 		}
 		{ ..handler, echo: Echo(Box.box({ ..echo, hole: holes.len() - 1 })) }
 	}
+	Edit(boxed) => { ..handler, echo: Edit(Box.box({ ..Box.unbox(boxed), hole: holes.len() - 1 })) }
+}
+
+## The hole paired with a row's handler needs a column for what its control
+## shows, also when the app's value never changes and it would have none.
+keep_echo_column : List(RHole(ctx)), U64 -> (List(RHole(ctx)), U64)
+keep_echo_column = |holes, ncols| {
+	hole = holes.last() ?? crash "internal: paired row handler needs its hole"
+	if (hole.live) (holes, ncols) else (holes.drop_last(1).append({ ..hole, live: True, col: ncols }), ncols + 1)
 }
 
 ## Template handler metadata addresses its paired property directly, never by a scan.
@@ -5405,6 +5447,7 @@ bind_row_echo = |handler, holes| match handler.echo {
 		}
 		{ ..handler, echo: Echo(Box.box({ ..echo, hole: holes.len() - 1 })) }
 	}
+	Edit(boxed) => { ..handler, echo: Edit(Box.box({ ..Box.unbox(boxed), hole: holes.len() - 1 })) }
 }
 
 ## Forward the event to child `path[pos]`, which must exist.
@@ -6365,7 +6408,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			var $ncols = ncols
 			for a in attrs {
 				match a {
-					KeyOn(_) | ShownOn(_) => crash "internal: paired declaration was not lowered by element"
+					KeyOn(_) | ShownOn(_) | EditedOn(_) => crash "internal: paired declaration was not lowered by element"
 					Static(name, value) => {
 						$tree = put_str(put_attribute_name($tree, resolve_attribute(name, tag)), value)
 					}
@@ -6391,6 +6434,14 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 					}
 					On(ev, handler) => {
 						bound = bind_row_echo(handler, $holes)
+						match bound.echo {
+							NoEcho => {}
+							Echo(_) | Edit(_) => {
+								(kept, width) = keep_echo_column($holes, $ncols)
+								$holes = kept
+								$ncols = width
+							}
+						}
 						$htab = put_u32(put_str(put_path($htab, 3, path).append(narrow($handlers.len(), "event handler count")), ev.event).append(ev.kind), ev.policies)
 						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
 						$handlers = $handlers.append(bound)
@@ -6633,26 +6684,17 @@ clear_row_echo = |pending, slot| match pending {
 ## Record the browser fact before invoking the one typed handler. The row's
 ## ordinary dirty queue settles this one hole even when no layer was written.
 row_echo : Cols(r, item), Plan(r), U32, RoutedHandler(r), Payload, List(U32), Tx -> (Cols(r, item), Payload, Tx)
-row_echo = |cols, plan, slot, handler, payload, path, tx| match handler.echo {
-	NoEcho => (cols, payload, tx)
-	Echo(boxed) => {
-		echo = Box.unbox(boxed)
-		open = (open_kind.decode)(payload, path)
-		value = if open {
-			echo.showing
-		} else if echo.property == 6 {
-			"hidden"
-		} else {
-			"false"
-		}
+row_echo = |cols, plan, slot, handler, payload, path, tx| match echo_of(handler, payload, path) {
+	Unpaired => (cols, payload, tx)
+	Shows(echo) => {
 		hole = plan.holes.get(echo.hole) ?? crash "internal: Core.row_echo: paired row shown hole"
 		si = slot.to_u64()
 		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo: _, rnodes } = cols
 		{ list: columns, prev: column } = lasts.replace(hole.col, []) ?? crash "internal: Core.row_echo: paired row shown column"
-		lasts2 = columns.set(hole.col, column.set(si, Present(value)) ?? crash "internal: Core.row_echo: paired row shown slot") ?? crash "internal: Core.row_echo: paired row shown column"
+		lasts2 = columns.set(hole.col, column.set(si, Present(echo.value)) ?? crash "internal: Core.row_echo: paired row shown slot") ?? crash "internal: Core.row_echo: paired row shown column"
 		node = rnodes.get(si) ?? crash "internal: Core.row_echo: paired row node"
 		start = tx.observations.shown.len()
-		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, value)
+		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, echo.value)
 		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.row_echo: shown column"
 		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.row_echo: shown column"
 		dirty2 = if !Sig.any_bit(pend.get(si) ?? Sig.empty) {
@@ -6660,7 +6702,7 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match handler.echo {
 		} else {
 			dirty
 		}
-		({ items, keys, order, free, index, lasts: lasts2, kids, binds, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, OpenState(open), { ..t2, observations: { ..t2.observations, echo: InRow } })
+		({ items, keys, order, free, index, lasts: lasts2, kids, binds, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, echo.reported, { ..t2, observations: { ..t2.observations, echo: InRow } })
 	}
 }
 
@@ -13281,4 +13323,68 @@ expect {
 		cmds_nonempty: True,
 		settled: True,
 	}
+}
+
+## ------------------------------------------------------------------
+## An attribute paired with the event that edits it.
+
+## What one edit from `held` to `typed` is answered with, when the handler
+## stores `f(held, typed)`: in a block, inside a `when`, and in a row.
+edited_turns : (Str, Str -> Str), Str, Str -> List({ value : List(U8), evals : U64, settled : Bool })
+edited_turns = |f, held, typed| {
+	name = Web.AttrName.from_str("value") ?? crash "internal: Core.edited_turns: name"
+	pair = |value, on_edit| Core.element("ui-field", [Core.attr_edited({ name, value, event: "input", shown: |sent| sent, on_edit })], [])
+	field = |text| pair(text.signal(), text.set_value(f))
+	pages = [
+		{ view: Core.state(held, |text| Core.element("main", [], [field(text)])), node: 2 },
+		{ view: Core.state(held, |text| Core.element("main", [], [Core.when(Core.const(True), || field(text), || Core.text(""))])), node: 3 },
+		{ view: Core.state(held, |text| Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), |_| pair(text.signal().lift_row(), text.set_value(f).lift_row()))])), node: 2 },
+	]
+	pages.map(
+		|{ view, node }| {
+			(clean, _) = Core.take_cmds(Core.mount(view), [])
+			after = Core.event(clean, node, 0, typed)
+			(_, commands) = Core.take_cmds(after, [])
+			{ value: commands.drop_first(1), evals: Core.evals(after) - Core.evals(clean), settled: Core.settled(after).is_ok() }
+		},
+	)
+}
+
+## An edit the app stores as typed is answered with nothing, however long.
+expect {
+	long = Str.repeat("x", 64000)
+	[("a", "ab"), ("", Str.repeat("x", 1000)), ("", long), (long, "")].all(|(held, typed)| edited_turns(|_, sent| sent, held, typed).all(|answer| answer == { value: [], evals: 1, settled: True }))
+}
+
+## An edit the app changes, and one it refuses, are answered with one
+## command that holds the app's text, also when that text did not change.
+expect {
+	sent = |answers, text| answers.all(|{ value, evals, settled }| !value.is_empty() and value.take_last(text.count_utf8_bytes()) == text.to_utf8() and evals == 1 and settled)
+	sent(edited_turns(|_, typed| typed.trim(), "a", "a "), "a")
+		and sent(edited_turns(|held, _| held, "old", "old!"), "old")
+		and sent(edited_turns(|_, typed| "${typed}?", "a", "ab"), "ab?")
+}
+
+## An event that carries more than the text its control shows. The app counts
+## the edits beside the text: a count alone sends nothing, and a text it
+## changes is sent, whatever else the value holds.
+expect {
+	name = Web.AttrName.from_str("value")?
+	after_line = |sent| sent.split_first("\n").map_ok(|{ after, .. }| after) ?? ""
+	answer = |change| {
+		view = Core.state({ text: "first", count: 0.U64 }, |held| Core.element("main", [], [Core.element("ui-field", [Core.attr_edited({ name, value: held.signal().map(|{ text, .. }| text), event: "edit", shown: after_line, on_edit: held.set_value(|{ count, .. }, sent| { text: change(after_line(sent)), count: count + 1 }) })], [])]))
+		(clean, _) = Core.take_cmds(Core.mount(view), [])
+		(after, commands) = Core.take_cmds(Core.event(clean, 2, 0, "2,2\nab"), [])
+		(Str.from_utf8_lossy(commands.drop_first(1).take_last(2)), Core.settled(after).is_ok())
+	}
+	(answer(|text| text), answer(|_| "AB")) == (("", True), ("AB", True))
+}
+
+## A row's field whose value never changes still sends it back after an edit.
+expect {
+	name = Web.AttrName.from_str("value")?
+	row = |_| Core.element("ui-field", [Core.attr_edited({ name, value: Core.const("fixed"), event: "input", shown: |sent| sent, on_edit: { run: |env, _, _| (env, Sig.none) } })], [])
+	(clean, _) = Core.take_cmds(Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), row)])), [])
+	(after, commands) = Core.take_cmds(Core.event(clean, 2, 0, "typed"), [])
+	commands.take_last(5) == "fixed".to_utf8() and Core.settled(after).is_ok()
 }

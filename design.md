@@ -4542,6 +4542,12 @@ know nothing of the platform.
   them in its index. Every turn must draw the same bytes and evaluate as
   many closures on both, after another row is picked and after a popover's
   report is refused as well.
+- **Generated edits** (`fuzz/edited-fields`) type into fields paired with their
+  edit event: two on one cell, one on a state that comes and goes, and two in
+  each row of a table whose places are used again. The app stores, trims,
+  replaces or refuses each text. After every turn each field must show what
+  the app holds, also when a second edit was sent before the first was
+  answered.
 - **Generated structure** (`fuzz/structure`) decodes bytes into a site tree
   over every site kind, bounded in depth and size, and a session of clicks
   and timer and worker-job answers over it, so the settle check meets
@@ -6543,6 +6549,7 @@ from the event type or decided by an engine result.
 | 3 (`8`) | `paced` | Typed pointermove, scroll, size or seen is a report source with the identity defined above |
 | 4 (`16`) | `document` | Register a key-kind handler for document dispatch, owned by its declaring node |
 | 5 (`32`) | `ahead` | Seen observation uses both 100% margins |
+| 6 (`64`) | `edited` | Not of the Web platform, whose runtime refuses it: `Engine.attr_edited` on another host's own controls ([Edited attributes](engine/design.md#edited-attributes)) |
 
 `capture` is valid only for pointer-kind `pointerdown` and `paced` only
 for pointer-kind `pointermove` or the three layout kinds; `ahead` only for

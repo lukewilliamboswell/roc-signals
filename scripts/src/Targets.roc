@@ -33,6 +33,7 @@ Targets := [].{
 		{ name: "turns", main: "fuzz/turns/main.roc", property: "fuzz/turns/FuzzTurnsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "block-readers", main: "fuzz/block-readers/main.roc", property: "fuzz/block-readers/FuzzBlockReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "edited-fields", main: "fuzz/edited-fields/main.roc", property: "fuzz/edited-fields/FuzzEditedFieldsProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "markup", main: "fuzz/markup/main.roc", property: "fuzz/markup/FuzzMarkupProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "ingress-phases", main: "fuzz/ingress-phases/main.roc", property: "fuzz/ingress-phases/FuzzIngressPhasesProperty.roc", suite: "fuzz/ingress-phases/main.roc" },

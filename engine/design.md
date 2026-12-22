@@ -221,7 +221,7 @@ The static content of a site that draws no rows is flattened at mount into a
 *block*:
 
 - *holes* — dynamic text, attributes and element properties, each with its read signature, reader
-  and last observed value (emitted, or echoed by a controlled browser property);
+  and last observed value (emitted, or echoed by a controlled browser property or an edited attribute);
 - *reference holes* — named element addresses, whose signal updates the
   reference map without emitting a DOM command;
 - *handlers* — in mount order, so a handler number is a dense index;
@@ -248,6 +248,45 @@ the site: the runtime keeps one listener per event and element, so the
 second would be dropped without a word. Two things that must both happen are
 one handler made with `also` (see
 [Values, Handlers, and Coordinated State](#values-handlers-and-coordinated-state)).
+
+### Edited attributes
+
+A host's own control, such as a native text field, shows an edit before the
+app hears of it. `attr_edited({ name, value, event, shown, on_edit })`
+declares the attribute and the event as one pair, by the mechanism of a
+dialog's open state. When the event fires, the attribute's hole takes the
+text the control now shows, `shown` of the event's text, as its last value
+and is marked for one evaluation, before the handler runs. The ordinary pass
+then compares the app's text with it, whole: an equal text emits nothing, and
+a changed or refused one emits one `ATTR`, also when the app's text did not
+change. In a row the pair has a cache column even when its text never
+changes.
+
+The engine compares the text itself, and takes no key or hash in its place
+from the app. Two texts with one key would leave the control showing one
+while the app holds the other, and the comparison is small beside the decoding
+of the event.
+
+The host holds the other half of the contract. The listener's policies carry
+`edited` (64).
+
+- When the host sends the event, it takes the text it sent as the attribute's
+  value. No command back means that the edit stands.
+- Before it reads the control for an edit, it has applied the commands of
+  every turn that ran before, whatever began the turn: an earlier edit, a
+  timer or an answer. A host that can't leaves the attribute out of the
+  commands of each turn that ran before that control's latest edit, because
+  they are about a text the control no longer shows.
+- An event whose listener lacks the policy keeps the other meaning, and
+  silence restores the attribute. `attr_s` and `on` used apart send every
+  accepted edit back in full.
+
+The engine can't tell which attribute a control shows and which event reports
+it. A platform that pairs the wrong two gets a control that is not corrected.
+
+The Web platform does not export `attr_edited`. A browser input's text is the
+`value` property, whose writes the runtime defers while the control has focus
+and which `ApplyValue` re-applies, so its runtime must see each rendered value.
 
 ### The index of a block's readers
 
@@ -1501,6 +1540,7 @@ keys a turn wrote in a table.
 | A turn that writes J keys of a table read by `keyed_table` | J lookups in the site's index and at most J row evaluations when J is less than the rows drawn; otherwise O(W) evaluations that prune | a copy of the table or of an earlier set; a comparison of two sets; a pass over the table |
 | `when`/`switch` flip, `remount_on` key change | O(disposed + mounted subtree) | rebuilding siblings |
 | `each` list change | O(L) key and item comparisons, O(K) row evaluations and DOM commands | O(L) row re-evaluation or rebuild; O(L²) planning |
+| Accept an edit of an `attr_edited` text of n bytes | Decode and compare the text, O(n); one evaluation; no command | sending the text back |
 | Refresh an echoed shown property | One paired hole, in the ordinary pass or its path walk | refreshing siblings or discovering changes from DOM state |
 | Re-show controls after a row move | O(shown addresses in that row), in recorded show-intent order | scanning all descendant nodes or all rows |
 | Row event | O(1) to find the row (slot from the node id) | key or list scan |
