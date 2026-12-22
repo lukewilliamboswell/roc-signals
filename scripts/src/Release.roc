@@ -331,7 +331,7 @@ Release := [].{
 		\\
 		\\## Compiler compatibility and contributor checks
 		\\
-		\\Checked markup uses published roc-parser 6.0.0-rc.5. Contributor fuzz checks use roc-star 0.9.0 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
+		\\Checked markup uses published roc-parser 8.0.0. Contributor fuzz checks use roc-star 0.9.0 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
 		\\
 		\\## Checked links and typed clicks
 		\\

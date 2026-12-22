@@ -24,7 +24,7 @@ the `blueprint` release that `Blueprint.roc` names (no Nix is needed) and the
 current Roc nightly as `roc` (see [Compilers](#compilers)). `blueprint shell`
 opens a shell with the tools on `PATH`.
 
-The platform and tooling pin the published roc-parser 6.0.0-rc.5 package.
+The platform and tooling pin the published roc-parser 8.0.0 package.
 Blueprint's `RocPackages` list fills Roc's package cache with the published
 bundles, including transitive dependencies. The normal task environments
 reuse that cache. Linux CI warms it once with
