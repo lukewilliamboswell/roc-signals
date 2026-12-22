@@ -349,11 +349,13 @@ run = |events| {
 	{}
 }
 
-Input : List(Event)
+## Events, and then `length` more that `seed` stands for (`walk`). Few bytes
+## make a long session this way: a list may decode to thirty events at most.
+Input : { events : List(Event), seed : U64, length : U8 }
 
 test! : Input => Fuzz.Outcome
-test! = |events| {
-	Star.expect_no_leaks!(|| run(events))
+test! = |{ events, seed, length }| {
+	Star.expect_no_leaks!(|| run(events.concat(walk(seed, length.to_u64()))))
 	Fuzz.keep
 }
 
@@ -389,13 +391,13 @@ ex : Str, List(Event) -> Fuzz.Example(Input)
 ex = |name, events| Fuzz.example({
 	name,
 	revision: "1",
-	make: || events,
+	make: || { events, seed: 0, length: 0 },
 })
 
-## Events of one to three writes, the same in every run.
-walk : U64 -> List(Event)
-walk = |count| {
-	var $state = 20_261_223.U64
+## `count` events of one to three writes, the same for a seed in every run.
+walk : U64, U64 -> List(Event)
+walk = |seed, count| {
+	var $state = seed % 2_147_483_648
 	var $events = []
 	for _ in 0.U64..<count {
 		var $event = []
@@ -416,15 +418,20 @@ fuzz_target = Fuzz.target_with!({
 		ex("select-and-insert-in-either-order", [[select(8, 9), put(8, 1), put(9, 1)], [put(10, 2), add(10)]]),
 		ex("a-key-that-comes-back", [[select(1, 2)], [back(1, 5)], [drop(1)], [put(1, 1)], [drop(2), put(2, 3)]]),
 		ex("a-row-that-becomes-a-heading", [[select(1, 3)], [put(3, 4)], [put(3, 3)], [edit_all], [edit_all], [edit_all]]),
+		ex("a-key-that-comes-back-as-a-heading", [[select(1, 2)], [back(1, 4)], [back(1, 5)]]),
 		ex("tables-that-replace-it", [[select(1, 2)], [set(1, 1)], [select(1, 1)], [replace_all(1, 3)], [reset], [replace_all(1, 2), replace_all(1, 3)], [reset, set(1, 1), back(1, 2)]]),
 		ex("a-row-that-left-the-new-table", [[select(1, 3)], [set(1, 3), back(1, 3)], [reset, drop(1), put(1, 1)]]),
 		ex("a-row-that-left-before-the-new-table", [[select(1, 3)], [drop(1), replace_all(1, 3)], [add(1), replace_all(1, 3)]]),
-		ex("a-short-walk", walk(30)),
+		Fuzz.example({ name: "a-walk", revision: "2", make: || { events: [], seed: 285095412, length: 200 } }),
 		ex("hidden-and-scrolled", [[select(5, 6)], [scroll(4)], [hide], [drop(5), add(2)], [show], [scroll(0)], [remove(2, 6)]]),
 	],
-	generator: Fuzz.list(Fuzz.list({ kind: Fuzz.u8, a: Fuzz.u64_in(0, key_space - 1), b: Fuzz.u64_in(0, key_space - 1) }.Fuzz, 6), 30),
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		events: Fuzz.list(Fuzz.list({ kind: Fuzz.u8, a: Fuzz.u64_in(0, key_space - 1), b: Fuzz.u64_in(0, key_space - 1) }.Fuzz, 6), 30),
+	}.Fuzz,
 	test!,
-	show: |events| Str.inspect(events.map(|event| decoded(coded(event)))),
+	show: |{ events, seed, length }| Str.inspect(events.concat(walk(seed, length.to_u64())).map(|event| decoded(coded(event)))),
 })
 
 ## The same property, model and saved inputs used by the standalone app and suite.

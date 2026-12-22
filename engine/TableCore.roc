@@ -19,8 +19,9 @@ TableCore := [].{
 	## the table, or when the table took another's place.
 	Left(k) : Dict(k, U64)
 
-	## The rows whose values changed since the selection last followed the
-	## table. A key can be named twice, or its row be gone.
+	## The keys whose rows changed since the selection last followed the
+	## table, those that were taken out included, because a key can come back
+	## with another row. A key can be named twice, or its row be gone.
 	Edited(k) : [Rows(List(k)), Every]
 
 	## What happened to a table whose rows can be selected since the selection
@@ -341,7 +342,7 @@ TableCore := [].{
 
 	## For the engine: the tables that a turn went through, for the selection.
 	## `past` are those it replaced, oldest first, and `left` the rows that
-	## left the table as it is now. `edited` names the rows whose values
+	## left the table as it is now. `edited` names the rows that
 	## changed since: every one, if the table was replaced.
 	went_through : Table(k, v) -> { past : List({ table : Table(k, v), left : Left(k) }), left : Left(k), edited : Edited(k) }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
@@ -360,6 +361,8 @@ TableCore := [].{
 				Went(key, serial) => {
 					if serial < $floor {
 						$left = $left.insert(key, serial)
+						# The key may be back, with a row that can't be selected.
+						$keys = $keys.append(key)
 					}
 				}
 				Wrote(key) => {
@@ -554,8 +557,9 @@ leaves = |gone, key, before| if gone.is_empty() {
 	Absent => gone
 }
 
-## The record once the value of `key` changed. A row that is new since
-## the selection last followed can't be selected, so it isn't named.
+## The record once the value of `key` changed. A row that is new since the
+## selection last followed isn't named: if its key was there before, `leaves`
+## named it, and otherwise nothing selected it yet.
 edits : List(TableCore.Step(k, v)), k, [Absent, Was(TableCore.Entry(v))] -> List(TableCore.Step(k, v))
 edits = |gone, key, before| if gone.is_empty() {
 	gone
@@ -821,5 +825,5 @@ expect {
 	edited = |now| TableCore.went_through(now).edited
 	first = table.update(1, |_| "b").insert(4, "new").update_all(|_, row| row)
 	second = TableCore.followed(first).update(2, |_| "c").update(9, |_| "none")
-	[edited(table), edited(first), edited(second), edited(TableCore.followed(second))] == [Rows([]), Every, Rows([2]), Rows([])]
+	[edited(table), edited(first), edited(second), edited(TableCore.followed(second)), edited(table.remove(1).insert(1, "heading"))] == [Rows([]), Every, Rows([2]), Rows([]), Rows([1])]
 }

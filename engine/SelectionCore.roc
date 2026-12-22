@@ -177,10 +177,10 @@ SelectionCore := [].{
 	## have been there at the start and be gone, and while the table still has
 	## its changes they must name the same row. Linear in `left`.
 	##
-	## A selected row that left and that `left` does not name stops `replaced`
-	## and `settle`, with one exception. If the turn replaced the table, and
-	## then took a row out of the new one and put its key back, nothing in the
-	## new table tells, and the row is no longer selected.
+	## A selected row that left and that `left` does not name stops `replaced`,
+	## with one exception. If the turn replaced the table, and then took a row
+	## out of the new one and put its key back, nothing in the new table tells,
+	## and the row is no longer selected.
 	part : Table(k, v), Dict(k, U64) -> Part(k, v)
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	part = |table, left| match sound_part(table, left) {
