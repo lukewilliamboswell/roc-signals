@@ -663,7 +663,7 @@ Targets := [].{
 		# The runtime's scaling guard, smoke sizes, on the development build.
 		rs_opt = SpecSuite.web_opt(o, "dev")
 		rs_lowering = SpecSuite.lowering_of(o, "tests/apps/runtime-scaling/main.roc", rs_opt)
-		scaling = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", SpecSuite.wasm_of(o, "runtime-scaling"), rs_opt, "smoke", rs_lowering], cwd: o.root })?
+		scaling = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", SpecSuite.wasm_of(o, "runtime-scaling"), rs_opt, "smoke", rs_lowering, o.nightly], cwd: o.root })?
 		if scaling != 0 {
 			$failures = $failures.append("runtime-scaling.mjs smoke ${rs_opt} ${rs_lowering} failed (exit ${scaling.to_str()})")
 		}
@@ -904,7 +904,7 @@ Targets := [].{
 					job = SpecSuite.build_job(o, opt, main, "wasm32", wasm)
 					Proc.run!({ ..job, args: job.args.drop_if(|arg| arg.starts_with("--specialize=")).concat(lowering.flags) })?
 					Proc.note!("== runtime scaling: --opt=${opt}, ${lowering.label}")
-					code = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", wasm, opt, "full", lowering.label], cwd: o.root })?
+					code = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", wasm, opt, "full", lowering.label, o.nightly], cwd: o.root })?
 					if code != 0 {
 						$problems = $problems.append("runtime-scaling.mjs ${opt} ${lowering.label} failed (exit ${code.to_str()})")
 					}

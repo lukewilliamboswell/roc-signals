@@ -28,22 +28,24 @@
 // limitations), so a turn on the page's own table would measure the engine
 // rather than the runtime and the host. Every build is held to every rule.
 //
-// `node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full] [specialized|boxy]`
-// names the build's optimizer, size mode and lowering. `smoke` (the default,
+// `node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full] [specialized|boxy COMPILER]`
+// names the build's optimizer, size mode, lowering and compiler (the label of
+// `roc version`, "0.1.0" or a nightly). `smoke` (the default,
 // run by `check`) mounts 100 to 400 rows; `full` (the `runtime-scaling` task,
 // local) mounts 2,500 to 10,000. `specialized` (the default) holds every turn
-// to every rule; `boxy` excuses only the known Roc 0.1.0 Boxy sparse-write
-// copy on `remove` and `restore` host bytes/reallocations/retained (printing
-// XFAIL, and failing XPASS once fixed) while still holding all DOM, runtime
-// table, engine work-counter, command-byte, allocation and other turn rules.
+// to every rule, and so does `boxy` on any compiler but Roc 0.1.0. There it
+// excuses only the known Boxy sparse-write copy on `remove` and `restore`: the
+// host's bytes, reallocations and retained bytes print XFAIL, or fail as XPASS
+// once they are flat. All DOM, runtime table, engine work-counter,
+// command-byte, allocation and other turn rules still hold.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { RocEngineRuntime } from "../../platform/runtime.mjs";
 import { CountingDocument, Counter, dispatch, findAll, instrument } from "./counting-dom.mjs";
 
-const [file, build, mode = "smoke", lowering = "specialized"] = process.argv.slice(2);
-assert.ok(file && ["dev", "size"].includes(build) && ["smoke", "full"].includes(mode) && ["specialized", "boxy"].includes(lowering), "usage: node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full] [specialized|boxy]");
-const BOXY_KNOWN_TURNS = new Set(["remove", "restore"]);
+const [file, build, mode = "smoke", lowering = "specialized", compiler = ""] = process.argv.slice(2);
+assert.ok(file && ["dev", "size"].includes(build) && ["smoke", "full"].includes(mode) && ["specialized", "boxy"].includes(lowering) && (lowering !== "boxy" || compiler), "usage: node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full] [specialized|boxy COMPILER]");
+const BOXY_KNOWN = { compiler: "0.1.0", turns: ["remove", "restore"] };
 const BOXY_DEFECT = 'design.md compiler limitations, "Boxy copies a sparse write of a large value (Roc 0.1.0 only)": row removal/creation copies the routes list (~85 B/page row) under Boxy; fixed after 0.1.0';
 const base = mode === "full" ? 2500 : 100;
 const sizes = [base, 2 * base, 4 * base];
@@ -134,12 +136,12 @@ for (const turn of turns) {
   for (let index = 0; index < width; index += 1) same(`${turn.name}: work counter ${index}`, at.map(m => m.work[index] ?? 0));
   for (const key of ["commands", "allocations"]) same(`${turn.name}: host ${key}`, at.map(m => m.allocator[key]));
   const bytes = at.map(m => m.allocator.bytes), reallocations = at.map(m => m.allocator.reallocations), retained = at.map(m => m.allocator.retained);
-  const boxyKnown = lowering === "boxy" && BOXY_KNOWN_TURNS.has(turn.name);
+  const boxyKnown = lowering === "boxy" && compiler === BOXY_KNOWN.compiler && BOXY_KNOWN.turns.includes(turn.name);
   if (boxyKnown) {
     if (bytes.every(value => value === bytes[0])) {
-      problems.push(`XPASS ${turn.name} (${build}, boxy): host requested bytes are now flat (${bytes.join(", ")} B); remove its Boxy exception and update design.md (${BOXY_DEFECT})`);
+      problems.push(`XPASS ${turn.name} (${build}, boxy, ${compiler}): host requested bytes are now flat (${bytes.join(", ")} B); remove its Boxy exception and update design.md (${BOXY_DEFECT})`);
     } else {
-      console.log(`XFAIL ${turn.name} (${build}, boxy): host requested bytes ${bytes.join(" / ")} B, reallocations ${reallocations.join(" / ")}, retained ${retained.join(" / ")} B; known defect: ${BOXY_DEFECT}`);
+      console.log(`XFAIL ${turn.name} (${build}, boxy, ${compiler}): host requested bytes ${bytes.join(" / ")} B, reallocations ${reallocations.join(" / ")}, retained ${retained.join(" / ")} B; known defect: ${BOXY_DEFECT}`);
     }
   } else {
     same(`${turn.name}: host requested bytes`, bytes);
