@@ -21,6 +21,10 @@ file_kind = Handoff.open_files({ kind: 0, name: "draft", entry: "/note", types: 
 link_kind : Handoff.Kind(U8)
 link_kind = Handoff.open_links({ kind: 1, name: "deep", entry: "/note", scheme: "draft" })
 
+## The type is given because nothing else says which kinds are missing.
+no_kinds : List(Handoff.Kind(U8))
+no_kinds = []
+
 declaration : List(List(U8)) -> List(U8)
 declaration = |kinds| kinds.fold([0].concat(u32(kinds.len().to_u32_wrap())), |bytes, item| bytes.concat(item))
 
@@ -60,7 +64,7 @@ check_declarations = |reverse_order| {
 	if authored.is_err() or decoded.is_err() or Handoff.read_declaration(Handoff.empty_declaration).is_err() {
 		crash "a valid Web handoff catalogue was refused"
 	}
-	if Handoff.check_catalogue({}, []).is_ok() or Handoff.check_catalogue({}, kinds.concat(kinds)).is_ok() or Handoff.check_catalogue({}, [file_kind, other_files]).is_ok() or Handoff.check_catalogue({}, List.repeat(link_kind, 17)).is_ok() {
+	if Handoff.check_catalogue({}, no_kinds).is_ok() or Handoff.check_catalogue({}, kinds.concat(kinds)).is_ok() or Handoff.check_catalogue({}, [file_kind, other_files]).is_ok() or Handoff.check_catalogue({}, List.repeat(link_kind, 17)).is_ok() {
 		crash "the authoring catalogue accepted duplicate, empty or oversized kinds"
 	}
 	for rejected in [
