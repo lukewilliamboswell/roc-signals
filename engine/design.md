@@ -1208,7 +1208,9 @@ name in the engine's work record (Appendix B) so specs assert them
 
 ### One turn
 
-Every external input — a DOM event or an effect result — is one *turn*:
+Every external input — a DOM event or an effect result — is one *turn*, and
+no app can tell otherwise. A platform may give the engine several effect
+results together ([Answers that share a turn](#answers-that-share-a-turn)):
 
 1. **Route.** A static node's route gives the site path and the handler number
    comes from the event record; a row node gives its site's path and the
@@ -1258,6 +1260,66 @@ Every external input — a DOM event or an effect result — is one *turn*:
    and before focus is resolved. Then focus requests made during the turn are resolved to
    node ids and emitted, and follow-up turns queued by the turn run next, in
    order.
+
+### Answers that share a turn
+
+Answers often arrive in groups: a pool of workers finishes many jobs while the
+page draws once. With a turn each, a page that shows a count evaluates and
+sends it once an answer, although only the last value is ever seen. So a
+platform can `collect` answers and `settle` once. `collect` runs an answer's
+handler. It writes cells and layers, and every written layer waits at its site.
+`settle` refreshes the readers of everything written: one root pass for the
+cells, a walk down the path of each answer that wrote layers, then one end of
+turn. Each answer keeps its own path and set of waiting layers, because two of
+them can write layers at the same depth of different scopes.
+
+**The rule.** The final view, the requests and commands, and their order are
+what a turn for each answer gives. The values that only a turn in between
+would have shown are not evaluated, and are not sent. That is safe only while
+no site could have noticed such a value. The sites that could are these, and
+each records what it notices when it mounts:
+
+| Site | Notices | Without a refresh |
+|---|---|---|
+| `watch`, `watch_latest`, `watch_changes`, `on_post` | what it watches | a value it would have asked for is skipped, or two posts arrive as one |
+| `resource` | its input | a request is not made, or not superseded |
+| `when`, `switch`, `remount_on`, `placeholder` | what decides the scope | a scope that goes and returns keeps its state and never repeats its requests |
+| `each`, table views, when a row has sites | the source of the rows | the same, for a row |
+| any of these under a `derive` | also what the `derive` reads | a reaction reads a derived value that is out of date |
+
+These sets are joined into one mask as blocks mount, so a mount does no pass
+for it and a site adds one word operation. The mask never shrinks: a bit of a
+site that is gone costs a question, not an error. A branch counts even if no
+request is in it now, because the branch that is not built is not known.
+
+When an answer writes something in the mask, the instance asks before the next
+answer fires. An `Asks` message goes to the sites that read what was written,
+and each compares its value with the one it last saw. Many answers write a
+value that is equal, as a handler that empties an outbox does, and those need
+no refresh. If a site finds a difference, the engine settles what it has
+collected, and the next answer starts on a view that is up to date. A layer
+in the mask is refreshed without the question, since its value is on the
+answer's path and not in the root.
+
+How much this saves depends on the app. Two examples of roc-native-macos, driven
+on this engine with stand-ins for their requests, took these turns and hole
+evaluations:
+
+| App | One by one | In small groups | All that arrive together |
+|---|---|---|---|
+| Checksum, 64 digests | 64 turns, 704 | groups of 8: 9 turns, 374 | 2 turns, 332 |
+| Mandelbrot, 2 passes of 20 bands | 40 turns, 291 | groups of 5: 8 turns, 99 | 2 turns, 33 |
+
+Checksum's extra turn is its first answer, which empties the outbox that a request
+site reads. An app that starts its next request from each answer gains nothing,
+because each such answer needs a refresh.
+
+An answer is dropped as stale by the same test as in a turn of its own. No
+other input can come between `collect` and `settle`: a page event, an ingress
+or a result that arrives alone is then a contract error, so a platform settles
+first. `fuzz/shared-answers` gives the same answers to two copies of a page,
+one by one and in groups of random sizes, and compares sites, layers, rows,
+shown values, requests and their order after each group.
 
 ### Glitch freedom and ordering
 
@@ -1534,6 +1596,8 @@ keys a turn wrote in a table.
 | Build a pointer's zone payload | One browser hit test, then O(ancestor depth) to the nearest zone | scanning every zone or keeping a registry of zone values |
 | Write a local state | O(R) evaluations, plus the blocks and rows on the path to them, all inside that state's subtree. A block or a row template of more than 32 readers visits only the readers of the write; a smaller one tests each | visiting the readers of a sibling state; work that follows the width of a block or a row; writing an index in a turn |
 | Write a store cell | O(R) evaluations, plus the blocks and rows on the path to them, visited as for a local state, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
+| Collect an answer that shares a turn | Its handler, plus a question to the sites that notice what it wrote. A refresh only where one of them finds a difference | evaluating a hole; visiting a site that notices nothing |
+| Settle collected answers | One evaluation of each reader of any of their writes, plus a walk of the path of each answer that wrote layers | work for each answer at the readers of a cell |
 | Write several things in one event (`also`) | One evaluation of each reader of any of them, O(R) over them all, plus a walk of the event's path, O(path depth), for a written layer the pass did not reach | evaluating a reader of two of them twice; visiting the readers of a sibling layer at a written layer's depth |
 | Apply a decision's list | O(writes), plus a check of each replacing write against the writes before it | declaring the write set apart from the list |
 | Keyed selection change (`keyed`, `keyed_maybe`) | 2 rows re-evaluated, found by two lookups in the site's index | O(L) or O(W) row re-evaluation |

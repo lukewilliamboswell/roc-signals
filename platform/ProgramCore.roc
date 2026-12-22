@@ -95,8 +95,22 @@ ProgramCore := [].{
 		),
 	)
 
+	## The entries of `EngineHost.Driver` that this platform calls. It gives each
+	## answer a turn of its own, so it has no `collect` and `settle`, whose
+	## records would also need the preparation that `handles` does.
+	Driver(st) : {
+		version : U32,
+		keys : () -> List(U8),
+		init : List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
+		event : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
+		handles : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		ingress : EngineHost.App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		settled : EngineHost.App(st) -> Try({}, { cmds : List(U8), note : Str }),
+		live : EngineHost.App(st) -> List(U32),
+	}
+
 	## The same driver underlies the browser and native spec turn adapters.
-	driver : Program(st) -> EngineHost.Driver(st)
+	driver : Program(st) -> Driver(st)
 	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports, worker_names, .. })| {
 		handoffs = if (has_handoffs) shared else EngineHost.with_declaration(shared, { section: 16, bytes: Handoff.empty_declaration, entries: [] })
 		ports_declared = EngineHost.with_declaration(handoffs, { section: 5, bytes: ports.bytes, entries: [] })
@@ -118,7 +132,11 @@ ProgramCore := [].{
 		do_event = plain.event
 		do_handles = plain.handles
 		{
-			..plain,
+			version: plain.version,
+			keys: plain.keys,
+			ingress: plain.ingress,
+			settled: plain.settled,
+			live: plain.live,
 			init: |boot| {
 				if boot.first() == Ok(13) {
 					crash "contract: boot section 1 (location) missing section"

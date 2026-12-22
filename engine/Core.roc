@@ -1070,7 +1070,7 @@ Core := [].{
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
 				elem = body(state_handle(depth))
-				(block, tx1) = mount_block(In.{ outer: env, value: init }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, tx)
+				(block, tx1) = mount_block(In.{ outer: env, value: init }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, tx)
 				reads = Sig.without(block.reads, Sig.own_bit(depth))
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: State, depth, reads, static: Sig.without(elem_reads(body(state_handle(depth)), depth), Sig.own_bit(depth)) })) else tx1
@@ -1190,7 +1190,7 @@ Core := [].{
 				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
 				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, source: eff_mask(rows), over: args.over, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
 				ncols = plan.ncols
 				list = (rows.read)(env)
 				(cols, tx4) = append_rows(cfg, cols_empty(ncols, plan_selectors(plan)), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
@@ -1199,7 +1199,7 @@ Core := [].{
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: Each, depth, reads: Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), static: Sig.mask_or(eff_mask(rows), Sig.mask_and(elem_reads(template(RowRef.{ depth }), depth), Sig.above_bits(depth))) })) else tx4
-				(each_inst(cfg, rows, [], cols), reads, mounted)
+				(each_inst(cfg, rows, [], cols), reads, if (plan.mounts.is_empty()) mounted else acts_on(mounted, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
 		|d| {
@@ -1434,7 +1434,7 @@ Core := [].{
 				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
 				c = (cond.read)(env)
 				elem = if (c) yes() else no()
-				(block, tx3) = mount_block(env, elem, args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
+				(block, tx3) = mount_block(env, elem, args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
 				# Listen to the condition, this branch, and what the other branch
 				# would read once mounted (or the cap, when the parent knows it).
 				reads = if Sig.any_bit(args.cap) {
@@ -1443,10 +1443,10 @@ Core := [].{
 					other = if (c) no() else yes()
 					Sig.mask_or(Sig.mask_or(eff_mask(cond), block.reads), elem_reads(other, args.depth))
 				}
-				w = { cond, yes, no, anchor, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
+				w = { cond, yes, no, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: When, depth: args.depth, reads: Sig.mask_or(eff_mask(cond), block.reads), static: Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), args.depth)), elem_reads(no(), args.depth)) })) else tx3
-				(when_inst(w, c, [], True, block), reads, mounted)
+				(when_inst(w, c, [], True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(cond))))
 			},
 		),
 		|d| Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), d)), elem_reads(no(), d)),
@@ -1467,16 +1467,16 @@ Core := [].{
 					crash "resource_limit: placeholder lifetime address exhausted"
 				}
 				tx3 = with_fx(tx2, |effects| { ..effects, startup: { ..effects.startup, next: id + 1 } })
-				(block, tx4) = mount_block(env, static, args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx3, 1), w_scopes_created, 1))
+				(block, tx4) = mount_block(env, static, args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx3, 1), w_scopes_created, 1))
 				eligible = (ready.read)(env)
 				tx5 = if eligible {
 					ready_append(tx4, id, args.path)
 				} else tx4
 				reads = Sig.mask_or(eff_mask(ready), elem_reads(body(), args.depth))
-				cfg = { ready, body, anchor, id, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
+				cfg = { ready, body, anchor, id, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx5)) probe_note(tx5, Mounted({ cap: args.cap, kind: Placeholder, depth: args.depth, reads: Sig.mask_or(eff_mask(ready), block.reads), static: Sig.mask_or(eff_mask(ready), elem_reads(body(), args.depth)) })) else tx5
-				(placeholder_inst(cfg, True, block), reads, mounted)
+				(placeholder_inst(cfg, True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(ready))))
 			},
 		),
 		|depth| Sig.mask_or(eff_mask(ready), elem_reads(body(), depth)),
@@ -1496,12 +1496,12 @@ Core := [].{
 				before = args.before
 				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
 				k = switch_value(sel, cases, env, args.path)
-				(block, tx3) = mount_block(env, body(k), args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
+				(block, tx3) = mount_block(env, body(k), args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
 				reads = if (Sig.any_bit(args.cap)) args.cap else switch_reads(sel, cases, body, args.depth)
-				w = { sel, cases, body, anchor, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
+				w = { sel, cases, body, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Switch, depth: args.depth, reads: Sig.mask_or(eff_mask(sel), block.reads), static: switch_reads(sel, cases, body, args.depth) })) else tx3
-				(switch_inst(w, k, [], True, block), reads, mounted)
+				(switch_inst(w, k, [], True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(sel))))
 			},
 		),
 		|d| switch_reads(sel, cases, body, d),
@@ -1531,12 +1531,12 @@ Core := [].{
 				before = args.before
 				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
 				k = (key.read)(env)
-				(block, tx3) = mount_block(env, body(), args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
+				(block, tx3) = mount_block(env, body(), args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
 				reads = if (Sig.any_bit(args.cap)) args.cap else Sig.mask_or(eff_mask(key), block.reads)
-				w = { key, body, anchor, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
+				w = { key, body, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Remount, depth: args.depth, reads: Sig.mask_or(eff_mask(key), block.reads), static: Sig.mask_or(eff_mask(key), elem_reads(body(), args.depth)) })) else tx3
-				(remount_inst(w, k, [], True, block), reads, mounted)
+				(remount_inst(w, k, [], True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(key))))
 			},
 		),
 		|d| Sig.mask_or(eff_mask(key), elem_reads(body(), d)),
@@ -1555,7 +1555,7 @@ Core := [].{
 				depth = Sig.layer(args.depth)
 				v = (input.read)(env)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
-				(block, tx1) = mount_block(In.{ outer: env, value: v }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, count_evals(tx, 1))
+				(block, tx1) = mount_block(In.{ outer: env, value: v }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: Sig.mask_or(args.over, eff_mask(input)), enclosing: args.enclosing }, count_evals(tx, 1))
 				# Everything the body reads except this layer, which only this
 				# site changes (refreshing its block itself): a state below it
 				# reports its bit upward, and the Changed pass must find it here.
@@ -1827,7 +1827,7 @@ Core := [].{
 				a = (v.read)(env)
 				cfg = { v, plan: |_, value| hold_asks(value, plan(value)), step: |_, old, value, path| hold_asks(value, replanned(plan)(old, value, path)), react: held_reaction(react), path: args.path, only: Every }
 				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan((cfg.plan)(env, a), { site: Latest, path: args.path }), [], progress_interval(cfg.react))
-				(latest_inst(cfg, a, owned), eff_mask(v), t1)
+				(latest_inst(cfg, a, owned), eff_mask(v), acts_on(t1, Sig.mask_or(args.over, eff_mask(v))))
 			},
 		),
 		|_| eff_mask(v),
@@ -2805,22 +2805,51 @@ Core := [].{
 	## dropped and counted `stale`.
 	result : App(st), U32, Result -> App(st)
 	result = |App.(AppBody.({ store, root, tx, programs })), id, res| {
-		final_result(App.(AppBody.{ store, root, tx, programs }), { id, res, ended: False })
+		final_result(App.(AppBody.{ store, root, tx, programs }), Alone, { id, res, ended: False })
 	}
 
 	## Deliver platform bytes with no attachments to a mounted fixture.
 	receive_service : App(st), U32, List(U8) -> App(st)
-	receive_service = |instance, id, record| deliver_service(instance, { id, record, handles: [] })
+	receive_service = |instance, id, record| deliver_service(instance, Alone, { id, record, handles: [] })
 
 	## Deliver a sampled transfer through its live request’s owning path without
 	## retiring the request. An unsolicited report is a contract error.
 	progress : App(st), U32, Transfer -> App(st)
-	progress = |instance, id, transfer| deliver_update(instance, id, { tag: 26, payload: encode_transfer_payload(transfer), handles: [] })
+	progress = |instance, id, transfer| deliver_update(instance, Alone, id, { tag: 26, payload: encode_transfer_payload(transfer), handles: [] })
 
 	## Deliver a non-final service frame through its live request's owning path
 	## without retiring the request. An unsolicited frame is a contract error.
 	service_update : App(st), U32, Services.Frame -> App(st)
-	service_update = |instance, id, frame| deliver_update(instance, id, frame)
+	service_update = |instance, id, frame| deliver_update(instance, Alone, id, frame)
+
+	## Deliver one of several answers that arrived together. Its handler runs
+	## now, and what it wrote is refreshed by the next `settle_collected`, which every
+	## call of `collect` needs before any other input. Where an app could tell,
+	## the answers before it are refreshed first: when they wrote something
+	## that an effect site acts on, or that decides whether a site with state
+	## or effects is there (design.md, "Answers that share a turn").
+	collect : App(st), U32, List(U8), List(Box(U64)) -> App(st)
+	collect = |instance, id, record, boxes| {
+		App.(AppBody.({ store, root, tx, programs })) = instance
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
+			crash "contract: bootstrap acknowledgement required before platform event ingress"
+		}
+		due = answers_of(tx).due
+		waiting = App.(AppBody.{ store, root, tx, programs })
+		deliver_service(if (due) settle_answers(waiting) else waiting, Shared, { id, record, handles: boxes.map(Services.from_box) })
+	}
+
+	## Refresh what the collected answers wrote, and hand over every command
+	## since the last batch as one.
+	settle_collected : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
+	settle_collected = |instance, buf, wbuf| {
+		App.(AppBody.({ store, root, tx, programs })) = settle_answers(instance)
+		if tx.cmds.is_empty() {
+			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs }), [], wbuf)
+		} else {
+			finish(App.(AppBody.{ store, root, tx, programs }), buf, wbuf)
+		}
+	}
 
 	## For test platforms and harnesses: take the commands accumulated since the
 	## last call, reusing `buf` (cleared) for the next batch.
@@ -2828,7 +2857,7 @@ Core := [].{
 	take_cmds : App(st), List(U8) -> (App(st), List(U8))
 	take_cmds = |App.(AppBody.({ store, root, tx, programs })), buf| {
 		{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
-		{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
+		{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
 		{ mounting, asked, types, seen: _ } = batch
 		var $cmds = cmds
 		if asked {
@@ -2840,7 +2869,7 @@ Core := [].{
 		} else if $cmds.len() == 1 {
 			$cmds = $cmds.clear()
 		}
-		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: False, types: [], seen: Dict.empty() } }
+		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: False, types: [], seen: Dict.empty() }, answers }
 		(App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
 	}
 
@@ -3158,17 +3187,18 @@ Core := [].{
 		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 			crash "contract: bootstrap acknowledgement required before platform event ingress"
 		}
+		check_no_answers(tx)
 		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
 		handles = boxes.map(Services.from_box)
 		if node == fx_node {
-			finish(deliver_service(fresh, { id: handler, record, handles }), [], wbuf)
+			finish(deliver_service(fresh, Alone, { id: handler, record, handles }), [], wbuf)
 		} else {
 			finish(deliver(fresh, node, handler, HandleEvent(record, handles)), [], wbuf)
 		}
 	}
 
 	## The platform's turn entry points, plus settle and liveness checks for harnesses.
-	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
+	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), collect : App(st), U32, List(U8), List(Box(U64)) -> App(st), settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)), live : App(st) -> List(U32) }
 	driver = |p| {
 		init = p.init
 		check_service = p.check_service
@@ -3183,10 +3213,13 @@ Core := [].{
 				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 					crash "contract: bootstrap acknowledgement required before program root ingress"
 				}
+				check_no_answers(tx)
 				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: buf.clear() }), programs })
 				finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
 			},
 			handles: Core.handle_ingress,
+			collect: Core.collect,
+			settle: Core.settle_collected,
 			settled: Core.settled,
 			live: Core.fx_live,
 		}
@@ -3305,6 +3338,7 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 		NeedAcknowledgement => crash "contract: bootstrap acknowledgement required before ordinary ingress"
 		Proceed => {}
 	}
+	check_no_answers(tx)
 	{ cmds: _, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
 	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
 	if node == fx_node and handler == 0 and payload.first() == Ok(255) {
@@ -3317,7 +3351,7 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 		if payload.first() == Ok(26) {
 			finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
 		} else {
-			finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
+			finish(deliver_service(fresh, Alone, { id: handler, record: payload, handles: [] }), [], wbuf)
 		}
 	} else {
 		finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
@@ -3492,13 +3526,17 @@ eff_mask = |v| Sig.mask_or(v.mask, sel_mask(v.sel))
 ## `sole`: the site is the only child of `parent` and sits at its end.
 ## `cap` non-empty: a known superset of what the site can read; the site may
 ## report it instead of computing its reads (set inside each rows).
-Args : { depth : U64, path : List(U32), parent : U32, before : U32, sole : Bool, cap : Sig.Mask, enclosing : Enclosing }
+Args : { depth : U64, path : List(U32), parent : U32, before : U32, sole : Bool, cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## Actual parent identity and the raw constructor's child namespace travel
 ## through sites, never recovered by walking the engine tree or the DOM.
 Enclosing : { namespace : Web.Namespace, prefix : Web.Prefix, local : Str, raw_namespace : Web.Namespace, construction : ParsedHtml.RepairContext }
 
-Scope : { cap : Sig.Mask, enclosing : Enclosing }
+## `over` is what every enclosing `derive` reads. A `derive` doesn't know
+## whether a site below it acts on its value, so that site records it. Every
+## other site whose layer or scope is computed records what it reads itself
+## (see [acts_on]).
+Scope : { cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 root_enclosing : Enclosing
 root_enclosing = enclosing_root({ namespace: Html, prefix: Unprefixed, local: "div" })
@@ -3961,7 +3999,14 @@ attach_kind = |event, { code, decode }, policies, { run }| On(
 ## (`Core.Fact`) and asking its children. It is sent only to a copy of the
 ## tree that is then dropped, so a site hands back `noop` and never rebuilds
 ## its closure for it.
-Msg := [Fire(List(U32), U64, U32, Payload), Changed(Sig.Pass), Dispose(Bool), Describe]
+##
+## `Asks(hit)` follows an answer that shares its turn and wrote `hit`, which
+## some site acts on. It refreshes nothing. Each site it reaches compares what
+## it acts on with what it last saw, and notes in the turn when they differ
+## ([Answers]): the answer then needs its refresh before the next one fires.
+## Many answers write a value that is already there, such as an outbox they
+## empty, and those go on sharing.
+Msg := [Fire(List(U32), U64, U32, Payload), Changed(Sig.Pass), Asks(Sig.Mask), Dispose(Bool), Describe]
 
 ## Fire always hands the (possibly transformed) environment back up with
 ## the exact set of layers it wrote that no site below has settled yet
@@ -4494,9 +4539,9 @@ release_node = |tx, owner| {
 ## Move the registration index out before modifying it, leaving no second
 ## holder in Fx that would make each observed-node change copy the index.
 with_registrations : Fx, (List(U32), LiveObservations -> (List(U32), LiveObservations)) -> Fx
-with_registrations = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
+with_registrations = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
 	(documents, observations) = change(document_nodes, observed)
-	{ life, budget, document_nodes: documents, observed: observations, refs, focus, ref_pos, cleanups, guard, startup, batch }
+	{ life, budget, document_nodes: documents, observed: observations, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }
 }
 
 ## Release a static node id and its route.
@@ -4568,9 +4613,9 @@ drop_name = |fx, { node, name, path }| if (name.is_empty()) fx else with_refs(
 ## Move the reference indexes and pending checks out of the accumulator so
 ## updates retain one holder for each map, list and reverse-index column.
 with_refs : Fx, (RefMap, List(List(RefOwned)), List(TurnEnd) -> (RefMap, List(List(RefOwned)), List(TurnEnd))) -> Fx
-with_refs = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
+with_refs = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
 	(names, positions, checks) = change(refs, ref_pos, focus)
-	{ life, budget, document_nodes, observed, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch }
+	{ life, budget, document_nodes, observed, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch, answers }
 }
 
 set_route : Tx, U32, List(U32), U32 -> Tx
@@ -5079,7 +5124,7 @@ mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sol
 		TextV(v) => mount_text_v(block, env, v, path, parent, at, top, scope, tx)
 		Site(Mount(mount), _) => {
 			k = block.children.len().to_u32_wrap()
-			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, enclosing: scope.enclosing }, tx)
+			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
 			(add_child(block, inst, reads, top), tx1)
 		}
 	}
@@ -5510,8 +5555,8 @@ dispose_block = |block, env, remove, tx| match block {
 ## the layers written below it join, and then sends the `Settle` walk down
 ## the event's path (`path`, `pos` and `h` are the event's) for those the
 ## pass did not reach.
-state_settle : Block(In(ctx, s)), U64, Out(In(ctx, s)), List(U32), U64, U32, Tx -> (Inst(ctx), Out(ctx), Tx)
-state_settle = |block, depth, out, path, pos, h, tx| {
+state_settle : Block(In(ctx, s)), U64, [Settled, Waiting], Out(In(ctx, s)), List(U32), U64, U32, Tx -> (Inst(ctx), Out(ctx), Tx)
+state_settle = |block, depth, waits, out, path, pos, h, tx| {
 	match out {
 		Done => crash "internal: fire must hand the environment back"
 		Orphaned(_) => crash "internal: fire must hand the environment back"
@@ -5520,7 +5565,9 @@ state_settle = |block, depth, out, path, pos, h, tx| {
 			# The write set is exact: whether this layer was written, and
 			# what is handed up, never depend on a shared signature bit.
 			match Sig.at_state(mask, depth) {
-				Untouched => (state_inst(s2, block, depth, Settled), Pending(next_outer, mask), tx)
+				# An earlier answer of the same turn may have written it.
+				Untouched => (state_inst(s2, block, depth, waits), Pending(next_outer, mask), tx)
+				Starts(_) if answers_of(tx).open => (state_inst(s2, block, depth, Waiting), Pending(next_outer, mask), tx)
 				Waits => (state_inst(s2, block, depth, Waiting), Pending(next_outer, mask), tx)
 				Starts({ walk: waiting }) => {
 					# Every write of the turn is in place by now, and this is the
@@ -5636,16 +5683,20 @@ state_inst = |s0, block0, depth0, waits0| {
 							match fire_target(block, path, pos) {
 								Leaf => {
 									(b2, out, t2) = fire_leaf(block, In.{ outer: env, value: s }, h, payload, path, tx)
-									state_settle(b2, depth, out, path, pos, h, t2)
+									state_settle(b2, depth, waits, out, path, pos, h, t2)
 								}
 								Kid => {
 									(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
-									state_settle(b2, depth, out, path, pos, h, t2)
+									state_settle(b2, depth, waits, out, path, pos, h, t2)
 								}
-								Miss => state_settle(block, depth, Pending(In.{ outer: env, value: s }, Sig.none), path, pos, h, tx)
+								Miss => state_settle(block, depth, waits, Pending(In.{ outer: env, value: s }, Sig.none), path, pos, h, tx)
 							}
 						}
 					}
+				}
+				Asks(hit) => {
+					(b2, t2) = ask_kids(block, In.{ outer: env, value: s }, hit, tx)
+					(state_inst(s, b2, depth, waits), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(tx, AtSite({ kind: State, depth, waiting: is_waiting(waits), own: Sig.empty, cap: Sig.empty })), ValueHeld(Str.inspect(s)))))
 				Dispose(remove) => {
@@ -5659,7 +5710,7 @@ state_inst = |s0, block0, depth0, waits0| {
 
 ## A waiting placeholder owns its one-shot factory and readiness recipe.
 ## Activation consumes both: the live instance retains only its anchor and block.
-Placeholder(ctx) : { ready : Signal(ctx, Bool), body : (() -> Elem(ctx)), anchor : U32, id : U64, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
+Placeholder(ctx) : { ready : Signal(ctx, Bool), body : (() -> Elem(ctx)), anchor : U32, id : U64, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## Rebuild each owned closure directly in its returning branch, preserving
 ## unique block ownership on the compiler's optimized paths (roc#12846).
@@ -5701,7 +5752,7 @@ placeholder_inst = |cfg0, fresh0, block0| {
 							if !orphans.is_empty() {
 								crash "internal: placeholder static body owned requests"
 							}
-							(next, tx3) = mount_block(env, (cfg.body)(), cfg.depth, cfg.path, 0, cfg.anchor, { cap: cfg.cap, enclosing: cfg.enclosing }, tx2)
+							(next, tx3) = mount_block(env, (cfg.body)(), cfg.depth, cfg.path, 0, cfg.anchor, { cap: cfg.cap, over: cfg.over, enclosing: cfg.enclosing }, tx2)
 							(active_placeholder_inst(cfg.anchor, next), Pending(env, Sig.none), tx3)
 						} else (placeholder_inst(cfg, False, block), Pending(env, Sig.none), tx1)
 					} else match fire_target(block, path, pos) {
@@ -5715,6 +5766,12 @@ placeholder_inst = |cfg0, fresh0, block0| {
 						}
 						Miss => (placeholder_inst(cfg, False, block), Pending(env, Sig.none), tx)
 					}
+				}
+				Asks(hit) => if Sig.intersects(hit, eff_mask(cfg.ready)) {
+					(placeholder_inst(cfg, fresh, block), Done, answers_due(tx))
+				} else {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(placeholder_inst(cfg, fresh, b2), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(tx, AtSite({ kind: Placeholder, depth: cfg.depth, waiting: False, own: eff_mask(cfg.ready), cap: cfg.cap })), NodesHeld([cfg.anchor]))))
 				Dispose(remove) => {
@@ -5755,6 +5812,10 @@ active_placeholder_inst = |anchor0, block0| {
 						(active_placeholder_inst(anchor, next), out, tx1)
 					}
 					Miss => (active_placeholder_inst(anchor, block), Pending(env, Sig.none), tx)
+				}
+				Asks(hit) => {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(active_placeholder_inst(anchor, b2), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(tx, AtSite({ kind: Placeholder, depth: 0, waiting: False, own: Sig.empty, cap: Sig.empty })), NodesHeld([anchor]))))
 				Dispose(remove) => {
@@ -5865,7 +5926,7 @@ ready_arm = |tx| {
 	}
 }
 
-When(ctx) : { cond : Signal(ctx, Bool), yes : (() -> Elem(ctx)), no : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
+When(ctx) : { cond : Signal(ctx, Bool), yes : (() -> Elem(ctx)), no : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## `adopted`: orphans reparented to this site when a branch it disposed
 ## left admitted requests behind. `fresh`: the branch was built since the
@@ -5887,7 +5948,7 @@ when_inst = |w0, cur0, adopted0, fresh0, block0| {
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
 							elem = if (c) (w.yes)() else (w.no)()
-							(b3, t3) = mount_block(env, elem, w.depth, w.path, 0, w.anchor, { cap: w.cap, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
+							(b3, t3) = mount_block(env, elem, w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
 							(when_inst(w, c, adopted.concat(orph), True, b3), Done, t3)
 						}
 					} else {
@@ -5918,6 +5979,12 @@ when_inst = |w0, cur0, adopted0, fresh0, block0| {
 							}
 						}
 					}
+				}
+				Asks(hit) => if Sig.intersects(hit, eff_mask(w.cond)) and (w.cond.read)(env) != cur {
+					(when_inst(w, cur, adopted, fresh, block), Done, answers_due(tx))
+				} else {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(when_inst(w, cur, adopted, fresh, b2), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: When, depth: w.depth, waiting: False, own: eff_mask(w.cond), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
 				Dispose(remove) => {
@@ -5954,6 +6021,10 @@ block_inst = |block0| {
 						}
 						Miss => (block_inst(block), Pending(env, Sig.none), tx)
 					}
+				}
+				Asks(hit) => {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(block_inst(b2), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Plain, depth: 0, waiting: False, own: Sig.empty, cap: Sig.empty }))))
 				Dispose(remove) => {
@@ -6005,7 +6076,7 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 						match Core.ingress_phase(Receives(receiver.phase), phase) {
 							Ok({ phase: accepted, next }) => {
 								(updated, writes) = (receiver.run)(env, accepted, record, handles)
-								store_settle(block, tables, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
+								store_settle(block, tables, wrote, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
 							}
 							Err(reason) => crash "contract: ${reason} at program root ingress"
 						}
@@ -6014,13 +6085,17 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 				Fire(path, pos, h, payload) => match fire_target(block, path, pos) {
 					Leaf => {
 						(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-						store_settle(b2, tables, out, t2, ingress)
+						store_settle(b2, tables, wrote, out, t2, ingress)
 					}
 					Kid => {
 						(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-						store_settle(b2, tables, out, t2, ingress)
+						store_settle(b2, tables, wrote, out, t2, ingress)
 					}
-					Miss => store_settle(block, tables, Pending(env, Sig.none), tx, ingress)
+					Miss => store_settle(block, tables, wrote, Pending(env, Sig.none), tx, ingress)
+				}
+				Asks(hit) => {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(store_inst(tables, wrote, b2, ingress), Pending(env, Sig.none), t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Root, depth: 0, waiting: !Sig.is_empty(wrote), own: Sig.empty, cap: Sig.empty }))))
 				Dispose(remove) => {
@@ -6107,9 +6182,10 @@ end_tables = |st, tables, wrote| {
 ## After an event, return its root environment intact to the instance and
 ## keep only the write set for end-of-turn table rearming. The turn moves that
 ## store into its one Changed pass before any later input can write again.
-store_settle : Block(Root(st)), Tables(st), Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
-store_settle = |block, tables, out, tx, ingress| match out {
-	Pending(env, writes) => (store_inst(tables, writes, block, ingress), Pending(env, writes), tx)
+store_settle : Block(Root(st)), Tables(st), Sig.Wrote, Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
+store_settle = |block, tables, before, out, tx, ingress| match out {
+	# Answers that share a turn end their tables together.
+	Pending(env, writes) => (store_inst(tables, if (answers_of(tx).open) Sig.union(before, writes) else writes, block, ingress), Pending(env, writes), tx)
 	_ => crash "internal: fire must hand the environment back"
 }
 
@@ -6525,6 +6601,10 @@ EachCfg(r, key) : {
 	anchor : U32,
 	sole : Bool,
 	depth : U64,
+
+	## What chooses the rows, and what the derives above a row read.
+	source : Sig.Mask,
+	over : Sig.Mask,
 	path : List(U32),
 	key : key,
 	plan : Plan(r),
@@ -6925,7 +7005,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				Mount(f) => f
 			}
 			bid = $bound.get($j) ?? crash "internal: Core.place_row: bind"
-			(inst, reads, t4) = mount(row_env, { depth: cfg.depth, path: cfg.path.concat([slot, $j.to_u32_wrap()]), parent: 0, before: bid, sole: False, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.every, Sig.upto(cfg.depth))), enclosing: root_enclosing }, $tx)
+			(inst, reads, t4) = mount(row_env, { depth: cfg.depth, path: cfg.path.concat([slot, $j.to_u32_wrap()]), parent: 0, before: bid, sole: False, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.every, Sig.upto(cfg.depth))), over: cfg.over, enclosing: root_enclosing }, $tx)
 			$insts = $insts.append(inst)
 			$km = Sig.mask_or($km, reads)
 			$tx = t4
@@ -7745,6 +7825,11 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 						}
 					}
 				}
+				Asks(hit) => {
+					# A row that leaves or whose item changes takes sites with it.
+					acts = !cfg.plan.mounts.is_empty() and Sig.intersects(hit, Sig.mask_or(cfg.source, cols.kid_mask))
+					(each_inst(cfg, rows, adopted, cols), Done, if (acts) answers_due(tx) else tx)
+				}
 				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: Each, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(rows), cfg.sel_mask), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
 				Dispose(remove) => {
 					# Row node ids come from the shared pool: release them even when
@@ -7852,7 +7937,7 @@ view_site = |source, parts, template| reporting(
 				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
 				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, source: Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window)), over: args.over, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
 				q = (parts.query.read)(env)
 				window = (parts.window.read)(env)
 				rows = get(env)
@@ -7868,7 +7953,7 @@ view_site = |source, parts, template| reporting(
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
 				told = view_listen(shows, cfg.parent, args.path, view_order(shows, cfg.parent, view_count(shows, cfg.parent, (parts.kept)(view), mounted)))
-				(view_inst(cfg, shows, q, view, [], cols, slots), reads, told)
+				(view_inst(cfg, shows, q, view, [], cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
 		|d| {
@@ -8324,6 +8409,11 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						}
 					}
 				}
+				Asks(hit) => {
+					# A row that enters or leaves takes the sites in it along.
+					acts = !cfg.plan.mounts.is_empty() and Sig.intersects(hit, Sig.mask_or(cfg.source, cols.kid_mask))
+					(view_inst(cfg, shows, q, view, adopted, cols, slots), Done, if (acts) answers_due(tx) else tx)
+				}
 				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(shows.parts.query), eff_mask(shows.parts.window)), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
 				Dispose(remove) => {
 					(c1, t1) = if (remove or cfg.dynamic) clear_rows(cfg, cols, mk, remove, tx) else (cols, free_rows(cols, tx))
@@ -8384,7 +8474,7 @@ state_handle = |depth| {
 ## value `k` of `sel`, rebuilt when it changes. `cases` lists every value
 ## `sel` can take; the site's static reads are the union over them (so it
 ## listens exactly), and a value outside `cases` is a contract error.
-Switch(ctx, k) : { sel : Signal(ctx, k), cases : List(k), body : (k -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
+Switch(ctx, k) : { sel : Signal(ctx, k), cases : List(k), body : (k -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 switch_reads : Signal(ctx, k), List(k), (k -> Elem(ctx)), U64 -> Sig.Mask
 switch_reads = |sel, cases, body, d| {
@@ -8421,7 +8511,7 @@ switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 							(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
-							(b3, t3) = mount_block(env, (w.body)(k), w.depth, w.path, 0, w.anchor, { cap: w.cap, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
+							(b3, t3) = mount_block(env, (w.body)(k), w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
 							(switch_inst(w, k, adopted.concat(orph), True, b3), Done, t3)
 						}
 					} else {
@@ -8453,6 +8543,12 @@ switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 						}
 					}
 				}
+				Asks(hit) => if Sig.intersects(hit, eff_mask(w.sel)) and (w.sel.read)(env) != cur {
+					(switch_inst(w, cur, adopted, fresh, block), Done, answers_due(tx))
+				} else {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
+				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Switch, depth: w.depth, waiting: False, own: eff_mask(w.sel), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
 				Dispose(remove) => {
 					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
@@ -8466,7 +8562,7 @@ switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 
 ## A `remount_on` site's fixed part: its key, its body, its anchor
 ## and where the body mounts.
-Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
+Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## A `remount_on` site holding the body built for key `cur`.
 ## `adopted`: orphans reparented to this site when a body it disposed left
@@ -8490,7 +8586,7 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 							(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
-							(b3, t3) = mount_block(env, (w.body)(), w.depth, w.path, 0, w.anchor, { cap: w.cap, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
+							(b3, t3) = mount_block(env, (w.body)(), w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
 							(remount_inst(w, k, adopted.concat(orph), True, b3), Done, t3)
 						}
 					} else {
@@ -8521,6 +8617,12 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 							}
 						}
 					}
+				}
+				Asks(hit) => if Sig.intersects(hit, eff_mask(w.key)) and (w.key.read)(env) != cur {
+					(remount_inst(w, cur, adopted, fresh, block), Done, answers_due(tx))
+				} else {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Remount, depth: w.depth, waiting: False, own: eff_mask(w.key), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
 				Dispose(remove) => {
@@ -8572,6 +8674,12 @@ derive_inst = |input0, v0, block0, depth0| {
 						}
 						Miss => (derive_inst(input, v, block, depth), Pending(env, Sig.none), tx)
 					}
+				}
+				Asks(hit) => if Sig.intersects(hit, eff_mask(input)) and (input.read)(env) != v {
+					(derive_inst(input, v, block, depth), Done, answers_due(tx))
+				} else {
+					(b2, t2) = ask_kids(block, In.{ outer: env, value: v }, hit, tx)
+					(derive_inst(input, v, b2, depth), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: v }, probe_note(probe_note(tx, AtSite({ kind: Derive, depth, waiting: False, own: eff_mask(input), cap: Sig.empty })), ValueHeld(Str.inspect(v)))))
 				Dispose(remove) => {
@@ -8690,7 +8798,7 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, 
 		Some({ mode, entry }) => emit_op(tx0, 28, |bytes| put_u32(bytes.append(mode), entry))
 	}
 	boxed = Box.box(st)
-	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, enclosing }, tx1)
+	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, over: Sig.empty, enclosing }, tx1)
 	written = tables.fold(Sig.empty, |acc, cell, _| Sig.mask_or(acc, Sig.cell_bit(cell)))
 	initial = Core.App.(AppBody.{ store: Box.unbox(boxed), root: store_inst({ cells: tables, written }, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
 	match cold {
@@ -8760,6 +8868,75 @@ Fx : {
 
 	## Types accumulated across every turn of one host call, never across calls.
 	batch : TransitionBatch,
+
+	## What answers that share a turn have written so far. Boxed, since every
+	## site rebuilds `Fx`.
+	answers : Box(Answers),
+}
+
+## Answers that share one turn ([Core.collect], design.md "Answers that share
+## a turn").
+## - `acts`: the reads that must see each answer on its own. It only grows: a
+##   site adds to it when it mounts and nothing is taken away, so it can cost a
+##   refresh too many and never misses one.
+## - `open`: whether an answer is being fired, so that each layer it writes
+##   waits for the turn's end.
+## - `begun`: whether an answer has fired since the last refresh.
+## - `due`: whether a site has yet to see a change in what it acts on.
+## - `cells`: the store cells they wrote.
+## - `walks`: the path of each answer that wrote a layer, with those layers.
+Answers : { acts : Sig.Mask, open : Bool, begun : Bool, due : Bool, cells : Sig.Wrote, walks : List({ path : List(U32), waiting : Sig.Wrote }) }
+
+answers_none : Answers
+answers_none = { acts: Sig.empty, open: False, begun: False, due: False, cells: Sig.none, walks: [] }
+
+answers_of : Tx -> Answers
+answers_of = |tx| Box.unbox(tx.fx.answers)
+
+with_answers : Tx, Answers -> Tx
+with_answers = |tx, answers| with_fx(tx, |fx| { ..fx, answers: Box.box(answers) })
+
+## Record what a site must see change by change: an answer that changes some
+## of `reads` is refreshed before the next one fires. An effect site records
+## what it watches, a `resource` its input, and a site that builds scopes what
+## it builds them from, whatever they hold: a branch that is not there yet may
+## hold requests. Each adds what the derives above it read. Rows that mount
+## alike add nothing after the first.
+acts_on : Tx, Sig.Mask -> Tx
+acts_on = |tx, reads| {
+	answers = answers_of(tx)
+	if (Sig.any_bit(Sig.without(reads, answers.acts))) with_answers(tx, { ..answers, acts: Sig.mask_or(answers.acts, reads) }) else tx
+}
+
+## The answer just fired needs its refresh before the next.
+answers_due : Tx -> Tx
+answers_due = |tx| {
+	answers = answers_of(tx)
+	if (answers.due) tx else with_answers(tx, { ..answers, due: True })
+}
+
+## Ask the children that read something in `hit`, until one says that the
+## answer needs its refresh.
+ask_kids : Block(ctx), ctx, Sig.Mask, Tx -> (Block(ctx), Tx)
+ask_kids = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, env, hit, tx| {
+	{ selection, steps: _ } = Readers.select(readers, hit)
+	var $kids = children
+	var $tx = tx
+	var $here = Readers.first(selection, Readers.beyond)
+	while $here.at < holes.len() + $kids.len() and !answers_of($tx).due {
+		if $here.at >= holes.len() {
+			at = $here.at - holes.len()
+			r = child_facts.get(at).map_ok(|child| child.reads) ?? Sig.empty
+			if Sig.intersects(r, hit) {
+				{ list, prev } = $kids.replace(at, noop({})) ?? crash "internal: Core.ask_kids: child"
+				(next, _, t2) = call(prev, env, Asks(hit), $tx)
+				$kids = list.set(at, next) ?? crash "internal: Core.ask_kids: child"
+				$tx = t2
+			}
+		}
+		$here = Readers.next(selection, Readers.beyond, $here)
+	}
+	({ holes, handlers, children: $kids, child_facts, nodes, tops, reads, readers }, $tx)
 }
 
 ## What the end of a turn settles, in issue order: a focus command on a named
@@ -8786,12 +8963,12 @@ unlimited_services : Services.Budget
 unlimited_services = |_| None
 
 fx_empty : Fx
-fx_empty = { life: FxCore.empty({}), budget: unlimited_services, document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, asked: False, types: [], seen: Dict.empty() } }
+fx_empty = { life: FxCore.empty({}), budget: unlimited_services, document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, asked: False, types: [], seen: Dict.empty() }, answers: Box.box(answers_none) }
 
 ## Collect a request without allocating an awaited id. Removing the batch from
 ## its holder before updating keeps its hash set and ordered list unique.
 collect_transition : Fx, List(Str) -> Fx
-collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, names| {
+collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, names| {
 	{ mounting, asked, types, seen } = batch
 	var $types = types
 	var $seen = seen
@@ -8803,7 +8980,7 @@ collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref
 			}
 		}
 	}
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: asked or !mounting, types: $types, seen: $seen } }
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: asked or !mounting, types: $types, seen: $seen }, answers }
 }
 
 ## The host node id that marks an event as an effect result.
@@ -8836,29 +9013,33 @@ held_reaction = |reaction| {
 	}
 }
 
+## Whether an answer has a turn of its own, or shares one with the answers
+## around it until the next [Core.settle_collected] ([Core.collect]).
+Sharing : [Alone, Shared]
+
 ## Apply the lifecycle's retirement decision before reaching the owner.
-final_result : App(st), { id : U32, res : Result, ended : Bool } -> App(st)
-final_result = |Core.App.(AppBody.({ store, root, tx, programs })), { id, res, ended }| {
+final_result : App(st), Sharing, { id : U32, res : Result, ended : Bool } -> App(st)
+final_result = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { id, res, ended }| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Final({ ends: ended })))
 	match route {
-		Deliver({ path, live }) => drain(turn(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(Final(res, live))))
+		Deliver({ path, live }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id, input: Final(res, live) })
 		Stale | Unasked(_) => Core.App.(AppBody.{ store, root, tx: tx1, programs })
 	}
 }
 
 ## Deliver a non-final service frame without retiring the request.
-deliver_update : App(st), U32, Services.Frame -> App(st)
-deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), id, frame| {
+deliver_update : App(st), Sharing, U32, Services.Frame -> App(st)
+deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, id, frame| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Report))
 	match route {
-		Deliver({ path, .. }) => drain(turn(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(ServiceUpdate(frame))))
+		Deliver({ path, .. }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id, input: ServiceUpdate(frame) })
 		Stale => Core.App.(AppBody.{ store, root, tx: tx1, programs })
 		Unasked(path) => crash "contract: service update was not requested for effect ${id.to_str()} at site ${show_path(path)}"
 	}
 }
 
-deliver_service : App(st), { id : U32, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
-deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), { id, record, handles }| {
+deliver_service : App(st), Sharing, { id : U32, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
+deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { id, record, handles }| {
 	match Services.read_answer(record, handles) {
 		Ok({ ended, answer }) => {
 			is_update = match tx.fx.life.live.get(id) {
@@ -8867,14 +9048,101 @@ deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), { id, rec
 			}
 			instance = Core.App.(AppBody.{ store, root, tx, programs })
 			if is_update {
-				deliver_update(instance, id, answer)
+				deliver_update(instance, sharing, id, answer)
 			} else {
-				final_result(instance, { id, res: ServiceResult(Services.result(Answered(answer))), ended })
+				final_result(instance, sharing, { id, res: ServiceResult(Services.result(Answered(answer))), ended })
 			}
 		}
 		Err(reason) => crash "contract: malformed service result for request ${id.to_str()}: ${Str.inspect(reason)}"
 	}
 }
+
+## Fire a routed answer: as a turn of its own, or into the shared one.
+enter_answer : App(st), Sharing, { path : List(U32), id : U32, input : EffectInput } -> App(st)
+enter_answer = |instance, sharing, { path, id, input }| match sharing {
+	Alone => drain(turn(instance, path, id, Fx(input)))
+	Shared => {
+		Core.App.(AppBody.({ store, root, tx, programs })) = instance
+		answers = answers_of(tx)
+		tx1 = if (answers.begun) tx else probe_note(bump(tx, w_turns, 1), TurnBegan)
+		match call(root, Root.{ store: Box.box(store) }, Fire(path, 0, id, Fx(input)), with_answers(tx1, { ..answers, open: True, begun: True })) {
+			(root2, out, tx2) => {
+				(env, wrote) = root_env_answer(out)
+				asked_answer(root2, env, answer_wrote(tx2, path, wrote), Sig.mask_of(Sig.cells_of(wrote)), programs)
+			}
+		}
+	}
+}
+
+## Whether a cell that an answer wrote, and that some site acts on, now holds
+## what that site hasn't seen.
+asked_answer : Inst(Root(st)), Root(st), Tx, Sig.Mask, Catalogue -> App(st)
+asked_answer = |root, env, tx, wrote, programs| {
+	answers = answers_of(tx)
+	hit = Sig.mask_and(answers.acts, wrote)
+	if answers.due or !Sig.any_bit(hit) {
+		Core.App.(AppBody.{ store: unbox_root(env), root, tx, programs })
+	} else match call(root, env, Asks(hit), tx) {
+		(root2, out, tx2) => Core.App.(AppBody.{ store: unbox_root(root_env_answer(out).0), root: root2, tx: tx2, programs })
+	}
+}
+
+## Add what an answer wrote to what the shared turn will refresh.
+answer_wrote : Tx, List(U32), Sig.Wrote -> Tx
+answer_wrote = |tx, path, wrote| {
+	{ acts, open: _, begun, due, cells, walks } = answers_of(tx)
+	waiting = Sig.from(wrote, 0)
+	with_answers(
+		tx,
+		{
+			acts,
+			open: False,
+			begun,
+			due: due or Sig.intersects(acts, Sig.mask_of(waiting)),
+			cells: Sig.union(cells, Sig.cells_of(wrote)),
+			walks: if (Sig.is_empty(waiting)) walks else walks.append({ path, waiting }),
+		},
+	)
+}
+
+## The rest of a shared turn: one root pass for every cell its answers wrote,
+## then a walk down the path of each answer that wrote layers, in arrival
+## order, then the end of the turn and its follow-ups. A walk finds the
+## layers that the pass or an earlier walk refreshed already settled.
+settle_answers : App(st) -> App(st)
+settle_answers = |Core.App.(AppBody.({ store, root, tx, programs }))| {
+	{ acts, begun, cells, walks, .. } = answers_of(tx)
+	if begun {
+		var $env = Root.{ store: Box.box(store) }
+		var $root = root
+		var $tx = with_answers(tx, { ..answers_none, acts })
+		if !Sig.is_empty(cells) {
+			mask = Sig.mask_of(cells)
+			(root2, out, tx2) = call($root, $env, Changed(Turn(mask)), probe_note(bump($tx, w_dirty_roots, Sig.count(cells)), RootPass(mask)))
+			(env2, _) = root_env_answer(out)
+			$root = root2
+			$env = env2
+			$tx = tx2
+		}
+		for { path, waiting } in walks {
+			(root2, out, tx2) = call($root, $env, Fire(path, 0, 0, Settle(waiting, False)), $tx)
+			(env2, _) = root_env_answer(out)
+			$root = root2
+			$env = env2
+			$tx = tx2
+		}
+		drain(Core.App.(AppBody.{ store: unbox_root($env), root: $root, tx: flush_turn($tx, programs), programs }))
+	} else {
+		Core.App.(AppBody.{ store, root, tx, programs })
+	}
+}
+
+## Any other input ends the shared turn first, and only the host can publish
+## its commands.
+check_no_answers : Tx -> {}
+check_no_answers = |tx| if answers_of(tx).begun {
+	crash "contract: collected answers must be settled before another input"
+} else {}
 
 clamp_interval : U32 -> U32
 clamp_interval = |every_ms| if (every_ms < 16) 16 else every_ms
@@ -9061,8 +9329,8 @@ with_fx = |{ cmds, next, free, routes, work, paths, site_free, observations, fx,
 ## Change the request lifecycle (see `FxCore`) and nothing else of the turn.
 with_life : Tx, (FxCore.Life(Result) -> FxCore.Life(Result)) -> Tx
 with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
-	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, probe }
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe }
 }
 
 ## Ask the request lifecycle a decision that changes it, and take the
@@ -9070,9 +9338,9 @@ with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, f
 ## together so the lifecycle is handed over uniquely and updated in place.
 life_step : Tx, (FxCore.Life(Result) -> (a, FxCore.Life(Result))) -> (a, Tx)
 life_step = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
 	(answer, life2) = f(life)
-	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, probe })
+	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe })
 }
 
 fx_count : Tx, [Delivered, Stale] -> Tx
@@ -9505,7 +9773,7 @@ effect_reading = |v, initial, plan, step, react, delivery| Site(
 					Current => Current({ ids: Dict.empty(), question: |current, held| question(current) == held.value })
 				},
 			}
-			t1 = count_evals(tx, 1)
+			t1 = acts_on(count_evals(tx, 1), Sig.mask_or(args.over, eff_mask(v)))
 			if initial {
 				(cfg2, t2, owned) = issue_effect(cfg, { tx: t1, planned: (cfg.plan)(env, a), owned: [] })
 				(effect_inst(cfg2, a, owned), eff_mask(v), t2)
@@ -9525,6 +9793,7 @@ cleanup_inst = |name, v, plan| Inst(
 		match msg {
 			Changed(_) => (cleanup_inst(name, v, plan), Done, tx)
 			Fire(_, _, _, _) => (cleanup_inst(name, v, plan), Pending(env, Sig.none), tx)
+			Asks(_) => (cleanup_inst(name, v, plan), Done, tx)
 			Describe => (noop({}), Done, probe_note(tx, AtSite({ kind: Cleanup, depth: 0, waiting: False, own: eff_mask(v), cap: Sig.empty })))
 			Dispose(_) => {
 				commands = plan((v.read)(env))
@@ -9590,6 +9859,10 @@ effect_inst = |cfg0, last0, owned0| {
 							_ => (effect_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 						}
 					}
+				}
+				Asks(hit) => {
+					acts = Sig.intersects(hit, eff_mask(cfg.v)) and (cfg.v.read)(env) != last
+					(effect_inst(cfg, last, owned), Done, if (acts) answers_due(tx) else tx)
 				}
 				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(owned.map(|o| o.id))))
 				Dispose(_) => {
@@ -9682,6 +9955,10 @@ latest_inst = |cfg0, last0, owned0| {
 						Ok(res) => latest_deliver(cfg, last, owned, env, h, res, tx)
 						Err(_) => (latest_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 					}
+				}
+				Asks(hit) => {
+					acts = Sig.intersects(hit, eff_mask(cfg.v)) and (cfg.v.read)(env) != last
+					(latest_inst(cfg, last, owned), Done, if (acts) answers_due(tx) else tx)
 				}
 				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Latest, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(owned.map(|o| o.id))))
 				Dispose(_) => {
@@ -9813,10 +10090,10 @@ resource_site = |input, cfg, body| {
 				s = (cfg.pending)(cfg.init, a)
 				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), [], every_ms)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
-				(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, t1)
+				(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, t1)
 				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), eff_mask(input))
 				rc = { input, pending: cfg.pending, plan: planned, resolve: |value, held, at, raw_result| resolve(value, held.value, at, (held.read)(raw_result)), update: held_update, path: args.path, depth }
-				(resource_inst(rc, a, s, owned, block), reads, t2)
+				(resource_inst(rc, a, s, owned, block, Settled), reads, acts_on(t2, Sig.mask_or(args.over, eff_mask(input))))
 			},
 		),
 		|d| {
@@ -9842,21 +10119,24 @@ ResourceCfg(ctx, a, s, h) : {
 ## previous value only while its replacement is compared with it, so
 ## `pending`, `update` and `resolve` receive it shared: they should build a
 ## fresh value rather than update a large one in place.
-resource_inst : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)) -> Inst(ctx)
+resource_inst : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), [Settled, Waiting] -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_inst = |rc0, last0, s0, owned0, block0| {
-	held = { rc: rc0, last: last0, s: s0, owned: owned0, block: block0 }
+resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
+	held = { rc: rc0, last: last0, s: s0, owned: owned0, block: block0, waits: waits0 }
 	Inst(
 		|env, msg, tx| {
-			{ rc, last, s, owned, block } = held
+			{ rc, last, s, owned, block, waits } = held
 			match msg {
-				Changed(pass) => {
+				Changed(incoming) => {
+					# An answer of this turn changed the layer: it joins the pass
+					# at its own site, as a written state does.
+					pass = if (is_waiting(waits)) Sig.joined(incoming, Sig.bit(rc.depth)) else incoming
 					if !Sig.meets(pass, eff_mask(rc.input)) {
 						match pass {
-							Turn(mask) if !Sig.intersects(mask, block.reads) => (resource_inst(rc, last, s, owned, block), Done, tx)
+							Turn(mask) if !is_waiting(waits) and !Sig.intersects(mask, block.reads) => (resource_inst(rc, last, s, owned, block, Settled), Done, tx)
 							_ => {
 								(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, tx)
-								(resource_inst(rc, last, s, owned, b2), Done, t2)
+								(resource_inst(rc, last, s, owned, b2, Settled), Done, t2)
 							}
 						}
 					} else {
@@ -9864,7 +10144,7 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 						t1 = count_evals(tx, 1)
 						if a == last {
 							(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, t1)
-							(resource_inst(rc, last, s, owned, b2), Done, t2)
+							(resource_inst(rc, last, s, owned, b2, Settled), Done, t2)
 						} else {
 							# Supersede, start the layer for the new input and issue,
 							# all before the block below reads the layer.
@@ -9873,33 +10153,44 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 							(t2, owned2) = issue_progress(fx_supersede(t1, owned), rc.path, next_plan, [], resource_update_ms(rc.update))
 							if s2 == s {
 								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, pass, t2)
-								(resource_inst(rc, a, s2, owned2, b3), Done, t3)
+								(resource_inst(rc, a, s2, owned2, b3, Settled), Done, t3)
 							} else {
 								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, Sig.joined(pass, Sig.bit(rc.depth)), t2)
-								(resource_inst(rc, a, s2, owned2, b3), Done, t3)
+								(resource_inst(rc, a, s2, owned2, b3, Settled), Done, t3)
 							}
 						}
 					}
 				}
 				Fire(path, pos, h, payload) => {
+					if is_waiting(waits) and !fires(payload) {
+						# The pass before this walk did not reach the layer.
+						(b2, t2) = refresh(block, In.{ outer: env, value: s }, Turn(Sig.bit(rc.depth)), probe_note(bump(tx, w_dirty_roots, 1), Walked(rc.depth)))
+						return call(resource_inst(rc, last, s, owned, b2, Settled), env, Fire(path, pos, h, payload), t2)
+					}
 					match leaf_fx(path, pos, payload) {
-						Ok(fx_input) => resource_deliver(rc, last, s, owned, block, env, h, fx_input, tx)
+						Ok(fx_input) => resource_deliver(rc, last, s, owned, block, waits, env, h, fx_input, tx)
 						Err(_) => {
 							match fire_target(block, path, pos) {
 								Leaf => {
 									(b2, out, t2) = fire_leaf(block, In.{ outer: env, value: s }, h, payload, path, tx)
-									resource_settle(rc, last, owned, b2, out, t2)
+									resource_settle(rc, last, owned, b2, waits, out, t2)
 								}
 								Kid => {
 									(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
-									resource_settle(rc, last, owned, b2, out, t2)
+									resource_settle(rc, last, owned, b2, waits, out, t2)
 								}
-								Miss => (resource_inst(rc, last, s, owned, block), Pending(env, Sig.none), tx)
+								Miss => (resource_inst(rc, last, s, owned, block, waits), Pending(env, Sig.none), tx)
 							}
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: False, own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect(s))), Owns(owned.map(|o| o.id)))))
+				Asks(hit) => if Sig.intersects(hit, eff_mask(rc.input)) and (rc.input.read)(env) != last {
+					(resource_inst(rc, last, s, owned, block, waits), Done, answers_due(tx))
+				} else {
+					(b2, t2) = ask_kids(block, In.{ outer: env, value: s }, hit, tx)
+					(resource_inst(rc, last, s, owned, b2, waits), Done, t2)
+				}
+				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: is_waiting(waits), own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect(s))), Owns(owned.map(|o| o.id)))))
 				Dispose(remove) => {
 					# The site's own requests follow the per-kind rules; an admitted
 					# one becomes an orphan whose resolve or update writes the
@@ -9936,9 +10227,9 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 ## An equal value changes nothing. Otherwise the site refreshes its own subtree
 ## now: the answer writes nothing else, so nothing above has a pass to
 ## run first.
-resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), [Settled, Waiting], ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_deliver = |rc, last, s, owned, block, env, id, fx_input, tx| {
+resource_deliver = |rc, last, s, owned, block, waits, env, id, fx_input, tx| {
 	match owned.find_first_index(|o| o.id == id) {
 		Ok(i) => {
 			entry = owned.get(i) ?? crash "internal: Core.resource_deliver: owned"
@@ -9952,27 +10243,30 @@ resource_deliver = |rc, last, s, owned, block, env, id, fx_input, tx| {
 			}
 			t1 = count_delivery(tx, fx_input)
 			if s2 == s {
-				(resource_inst(rc, last, s2, kept, block), Pending(env, Sig.none), t1)
+				(resource_inst(rc, last, s2, kept, block, waits), Pending(env, Sig.none), t1)
+			} else if answers_of(t1).open {
+				# The answers of this turn refresh what they changed together.
+				(resource_inst(rc, last, s2, kept, block, Waiting), Pending(env, Sig.one_layer(rc.depth)), t1)
 			} else {
 				(b2, t2) = refresh(block, In.{ outer: env, value: s2 }, Turn(Sig.bit(rc.depth)), probe_note(bump(t1, w_dirty_roots, 1), PassFrom(rc.depth)))
-				(resource_inst(rc, last, s2, kept, b2), Pending(env, Sig.none), t2)
+				(resource_inst(rc, last, s2, kept, b2, Settled), Pending(env, Sig.none), t2)
 			}
 		}
-		Err(_) => (resource_inst(rc, last, s, owned, block), Pending(env, Sig.none), fx_count(tx, Stale))
+		Err(_) => (resource_inst(rc, last, s, owned, block, waits), Pending(env, Sig.none), fx_count(tx, Stale))
 	}
 }
 
 ## An asynchronous layer has no write handle, so an event below it can only
 ## have changed an outer layer (which will refresh this site) or nothing.
-resource_settle : ResourceCfg(ctx, a, s, h), a, List(Owned(h)), Block(In(ctx, s)), Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
+resource_settle : ResourceCfg(ctx, a, s, h), a, List(Owned(h)), Block(In(ctx, s)), [Settled, Waiting], Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_settle = |rc, last, owned, block, out, tx| {
+resource_settle = |rc, last, owned, block, waits, out, tx| {
 	match out {
 		Done => crash "internal: fire must hand the environment back"
 		Orphaned(_) => crash "internal: fire must hand the environment back"
 		Pending(next_inner, mask) => {
 			{ outer, value } = next_inner
-			(resource_inst(rc, last, value, owned, block), Pending(outer, mask), tx)
+			(resource_inst(rc, last, value, owned, block, waits), Pending(outer, mask), tx)
 		}
 	}
 }
@@ -11707,6 +12001,7 @@ guard_inst = |value, last| Inst(
 			}
 		}
 		Fire(_, _, _, _) => (guard_inst(value, last), Pending(env, Sig.none), tx)
+		Asks(_) => (guard_inst(value, last), Done, tx)
 		Describe => (noop({}), Done, probe_note(tx, AtSite({ kind: Guard, depth: 0, waiting: False, own: eff_mask(value), cap: Sig.empty })))
 		Dispose(_) => (noop({}), Orphaned([]), if (last) with_fx(tx, |fx| { ..fx, guard: { ..fx.guard, live: fx.guard.live - 1 } }) else tx)
 	},

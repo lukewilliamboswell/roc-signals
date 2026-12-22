@@ -170,6 +170,12 @@ EngineHost := [].{
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
+
+		## For service answers that arrived together: `collect` runs the handler
+		## of each, in order, and `settle` then refreshes once and answers the
+		## one batch of commands. Call `settle` before any other entry.
+		collect : App(st), U32, List(U8), List(Box(U64)) -> App(st),
+		settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)),
 		settled : App(st) -> Try({}, { cmds : List(U8), note : Str }),
 		live : App(st) -> List(U32),
 	}
