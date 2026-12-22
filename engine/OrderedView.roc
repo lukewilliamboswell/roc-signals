@@ -426,8 +426,9 @@ expect {
 ## `reordered` says that a key the view keeps entered, left or changed
 ## places, however the view takes the changes and wherever its window is.
 ## Written rows that stay kept leave the order alone, few or all of them, and
-## so does a move past rows the view does not keep. Only a view of every row
-## calls the order new when it can't tell: for a move that was taken back.
+## so does a move past rows the view does not keep. A view of every row asks
+## the table, which knows it too when moves are taken back, before or after
+## the rows are rewritten, and when they are too many to name.
 expect {
 	start = OrderedTableCore.begin_changes(OrderedTableCore.from_list_limit(upto(200), 8)?)
 	keep = |_, row| row % 2 == 0
@@ -452,11 +453,18 @@ expect {
 		start.move(150, Last).move(150, Before(151)),
 		start.remove(150).insert_at(150, 150, Before(151)),
 		start.remove(150).insert_at(400, 400, Before(151)),
+		start.insert_at(300, 300, First).remove(300),
+		start.move(150, First).move(149, Last).move(149, After(148)).move(150, Before(151)),
+		start.move(150, First).move(149, Last).move(149, After(148)).move(150, Before(149)),
+		start.move(150, First).update_all(|_, row| row).move(150, After(149)),
+		upto(80).fold(start, |acc, { key, .. }| acc.move(key + 100, First).move(key + 100, Before(key + 101))),
+		upto(80).fold(start, |acc, { key, .. }| acc.move(key + 100, First)).replace_all(start),
+		start.replace_all(start.move(150, Last)).update_all(|_, row| row),
 	]
 	(tables.map(|table| reordered(Every, table)), tables.map(|table| reordered(Kept(keep), table)))
 		== (
-			[False, False, False, True, True, True, True, True, False, True, True, False, True, True, True, True],
-			[False, False, True, True, False, True, True, True, False, True, True, False, False, False, False, True],
+			[False, False, False, True, True, True, True, True, False, True, True, False, True, False, False, True, False, False, True, False, False, False, True],
+			[False, False, True, True, False, True, True, True, False, True, True, False, False, False, False, True, False, False, False, False, False, False, True],
 		)
 }
 

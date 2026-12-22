@@ -865,10 +865,15 @@ rows drawn, its count and its settle check are the same.
 - **Counted and ranged.** `count` and `ranges` in their props mean what they
   mean for a table view: the number of rows the view keeps, and the keys at
   positions of its order. An `ordered_view` reads those keys from the table's
-  order, and its revision changes when a turn moves, inserts or removes a
-  key, or sets a table that has another order. The view keeps no order of
-  its own, so it can't see that a key was moved away and back. An `ordered_view_where`'s changes only for keys
-  it keeps or kept, and for a change of query.
+  order, and its revision changes when a turn leaves the keys in another
+  order. The view keeps no order of its own and asks the table, which undoes
+  the turn's changes of the order on the neighbours of the keys they name
+  (`OrderedTableCore.reordered`). After so many changes that the table
+  stopped naming them, or after another table was set, it compares the keys
+  with the order the turn began with. An `update` that returns another table
+  has lost that order, so it always gives a new revision. An
+  `ordered_view_where`'s changes only for keys it keeps or kept, and for a
+  change of query.
 
 **Known limits.**
 

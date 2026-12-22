@@ -8,7 +8,8 @@ import star.Star
 ## What a view allocates to follow its table, and whether it says that its
 ## order is new. Each case writes a table of `count` rows, at `changed` of
 ## them or at every one, and measures `View.follow` or `OrderedView.follow`
-## alone: no engine, no page and no copy that the write makes.
+## alone, if not said otherwise: no engine, no page and no copy that the
+## write makes.
 ##
 ## - A write of some rows is bounded by those rows, whatever the size of the
 ##   table. Reading whether a row still follows the row it followed costs
@@ -19,7 +20,11 @@ import star.Star
 ##   written, sort by a new value or are all rewritten, and come out where
 ##   they were, leave it alone. So does a row of an ordered table that moves
 ##   past rows the view does not keep.
-Op : [Written, Resorted, Moved, AllResorted, AllTurned, PastHidden, PastKept, AllWritten]
+## - A view of every row of an ordered table learns from the table that keys
+##   were moved away and back, or taken out and put back. That costs the
+##   changes named, also after a rewrite of the rows, and a copy of the keys
+##   once there are too many to name. These cases measure the writes too.
+Op : [Written, Resorted, Moved, AllResorted, AllTurned, PastHidden, PastKept, AllWritten, TakenBack, RewrittenAndTakenBack, ManyTakenBack]
 
 Input : { op : Op, count : U64, changed : U64 }
 
@@ -62,6 +67,19 @@ ordered_case! = |count, write| {
 	{ reordered: followed.reordered, kept: followed.view.len() * 2, stats }
 }
 
+## A view of every row of the ordered table, which asks the table whether its
+## order is new. The writes are measured too: they drop the changes of the
+## order once there are too many, and keep the order the turn began with.
+every_case! : U64, (OrderedTable(U64, U64) -> OrderedTable(U64, U64)) => { reordered : Bool, kept : U64, stats : Star.Stats }
+every_case! = |count, write| {
+	table = OrderedTableCore.begin_changes(OrderedTableCore.from_list_limit(entries(count), 512) ?? crash "follow-scaling: distinct keys refused")
+	view = OrderedView.build(table, { filter: Every, window, limit: 512, site: "follow-scaling" }).view
+	m = Star.start_measure!("follow")
+	followed = view.follow(write(table), |key| key < 40)
+	stats = m.finish!()
+	{ reordered: followed.reordered, kept: followed.view.len(), stats }
+}
+
 measured! : Input => { reordered : Bool, kept : U64, stats : Star.Stats }
 measured! = |{ op, count, changed }| {
 	# The rows changed lie apart, each with rows after it that stay.
@@ -76,14 +94,21 @@ measured! = |{ op, count, changed }| {
 		AllTurned => table_case!(count, |table| table.update_all(|_, row| count * 10 - row))
 		PastHidden => ordered_case!(count, each(|table, key| table.move(key, After(key + 1))))
 		PastKept => ordered_case!(count, each(|table, key| table.move(key, After(key + 2))))
+		TakenBack => every_case!(count, each(taken_back))
+		RewrittenAndTakenBack => every_case!(count, |table| each(taken_back)(table.update_all(|_, row| row)))
+		ManyTakenBack => every_case!(count, |table| upto(count // 8).fold(table, |out, i| taken_back(out, i * 8)))
 		AllWritten => ordered_case!(count, |table| table.update_all(|_, row| row))
 	}
 }
 
+## A key moves away and back, and the one after it is taken out and put back.
+taken_back : OrderedTable(U64, U64), U64 -> OrderedTable(U64, U64)
+taken_back = |table, key| table.move(key, Last).move(key, Before(key + 1)).remove(key + 1).insert_at(key + 1, key * 10 + 10, After(key))
+
 new_order : Op -> Bool
 new_order = |op| match op {
 	Moved | AllTurned | PastKept => True
-	Written | Resorted | AllResorted | PastHidden | AllWritten => False
+	Written | Resorted | AllResorted | PastHidden | AllWritten | TakenBack | RewrittenAndTakenBack | ManyTakenBack => False
 }
 
 ## Taking the first row out of a chunk of the order copies that chunk, and an
@@ -93,6 +118,9 @@ bound = |{ op, count, changed }| match op {
 	Written => { bytes: 512, allocs: 4 }
 	Resorted | Moved => { bytes: changed * 512 + 16_384, allocs: 12 }
 	PastHidden | PastKept => { bytes: changed * 1024 + 32_768, allocs: changed * 4 + 24 }
+	TakenBack => { bytes: changed * 2048 + 32_768, allocs: changed + 32 }
+	RewrittenAndTakenBack => { bytes: changed * 2048 + count * 32 + 32_768, allocs: changed + 32 }
+	ManyTakenBack => { bytes: count * 128 + 8192, allocs: count // 7 + 64 }
 	AllResorted | AllTurned | AllWritten => { bytes: count * 128 + 8192, allocs: count // 128 + 48 }
 }
 
@@ -120,7 +148,7 @@ test! = |input| if (input.count > most_rows or input.changed == 0 or !absorbed(i
 }
 
 ops : List(Op)
-ops = [Written, Resorted, Moved, AllResorted, AllTurned, PastHidden, PastKept, AllWritten]
+ops = [Written, Resorted, Moved, AllResorted, AllTurned, PastHidden, PastKept, AllWritten, TakenBack, RewrittenAndTakenBack, ManyTakenBack]
 
 fuzz_target = Fuzz.target_with!({
 	name: "follow-scaling",

@@ -18,17 +18,21 @@ OrderedTableCore := [].{
 	## the end (`Last`), and for a removal the row it held.
 	Step(k, v) : [Inserted(k), Removed(k, v, [Before(k), Last]), Moved(k, [Before(k), Last])]
 
+	## The changes of the order since the turn began, and once those outgrow
+	## their bound or another table comes, the order it began with. `Lost` is
+	## a table that a write put in the place of another, which was gone.
+	Log(k, v) : [Steps(List(Step(k, v))), Began(PosSeq(k)), Lost]
+
 	## A write that `apply` replays: `Put` replaces a held key's row where it
 	## is or inserts an absent key at its place, `Move` moves a held key and
 	## `Remove` removes one.
 	Write(k, v) : [Put(k, v, [First, Last, Before(k), After(k)]), Move(k, [First, Last, Before(k), After(k)]), Remove(k)]
 
 	## Rows by key in the order the app placed them, and the last writing
-	## turn's changes: the rows' (in `table`) and the order's (`log`), or
-	## `Rewritten` when the turn rewrote the table or its order changes
-	## outgrew their bound. A turn that rewrote every row where it was, and
-	## changed no row's place, is `Rewritten(OrderKept)`.
-	OrderedTable(k, v) :: { table : Table(k, v), seq : PosSeq(k), log : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])] }.{
+	## turn's changes: the rows' (in `table`) and the order's (`log`). They
+	## are apart: a turn that rewrote every row where it was still names each
+	## change of the order.
+	OrderedTable(k, v) :: { table : Table(k, v), seq : PosSeq(k), log : Log(k, v) }.{
 
 		## Build an ordered table from keyed rows, in the order given, or
 		## `Err(DuplicateKey(key))` for the first key two rows share.
@@ -204,23 +208,23 @@ OrderedTableCore := [].{
 		## Change every row, keeping the order: a whole rewrite.
 		update_all : OrderedTable(k, v), (k, v -> v) -> OrderedTable(k, v)
 		update_all = |ordered, change| match ordered {
-			{ table, seq, log } => { table: table.update_all(change), seq, log: rows_rewritten(log) }
+			{ table, seq, log } => { table: table.update_all(change), seq, log }
 		}
 
 		## Put the rows of `next` in place of all the table's rows, in its
 		## order (see `Table.replace_all`). It is a new order only if the keys
-		## differ from those the turn began with; finding out costs a pass
-		## over them up to the first that does.
+		## differ from those the turn began with (`reordered`).
 		replace_all : OrderedTable(k, v), OrderedTable(k, v) -> OrderedTable(k, v)
-			where [k.is_eq : k, k -> Bool]
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		replace_all = |ordered, next| match ordered {
 			{ table, seq, log } => {
 				{ table: next_table, seq: next_seq, .. } = next
-				same = match rows_rewritten(log) {
-					Rewritten(OrderKept) => seq.same_keys(next_seq)
-					_ => False
+				began = match log {
+					Steps(steps) => Began(rewound(steps, seq))
+					Began(start) => Began(start)
+					Lost => Lost
 				}
-				{ table: table.replace_all(next_table), seq: next_seq, log: Rewritten(if (same) OrderKept else OrderNew) }
+				{ table: table.replace_all(next_table), seq: next_seq, log: began }
 			}
 		}
 
@@ -286,7 +290,8 @@ OrderedTableCore := [].{
 
 	## For the engine: the keys the last writing turn inserted, removed or
 	## moved, in the order it did (a key may repeat); none for a turn that
-	## changed only rows, or that was rewritten (`changes` says which).
+	## changed only rows, or whose changes of the order were dropped, which
+	## `changes` calls `Rewritten`.
 	relocated : OrderedTable(k, v) -> List(k)
 	relocated = |ordered| match ordered.log {
 		Steps(steps) =>
@@ -297,17 +302,20 @@ OrderedTableCore := [].{
 					Moved(key, _) => key
 				},
 			)
-		Rewritten(_) => []
+		Began(_) | Lost => []
 	}
 
-	## For the engine: whether the last writing turn may have changed the
-	## order of the keys. `False` is certain. `True` also covers keys moved
-	## away and back.
+	## For the engine: whether the last writing turn changed the order of the
+	## keys. Costs a few lookups for each change of the order (`kept_order`),
+	## and after so many changes that they were dropped, or another table, a
+	## pass over the keys to the first that differs. It says yes, without
+	## knowing, for a table that a write put in the place of another.
 	reordered : OrderedTable(k, v) -> Bool
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	reordered = |ordered| match ordered.log {
-		Steps(steps) => !steps.is_empty()
-		Rewritten(OrderKept) => False
-		Rewritten(OrderNew) => True
+		Steps(steps) => !kept_order(steps, ordered.seq)
+		Began(start) => !start.same_keys(ordered.seq)
+		Lost => True
 	}
 
 	## For the engine: the keys of the `count` rows from position `start`.
@@ -437,7 +445,7 @@ OrderedTableCore := [].{
 		{ table, seq, log } =>
 			match TableCore.judge(table, before) {
 				{ table: judged, how: Own } => { table: judged, seq, log }
-				{ table: judged, how: Rewritten } => { table: judged, seq, log: Rewritten(OrderNew) }
+				{ table: judged, how: Rewritten } => { table: judged, seq, log: Lost }
 			}
 	}
 }
@@ -500,36 +508,185 @@ as_place = |after| match after {
 	Last => Last
 }
 
-logged : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])], Step(k, v) -> [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])]
+logged : OrderedTableCore.Log(k, v), Step(k, v) -> OrderedTableCore.Log(k, v)
 logged = |log, step| match log {
 	Steps(steps) => Steps(steps.append(step))
-	Rewritten(_) => Rewritten(OrderNew)
+	Began(start) => Began(start)
+	Lost => Lost
 }
 
-cleared : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])] -> [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])]
+cleared : OrderedTableCore.Log(k, v) -> OrderedTableCore.Log(k, v)
 cleared = |log| match log {
 	Steps(steps) => if (steps.is_empty()) Steps(steps) else Steps([])
-	Rewritten(_) => Steps([])
+	Began(_) | Lost => Steps([])
 }
 
-## The order's changes once every row was rewritten where it is.
-rows_rewritten : [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])] -> [Steps(List(Step(k, v))), Rewritten([OrderKept, OrderNew])]
-rows_rewritten = |log| match log {
-	Steps(steps) => if (steps.is_empty()) Rewritten(OrderKept) else Rewritten(OrderNew)
-	Rewritten(order) => Rewritten(order)
+## The order that `steps` changed into `seq`.
+rewound : List(Step(k, v)), PosSeq(k) -> PosSeq(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+rewound = |steps, seq| {
+	var $seq = seq
+	var $i = steps.len()
+	while $i > 0 {
+		$i = $i - 1
+		$seq = match steps.get($i) {
+			Ok(Inserted(key)) => $seq.remove(key)
+			Ok(Removed(key, _, after)) => $seq.insert(key, as_place(after))
+			Ok(Moved(key, after)) => $seq.move(key, as_place(after))
+			Err(_) => crash "internal: OrderedTable.rewound: step index"
+		}
+	}
+	$seq
+}
+
+## Whether the changes that left `seq` put every key back where it was.
+##
+## The keys must be the same ones. Then the changes are undone from the last
+## to the first, on the neighbours of the keys near them alone, and the order
+## is the old one exactly when every key follows the key it followed. The
+## sequence itself is only read.
+##
+## The two dictionaries hold the neighbours that differ from those in `seq`.
+## They are variables of this loop, because in a build that is not
+## specialized a function that takes and returns them copies them.
+kept_order : List(Step(k, v)), PosSeq(k) -> Bool
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+kept_order = |steps, seq| {
+	if steps.is_empty() {
+		return True
+	}
+	# A write that changes nothing is not a step.
+	if steps.len() == 1 or !same_members(steps, seq) {
+		return False
+	}
+	var $before = Dict.empty()
+	var $after = Dict.empty()
+	var $last = match seq.last() {
+		Ok(key) => Ok(key)
+		Err(Empty) => Err(First)
+	}
+	var $i = steps.len()
+	while $i > 0 {
+		$i = $i - 1
+		(key, leaves, comes) = match steps.get($i) {
+			Ok(Inserted(put)) => (put, True, Stays)
+			Ok(Removed(taken, _, place)) => (taken, False, To(place))
+			Ok(Moved(moved, place)) => (moved, True, To(place))
+			Err(_) => crash "internal: OrderedTable.kept_order: step index"
+		}
+		if leaves {
+			# The keys around it meet.
+			previous = follows_now($before, seq, key)
+			next = precedes_now($after, seq, key)
+			match next {
+				Ok(following) => {
+					$before = $before.insert(following, previous)
+				}
+				Err(Last) => {
+					$last = previous
+				}
+			}
+			match previous {
+				Ok(behind) => {
+					$after = $after.insert(behind, next)
+				}
+				Err(First) => {}
+			}
+		}
+		match comes {
+			To(Before(following)) => {
+				previous = follows_now($before, seq, following)
+				$before = $before.insert(key, previous)
+				$before = $before.insert(following, Ok(key))
+				$after = $after.insert(key, Ok(following))
+				match previous {
+					Ok(behind) => {
+						$after = $after.insert(behind, Ok(key))
+					}
+					Err(First) => {}
+				}
+			}
+			To(Last) => {
+				previous = $last
+				$before = $before.insert(key, previous)
+				$after = $after.insert(key, Err(Last))
+				match previous {
+					Ok(behind) => {
+						$after = $after.insert(behind, Ok(key))
+					}
+					Err(First) => {}
+				}
+				$last = Ok(key)
+			}
+			Stays => {}
+		}
+	}
+	for (key, was) in $before.to_list() {
+		match seq.neighbours(key) {
+			Ok({ before: now, .. }) => if now != was {
+				return False
+			}
+			Err(Missing) => {}
+		}
+	}
+	True
+}
+
+## Whether the changes that left `seq` took out every key they put in, and
+## put back every key they took out.
+same_members : List(Step(k, v)), PosSeq(k) -> Bool
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+same_members = |steps, seq| {
+	var $seen = Set.empty()
+	for step in steps {
+		(key, there) = match step {
+			Inserted(put) => (put, False)
+			Removed(taken, _, _) => (taken, True)
+			Moved(moved, _) => (moved, True)
+		}
+		if !$seen.contains(key) {
+			$seen = $seen.insert(key)
+			if seq.contains(key) != there {
+				return False
+			}
+		}
+	}
+	True
+}
+
+## The key that `key` follows at this step, and below the one it precedes.
+follows_now : Dict(k, Try(k, [First])), PosSeq(k), k -> Try(k, [First])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+follows_now = |before, seq, key| match before.get(key) {
+	Ok(found) => found
+	Err(_) => match seq.neighbours(key) {
+		Ok(around) => around.before
+		Err(Missing) => crash "internal: OrderedTable.kept_order: a key with no place"
+	}
+}
+
+precedes_now : Dict(k, Try(k, [Last])), PosSeq(k), k -> Try(k, [Last])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+precedes_now = |after, seq, key| match after.get(key) {
+	Ok(found) => found
+	Err(_) => match seq.neighbours(key) {
+		Ok(around) => around.after
+		Err(Missing) => crash "internal: OrderedTable.kept_order: a key with no place"
+	}
 }
 
 ## Collapse a turn whose order changes outgrow their bound to a whole
-## rewrite.
+## rewrite, and keep the order it began with. Copies the keys, once a turn.
 bounded : OrderedTable(k, v) -> OrderedTable(k, v)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 bounded = |ordered| match ordered {
 	{ table, seq, log: Steps(steps) } =>
 		if steps.len() * log_ratio > seq.len() + log_floor {
-			{ table: TableCore.forget(table), seq, log: Rewritten(OrderNew) }
+			{ table: TableCore.forget(table), seq, log: Began(rewound(steps, seq)) }
 		} else {
 			{ table, seq, log: Steps(steps) }
 		}
-	{ table, seq, log: Rewritten(order) } => { table, seq, log: Rewritten(order) }
+	{ table, seq, log } => { table, seq, log }
 }
 
 ## Every order change of one turn is undone by its inverse: rows and order

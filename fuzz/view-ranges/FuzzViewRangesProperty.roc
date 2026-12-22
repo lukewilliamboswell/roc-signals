@@ -28,9 +28,8 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ## - a turn that changes no order (edits in place, moves of the window)
 ##   leaves every revision as it was, and writes no attribute for it;
 ## - a turn that wrote rows but leaves a view's order as it was, by the
-##   model, leaves that view's revision, also when the table was set anew.
-##   Two turns may still give a new one: a changed query, and for the whole
-##   ordered table one that moved a key or set the table;
+##   model, leaves that view's revision, also when a key came and went or
+##   the table was set anew. A changed query may still give a new one;
 ## - the keys at windows asked at that revision are the model's slices: the
 ##   window drawn, whose keys are also the rows drawn; the last two rows, asked
 ##   past the end; and one row and three rows from every position, so that
@@ -250,10 +249,9 @@ keeps_order = |op| match op {
 }
 
 ## Whether a list's revision may change with this step only if its order does.
-keeps_name : Str, Op -> Bool
-keeps_name = |list, op| match op {
+keeps_name : Op -> Bool
+keeps_name = |op| match op {
 	Query(_) | Show | Hide => False
-	Move(_, _) => list != "every"
 	_ => True
 }
 
@@ -371,7 +369,7 @@ run = |turns| {
 			for at in 0.U64..<$last.len() {
 				list = lists.get(at) ?? ""
 				(revision, order) = now_last.get(at) ?? crash "view-ranges: a list"
-				if ($last.get(at) ?? ("", [])).1 == order and ($last.get(at) ?? ("", [])).0 != revision and turn.all(|op| keeps_name(list, op)) {
+				if ($last.get(at) ?? ("", [])).1 == order and ($last.get(at) ?? ("", [])).0 != revision and turn.all(keeps_name) {
 					crash "view-ranges: ${Str.inspect(turn)} gave the ${list} view revision ${revision}, but its order is still ${Str.inspect(order)}"
 				}
 			}
@@ -428,17 +426,31 @@ run = |turns| {
 	{}
 }
 
-Input : { events : List(U8) }
+## A session's bytes, and then `length` more writes that `seed` stands for
+## (`walk`). Few bytes make a long session this way.
+Input : { events : List(U8), seed : U64, length : U8 }
 
 test! : Input => Fuzz.Outcome
-test! = |{ events }| {
-	Star.expect_no_leaks!(|| run(turns_of(events)))
+test! = |{ events, seed, length }| {
+	Star.expect_no_leaks!(|| run(turns_of(events.concat(walk(seed, length)))))
 	Fuzz.keep
 }
 
 ## A saved session, by its bytes.
 ex : Str, List(U8) -> Fuzz.Example(Input)
-ex = |name, bytes| Fuzz.example({ name, revision: "1", make: || { events: bytes } })
+ex = |name, bytes| Fuzz.example({ name, revision: "1", make: || { events: bytes, seed: 0, length: 0 } })
+
+## The bytes of `length` writes, the same for a seed in every run.
+walk : U64, U8 -> List(U8)
+walk = |seed, length| {
+	var $state = seed % 2_147_483_648
+	var $bytes = []
+	for _ in 0.U64..<(length.to_u64() * 3) {
+		$state = ($state * 1_103_515_245 + 12_345) % 2_147_483_648
+		$bytes = $bytes.append((($state // 65_536) % 256).to_u8_wrap())
+	}
+	$bytes
+}
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-ranges",
@@ -457,10 +469,18 @@ fuzz_target = Fuzz.target_with!({
 		ex("two-writes-in-one-turn", [11, 15, 170, 128, 0, 1, 13, 1, 2, 140, 0, 1, 13, 2, 3, 133, 3, 0, 12, 0, 2, 135, 5, 12, 140, 0, 0, 13, 0, 4]),
 		# A query, a rewrite, a rewrite to the same rows, hidden, changed while hidden, shown.
 		ex("query-rewrite-and-remount", [11, 15, 255, 12, 0, 1, 11, 15, 255, 11, 15, 255, 15, 0, 0, 0, 3, 2, 9, 1, 0, 14, 0, 0, 15, 0, 0, 14, 0, 0, 12, 0, 2]),
+		# Keys 1 and 2; then 3 enters and leaves in one turn, and 1 leaves and
+		# comes back where it was, last, in another.
+		ex("a-key-that-comes-and-goes", [0, 2, 0, 0, 1, 1, 128, 3, 1, 9, 3, 0, 137, 1, 0, 0, 1, 1]),
+		Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 87112487, length: 200 } }),
 	],
-	generator: Fuzz.map(Fuzz.list(Fuzz.u8, 120), |bytes| { events: bytes }),
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		events: Fuzz.list(Fuzz.u8, 120),
+	}.Fuzz,
 	test!,
-	show: |{ events }| Str.inspect(turns_of(events)),
+	show: |{ events, seed, length }| Str.inspect(turns_of(events.concat(walk(seed, length)))),
 })
 
 ## The same property, model and saved inputs used by the standalone app and suite.

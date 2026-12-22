@@ -1243,7 +1243,8 @@ rows named shows as well as growth in the table.
 `follow-scaling` measures how a view follows its table, with no engine around
 it: a few written rows cost those rows at any size of the table, and a
 rewrite its rows. It also holds that the order is new only if a row changed
-places, which the view finds out in the same call.
+places, which the view finds out in the same call, also when a turn moved
+keys and moved them back.
 
 A compiler defect that makes a gate copy in some builds is declared in
 `Scaling.known_defects`, for an exact compiler (`roc version`), the

@@ -554,7 +554,7 @@ Engine := [].{
 		## Put the rows of `next`, in its order, in place of all the table's
 		## rows (see `Table.replace_all`).
 		replace_all : OrderedTable(k, v), OrderedTable(k, v) -> OrderedTable(k, v)
-			where [k.is_eq : k, k -> Bool]
+			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		replace_all = |{ t }, next| { t: t.replace_all(next.t) }
 
 		## The last writing turn's rows: the keys whose rows it wrote, added
