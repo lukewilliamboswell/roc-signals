@@ -35,6 +35,13 @@ Scaling := [].{
 	suite : Str
 	suite = "fuzz/suites/EngineBench.roc"
 
+	## The suites of the gates' properties, which `fuzz-smoke` builds in every
+	## lowering. They are three by what a gate drives, so that no build holds
+	## the programs of all of them: values and codecs, turns of a page, and
+	## views that mount, move and go.
+	gates : List(Str)
+	gates = ["fuzz/suites/FuzzScalingData.roc", "fuzz/suites/FuzzScalingTurns.roc", "fuzz/suites/FuzzScalingViews.roc"]
+
 	## A compiler defect that makes the named subjects copy what they write
 	## in some builds. `compiler` is the exact `roc version` label;
 	## `suites` the suite apps whose builds show it (a copy that follows
@@ -57,7 +64,7 @@ Scaling := [].{
 	known_defects = [
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: keyed_turn(["put", "update", "remove", "insert-at-end", "update-outside-window"]),
 			excuses: Allocations,
@@ -65,7 +72,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ordered_turn_examples.map(|op| "ordered-turn-scaling ${op}").concat(ordered_turn_examples.drop_if(|op| op == "move-near").map(|op| "ordered-turn ${op}")),
 			excuses: Allocations,
@@ -73,7 +80,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ["cell-turn-scaling list-cell", "cell-turn-scaling fan-out", "cell-turn list-cell"],
 			excuses: Allocations,
@@ -81,7 +88,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingViews.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: [
 				"view-window-scaling move",
@@ -110,7 +117,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingViews.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: [
 				"each-turn-scaling append",
@@ -122,7 +129,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "nightly-2026-12-09-43f9ac8",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["oracle-scaling Picture"],
 			excuses: Allocations,
@@ -130,7 +137,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "nightly-2026-12-09-43f9ac8",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ["wire-encode-scaling Records encode"],
 			excuses: Allocations,
@@ -138,7 +145,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ["Records", "Tuples", "Tags", "Lists", "Dict"].map(|s| "wire-encode-scaling ${s} encode"),
 			excuses: Allocations,
@@ -146,7 +153,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["Records", "Texts"].map(|s| "port-json-scaling ${s} encode"),
 			excuses: Allocations,
@@ -154,7 +161,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["Insert", "Put", "Replace", "Update", "Remove"].map(|op| "table-write-scaling Texts-${op}"),
 			excuses: Allocations,
@@ -162,7 +169,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["dev"],
 			subjects: ["table-versions Keyed-Put-WithRecord"],
 			excuses: Rows("the kept table of 8 rows changed, now 8 with [{ key: 4, row: \"row number 4 after it was written\" }]"),
@@ -170,7 +177,7 @@ Scaling := [].{
 		},
 		{
 			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["deliver-in-flight", "tick-in-flight", "next-to-last-gathered"].concat(["watched", "latest", "kept", "resource", "gathered", "adopted"].map(|axis| ["oldest", "newest", "between"].map(|op| "${op}-${axis}")).join()).map(|case| "effects-scaling ${case}"),
 			excuses: Allocations,

@@ -15,7 +15,7 @@ import engine.WireCodec
 ## A lost unique hold on the writer copies the whole output at every item
 ## written, so a 1 MB payload took seconds to encode
 ## (https://github.com/lukewilliamboswell/roc-signals/issues/325). The
-## target is a member of `FuzzScaling`, which `Targets.lowered_suites`
+## target is a member of `FuzzScalingData`, which `Targets.lowered_suites`
 ## replays in every lowering an app may ship, `--opt=size` first. Where a
 ## compiler's derived encode copies its output under Boxy
 ## (https://github.com/roc-lang/roc/issues/13667, listed in design.md's

@@ -860,7 +860,7 @@ not its inputs, carry the value.
 
 Every member is registered in `Targets.fuzz_targets`, with its standalone
 app, canonical property module and suite root, and every run starts from that
-registry. The seven shared suite apps live in `fuzz/suites/`. Members with
+registry. The nine shared suite apps live in `fuzz/suites/`. Members with
 standalone builds use their own app as the suite root.
 
 | Suite | Members |
@@ -869,7 +869,9 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges`, `selectable-table`, `selection-gestures` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `table-walk-scaling`, `table-versions`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `replaced-turn-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `document-key-scaling`, `row-width-scaling` |
+| `fuzz/suites/FuzzScalingData.roc` | `table-write-scaling`, `table-walk-scaling`, `table-versions`, `ordered-write-scaling`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `wire-encode-scaling`, `port-json-scaling` |
+| `fuzz/suites/FuzzScalingTurns.roc` | `keyed-turn-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `replaced-turn-scaling`, `effects-scaling`, `document-key-scaling`, `boot-scaling` |
+| `fuzz/suites/FuzzScalingViews.roc` | `row-mount-scaling`, `mount-cost`, `row-width-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `each-turn-scaling`, `dispose-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -893,8 +895,12 @@ Roc 0.1.0 ship with `--specialize=no`, because a specialized build can write
 the wrong cell (`specialized-wrong-write` in roc-native-macos's
 `UPSTREAM_COMPILER_BUGS.md`).
 
-`fuzz/suites/FuzzScaling.roc` is a root of its own because it is built more
-than once. Its members are allocation-scaling gates: mounting n and 4n rows
+The three `FuzzScaling` suites are roots of their own because they are built
+more than once, and three because a specialized build holds the programs of all
+its members at the same time. A new gate joins the one that drives what it
+drives: `FuzzScalingData.roc` values and codecs, `FuzzScalingTurns.roc` turns of
+a page, `FuzzScalingViews.roc` views that mount, move and go. Their members are
+allocation-scaling gates: mounting n and 4n rows
 in a table view, an `each` and plain children (through a program's mount
 and through `Core.mount`, the test harnesses' path), a turn that redraws or
 removes rows of a table view of n and 4n rows, folding n and 4n keyed
@@ -932,7 +938,7 @@ examples on every one of those builds, beside its own profile's replay.
 `wire-encode-scaling` and `port-json-scaling` are the same kind of gate
 for worker payloads and port messages: each encodes and decodes n and 8n
 items of each container shape through `WireCodec` or `PortJson` and holds
-the 8n one below 24 times the bytes of the n one. Both are `FuzzScaling`
+the 8n one below 24 times the bytes of the n one. Both are `FuzzScalingData`
 members, so the shipping `--opt=size` lowering is measured.
 `wire-encode-scaling` also holds how many allocations one more plain row
 makes, with one, five and ten fields and up to 512 rows. Under Boxy a
@@ -1036,7 +1042,7 @@ a compiler check or an `expect`.
 While you work, put `--dev` first (`fuzz-smoke -- --dev controls`): it makes
 the same replays, judged the same way, on `--opt=dev` builds, which compile in
 a fraction of the time. It leaves out the other lowerings of
-`fuzz/suites/FuzzScaling.roc`, with a `SKIP` line, and is not the gate: CI
+the `FuzzScaling` suites, with a `SKIP` line, and is not the gate: CI
 replays every target optimized.
 
 Ordinary nonzero compiler, linker, replay and report outcomes are accumulated
@@ -1208,7 +1214,7 @@ regressions:
   commands at both sizes, no more retained, and requested bytes within a
   fixed slack (`Flat`) or below a ratio (`Below`). It catches a copy,
   which costs bytes in proportion to what it copies. It is a member of
-  `fuzz/suites/FuzzScaling.roc`, so `fuzz-smoke` replays it in CI in its
+  a suite in `Scaling.gates`, so `fuzz-smoke` replays it in CI in its
   own profile and in the four lowerings of `Targets.lowered_suites`.
 - **`bench` workloads** (`EngineTurn.workload`, roc-star's `Bench.in_place`),
   which sweep the turn over sizes a factor of 4 apart
@@ -1281,7 +1287,7 @@ To add a workload:
 
 1. Write the program in the gate's property module (or a new member beside
    `fuzz/keyed-turn-scaling/`, registered in `Targets.fuzz_targets` with
-   suite `fuzz/suites/FuzzScaling.roc` and added to
+   a suite of `Scaling.gates` and added to
    `fuzz/suites/EngineBench.roc`): a store, the site under test, and a
    button with a test id whose handler is the turn to measure, with
    `before` controls for any warm-up that puts the page in a session's

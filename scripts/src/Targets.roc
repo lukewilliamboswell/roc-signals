@@ -31,7 +31,7 @@ Targets := [].{
 		{ name: "gathered-answers", main: "fuzz/gathered-answers/main.roc", property: "fuzz/gathered-answers/FuzzGatheredAnswersProperty.roc", suite: "fuzz/gathered-answers/main.roc" },
 		{ name: "service-wire", main: "fuzz/service-wire/main.roc", property: "fuzz/service-wire/FuzzServiceWireProperty.roc", suite: "fuzz/service-wire/main.roc" },
 		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
-		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
 		{ name: "turns", main: "fuzz/turns/main.roc", property: "fuzz/turns/FuzzTurnsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/structure/main.roc" },
 		{ name: "block-readers", main: "fuzz/block-readers/main.roc", property: "fuzz/block-readers/FuzzBlockReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
@@ -73,30 +73,30 @@ Targets := [].{
 		{ name: "log-scroll-map", main: "examples/log-explorer/fuzz-scroll-map.roc", property: "examples/log-explorer/FuzzLogScrollMapProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
 		{ name: "table-changes", main: "fuzz/table-changes/main.roc", property: "fuzz/table-changes/FuzzTableChangesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "table-write-matrix", main: "fuzz/table-write-matrix/main.roc", property: "fuzz/table-write-matrix/FuzzTableWriteMatrixProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
-		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "table-walk-scaling", main: "fuzz/table-walk-scaling/main.roc", property: "fuzz/table-walk-scaling/FuzzTableWalkScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "table-versions", main: "fuzz/table-versions/main.roc", property: "fuzz/table-versions/FuzzTableVersionsProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "follow-scaling", main: "fuzz/follow-scaling/main.roc", property: "fuzz/follow-scaling/FuzzFollowScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "settle-scaling", main: "fuzz/settle-scaling/main.roc", property: "fuzz/settle-scaling/FuzzSettleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "oracle-scaling", main: "fuzz/oracle-scaling/main.roc", property: "fuzz/oracle-scaling/FuzzOracleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "keyed-turn-scaling", main: "fuzz/keyed-turn-scaling/main.roc", property: "fuzz/keyed-turn-scaling/FuzzKeyedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "ordered-write-scaling", main: "fuzz/ordered-write-scaling/main.roc", property: "fuzz/ordered-write-scaling/FuzzOrderedWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "ordered-turn-scaling", main: "fuzz/ordered-turn-scaling/main.roc", property: "fuzz/ordered-turn-scaling/FuzzOrderedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "cell-turn-scaling", main: "fuzz/cell-turn-scaling/main.roc", property: "fuzz/cell-turn-scaling/FuzzCellTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "view-window-scaling", main: "fuzz/view-window-scaling/main.roc", property: "fuzz/view-window-scaling/FuzzViewWindowScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "view-query-scaling", main: "fuzz/view-query-scaling/main.roc", property: "fuzz/view-query-scaling/FuzzViewQueryScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "view-selection-scaling", main: "fuzz/view-selection-scaling/main.roc", property: "fuzz/view-selection-scaling/FuzzViewSelectionScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "replaced-turn-scaling", main: "fuzz/replaced-turn-scaling/main.roc", property: "fuzz/replaced-turn-scaling/FuzzReplacedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "table-reclaim-scaling", main: "fuzz/table-reclaim-scaling/main.roc", property: "fuzz/table-reclaim-scaling/FuzzTableReclaimScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "effects-scaling", main: "fuzz/effects-scaling/main.roc", property: "fuzz/effects-scaling/FuzzEffectsScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "port-json-scaling", main: "fuzz/port-json-scaling/main.roc", property: "fuzz/port-json-scaling/FuzzPortJsonScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "boot-scaling", main: "fuzz/boot-scaling/main.roc", property: "fuzz/boot-scaling/FuzzBootScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "each-turn-scaling", main: "fuzz/each-turn-scaling/main.roc", property: "fuzz/each-turn-scaling/FuzzEachTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "document-key-scaling", main: "fuzz/document-key-scaling/main.roc", property: "fuzz/document-key-scaling/FuzzDocumentKeyScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "mount-cost", main: "fuzz/mount-cost/main.roc", property: "fuzz/mount-cost/FuzzMountCostProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "table-walk-scaling", main: "fuzz/table-walk-scaling/main.roc", property: "fuzz/table-walk-scaling/FuzzTableWalkScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "table-versions", main: "fuzz/table-versions/main.roc", property: "fuzz/table-versions/FuzzTableVersionsProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "follow-scaling", main: "fuzz/follow-scaling/main.roc", property: "fuzz/follow-scaling/FuzzFollowScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "settle-scaling", main: "fuzz/settle-scaling/main.roc", property: "fuzz/settle-scaling/FuzzSettleScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "oracle-scaling", main: "fuzz/oracle-scaling/main.roc", property: "fuzz/oracle-scaling/FuzzOracleScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "keyed-turn-scaling", main: "fuzz/keyed-turn-scaling/main.roc", property: "fuzz/keyed-turn-scaling/FuzzKeyedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "ordered-write-scaling", main: "fuzz/ordered-write-scaling/main.roc", property: "fuzz/ordered-write-scaling/FuzzOrderedWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "ordered-turn-scaling", main: "fuzz/ordered-turn-scaling/main.roc", property: "fuzz/ordered-turn-scaling/FuzzOrderedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "cell-turn-scaling", main: "fuzz/cell-turn-scaling/main.roc", property: "fuzz/cell-turn-scaling/FuzzCellTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "view-window-scaling", main: "fuzz/view-window-scaling/main.roc", property: "fuzz/view-window-scaling/FuzzViewWindowScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "view-query-scaling", main: "fuzz/view-query-scaling/main.roc", property: "fuzz/view-query-scaling/FuzzViewQueryScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "view-selection-scaling", main: "fuzz/view-selection-scaling/main.roc", property: "fuzz/view-selection-scaling/FuzzViewSelectionScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "replaced-turn-scaling", main: "fuzz/replaced-turn-scaling/main.roc", property: "fuzz/replaced-turn-scaling/FuzzReplacedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "table-reclaim-scaling", main: "fuzz/table-reclaim-scaling/main.roc", property: "fuzz/table-reclaim-scaling/FuzzTableReclaimScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "effects-scaling", main: "fuzz/effects-scaling/main.roc", property: "fuzz/effects-scaling/FuzzEffectsScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "port-json-scaling", main: "fuzz/port-json-scaling/main.roc", property: "fuzz/port-json-scaling/FuzzPortJsonScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "boot-scaling", main: "fuzz/boot-scaling/main.roc", property: "fuzz/boot-scaling/FuzzBootScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "each-turn-scaling", main: "fuzz/each-turn-scaling/main.roc", property: "fuzz/each-turn-scaling/FuzzEachTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "document-key-scaling", main: "fuzz/document-key-scaling/main.roc", property: "fuzz/document-key-scaling/FuzzDocumentKeyScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "mount-cost", main: "fuzz/mount-cost/main.roc", property: "fuzz/mount-cost/FuzzMountCostProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-core", main: "fuzz/fx-core/main.roc", property: "fuzz/fx-core/FuzzFxCoreProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
@@ -549,12 +549,7 @@ Targets := [].{
 	## build, so each must pass in every lowering an app may ship
 	## (roc-lang/roc#13624).
 	lowered_suites : List({ suite : Str, builds : List({ label : Str, flags : List(Str) }) })
-	lowered_suites = [
-		{
-			suite: "fuzz/suites/FuzzScaling.roc",
-			builds: Scaling.lowerings,
-		},
-	]
+	lowered_suites = Scaling.gates.map(|suite| { suite, builds: Scaling.lowerings })
 
 	## Build each selected member's lowered suite once per lowering and
 	## replay the member's fixed examples on each build. A failed build, or
@@ -1036,6 +1031,19 @@ expect Targets.lowering_of([{ main: "One.roc", lowering: General }], "Two.roc") 
 expect Targets.build_of("speed", General) == { label: "speed-specialize-no", flags: ["--opt=speed", "--specialize=no"] }
 expect Targets.build_of("speed", Specialized) == { label: "speed", flags: ["--opt=speed", "--specialize=yes"] }
 expect Targets.build_of("dev", General) == { label: "dev", flags: ["--opt=dev"] }
+
+## A known defect names suites that hold the member it excuses.
+expect Scaling.known_defects.all(
+	|known| known.subjects.all(
+		|subject| {
+			member = subject.split_on(" ").first() ?? ""
+			match Targets.fuzz_targets.find_first(|target| target.name == member) {
+				Ok(target) => known.suites.contains(target.suite)
+				Err(_) => known.suites.contains(Scaling.suite)
+			}
+		},
+	),
+)
 
 ## Only real package manifests bypass app discovery, never an app with that name.
 expect !Targets.is_target("fuzz/dom/fuzz-package.roc", "## Private members\npackage [Property] { star: platform \"release\" }\n")

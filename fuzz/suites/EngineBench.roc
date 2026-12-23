@@ -1,7 +1,7 @@
 ## The engine's scaling workloads and the gates they belong to, built by the
 ## local `scaling` task in each lowering and never in CI: each gate's
 ## property (its fixed examples are the task's `--smoke`, and `fuzz-smoke`
-## replays them through `FuzzScaling.roc`) and its `bench` workloads, whose
+## replays them through `Scaling.gates`) and its `bench` workloads, whose
 ## retired instructions are fitted against their declared `max_growth`.
 app [target] {
 	p0: "../keyed-turn-scaling/fuzz-package.roc",
