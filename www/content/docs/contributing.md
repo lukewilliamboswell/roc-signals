@@ -869,7 +869,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges`, `selectable-table`, `selection-gestures` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `table-walk-scaling`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `replaced-turn-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `document-key-scaling`, `row-width-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `table-walk-scaling`, `table-versions`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `replaced-turn-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `document-key-scaling`, `row-width-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -1259,7 +1259,9 @@ ownership can show in one suite and not another) and the gate's subjects, naming
 design.md's compiler limitations. In those builds the gate's allocation
 rule is expected to fail: the run prints `XFAIL` with the defect, and
 fails with `XPASS` once the defect no longer shows, so the entry is
-removed with the fix. Nothing else is excused: a failure of another rule,
+removed with the fix. An entry can instead excuse a wrong value (`Rows`). It
+names one case, one build and the whole message, so another wrong value fails. Nothing
+else is excused: a failure of another rule,
 another subject or another build fails the task, and so does a failed
 example that did not crash. `fuzz-smoke` judges the gates' replays
 against the same table.

@@ -76,6 +76,7 @@ Targets := [].{
 		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "table-walk-scaling", main: "fuzz/table-walk-scaling/main.roc", property: "fuzz/table-walk-scaling/FuzzTableWalkScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "table-versions", main: "fuzz/table-versions/main.roc", property: "fuzz/table-versions/FuzzTableVersionsProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "follow-scaling", main: "fuzz/follow-scaling/main.roc", property: "fuzz/follow-scaling/FuzzFollowScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "settle-scaling", main: "fuzz/settle-scaling/main.roc", property: "fuzz/settle-scaling/FuzzSettleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "oracle-scaling", main: "fuzz/oracle-scaling/main.roc", property: "fuzz/oracle-scaling/FuzzOracleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
@@ -594,7 +595,7 @@ Targets := [].{
 	## its build, printing an `XFAIL` line for each expected failure; the
 	## problems are the failures no defect explains and the defects that no
 	## longer show.
-	judge_known! : Str, Str, I32, Str, List({ subject : Str, defect : Str }) => Try(List(Str), _)
+	judge_known! : Str, Str, I32, Str, List({ subject : Str, excuses : Scaling.Excuse, defect : Str }) => Try(List(Str), _)
 	judge_known! = |member, build, code, report, known| {
 		log = Path.read_utf8!(Path.utf8("${report}/run.log")) ?? ""
 		json = Path.read_utf8!(Path.utf8("${report}/report.json")) ?? ""

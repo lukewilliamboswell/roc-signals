@@ -10,7 +10,8 @@
 ## the copy is a compiler defect, not the engine's: `known_defects` names it
 ## for exactly that compiler and those lowerings, the run prints an `XFAIL`
 ## line naming the defect, and the run fails when the defect no longer
-## shows (`XPASS`), so its entry is removed with the fix. Nothing else is
+## shows (`XPASS`), so its entry is removed with the fix. An entry can
+## excuse one wrong value in place of copies (`Excuse`). Nothing else is
 ## excused: a failure of another rule, of another subject, or in another
 ## build fails the run. A defect is listed in design.md's compiler
 ## limitations before it is listed here.
@@ -41,8 +42,16 @@ Scaling := [].{
 	## built from the same source);
 	## `subjects` are workloads by name and property examples by the prefix
 	## of their failure message (`<member> <case>`); `defect` names the
-	## design.md row and its upstream issue.
-	Known : { compiler : Str, suites : List(Str), lowerings : List(Str), subjects : List(Str), defect : Str }
+	## design.md row and its upstream issue. `excuses` says which failure the
+	## defect accounts for.
+	Known : { compiler : Str, suites : List(Str), lowerings : List(Str), subjects : List(Str), excuses : Excuse, defect : Str }
+
+	## The failure of a subject that a known defect accounts for.
+	## `Allocations` is the crash of an allocation rule (`retained`, `bytes
+	## grew`), whatever its numbers. `Rows` is a wrong value: the whole message
+	## of the crash after `<subject>: `, so another wrong value still fails.
+	## An entry with `Rows` names one subject in one lowering.
+	Excuse : [Allocations, Rows(Str)]
 
 	known_defects : List(Known)
 	known_defects = [
@@ -51,6 +60,7 @@ Scaling := [].{
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: keyed_turn(["put", "update", "remove", "insert-at-end", "update-outside-window"]),
+			excuses: Allocations,
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of a table copies its rows under Boxy; fixed after 0.1.0",
 		},
 		{
@@ -58,6 +68,7 @@ Scaling := [].{
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ordered_turn_examples.map(|op| "ordered-turn-scaling ${op}").concat(ordered_turn_examples.drop_if(|op| op == "move-near").map(|op| "ordered-turn ${op}")),
+			excuses: Allocations,
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of an ordered table in an engine turn copies its rows, and a move within a chunk its chunk list, under Boxy; fixed after 0.1.0",
 		},
 		{
@@ -65,6 +76,7 @@ Scaling := [].{
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ["cell-turn-scaling list-cell", "cell-turn-scaling fan-out", "cell-turn list-cell"],
+			excuses: Allocations,
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, a cell's written list, or costs bytes for each reader of a cell, under Boxy; fixed after 0.1.0",
 		},
 		{
@@ -93,6 +105,7 @@ Scaling := [].{
 				"table-reclaim after-many-t",
 				"table-reclaim after-one",
 			],
+			excuses: Allocations,
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a table-view turn copies and retains the table rows, drawn columns or ordered keys under Boxy; fixed after 0.1.0",
 		},
 		{
@@ -104,6 +117,7 @@ Scaling := [].{
 				"dispose-scaling view-row-windowed",
 				"dispose view-row-windowed",
 			],
+			excuses: Allocations,
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an `each` or disposal turn copies and retains the cell list, row columns, free-id list or table rows under Boxy; fixed after 0.1.0",
 		},
 		{
@@ -111,6 +125,7 @@ Scaling := [].{
 			suites: ["fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["oracle-scaling Picture"],
+			excuses: Allocations,
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13725: pre-ARC ScopedGvn causes MarkupHtml.parse_source to copy quadratically under --opt=size and --opt=speed --specialize=no",
 		},
 		{
@@ -118,6 +133,7 @@ Scaling := [].{
 			suites: ["fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ["wire-encode-scaling Records encode"],
+			excuses: Allocations,
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
 		},
 		{
@@ -125,6 +141,7 @@ Scaling := [].{
 			suites: ["fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: ["Records", "Tuples", "Tags", "Lists", "Dict"].map(|s| "wire-encode-scaling ${s} encode"),
+			excuses: Allocations,
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
 		},
 		{
@@ -132,7 +149,32 @@ Scaling := [].{
 			suites: ["fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["Records", "Texts"].map(|s| "port-json-scaling ${s} encode"),
+			excuses: Allocations,
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
+		},
+		{
+			compiler: "0.1.0",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "speed-specialize-no"],
+			subjects: ["Insert", "Put", "Replace", "Update", "Remove"].map(|op| "table-write-scaling Texts-${op}"),
+			excuses: Allocations,
+			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): each write of a table copies its rows when the caller holds the text of the row",
+		},
+		{
+			compiler: "0.1.0",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["dev"],
+			subjects: ["table-versions Keyed-Put-WithRecord"],
+			excuses: Rows("the kept table of 8 rows changed, now 8 with [{ key: 4, row: \"row number 4 after it was written\" }]"),
+			defect: "design.md compiler limitations, \"a call that gets one value twice (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): a function that gets a record and its table changes the one that it reads",
+		},
+		{
+			compiler: "0.1.0",
+			suites: ["fuzz/suites/FuzzScaling.roc"],
+			lowerings: ["size", "speed-specialize-no"],
+			subjects: ["deliver-in-flight", "tick-in-flight", "next-to-last-gathered"].concat(["watched", "latest", "kept", "resource", "gathered", "adopted"].map(|axis| ["oldest", "newest", "between"].map(|op| "${op}-${axis}")).join()).map(|case| "effects-scaling ${case}"),
+			excuses: Allocations,
+			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): an answer copies the table of the requests in flight",
 		},
 	]
 
@@ -142,11 +184,11 @@ Scaling := [].{
 
 	## The known defects of a property member's examples in one build: those
 	## whose subjects start with the member's name.
-	expected_for_member : List(Known), { compiler : Str, suite : Str, lowering : Str, member : Str } -> List({ subject : Str, defect : Str })
+	expected_for_member : List(Known), { compiler : Str, suite : Str, lowering : Str, member : Str } -> List({ subject : Str, excuses : Excuse, defect : Str })
 	expected_for_member = |defects, { compiler, suite: entry, lowering, member }|
 		defects
 			.keep_if(|k| k.compiler == compiler and k.suites.contains(entry) and k.lowerings.contains(lowering))
-			.map(|k| k.subjects.keep_if(|s| s.starts_with("${member} ")).map(|subject| { subject, defect: k.defect }))
+			.map(|k| k.subjects.keep_if(|s| s.starts_with("${member} ")).map(|subject| { subject, excuses: k.excuses, defect: k.defect }))
 			.join()
 
 	## What a run of a gate came to: `notes` are the `XFAIL` lines to print,
@@ -156,14 +198,19 @@ Scaling := [].{
 	## Judge a property's fixed-example check. `log` is its report's
 	## `run.log` (one `[roc crashed] <subject>: <rule>: ...` line per failed
 	## example) and `report` its `report.json`. A crash of a known subject by
-	## an allocation rule (`retained`, `bytes grew`) is expected; any other
+	## what its entry excuses is expected (see `Excuse`); any other
 	## crash, a failed example that did not crash, or a known subject that
 	## no longer fails is a problem.
-	judge_check : { member : Str, build : Str, code : I32, log : Str, report : Str, known : List({ subject : Str, defect : Str }) } -> Verdict
+	judge_check : { member : Str, build : Str, code : I32, log : Str, report : Str, known : List({ subject : Str, excuses : Excuse, defect : Str }) } -> Verdict
 	judge_check = |{ member, build, code, log, report, known }| {
 		crashes = log.split_on("\n").keep_if(|line| line.starts_with("[roc crashed] ")).map(|line| line.drop_prefix("[roc crashed] "))
 		failed = report.split_on("\"outcome\":\"failed\"").len() - 1
-		excused = |line| known.any(|k| line.starts_with("${k.subject}: retained") or line.starts_with("${k.subject}: bytes grew"))
+		excused = |line| known.any(
+			|k| match k.excuses {
+				Allocations => line.starts_with("${k.subject}: retained") or line.starts_with("${k.subject}: bytes grew")
+				Rows(message) => line == "${k.subject}: ${message}"
+			},
+		)
 		unexpected = crashes.drop_if(excused).map(|line| "${member} (${build}): ${line}")
 		gone = known.drop_if(|k| crashes.any(|line| line.starts_with("${k.subject}: "))).map(|k| "XPASS ${k.subject} (${build}) no longer shows its known defect; remove its entry from Scaling.known_defects and design.md: ${k.defect}")
 		silent = if code != 0 and failed > crashes.len() {
@@ -232,8 +279,9 @@ Scaling := [].{
 	## `memcpy` shows in instructions. A workload in `per_row_bounds` is
 	## also held to its growth per row, against `reference`, the report
 	## text of `per_row_reference` in the same build (see `PerRow`). A
-	## known defect must show in the bytes and excuses the instructions'
-	## ceiling; a failed case is never excused.
+	## known defect of its allocations must show in the bytes and excuses the
+	## instructions' ceiling; a failed case is never excused, so an entry for a
+	## wrong value (`Rows`) says nothing here.
 	judge_bench : { workload : Str, build : Str, code : I32, output : Str, reference : Str, known : List(Known) } -> Verdict
 	judge_bench = |{ workload, build, code, output, reference, known }| {
 		block = Scaling.block_of(output, workload)
@@ -244,7 +292,7 @@ Scaling := [].{
 		if failed_case {
 			return { notes: [], problems: ["${label}: a case failed; see its report"] }
 		}
-		match known.first() {
+		match known.find_first(|k| k.excuses == Allocations) {
 			Ok(k) =>
 				if copying {
 					{ notes: ["XFAIL ${label}: requested bytes ${Scaling.growth_line(block, "requested bytes")}; known defect: ${k.defect}"], problems: [] }
@@ -502,7 +550,7 @@ ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-ne
 keyed_turn : List(Str) -> List(Str)
 keyed_turn = |ops| ops.map(|op| "keyed-turn-scaling ${op}").concat(ops.map(|op| "keyed-turn ${op}"))
 
-defect_of : List({ subject : Str, defect : Str }), Str -> Str
+defect_of : List({ subject : Str, excuses : Excuse, defect : Str }), Str -> Str
 defect_of = |known, line| match known.find_first(|k| line.starts_with("${k.subject}: ")) {
 	Ok(k) => k.defect
 	Err(_) => ""
@@ -584,7 +632,7 @@ expect {
 ## A known subject's allocation failure is expected; another subject's, or
 ## another rule's, is a problem; a known subject that passes is an XPASS.
 expect {
-	known = [{ subject: "g remove", defect: "d" }, { subject: "g put", defect: "d" }]
+	known = [{ subject: "g remove", excuses: Allocations, defect: "d" }, { subject: "g put", excuses: Allocations, defect: "d" }]
 	log = "[roc crashed] g remove: bytes grew: x\n[roc crashed] g update: commands differ: y\n"
 	report = "{\"outcome\":\"failed\"},{\"outcome\":\"failed\"}"
 	v = Scaling.judge_check({ member: "g", build: "size", code: 1, log, report, known })
@@ -593,17 +641,29 @@ expect {
 
 ## A failed example that did not crash is never excused.
 expect {
-	known = [{ subject: "g remove", defect: "d" }]
+	known = [{ subject: "g remove", excuses: Allocations, defect: "d" }]
 	v = Scaling.judge_check({ member: "g", build: "size", code: 1, log: "[roc crashed] g remove: retained 9\n", report: "\"outcome\":\"failed\" \"outcome\":\"failed\"", known })
 	v.problems == ["g (size): 1 examples failed without a crash; see its report"]
 }
 
-## A known workload passes only while its bytes still show the copy.
+## An entry for a wrong value excuses that value and no other one, and a rule
+## about allocations doesn't excuse a wrong value.
 expect {
-	k = { compiler: "c", suites: ["s"], lowerings: ["size"], subjects: ["w"], defect: "d" }
+	judged = |excuses, message| Scaling.judge_check({ member: "g", build: "dev", code: 1, log: "[roc crashed] g keep: ${message}\n", report: "\"outcome\":\"failed\"", known: [{ subject: "g keep", excuses, defect: "d" }] })
+	wrong = Rows("the kept table changed: [3]")
+	excused = judged(wrong, "the kept table changed: [3]")
+	excused.problems.is_empty() and excused.notes.len() == 1 and [judged(wrong, "the kept table changed: [3, 4]"), judged(wrong, "bytes grew: 9"), judged(Allocations, "the kept table changed: [3]")].all(|v| v.problems.len() == 1 and v.notes.is_empty())
+}
+
+## A known workload passes only while its bytes still show the copy. An entry for
+## a wrong value excuses no workload.
+expect {
+	k = { compiler: "c", suites: ["s"], lowerings: ["size"], subjects: ["w"], excuses: Allocations, defect: "d" }
 	copying = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  linear: 16 B\n  max_growth Logarithmic: within"
 	flat = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  constant\n  max_growth Logarithmic: within"
-	Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, reference: "", known: [k] }).problems.is_empty() and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: flat, reference: "", known: [k] }).problems.len() == 1 and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, reference: "", known: [] }).problems.len() == 1
+	judged = |output, known| Scaling.judge_bench({ workload: "w", build: "size", code: 0, output, reference: "", known }).problems.len()
+	value = { ..k, excuses: Rows("wrong") }
+	judged(copying, [k]) == 0 and judged(flat, [k]) == 1 and judged(copying, []) == 1 and judged(copying, [value]) == 1 and judged(flat, [value]) == 0
 }
 
 ## A case line is read with its units; a bound per row, against a pass

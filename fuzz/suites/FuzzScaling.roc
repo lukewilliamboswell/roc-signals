@@ -16,6 +16,7 @@ app [target] {
 	p20: "../follow-scaling/fuzz-package.roc",
 	p21: "../replaced-turn-scaling/fuzz-package.roc",
 	p22: "../table-walk-scaling/fuzz-package.roc",
+	p23: "../table-versions/fuzz-package.roc",
 	p24: "../document-key-scaling/fuzz-package.roc",
 	p3: "../keyed-turn-scaling/fuzz-package.roc",
 	p4: "../ordered-write-scaling/fuzz-package.roc",
@@ -51,6 +52,7 @@ import p19.FuzzSettleScalingProperty
 import p20.FuzzFollowScalingProperty
 import p21.FuzzReplacedTurnScalingProperty
 import p22.FuzzTableWalkScalingProperty
+import p23.FuzzTableVersionsProperty
 import p24.FuzzDocumentKeyScalingProperty
 
 target = Star.suite([
@@ -77,5 +79,6 @@ target = Star.suite([
 	FuzzFollowScalingProperty.target,
 	FuzzReplacedTurnScalingProperty.target,
 	FuzzTableWalkScalingProperty.target,
+	FuzzTableVersionsProperty.target,
 	FuzzDocumentKeyScalingProperty.target,
 ])
