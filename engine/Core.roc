@@ -3458,7 +3458,6 @@ Core := [].{
 		ingress : RootIngress(st),
 		service_budget : List(U8) -> Services.Budget,
 		init : Catalogue, RootIngress(st), (List(U8) -> Services.Budget), List(U8) -> (App(st), List(U8), List(U8)),
-		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		check_service : (U16, List(U8) -> Try({}, Str)),
 	}
 
@@ -3479,6 +3478,21 @@ Core := [].{
 		}
 	}
 
+	## Deliver an event, or a service result without handles, as one turn.
+	deliver_event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8))
+	deliver_event = |instance, buf, wbuf, node, handler, payload| result_event(instance, buf, wbuf, node, handler, payload)
+
+	## Deliver one untargeted occurrence to the store's root receiver.
+	deliver_ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_ingress = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
+			crash "contract: bootstrap acknowledgement required before program root ingress"
+		}
+		check_no_answers(tx)
+		fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }), programs })
+		finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
+	}
+
 	## The platform's turn entry points, plus settle and liveness checks for harnesses.
 	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), collect : App(st), U32, List(U8), List(Box(U64)) -> App(st), settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)), live : App(st) -> List(U32) }
 	driver = |p| {
@@ -3490,15 +3504,8 @@ Core := [].{
 			version: p.version,
 			keys: || encode_declarations(sections.append({ section: 14, bytes: startup_declaration(startup) })),
 			init: |boot| init({ check_service: check_service }, p.ingress, p.service_budget, boot),
-			event: p.event,
-			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
-				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
-					crash "contract: bootstrap acknowledgement required before program root ingress"
-				}
-				check_no_answers(tx)
-				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }), programs })
-				finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
-			},
+			event: Core.deliver_event,
+			ingress: Core.deliver_ingress,
 			handles: Core.handle_ingress,
 			collect: Core.collect,
 			settle: Core.settle_collected,
@@ -3601,7 +3608,6 @@ mount_program = |{ max_inflight, profile, select_entry, build }| {
 					}
 				}
 			},
-			event: result_event,
 			check_service: |_, _| Ok({}),
 		},
 	)

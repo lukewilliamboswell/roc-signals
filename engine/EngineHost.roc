@@ -244,6 +244,24 @@ EngineHost := [].{
 	driver : Engine.Program(st) -> Driver(st)
 	driver = Core.driver
 
+	## The driver's calls into a mounted instance. They need only the instance,
+	## so a host that makes one call for each input uses these and builds no
+	## driver for it.
+	deliver_event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8))
+	deliver_event = Core.deliver_event
+
+	deliver_handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_handles = Core.handle_ingress
+
+	deliver_ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_ingress = Core.deliver_ingress
+
+	collect_answer : App(st), U32, List(U8), List(Box(U64)) -> App(st)
+	collect_answer = Core.collect
+
+	settle_answers : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
+	settle_answers = Core.settle_collected
+
 	## Give an adapter request its typed reader before it enters a plan.
 	make_ask : Engine.Request, (Engine.Result -> Try(output, error)) -> Engine.Ask(output, error)
 	make_ask = Core.make_ask

@@ -129,8 +129,6 @@ ProgramCore := [].{
 		)
 		plain = EngineHost.driver(checked)
 		do_init = plain.init
-		do_event = plain.event
-		do_handles = plain.handles
 		{
 			version: plain.version,
 			keys: plain.keys,
@@ -143,25 +141,15 @@ ProgramCore := [].{
 				}
 				do_init(boot)
 			},
-			event: |state, cmds, work, node, handler, record| do_event(
-				state,
-				cmds,
-				work,
-				node,
-				handler,
-				if (node == 0xffffffff) WebEnvironment.prepare_result(snapshot_declarations, record) else record,
-			),
-			handles: |state, cmds, work, node, handler, record, handles| do_handles(
-				state,
-				cmds,
-				work,
-				node,
-				handler,
-				if (node == 0xffffffff) WebEnvironment.prepare_result(snapshot_declarations, record) else record,
-				handles,
-			),
+			event: |state, cmds, work, node, handler, record| EngineHost.deliver_event(state, cmds, work, node, handler, prepared(snapshot_declarations, node, record)),
+			handles: |state, cmds, work, node, handler, record, handles| EngineHost.deliver_handles(state, cmds, work, node, handler, prepared(snapshot_declarations, node, record), handles),
 		}
 	}
+
+	## The record of an input for `node`, with what the platform adds to an
+	## answer of its environment service for this program.
+	prepare : Program(st), U32, List(U8) -> List(U8)
+	prepare = |Program.({ snapshot_declarations, .. }), node, record| prepared(snapshot_declarations, node, record)
 
 	## The Web catalogue a worker instance uses without mounting a page.
 	workers : Program(st) -> List(WorkerRuntime.Registration)
@@ -174,6 +162,9 @@ ProgramCore := [].{
 		commands.len()
 	}
 }
+
+prepared : List(U8), U32, List(U8) -> List(U8)
+prepared = |snapshot_declarations, node, record| if (node == 0xffffffff) WebEnvironment.prepare_result(snapshot_declarations, record) else record
 
 wrap : WebBoot.ProgramProps, Shared.Program(st) -> ProgramCore.Program(st)
 wrap = |props, shared| {

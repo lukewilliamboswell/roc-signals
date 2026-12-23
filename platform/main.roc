@@ -164,7 +164,7 @@ init_for_host = |boot| {
 ## turn, reusing the previous call's command and work buffers.
 event_for_host : Handle, List(U8), List(U8), U32, U32, List(U8) -> Step
 event_for_host = |boxed, buf, wbuf, node, handler, payload| {
-	(next, cmds, work) = (ProgramCore.driver(main).event)(release(boxed), buf, wbuf, node, handler, payload)
+	(next, cmds, work) = EngineHost.deliver_event(release(boxed), buf, wbuf, node, handler, ProgramCore.prepare(main, node, payload))
 	{ cmds, state: hold(next), work }
 }
 
@@ -172,7 +172,7 @@ event_for_host = |boxed, buf, wbuf, node, handler, payload| {
 ## root turn. Only a successful return publishes its command batch.
 ingress_for_host : Handle, List(U8), List(U8), U8, List(U8), List(Box(U64)) -> Step
 ingress_for_host = |boxed, buf, wbuf, phase, record, handles| {
-	(next, cmds, work) = (ProgramCore.driver(main).ingress)(release(boxed), buf, wbuf, phase, record, handles)
+	(next, cmds, work) = EngineHost.deliver_ingress(release(boxed), buf, wbuf, phase, record, handles)
 	{ cmds, state: hold(next), work }
 }
 
@@ -180,7 +180,7 @@ ingress_for_host = |boxed, buf, wbuf, phase, record, handles| {
 ## result turn. Roc takes ownership of every listed box, even on a stale route.
 handles_for_host : Handle, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> Step
 handles_for_host = |boxed, buf, wbuf, node, handler, record, handles| {
-	(next, cmds, work) = (ProgramCore.driver(main).handles)(release(boxed), buf, wbuf, node, handler, record, handles)
+	(next, cmds, work) = EngineHost.deliver_handles(release(boxed), buf, wbuf, node, handler, ProgramCore.prepare(main, node, record), handles)
 	{ cmds, state: hold(next), work }
 }
 
