@@ -77,7 +77,7 @@ check_commands = |bytes, handles| {
 	)
 	(mounted, commands) = Core.take_cmds(Core.mount(view), [])
 	body = handles.fold(little_endian(handles.len(), 4), |encoded, handle| encoded.concat(little_endian(handle.token(), 8))).concat(little_endian(bytes.len(), 4)).concat(bytes)
-	expected = [0, 33, 2, 4].concat(body).concat([32, 1, 0, 0, 0, 1, 4, 17, 0, 0, 0]).concat(body)
+	expected = [0, 33, 2, 4].concat(body).concat([32]).concat(little_endian(1, 8)).concat([1, 4, 17, 0, 0, 0]).concat(body)
 	if commands != expected or Core.fx_live(mounted) != [1] or Core.settled(mounted).is_err() {
 		crash "service command or request differs from its reference framing or lifecycle"
 	}

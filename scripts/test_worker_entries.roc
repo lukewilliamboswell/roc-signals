@@ -32,9 +32,9 @@ main! = |_args| {
 		file_bytes: files.browser.files.map(|file| file.bytes),
 	}
 	expected = {
-		plain: [{ entry: "handles", target: InFlight(0), payload: answer(SpecRunner.put_u32([10], 0).concat(output), 0), kinds: [] }],
-		files: [{ entry: "handles", target: InFlight(0), payload: answer(metadata.concat(output), 1), kinds: [1] }],
-		refused: [{ entry: "handles", target: InFlight(0), payload: answer([11, 2], 0), kinds: [] }],
+		plain: [{ entry: "answer", target: InFlight(0), payload: answer(SpecRunner.put_u32([10], 0).concat(output), 0), kinds: [] }],
+		files: [{ entry: "answer with handles", target: InFlight(0), payload: answer(metadata.concat(output), 1), kinds: [1] }],
+		refused: [{ entry: "answer", target: InFlight(0), payload: answer([11, 2], 0), kinds: [] }],
 		file_bytes: [[97, 98, 99]],
 	}
 	if actual == expected {
@@ -52,7 +52,8 @@ probe = |_props| {
 	keys: || [],
 	init: |_boot| ({}, [], List.repeat(0, 8)),
 	event: |_, _, _, _, _, _| crash "worker answer entered an event without its service envelope",
-	handles: |inst, _buf, _work, _node, _handler, _payload, _handles| (inst, [], List.repeat(0, 8)),
+	answer: |inst, _buf, _work, _id, _payload, _handles| (inst, [], List.repeat(0, 8)),
+	handles: |_, _, _, _, _, _, _| crash "worker answer entered a routed event",
 	ingress: |_, _, _, _, _, _| crash "worker answer entered the root ingress",
 	settled: |_inst| Ok({}),
 	live: |_inst| [7],
@@ -71,8 +72,8 @@ describe : List(SpecRunner.Call) -> List({ entry : Str, target : SpecRunner.Targ
 describe = |calls| calls.map(
 	|call| {
 		(entry, kinds) = match call.files {
-			Event => ("event", [])
-			ServiceHandles(held) => ("handles", held)
+			NoFiles => ("answer", [])
+			ServiceHandles(held) => ("answer with handles", held)
 			ServiceKey(_) => ("key", [])
 		}
 		{ entry, kinds, target: call.target, payload: call.payload }
