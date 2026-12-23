@@ -75,14 +75,21 @@ branch_name : Str, U64 -> Str
 branch_name = |key, value| "branch-${key}-${(value % 2).to_str()}"
 
 ## Every name a row or a branch can have. A search for one that nothing has
-## gives no command.
+## gives no command. A command doesn't say which name led to its element, so the
+## fixed name `marker` stands between the two names of a branch. A branch that
+## keeps its old name when the choice changes is then found on the wrong side.
 names : List(Str)
-names = List.from_iter((0.U64).until(keys)).map(
-	|id| {
-		key = id.to_str()
-		[row_name(key), branch_name(key, 0), branch_name(key, 1), tail_name(key)]
-	},
-).join()
+names = {
+	each_row = |name| List.from_iter((0.U64).until(keys)).map(|id| name(id.to_str()))
+	each_row(row_name)
+		.concat(each_row(|key| branch_name(key, 0)))
+		.append(marker)
+		.concat(each_row(|key| branch_name(key, 1)))
+		.concat(each_row(tail_name))
+}
+
+marker : Str
+marker = "marker"
 
 ## An element that watches when it is seen has no template.
 watched : Bool -> List(Engine.Attr(_))
@@ -97,7 +104,7 @@ page = |templates| {
 		[],
 		[
 			Engine.element("button", [Engine.on("click", Engine.does([cells.list.update(|v| (v * 7 + 5) % 1009)]))], []),
-			Engine.element("button", [on_press(|v| (v * 5 + 3) % 1013)], []),
+			Engine.element("button", [Engine.ref(marker), on_press(|v| (v * 5 + 3) % 1013)], []),
 			Engine.element("button", [Engine.on("click", Engine.does([cells.finds.update(|v| v + 1)]))], []),
 			Engine.watch_changes(cells.finds.signal(), |_| names.map(|name| Engine.command(Focus(name))), Engine.ignore({})),
 			Engine.each(
@@ -163,6 +170,8 @@ page = |templates| {
 										),
 										asking(Keep, 2),
 										asking(Cancel, 5),
+										# With the `switch`, two sites in one branch that show something.
+										Engine.when(choice().map(|y| y % 4 < 2), || Engine.element("b", watched(templates), [Engine.text("low")]), || Engine.text("high")),
 										Engine.element("p", [Engine.ref_s(row.key().map(tail_name)), on_press(|v| v * 3 % 1000)], [Engine.text("tail")]),
 									],
 								),
