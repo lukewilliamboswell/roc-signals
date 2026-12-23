@@ -113,8 +113,9 @@ remounted! = |count| paged!(
 	|| Engine.remount_on(shelves.other.signal(), || Engine.element("ul", [], List.repeat(counted(), count))),
 )
 
-## A write of one row of a table, of which a view draws `count` rows. The branches
-## of the other rows don't read it, so the turn doesn't go to them either.
+## A write of one row of a table, of which a view draws `count` rows. The row shows
+## its other branch, so a node goes and one comes. The branches of the other rows
+## don't read the write, so the turn doesn't go to them.
 written! = |count| paged!(
 	{ part: "turn-written", count, evals: 3 },
 	"write",
@@ -123,8 +124,8 @@ written! = |count| paged!(
 		"main",
 		[],
 		[
-			Engine.element("button", [Engine.test_id("write"), Engine.on("click", Engine.does([shelves.rows.update(|table| table.update(0, |value| value + 2))]))], []),
-			Engine.element("ul", [], [Engine.table_view(shelves.rows, { query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const({ start: 0, count }) }, |_, row| Engine.element("li", [], [Engine.when(row.signal().map(|value| value % 2 == 0), || Engine.text("even"), || Engine.text("odd"))]))]),
+			Engine.element("button", [Engine.test_id("write"), Engine.on("click", Engine.does([shelves.rows.update(|table| table.update(0, |value| value + 1))]))], []),
+			Engine.element("ul", [], [Engine.table_view(shelves.rows, { query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const({ start: 0, count }) }, |_, row| Engine.element("li", [], [Engine.when(row.signal().map(|value| value % 2 == 0), || Engine.element("b", [], [Engine.text("even")]), || Engine.element("i", [], [Engine.text("odd")]))]))]),
 		],
 	),
 )

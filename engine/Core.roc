@@ -9804,12 +9804,15 @@ view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
 					w2 = if (names_window) (parts.window.read)(env) else window
 					draws = reached or (names_query and q2 != q) or (names_window and w2 != window)
 					t1 = count_evals(marked, placed + view_read(names_query) + view_read(names_window))
-					(v2, changes, t2) = if !draws {
-						(v1, touched.map(|key| Changed(key)), t1)
+					# The turn stays out of this tuple: beside a view, whose type is open,
+					# its lists would stay shared (design.md, compiler limitations).
+					(v2, changes, drew) = if !draws {
+						(v1, touched.map(|key| Changed(key)), 0)
 					} else {
 						moved = (parts.draw)(v1, table, { query: if (q2 == q) Same else New(q2), window: w2, wrote })
-						(moved.view, moved.changes, count_evals(t1, moved.placed))
+						(moved.view, moved.changes, moved.placed)
 					}
+					t2 = count_evals(t1, drew)
 					# The rows drawn after, in order, are needed only to order
 					# the rows when one entered, left or moved. A pass that only
 					# marks rows (a keyed selection, a write of drawn rows that
