@@ -393,6 +393,47 @@ key_before = |seq, at, compare| seq.neighbours(at, compare).before.map_ok(|e| e.
 window_changes : List(k), List(k), (k -> Bool) -> List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)])
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 window_changes = |old, new, is_changed| {
+	# The rows that both windows start with and end with stay put. A turn
+	# that changes rows where they are has no other row.
+	shorter = if (old.len() < new.len()) old.len() else new.len()
+	var $front = 0.U64
+	while $front < shorter and old.get($front) == new.get($front) {
+		$front = $front + 1
+	}
+	var $back = 0.U64
+	while $back < shorter - $front and old.get(old.len() - 1 - $back) == new.get(new.len() - 1 - $back) {
+		$back = $back + 1
+	}
+	front = $front
+	new_end = new.len() - $back
+	{ lefts, placed, stays } = if front == new_end and old.len() == new.len() {
+		{ lefts: [], placed: [], stays: |_| True }
+	} else {
+		moved_rows(
+			old.sublist({ start: front, len: old.len() - $back - front }),
+			new.sublist({ start: front, len: new_end - front }),
+			match new.get(new_end) {
+				Ok(key) => Row(key)
+				Err(_) => End
+			},
+		)
+	}
+	var $changed = []
+	var $at = 0.U64
+	for key in new {
+		if is_changed(key) and ($at < front or $at >= new_end or stays(key)) {
+			$changed = $changed.append(Changed(key))
+		}
+		$at = $at + 1
+	}
+	lefts.concat(placed).concat($changed)
+}
+
+## The rows that leave, enter and move where the windows differ, and whether a
+## key was there before. `end` is what the last of these rows is placed before.
+moved_rows : List(k), List(k), [Row(k), End] -> { lefts : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), stays : (k -> Bool) }
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+moved_rows = |old, new, end| {
 	# Each new row's position, by a loop over the dictionary itself: a fold
 	# whose state was a record of the dictionary and the position read the
 	# state's fields before inserting, which under Boxy copied the
@@ -426,7 +467,7 @@ window_changes = |old, new, is_changed| {
 	# stays put, or the end. Found from the last row to the first, so
 	# `anchors` is in reverse.
 	var $anchors = List.with_capacity(new.len())
-	var $anchor = End
+	var $anchor = end
 	var $i = new.len()
 	while $i > 0 {
 		$i = $i - 1
@@ -450,8 +491,7 @@ window_changes = |old, new, is_changed| {
 		}
 		$j = $j + 1
 	}
-	changed = new.keep_if(|key| old_set.contains(key) and is_changed(key)).map(|key| Changed(key))
-	lefts.concat($placed).concat(changed)
+	{ lefts, placed: $placed, stays: |key| old_set.contains(key) }
 }
 
 ## The keys `lo` up to `hi`, as rows of a table whose row is its key.
@@ -483,6 +523,39 @@ expect {
 		and View.apply_changes([1, 2, 3], entered) == [7, 1, 8, 9, 2, 3, 10]
 		and moved == [Moved({ key: 4, before: Row(1) }), Changed(2)]
 		and View.apply_changes([1, 2, 3, 4], moved) == [4, 1, 2, 3]
+}
+
+## A run of rows that is taken out or replaced at any place, the ends
+## included, gives the new window, and touches no row that stays put.
+expect {
+	old = [1.U64, 2, 3, 4, 5]
+	var $right = True
+	for from in [0.U64, 1, 2, 3, 4, 5] {
+		for to in [0.U64, 1, 2, 3, 4, 5] {
+			for put in [[], [6.U64], [6, 7, 8]] {
+				if from <= to {
+					new = old.take_first(from).concat(put).concat(old.drop_first(to))
+					changes = window_changes(old, new, |key| key == 1)
+					first_changed = if (from > 0 or to == 0) 1 else 0
+					$right = $right and View.apply_changes(old, changes) == new
+						and changes.len() == to - from + put.len() + first_changed
+				}
+			}
+		}
+	}
+	$right
+}
+
+## Rows that change at both ends and one that moves between them, a window that
+## opens or closes, and one that stays as it is.
+expect {
+	at_ends = window_changes([1.U64, 2, 3, 4, 5], [1, 4, 2, 3, 5], |key| key == 1 or key == 5)
+	at_ends == [Moved({ key: 4, before: Row(2) }), Changed(1), Changed(5)]
+		and View.apply_changes([1, 2, 3, 4, 5], at_ends) == [1, 4, 2, 3, 5]
+		and window_changes([], [1.U64, 2], |_| True) == [Entered({ key: 1, before: End }), Entered({ key: 2, before: End })]
+		and window_changes([1.U64, 2], [], |_| True) == [Left(1), Left(2)]
+		and window_changes(List.repeat(1.U64, 0), [], |_| True) == []
+		and window_changes([1.U64, 2], [1, 2], |_| False) == []
 }
 
 ## One event that inserts a row above the window and moves the window down
