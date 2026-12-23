@@ -1080,7 +1080,7 @@ nest : WireCodec.Enc(scope), Heads, [Full, Partial], (WireCodec.Items(scope), ad
 nest = |{ out, handles }, heads, need, write, add| if out.held.depth >= max_nesting {
 	Ok({ out: too_deep(out), handles })
 } else {
-	{ inside, around } = opened(out, heads)
+	{ inside, around } = open_container(out, heads)
 	match write({ out: inside, handles }, add) {
 		Ok({ out: written, handles: met }) => Ok({ out: closed(written, around, need), handles: met })
 		Err(problem) => Err(problem)
@@ -1096,8 +1096,8 @@ Heads : [Later(U64), Head(U8, U64), Keyed(Str, U64)]
 Around : { depth : U64, left : U64, level : U64, nan_key : Bool, at : U64, count : U64, own : U64 }
 
 ## The output inside a new container.
-opened : WireCodec.Output, Heads -> { inside : WireCodec.Output, around : Around }
-opened = |out, heads| {
+open_container : WireCodec.Output, Heads -> { inside : WireCodec.Output, around : Around }
+open_container = |out, heads| {
 	{ tail, pieces, held } = begin(out)
 	{ depth, left, level, nan_key, next, sealed, .. } = held
 	at = sealed + tail.len()
