@@ -805,12 +805,13 @@ Engine := [].{
 	## What the user did on a list. `Only`, `Toggle` and `Extend` are a click,
 	## alone, with the key that adds one row, and with Shift. `ToggleAlone` is
 	## `Toggle` in a list that selects one row at a time: the others leave.
+	## `ToggleFocus` is `Toggle` of the row that the user went to last.
 	## `Step` moves by
 	## that many rows that can be selected, up if `by` is negative, and stops
 	## at the ends of the list. `Activate` opens a row: the one at a place, or
 	## for Return the one that the user selected last. A place counts from 0
 	## in the view's order, also outside the window.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
 
 	## A gesture as the page sends it: with a number, which comes back in the
 	## answer, and the order that it saw, as in [AskedRanges].

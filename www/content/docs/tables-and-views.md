@@ -385,6 +385,7 @@ Engine.table_view(cells.contacts.rows, { query, plan, window, ranges: Selecting(
 | `Only(place)` | Click | Selects the row and no other |
 | `Toggle(place)` | Command-click | Adds the row, or takes it out |
 | `ToggleAlone(place)` | Command-click in a list that selects one row | Selects the row and no other, or takes it out |
+| `ToggleFocus` | Shift-Space | Takes out the row that the user went to last, or adds it again |
 | `Extend(place)` | Shift-click | Moves the end of the range to the row; other selected rows stay |
 | `Step({ by, extend })` | Down, Up, Page Down, with Shift for `extend` | Goes that many rows on, over those that can't be selected, and stops at the ends of the list |
 | `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows, or none |
@@ -393,8 +394,8 @@ Engine.table_view(cells.contacts.rows, { query, plan, window, ranges: Selecting(
 
 A place counts from 0 in the view's order. Places mean other rows once the
 order has changed, so the page must send a gesture before it takes the
-next turn; a gesture that names a place in another order stops the app. `Step`
-and `Activate(Focus)` name no place, and go on from the row itself wherever
+next turn; a gesture that names a place in another order stops the app. `Step`,
+`ToggleFocus` and `Activate(Focus)` name no place, and go on from the row itself wherever
 it is now.
 
 `on_change` runs when a gesture has changed the selection. It gets the

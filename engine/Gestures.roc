@@ -17,7 +17,7 @@ Gestures := [].{
 
 	## What a list sends. The places are of the order it saw. `by` counts the
 	## rows that can be selected, up if it is negative.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
 
 	## A list on the page: a view of a table, sorted by the rows' values or in
 	## the table's own order. `s` is what the first sorts by.
@@ -29,7 +29,7 @@ Gestures := [].{
 	fits : Gesture, { saw : U64, now : U64 } -> Bool
 	fits = |gesture, { saw, now }| match gesture {
 		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Activate(At(_)) => saw == now
-		Everything | Nothing | Step(_) | Activate(Focus) => True
+		Everything | Nothing | Step(_) | ToggleFocus | Activate(Focus) => True
 	}
 
 	## What a gesture did: the selection, the place of the focus if the
@@ -48,14 +48,10 @@ Gestures := [].{
 			{ picks: done(picks.ask(Add(keys)), list_, selectable).with_ends(ends), place: NoPlace, opens: NoRow }
 		}
 		Only(place) => only(picks, place, where_, list_, selectable)
-		Toggle(place) => match row_at(place, picks, list_, selectable) {
-			Ok({ key, serial, state: Selected }) => taken_out(picks, { key, serial, place }, where_, list_, selectable)
-			Ok({ key, serial, state: Free }) => {
-				after = done(picks.ask(Add([key])), list_, selectable)
-				anchor = Anchor({ key, serial, place })
-				{ picks: after.with_ends(Ends({ list: where_.list, order: where_.order, version: after.version_of(), anchor, focus: { key, serial, place, picked: True } })), place: At(place), opens: NoRow }
-			}
-			_ => { picks, place: NoPlace, opens: NoRow }
+		Toggle(place) => toggled(picks, place, where_, list_, selectable)
+		ToggleFocus => match focus_place(picks, where_, list_, selectable) {
+			Ok(place) => toggled(picks, place, where_, list_, selectable)
+			Err(_) => { picks, place: NoPlace, opens: NoRow }
 		}
 		ToggleAlone(place) => match row_at(place, picks, list_, selectable) {
 			Ok({ key, serial, state: Selected }) => taken_out(picks, { key, serial, place }, where_, list_, selectable)
@@ -145,6 +141,38 @@ row_at = |place, picks, list_, selectable| match keys_at(list_, [{ start: place,
 		Ok({ key, serial, state })
 	}
 	_ => Err(Missing)
+}
+
+## A row joins the selection, or leaves it if it is there.
+toggled : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+toggled = |picks, place, where_, list_, selectable| match row_at(place, picks, list_, selectable) {
+	Ok({ key, serial, state: Selected }) => taken_out(picks, { key, serial, place }, where_, list_, selectable)
+	Ok({ key, serial, state: Free }) => {
+		after = done(picks.ask(Add([key])), list_, selectable)
+		anchor = Anchor({ key, serial, place })
+		{ picks: after.with_ends(Ends({ list: where_.list, order: where_.order, version: after.version_of(), anchor, focus: { key, serial, place, picked: True } })), place: At(place), opens: NoRow }
+	}
+	_ => { picks, place: NoPlace, opens: NoRow }
+}
+
+## Where the row is that the user went to last, selected or not, or else the
+## last selected row that is shown.
+focus_place : SelectionCore.Picks(k), { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Try(U64, [NoPlace])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+focus_place = |picks, where_, list_, selectable| {
+	at_focus = match picks.ends_of() {
+		Ends({ list: of, focus, .. }) if of == where_.list => match (TableCore.serial_of(rows_of(list_), focus.key), place_of(list_, focus.key)) {
+			# A key that left and came back is another row.
+			(Ok(serial), Ok(place)) if serial == focus.serial and (!focus.picked or picks.holds(rows_of(list_), focus.key)) => Ok(place)
+			_ => Err(NoPlace)
+		}
+		_ => Err(NoPlace)
+	}
+	match at_focus {
+		Ok(place) => Ok(place)
+		Err(_) => last_block(picks, list_, selectable).map_ok(|{ last, .. }| last).map_err(|_| NoPlace)
+	}
 }
 
 ## A selected row leaves, and the next step starts at it.

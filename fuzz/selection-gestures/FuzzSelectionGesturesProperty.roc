@@ -28,7 +28,7 @@ import star.Star
 Row : { name : U64, heading : Bool }
 
 ## A step takes a row by its key or, as `at`, by its place in the list.
-Op : [Gesture([Only, Toggle, ToggleAlone, Extend, Everything, Nothing]), Open([AtPlace, AtFocus]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Turn, Rename, Move, Query]
+Op : [Gesture([Only, Toggle, ToggleAlone, ToggleFocus, Extend, Everything, Nothing]), Open([AtPlace, AtFocus]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Turn, Rename, Move, Query]
 
 Event : { kind : U8, a : U64, b : U64 }
 
@@ -41,7 +41,7 @@ op_of : Event -> Op
 op_of = |{ kind, a, b }| match kind % 24 {
 	0 => Gesture(Only)
 	1 => Open(AtPlace)
-	2 | 3 => if (b % 4 == 3) Gesture(ToggleAlone) else Gesture(Toggle)
+	2 | 3 => if (b % 4 == 3) Gesture(ToggleAlone) else if (b % 4 == 2) Gesture(ToggleFocus) else Gesture(Toggle)
 	4 | 5 | 6 => Gesture(Extend)
 	7 => if (b % 2 == 0) Gesture(Everything) else Gesture(Nothing)
 	8 | 9 | 10 | 11 => Step(if (a % 2 == 0) 1 else -1, b % 4 != 0)
@@ -199,6 +199,20 @@ gestured = |model, gesture, shown, order| {
 		Everything => { model: { ..model, stands: False, chosen: model.chosen.drop_if(|key| shown.keys.contains(key)).concat(shown.keys.drop_if(|key| shown.headings.contains(key))) }, place: NoPlace }
 		Activate(Focus) => still
 		Only(place) | Activate(At(place)) => if (can(place)) only_at(model, shown, order, place) else still
+		ToggleFocus => {
+			at_focus = match model.focus {
+				Ok({ key, serial, picked, .. }) if (shown.serial)(key) == Ok(serial) and (!picked or model.chosen.contains(key)) => place_in(shown.keys, key).map_err(|_| None)
+				_ => Err(None)
+			}
+			place = match at_focus {
+				Ok(at) => Ok(at)
+				Err(_) => last_block(shown, model.chosen).map_ok(|{ last, .. }| last)
+			}
+			match place {
+				Ok(at) => gestured(model, Toggle(at), shown, order)
+				Err(_) => still
+			}
+		}
 		ToggleAlone(place) => if (can(place) and !model.chosen.contains(key_at(shown, place))) only_at(model, shown, order, place) else gestured(model, Toggle(place), shown, order)
 		Extend(place) => if (can(place)) extend_to(model, shown, order, place) else still
 		Toggle(place) => if (!can(place)) still else {
@@ -347,6 +361,7 @@ act_of = |event, shown| {
 	match op_of(event) {
 		Gesture(Only) => Send(Only(at))
 		Gesture(Toggle) => Send(Toggle(at))
+		Gesture(ToggleFocus) => Send(ToggleFocus)
 		Gesture(ToggleAlone) => Send(ToggleAlone(at))
 		Gesture(Extend) => Send(Extend(at))
 		Gesture(Everything) => Send(Everything)
@@ -497,6 +512,7 @@ sent : Gestures.Gesture -> Str
 sent = |gesture| match gesture {
 	Only(at) => "only ${at.to_str()}"
 	Toggle(at) => "toggle ${at.to_str()}"
+	ToggleFocus => "toggle"
 	ToggleAlone(at) => "alone ${at.to_str()}"
 	Extend(at) => "extend ${at.to_str()}"
 	Everything => "everything"
@@ -514,6 +530,7 @@ read_sent = |text| match text.split_on(" ") {
 		gesture = match rest {
 			["only", at] => Only(place(at))
 			["toggle", at] => Toggle(place(at))
+			["toggle"] => ToggleFocus
 			["alone", at] => ToggleAlone(place(at))
 			["extend", at] => Extend(place(at))
 			["everything"] => Everything
@@ -755,6 +772,7 @@ fuzz_target = Fuzz.target_with!({
 		# one selected, and Down: the click moved the focus and nothing else.
 		Fuzz.example({ name: "a-click-that-selects-nothing-new", revision: "1", make: || { events: [{ kind: 2, a: 3, b: 0 }, { kind: 2, a: 0, b: 0 }, { kind: 2, a: 0, b: 0 }, { kind: 0, a: 3, b: 0 }, { kind: 8, a: 0, b: 0 }], seed: 0, length: 0 } }),
 		Fuzz.example({ name: "one-row-at-a-time", revision: "1", make: || { events: [{ kind: 2, a: 3, b: 0 }, { kind: 2, a: 0, b: 0 }, { kind: 2, a: 1, b: 3 }, { kind: 2, a: 1, b: 3 }, { kind: 2, a: 2, b: 3 }], seed: 0, length: 0 } }),
+		Fuzz.example({ name: "out-and-in-at-the-focus", revision: "1", make: || { events: [{ kind: 2, a: 3, b: 0 }, { kind: 2, a: 0, b: 2 }, { kind: 2, a: 0, b: 2 }, { kind: 8, a: 0, b: 0 }, { kind: 2, a: 0, b: 2 }], seed: 0, length: 0 } }),
 		Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 7919317, length: 200 } }),
 	],
 	generator: {
