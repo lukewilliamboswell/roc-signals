@@ -9,27 +9,32 @@ CallView := [].{
 
 	view : Props(ctx, input, output) -> Engine.Elem(ctx)
 	view = |props| Engine.state(
-		{ sent: Engine.outbox({}), pending: False, text: "Not requested" },
-		|state| Html.div(
-			"recipe-call",
-			[
-				Html.button(props.label, [Html.disabled(state.signal().map(|s| s.pending))], state.update(|s| { ..s, sent: s.sent.post({}), pending: True, text: "Waiting…" })),
-				Engine.on_post_by(
-					state.signal().map(|s| s.sent),
-					props.argument.lift(),
-					|argument, _| [props.port.ask(argument)],
-					state.on_result(
-						|s, _, result| {
-							text = match result {
-								Ok(value) => (props.show)(value)
-								Err(error) => "Unavailable: ${Str.inspect(error)}"
-							}
-							{ ..s, pending: False, text }
-						},
-					),
+		{ pending: False, text: "Not requested" },
+		|state| Engine.outbox(
+			Engine.on_post_by(
+				props.argument.lift(),
+				|argument, _| [props.port.ask(argument)],
+				state.on_result(
+					|_, _, result| {
+						text = match result {
+							Ok(value) => (props.show)(value)
+							Err(error) => "Unavailable: ${Str.inspect(error)}"
+						}
+						{ pending: False, text }
+					},
 				),
-				Html.p_s(state.signal().map(|s| s.text), [Engine.test_id(props.test_id)]),
-			],
+			),
+			|calling| {
+				shown = state.lift().signal()
+				call = state.lift().update(|_| { pending: True, text: "Waiting…" }).also(calling.post({}))
+				Html.div(
+					"recipe-call",
+					[
+						Html.button(props.label, [Html.disabled(shown.map(|s| s.pending))], call),
+						Html.p_s(shown.map(|s| s.text), [Engine.test_id(props.test_id)]),
+					],
+				)
+			},
 		),
 	)
 }

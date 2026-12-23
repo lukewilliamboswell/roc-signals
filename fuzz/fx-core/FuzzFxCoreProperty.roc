@@ -43,8 +43,8 @@ Fate : [Live, Held, Waiting, Retired, Cancelled, Dropped, Ran]
 ## A request or follow-up the model has minted. `holder` is the nonce of
 ## the path its results route to (`[holder]`). `id` is what its site knows it
 ## by, and `req` its request id, 0 while it waits for a slot. `told` says
-## whether the host has heard of it as waiting.
-Known : { id : U64, req : U64, told : Bool, nonce : U32, sub : Bool, progress : Bool, exclusive : U64, holder : U32, fate : Fate }
+## whether the host has heard of it as waiting, and `waited` whether it ever did.
+Known : { id : U64, req : U64, told : Bool, waited : Bool, nonce : U32, sub : Bool, progress : Bool, exclusive : U64, holder : U32, fate : Fate }
 
 ## A queued follow-up with the depth the model gave it when it was queued.
 Waiting : { id : U64, depth : U64, nonce : U32, holder : U32, kind : [Full, Busy, Local, Again] }
@@ -226,7 +226,7 @@ check_law = |{ life, m }, what| {
 	if waiting_count(m) == 0 {
 		c = life.counts
 		live = life.live.len()
-		sent = m.known.values().count_if(|k| k.id >= first_inner and k.req != 0)
+		sent = m.known.values().count_if(|k| k.waited and k.req != 0)
 		if c.waited != m.held.len() + c.dropped + sent {
 			fail("${what}: ${c.waited.to_str()} waited is not ${m.held.len().to_str()} waiting + ${c.dropped.to_str()} dropped + ${sent.to_str()} sent")
 		}
@@ -248,7 +248,9 @@ check_law = |{ life, m }, what| {
 
 ## Decode the admission separately from the model's decision. Low bits
 ## retain the existing delivery shape, middle bits choose a key, bit 5 says
-## that it may wait and the top bit asks for a local refusal.
+## that it may wait, bit 6 that it is a post which was held until the end of its turn,
+## and the top bit asks for a local refusal. A held post keeps its ticket as the id
+## that its site knows, whatever is decided.
 admit : S, { encoded : U8, depth : U64 } -> S
 admit = |{ life, m }, { encoded, depth }| {
 	holder = m.nonce
@@ -257,9 +259,24 @@ admit = |{ life, m }, { encoded, depth }| {
 	exclusive = ((encoded // 4) % 3).to_u64()
 	local = encoded >= 128
 	may_wait = (encoded // 32) % 2 == 1
+	posted = may_wait and (encoded // 64) % 2 == 1
+	(ticket, ready) = if !posted {
+		(0, life)
+	} else {
+		(first, held) = FxCore.hold(life, { path: [holder], req: holder })
+		if first != m.inner or !FxCore.outstanding(held, first) {
+			fail("hold: ticket ${first.to_str()}, model ${m.inner.to_str()}")
+		}
+		(taken, rest) = FxCore.take_held(FxCore.held_post(held, { outbox: 1, from: first }))
+		if taken != [{ ticket: first, path: [holder], req: holder }] or FxCore.has_posts(rest.used.posts) {
+			fail("take held: ${Str.inspect(taken)}")
+		}
+		(first, rest)
+	}
 	(got, life2) = FxCore.admit(
-		life,
+		ready,
 		{
+			ticket,
 			path: [holder],
 			sub,
 			progress,
@@ -270,7 +287,9 @@ admit = |{ life, m }, { encoded, depth }| {
 			full: { kind: Full, nonce: holder },
 		},
 	)
-	id = m.next
+	req = m.next
+	(id, inner) = if (posted) (m.inner, m.inner + 1) else (req, m.inner)
+	(queued, after) = if (posted) (m.inner, inner) else (inner, inner + 1)
 	busy = exclusive != 0 and m.known.values().any(|entry| holds_key(entry) and entry.exclusive == exclusive)
 	(subs, others) = in_flight_of(m)
 	first_over = sub and !m.crowded and subs == m.max
@@ -288,20 +307,20 @@ admit = |{ life, m }, { encoded, depth }| {
 		Turned(Full)
 	}
 	want = match reason {
-		Send => Admitted(id)
-		Wait => Waits(m.inner)
+		Send => Admitted(req)
+		Wait => Waits(queued)
 		Turned(Full) if first_over => Crowded(id)
 		Turned(_) => Refused(id)
 	}
 	if got != want {
 		fail("admit: ${Str.inspect(got)}, model ${Str.inspect(want)} with reason ${Str.inspect(reason)}")
 	}
-	fresh = { id, req: id, told: False, nonce: holder, sub, progress, exclusive, holder, fate: Live }
-	m2 = { ..m, nonce: holder + 1 }
+	fresh = { id, req, told: False, waited: False, nonce: holder, sub, progress, exclusive, holder, fate: Live }
+	m2 = { ..m, inner, nonce: holder + 1 }
 	m3 = match reason {
-		Turned(kind) => { ..m2, next: id + 1, crowded: m2.crowded or (kind == Full and sub), known: m2.known.insert(id, { ..fresh, req: 0, fate: Waiting }), refused: m2.refused + 1, queue: m2.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind }) }
-		Send => { ..m2, next: id + 1, known: m2.known.insert(id, fresh), owners: m2.owners.insert(id, id), issued: m2.issued + 1, live: m2.live.append(id) }
-		Wait => { ..m2, inner: m2.inner + 1, known: m2.known.insert(m.inner, { ..fresh, id: m.inner, req: 0, fate: Held }), waited: m2.waited + 1, held: m2.held.append(m.inner) }
+		Turned(kind) => { ..m2, next: req + 1, crowded: m2.crowded or (kind == Full and sub), known: m2.known.insert(id, { ..fresh, req: 0, fate: Waiting }), refused: m2.refused + 1, queue: m2.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind }) }
+		Send => { ..m2, next: req + 1, known: m2.known.insert(id, fresh), owners: m2.owners.insert(req, id), issued: m2.issued + 1, live: m2.live.append(req) }
+		Wait => { ..m2, inner: after, known: m2.known.insert(queued, { ..fresh, id: queued, req: 0, waited: True, fate: Held }), waited: m2.waited + 1, held: m2.held.append(queued) }
 	}
 	{ life: life2, m: m3 }
 }
@@ -355,18 +374,18 @@ refuse = |{ life, m }, depth| {
 		fail("refuse: id ${got.to_str()}, model ${m.next.to_str()}")
 	}
 	id = m.next
-	{ life: life2, m: { ..m, next: id + 1, nonce: holder + 1, refused: m.refused + 1, known: m.known.insert(id, { id, req: 0, told: False, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Local }) } }
+	{ life: life2, m: { ..m, next: id + 1, nonce: holder + 1, refused: m.refused + 1, known: m.known.insert(id, { id, req: 0, told: False, waited: False, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Local }) } }
 }
 
 follow : S, U64 -> S
 follow = |{ life, m }, depth| {
 	holder = m.nonce
-	(got, life2) = FxCore.follow(life, [holder], { kind: Again, nonce: holder })
+	(got, life2) = FxCore.follow(life, 0, [holder], { kind: Again, nonce: holder })
 	if got != m.inner {
 		fail("follow: id ${got.to_str()}, model ${m.inner.to_str()}")
 	}
 	id = m.inner
-	{ life: life2, m: { ..m, inner: id + 1, nonce: holder + 1, known: m.known.insert(id, { id, req: 0, told: False, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Again }) } }
+	{ life: life2, m: { ..m, inner: id + 1, nonce: holder + 1, known: m.known.insert(id, { id, req: 0, told: False, waited: False, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Again }) } }
 }
 
 ## Pick an id for a give-up: one in flight, a queued follow-up, one that waits
@@ -396,7 +415,7 @@ give_up = |{ life, m }, id| {
 		Ok({ fate: Live, req, .. }) => (Cancelled(req), set_fate({ ..m, cancelled: m.cancelled + 1, live: m.live.drop_if(|x| x == req) }, id, Cancelled))
 		Ok({ fate: Held, told, .. }) => (Withdrawn({ with_host: told }), set_fate({ ..m, dropped: m.dropped + 1, held: m.held.drop_if(|x| x == id) }, id, Dropped))
 		Ok({ fate: Waiting, .. }) => {
-			refusal = id < first_inner
+			refusal = m.queue.any(|entry| entry.id == id and entry.kind != Again)
 			(Dropped, set_fate({ ..m, stale: m.stale + 1, dropped_refusals: if (refusal) m.dropped_refusals + 1 else m.dropped_refusals }, id, Dropped))
 		}
 		_ => (Gone, m)
@@ -496,6 +515,13 @@ arrive = |{ life, m }, id, arrival| {
 	}
 }
 
+stopped_at : FxCore.Step(U32, Res), [Deep, Broad], U32 -> Bool
+stopped_at = |step, bound, holder| match (step, bound) {
+	(TooDeep(path), Deep) => path == [holder]
+	(TooBroad(path), Broad) => path == [holder]
+	_ => False
+}
+
 ## What a drain did: it ran out, or it stopped at a bound (which poisons).
 Drained : [Done(S, U64), Bounded([Deep, Broad], U64)]
 
@@ -535,12 +561,12 @@ drain = |s0, { fan, budget, bytes, at }| {
 						_ => fail("drain: follow-up ${head.id.to_str()} was given up, the lifecycle did ${Str.inspect(step_name(step))}")
 					}
 				} else if head.depth > 64 {
-					if step != TooDeep([head.holder]) {
+					if !stopped_at(step, Deep, head.holder) {
 						fail("drain: follow-up ${head.id.to_str()} is ${head.depth.to_str()} deep, the lifecycle did ${Str.inspect(step_name(step))}")
 					}
 					$outcome = Stopped(Deep)
 				} else if head.depth > 1 and $deep >= model_breadth(m.max) {
-					if step != TooBroad([head.holder]) {
+					if !stopped_at(step, Broad, head.holder) {
 						fail("drain: ${$deep.to_str()} turns of depth 2 or more ran, the lifecycle did ${Str.inspect(step_name(step))}")
 					}
 					$outcome = Stopped(Broad)

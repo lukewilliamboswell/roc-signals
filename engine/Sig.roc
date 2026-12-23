@@ -90,13 +90,31 @@ Sig :: [].{
 	## `hi[i / 64 - 1]`; store cell `c` is bit `c % 64` of `cells` when
 	## `c < 64`, else of `more[c / 64 - 1]`. Neither list has a trailing zero
 	## word, so a set whose layers and cells are all below 64 holds two empty
-	## lists, an empty set is all zero, and `==` is equality of the sets.
+	## lists, an empty set is all zero, and `==` is equality of the sets. `posts`
+	## has the order of the posts among the writes, which no set tells.
 	##
 	## Only the root settles cells, so every site hands them up untouched. The
 	## root refreshes their readers by the signature (`mask_of`), in which
 	## cells 256 apart share a bit, and rearms each table's next writing turn
 	## by the exact cells.
-	Wrote : { lo : U64, hi : List(U64), cells : U64, more : List(U64) }
+	Wrote : { lo : U64, hi : List(U64), cells : U64, more : List(U64), posts : List(Posts) }
+
+	## Posts that an event made one after another: how many to which outbox
+	## (`Outbox.id`).
+	Posts : { outbox : U64, count : U64 }
+
+	## Whether the posts went to more than one outbox.
+	is_mixed : List(Posts) -> Bool
+	is_mixed = |posts| {
+		var $at = 1.U64
+		while $at < posts.len() {
+			if posts.get($at).map_ok(|run| run.outbox) != posts.get($at - 1).map_ok(|run| run.outbox) {
+				return True
+			}
+			$at = $at + 1
+		}
+		False
+	}
 
 	## What a `Changed` message is for. `Turn(mask)` is a pass of a turn: it
 	## refreshes the readers of what `mask` names and descends only where a
@@ -195,20 +213,20 @@ Sig :: [].{
 
 	## No layer and no cell.
 	none : Wrote
-	none = { lo: 0, hi: [], cells: 0, more: [] }
+	none = { lo: 0, hi: [], cells: 0, more: [], posts: [] }
 
 	## The one layer at index `i`.
 	one_layer : U64 -> Wrote
 	one_layer = |i| {
 		{ lo, hi } = index_words(i)
-		{ lo, hi, cells: 0, more: [] }
+		{ lo, hi, cells: 0, more: [], posts: [] }
 	}
 
 	## The one store cell `c`.
 	one_cell : U64 -> Wrote
 	one_cell = |c| {
 		{ lo, hi } = index_words(c)
-		{ lo: 0, hi: [], cells: lo, more: hi }
+		{ lo: 0, hi: [], cells: lo, more: hi, posts: [] }
 	}
 
 	## The `total` store cells from `first`: what a write of a group names.
@@ -224,6 +242,23 @@ Sig :: [].{
 		$set
 	}
 
+	## What a handle writes: a layer, a cell, or an outbox by its id, which is in the
+	## cell of that number or in a layer. Each mounted handler holds it, so it is small,
+	## and the set is made when an event writes.
+	Target : [LayerAt(U64), CellAt(U64), PostAt(U64, [OfCell, OfLayer(U64)])]
+
+	written_by : Target -> Wrote
+	written_by = |target| match target {
+		LayerAt(depth) => Sig.one_layer(depth)
+		CellAt(cell) => Sig.one_cell(cell)
+		PostAt(id, OfCell) => Sig.posting(Sig.one_cell(id), { outbox: id, count: 1 })
+		PostAt(id, OfLayer(depth)) => Sig.posting(Sig.one_layer(depth), { outbox: id, count: 1 })
+	}
+
+	## The same set as the write of `count` posts to `outbox`.
+	posting : Wrote, Posts -> Wrote
+	posting = |{ lo, hi, cells, more, posts: _ }, made| { lo, hi, cells, more, posts: [made] }
+
 	## Whether a set names no layer and no cell.
 	is_empty : Wrote -> Bool
 	is_empty = |a| a.lo == 0 and a.cells == 0 and a.hi.is_empty() and a.more.is_empty()
@@ -232,11 +267,24 @@ Sig :: [].{
 	## the first is the bitwise or of the two, so no trailing zero word is
 	## made.
 	union : Wrote, Wrote -> Wrote
-	union = |a, b| { lo: a.lo.bitwise_or(b.lo), hi: words_or(a.hi, b.hi), cells: a.cells.bitwise_or(b.cells), more: words_or(a.more, b.more) }
+	union = |a, b| { lo: a.lo.bitwise_or(b.lo), hi: words_or(a.hi, b.hi), cells: a.cells.bitwise_or(b.cells), more: words_or(a.more, b.more), posts: if (a.posts.is_empty()) b.posts else if (b.posts.is_empty()) a.posts else a.posts.concat(b.posts) }
 
-	## The store cells of a set, without its layers.
+	## The cells of a set alone, which the root keeps from an event to the end of its
+	## turn: it is made again for each turn, so it is small.
+	Cells : { cells : U64, more : List(U64) }
+
+	no_cells : Cells
+	no_cells = { cells: 0, more: [] }
+
+	only_cells : Wrote -> Cells
+	only_cells = |{ cells, more, .. }| { cells, more }
+
+	of_cells : Cells -> Wrote
+	of_cells = |{ cells, more }| { lo: 0, hi: [], cells, more, posts: [] }
+
+	## The store cells of a set, without its layers, and the posts.
 	cells_of : Wrote -> Wrote
-	cells_of = |a| { lo: 0, hi: [], cells: a.cells, more: a.more }
+	cells_of = |a| { lo: 0, hi: [], cells: a.cells, more: a.more, posts: a.posts }
 
 	## Whether a set names layer index `i`.
 	has_layer : Wrote, U64 -> Bool
@@ -247,30 +295,30 @@ Sig :: [].{
 	has_cell = |a, c| words_have(a.cells, a.more, c)
 
 	## The indices of `a` below `i`: the layers above index `i` on its path,
-	## and every cell (the store is above every layer).
+	## and every cell (the store is above every layer), and the posts.
 	below : Wrote, U64 -> Wrote
 	below = |a, i| {
 		w = i.shr_zf_wrap(6)
 		low = wbit(i) - 1
 		if w == 0 {
-			{ lo: a.lo.bitwise_and(low), hi: [], cells: a.cells, more: a.more }
+			{ lo: a.lo.bitwise_and(low), hi: [], cells: a.cells, more: a.more, posts: a.posts }
 		} else if a.hi.len() < w {
 			a
 		} else {
 			kept = a.hi.take_first(w)
 			last = (kept.get(w - 1) ?? 0).bitwise_and(low)
-			{ lo: a.lo, hi: trim(kept.set(w - 1, last) ?? kept), cells: a.cells, more: a.more }
+			{ lo: a.lo, hi: trim(kept.set(w - 1, last) ?? kept), cells: a.cells, more: a.more, posts: a.posts }
 		}
 	}
 
 	## The indices of `a` at or above `i`: index `i` and the layers below it.
-	## No cell: a cell is never below a layer.
+	## No cell: a cell is never below a layer. No posts either.
 	from : Wrote, U64 -> Wrote
 	from = |a, i| {
 		w = i.shr_zf_wrap(6)
 		high = (wbit(i) - 1).bitwise_not()
 		if w == 0 {
-			{ lo: a.lo.bitwise_and(high), hi: a.hi, cells: 0, more: [] }
+			{ lo: a.lo.bitwise_and(high), hi: a.hi, cells: 0, more: [], posts: [] }
 		} else if a.hi.len() < w {
 			Sig.none
 		} else {
@@ -281,7 +329,7 @@ Sig :: [].{
 				$k = $k + 1
 			}
 			cut = ($hi.get(w - 1) ?? 0).bitwise_and(high)
-			{ lo: 0, hi: trim($hi.set(w - 1, cut) ?? $hi), cells: 0, more: [] }
+			{ lo: 0, hi: trim($hi.set(w - 1, cut) ?? $hi), cells: 0, more: [], posts: [] }
 		}
 	}
 

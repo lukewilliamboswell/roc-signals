@@ -6,14 +6,8 @@ import pf.Port
 ## when there is one, says what actually happened; failures go to onPortFault.
 CommandView := [].{
 	view : { label : Str, port : Port.Command(input), argument : Engine.Signal(ctx, input) } -> Engine.Elem(ctx)
-	view = |props| Engine.state(
-		Engine.outbox({}),
-		|state| Html.div(
-			"recipe-command",
-			[
-				Html.button(props.label, [], state.update(|box| box.post({}))),
-				Engine.on_post_by(state.signal(), props.argument.lift(), |argument, _| [Engine.command(props.port.send(argument))], Engine.ignore({})),
-			],
-		),
+	view = |props| Engine.outbox(
+		Engine.on_post_by(props.argument, |argument, _| [Engine.command(props.port.send(argument))], Engine.ignore({})),
+		|sending| Html.div("recipe-command", [Html.button(props.label, [], sending.post({}))]),
 	)
 }

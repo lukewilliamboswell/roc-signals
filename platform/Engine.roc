@@ -1379,45 +1379,87 @@ Engine := [].{
 		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
 	gather = SharedEngine.gather
 
-	## An outbox in the app's state: the latest thing a handler posted for
-	## an `on_post` site to send. A handler posts with `box.post(item)`,
-	## and a test reads the latest post with `box.last()` (`Unposted` or
-	## `Posted(item)`). Two outboxes are equal only when they hold the same
-	## post, so posting an item equal to the last one still sends it.
+	## An outbox as context `ctx` sees it: what a handler posts for its
+	## sender to send. `outbox` makes a local one, and `OutboxCell.outbox` gives one of
+	## the store.
 	##
-	## Post at most once per turn to one outbox: a change that sends
-	## several things posts a list (`Outbox(List(Note))`). A second post
-	## in the same turn is a contract error, since the first would never
-	## be sent.
-	Outbox(a) : SharedEngine.Outbox(a)
+	## It names its sender and holds no posts, so a copy of it in a state below the
+	## sender loses none. A turn may post several times, and to several outboxes,
+	## and all its posts are sent when it ends.
+	Outbox(ctx, a) : SharedEngine.Outbox(ctx, a)
 
-	## An outbox with nothing posted, for an app's initial state.
-	outbox : {} -> Outbox(a)
+	## What the layer of an `outbox` holds, as `In(ctx, Engine.Posts(item))` names it.
+	## Nothing in an app reads it.
+	Posts(a) : SharedEngine.Posts(a)
+
+	## What sends the posts of an outbox: `on_post` or `on_post_by`.
+	Sender(ctx, a) : SharedEngine.Sender(ctx, a)
+
+	## The sender of one outbox of the store, for `Store.sending`.
+	StoreSender(st) : SharedEngine.StoreSender(st)
+
+	## `outbox(sender, body)` gives `body` an outbox of its own, as `state` gives it
+	## a state, and `sender` sends what is posted to it. Each mount has its own, so a
+	## component or a row can keep its requests to itself. `sender` reads and writes
+	## what is around the outbox. In `body` those values enter with `lift`.
+	##
+	## A post is sent even when the part of the page with the outbox has gone. A
+	## request that part made may be answered later, and its reaction may post
+	## once more: the sender then reads the last value of each state that has gone,
+	## and the current value of all others. Only what a late post asks for that is
+	## stopped with its part, such as a timer, isn't asked for any more.
+	##
+	## ```
+	## Engine.outbox(
+	## 	Engine.on_post_by(draft.signal(), |text, _| [save(text)], draft.on_result(saved)),
+	## 	|saving| Html.button("Save", [], saving.post({})),
+	## )
+	## ```
+	outbox : Sender(ctx, a), (Outbox(In(ctx, Posts(a)), a) -> Elem(In(ctx, Posts(a)))) -> Elem(ctx)
 	outbox = SharedEngine.outbox
 
-	## `on_post(box, plan, reaction)` sends what a handler posts: in the turn a
-	## handler posts `item` to the outbox `box`, it issues `plan(item)`,
-	## and each result reaches `reaction` with the item it was posted with,
-	## so several posts can be in flight and each answer knows its own.
-	## Nothing is issued at mount, and nothing is ever cancelled for a
-	## later post: like `watch_changes`, every request is kept, and disposal
-	## follows `watch` (an HTTP request or a port call is delivered to the
-	## nearest surviving ancestor).
+	## An outbox of the store: post with `cells.saving.post(item)`, a [Write] in the
+	## list that a decision returns, next to the writes that change the cells.
+	OutboxCell(st, a) : SharedEngine.OutboxCell(st, a)
+
+	## The description of an outbox of the store, a field of the record that its
+	## cells are described with:
+	##
+	## ```
+	## { draft: Engine.cell(""), saving: Engine.outbox_cell({}) }.Engine.Cells
+	## ```
+	##
+	## Its sender goes in the list of `Store.sending`. A group's reset doesn't take a
+	## post back.
+	outbox_cell : {} -> Cells(whole, Posts(a), OutboxCell(whole, a))
+	outbox_cell = SharedEngine.outbox_cell
+
+	## `on_post(plan, reaction)` sends the posts of the outbox that it is given to
+	## (`outbox`, `Store.sending`): at the end of a turn that posted, it issues
+	## `plan(item)` for each post, in the order in which they were made, and each
+	## result reaches `reaction` with the item it was posted with. Nothing is ever
+	## cancelled for a later post. When a local outbox goes away, a post of that turn
+	## is still sent, and a request follows the rule of `watch` (an HTTP request or a
+	## port call is delivered to the nearest surviving ancestor).
 	##
 	## When as many requests are in flight as the app may have, the request waits
 	## and is sent as soon as another is answered, in the order of the posts. It
 	## is never answered `Refused` for that. A subscription doesn't wait.
 	##
+	## All posts of a turn are sent in the order in which they were made, whichever
+	## outbox they went to. The place of an outbox on the page, or of its sender in
+	## the list of the store, says nothing. A post made by `reaction` is sent at the end
+	## of that turn.
+	##
 	## Use it for a request the user's action asks for: a save, an add, a
-	## write to a store. The reducer that changes the state posts in the
-	## same step, so an `expect` sees both.
-	on_post : Signal(ctx, Outbox(a)), (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Elem(ctx)
+	## write to a store.
+	on_post : (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Sender(ctx, a)
 	on_post = SharedEngine.on_post
 
-	## Send a posted intent with a reading taken only when its plan runs. The
-	## site and its requests retain the small item, not the reading; the reaction
-	## receives that same posted item. Two posts in a turn remain a contract error.
-	on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
+	## `on_post` whose plan is also given a reading, taken only when a post is sent.
+	## The site and its requests keep the small item, not the reading; the reaction
+	## receives that same posted item.
+	on_post_by : Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Sender(ctx, item)
 	on_post_by = SharedEngine.on_post_by
 
 	## Environment facts from a boot-based first render or an environment

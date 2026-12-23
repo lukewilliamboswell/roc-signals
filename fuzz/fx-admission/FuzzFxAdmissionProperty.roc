@@ -35,7 +35,7 @@ check_case = |word| {
 	reserved = if existing == 0 {
 		empty
 	} else {
-		(_, seeded) = FxCore.admit(empty, { path: [9], sub: False, progress: False, exclusive: existing, wait: No, local: None, busy: 8.U8, full: 7.U8 })
+		(_, seeded) = FxCore.admit(empty, { ticket: 0, path: [9], sub: False, progress: False, exclusive: existing, wait: No, local: None, busy: 8.U8, full: 7.U8 })
 		seeded
 	}
 	policy = {
@@ -80,6 +80,7 @@ check_case = |word| {
 			(id, changed) = FxCore.admit(
 				reserved,
 				{
+					ticket: 0,
 					path: [1, 2],
 					sub: delivery == 1,
 					progress: delivery == 2,

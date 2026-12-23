@@ -1080,6 +1080,30 @@ Engine := [].{
 		## with `after`, what a transition left in it.
 		read : Store(st, h), Cell(st, a) -> a
 		read = |{ s }, { c }| s.read(c)
+
+		## The same store with what sends its outboxes. The program's start gives
+		## the list, because a sender reads the cells:
+		##
+		## ```
+		## start = |_boot| store.sending([
+		## 	cells.saving.sent_by(Engine.on_post(|draft| [save(draft)], Engine.react(saved))),
+		## ])
+		## ```
+		##
+		## Each outbox of the store has one sender, for as long as the program runs, so
+		## an answer that comes when its part of the page has gone can still post. A
+		## program doesn't start when an outbox has none, or has two.
+		sending : Store(st, h), List(StoreSender(st)) -> Store(st, h)
+		sending = |{ s }, senders| { s: s.sending(senders) }
+
+		## What the last `after` posted to `box`, in order: what its sender would now
+		## send.
+		##
+		## ```
+		## expect store.after(save(draft)).posted(cells.saving) == [draft]
+		## ```
+		posted : Store(st, h), OutboxCell(st, a) -> List(a)
+		posted = |{ s }, { o }| s.posted(o)
 	}
 
 	## The store the cells `d` describe, named by `tag`: a value of
@@ -1653,46 +1677,125 @@ Engine := [].{
 		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
 	gather = |ask, inputs, body| Core.gather(ask, core_signal(inputs), |v| body(SignalCore.varying(v)))
 
-	## An outbox in the app's state: the latest thing a handler posted for
-	## an `on_post` site to send. A handler posts with `box.post(item)`,
-	## and a test reads the latest post with `box.last()` (`Unposted` or
-	## `Posted(item)`). Two outboxes are equal only when they hold the same
-	## post, so posting an item equal to the last one still sends it.
+	## An outbox as context `ctx` sees it: what a handler posts for its
+	## sender to send. `outbox` makes a local one, and `OutboxCell.outbox` gives one of
+	## the store.
 	##
-	## Post at most once per turn to one outbox: a change that sends
-	## several things posts a list (`Outbox(List(Note))`). A second post
-	## in the same turn is a contract error, since the first would never
-	## be sent.
-	Outbox(a) : Core.Outbox(a)
+	## It names its sender and holds no posts, so a copy of it in a state below the
+	## sender loses none. A turn may post several times, and to several outboxes,
+	## and all its posts are sent when it ends.
+	Outbox(ctx, a) :: { o : Core.Outbox(ctx, a) }.{
 
-	## An outbox with nothing posted, for an app's initial state.
-	outbox : {} -> Outbox(a)
-	outbox = |_| Core.outbox({})
+		## A handler that posts `item`. Join it with `also` to one that changes a
+		## state: `draft.update(|_| "").also(saving.post({}))`.
+		post : Outbox(ctx, a), a -> HandlerOf(ctx, p)
+		post = |{ o }, item| HandlerCore.wrap(o.post(item))
 
-	## `on_post(box, plan, reaction)` sends what a handler posts: in the turn a
-	## handler posts `item` to the outbox `box`, it issues `plan(item)`,
-	## and each result reaches `reaction` with the item it was posted with,
-	## so several posts can be in flight and each answer knows its own.
-	## Nothing is issued at mount, and nothing is ever cancelled for a
-	## later post: like `watch_changes`, every request is kept, and disposal
-	## follows `watch` (an HTTP request or a port call is delivered to the
-	## nearest surviving ancestor).
+		## A handler that posts each item of `items(value, payload)`: `value` is read
+		## when the event fires, and the payload is the event's. An empty list posts
+		## nothing. After another handler (`also`), the reading is taken when that one
+		## has written.
+		post_by : Outbox(ctx, a), Signal(ctx, b), (b, p -> List(a)) -> HandlerOf(ctx, p)
+		post_by = |{ o }, reading, items| HandlerCore.wrap(o.post_by(core_signal(reading), items))
+
+		## A [Reaction] that posts each item of `items(value, result)`, given the
+		## value that the request was issued for and its result.
+		on_result : Outbox(ctx, a), (b, result -> List(a)) -> Reaction(ctx, b, result)
+		on_result = |{ o }, items| o.on_result(items)
+
+		## Use an outbox from the enclosing context inside a `state`, a `derive` or
+		## an `outbox` nested in it.
+		lift : Outbox(ctx, a) -> Outbox(In(ctx, t), a)
+		lift = |{ o }| { o: o.lift() }
+
+		## Use an outbox from the enclosing context inside a row nested in it.
+		lift_row : Outbox(ctx, a) -> Outbox(row, a)
+			where [row.row_key : () -> KeyReach(row, ctx, k)]
+		lift_row = |{ o }| { o: o.lift_row() }
+	}
+
+	## What the layer of an `outbox` holds, as `In(ctx, Engine.Posts(item))` names it.
+	## Nothing in an app reads it.
+	Posts(a) : Core.Posts(a)
+
+	## What sends the posts of an outbox: `on_post` or `on_post_by`.
+	Sender(ctx, a) :: { s : Core.Sender(ctx, a) }.{
+
+		## The same sender, started afresh when `key` changes. What it has sent
+		## then has the fate of a request whose site goes away: a request that would
+		## have been stopped with its part of the page is stopped, and one that is
+		## kept is answered.
+		restarted_by : Sender(ctx, a), Signal(ctx, k) -> Sender(ctx, a)
+			where [k.is_eq : k, k -> Bool]
+		restarted_by = |{ s }, key| { s: s.restarted_by(core_signal(key)) }
+	}
+
+	## The sender of one outbox of the store, for `Store.sending`.
+	StoreSender(st) : Core.StoreSender(st)
+
+	## `outbox(sender, body)` gives `body` an outbox of its own, as `state` gives it
+	## a state, and `sender` sends what is posted to it. Each mount has its own, so a
+	## component or a row can keep its requests to itself. `sender` reads and writes
+	## what is around the outbox. In `body` those values enter with `lift`.
+	##
+	## A post is sent even when the part of the page with the outbox has gone. A
+	## request that part made may be answered later, and its reaction may post
+	## once more: the sender then reads the last value of each state that has gone,
+	## and the current value of all others. Only what a late post asks for that is
+	## stopped with its part, such as a timer, isn't asked for any more.
+	##
+	## ```
+	## Engine.outbox(
+	## 	Engine.on_post_by(draft.signal(), |text, _| [save(text)], draft.on_result(saved)),
+	## 	|saving| Html.button("Save", [], saving.post({})),
+	## )
+	## ```
+	outbox : Sender(ctx, a), (Outbox(In(ctx, Posts(a)), a) -> Elem(In(ctx, Posts(a)))) -> Elem(ctx)
+	outbox = |{ s }, body| Core.outbox(s, |o| body({ o: o }))
+
+	## An outbox of the store: post with `cells.saving.post(item)`, a [Write] in the
+	## list that a decision returns, next to the writes that change the cells.
+	OutboxCell(st, a) : EngineOutboxCell(st, a)
+
+	## The description of an outbox of the store, a field of the record that its
+	## cells are described with:
+	##
+	## ```
+	## { draft: Engine.cell(""), saving: Engine.outbox_cell({}) }.Engine.Cells
+	## ```
+	##
+	## Its sender goes in the list of `Store.sending`. A group's reset doesn't take a
+	## post back.
+	outbox_cell : {} -> Cells(whole, Posts(a), OutboxCell(whole, a))
+	outbox_cell = |_| { d: Core.outbox_cell({}).map(|o| { o: o }) }
+
+	## `on_post(plan, reaction)` sends the posts of the outbox that it is given to
+	## (`outbox`, `Store.sending`): at the end of a turn that posted, it issues
+	## `plan(item)` for each post, in the order in which they were made, and each
+	## result reaches `reaction` with the item it was posted with. Nothing is ever
+	## cancelled for a later post. When a local outbox goes away, a post of that turn
+	## is still sent, and a request follows the rule of `watch` (an HTTP request or a
+	## port call is delivered to the nearest surviving ancestor).
 	##
 	## When as many requests are in flight as the app may have, the request waits
 	## and is sent as soon as another is answered, in the order of the posts. It
 	## is never answered `Refused` for that. A subscription doesn't wait.
 	##
+	## All posts of a turn are sent in the order in which they were made, whichever
+	## outbox they went to. The place of an outbox on the page, or of its sender in
+	## the list of the store, says nothing. A post made by `reaction` is sent at the end
+	## of that turn.
+	##
 	## Use it for a request the user's action asks for: a save, an add, a
-	## write to a store. The reducer that changes the state posts in the
-	## same step, so an `expect` sees both.
-	on_post : Signal(ctx, Outbox(a)), (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Elem(ctx)
-	on_post = |box, plan, reaction| Core.on_post(core_signal(box), plan, reaction)
+	## write to a store.
+	on_post : (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Sender(ctx, a)
+	on_post = |plan, reaction| { s: Core.on_post(plan, reaction) }
 
-	## Send a posted intent with a reading taken only when its plan runs. The
-	## site and its requests retain the small item, not the reading; the reaction
-	## receives that same posted item. Two posts in a turn remain a contract error.
-	on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
-	on_post_by = |box, reading, plan, reaction| Core.on_post_by(core_signal(box), core_signal(reading), plan, reaction)
+	## `on_post` whose plan is also given a reading, taken only when a post is sent.
+	## The site and its requests keep the small item, not the reading; the reaction
+	## receives that same posted item.
+	on_post_by : Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Sender(ctx, item)
+	on_post_by = |reading, plan, reaction| { s: Core.on_post_by(core_signal(reading), plan, reaction) }
 
 	## Keep the browser's leave warning while any live guard reads True.
 	## This site renders nothing, takes no in-flight slot and settles once per turn.
@@ -2096,6 +2199,27 @@ EngineCell(st, a) :: { c : Core.Cell(st, a) }.{
 	## would an `f` that holds such a reading.
 	update : Engine.Cell(st, a), (a -> a) -> Engine.Write(st)
 	update = |{ c }, f| c.update(f)
+}
+
+## The outbox of a store behind the public name, kept out of Engine's namespace
+## as a cell is.
+EngineOutboxCell(st, a) :: { o : Core.OutboxCell(st, a) }.{
+
+	## A [Engine.Write] that posts `item`, for the list a decision returns
+	## (`handle`, `react`).
+	post : Engine.OutboxCell(st, a), a -> Engine.Write(st)
+	post = |{ o }, item| o.post(item)
+
+	## What sends the posts of this outbox, for the list of `Store.sending`.
+	sent_by : Engine.OutboxCell(st, a), Engine.Sender(Engine.StoreRoot(st), a) -> Engine.StoreSender(st)
+	sent_by = |{ o }, { s }| o.sent_by(s)
+
+	## The outbox as an [Engine.Outbox] of the context this is called in, for a
+	## component that takes an outbox and should not care whether it is the app's
+	## or its own.
+	outbox : Engine.OutboxCell(st, a) -> Engine.Outbox(ctx, a)
+		where [ctx.store : () -> Engine.Reach(ctx, st)]
+	outbox = |{ o }| { o: o.as_outbox() }
 }
 
 ## The cell the engine made, wrapped for the public API.

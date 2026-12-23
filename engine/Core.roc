@@ -291,7 +291,7 @@ Core := [].{
 			store_over = reach.over
 			g = c.get
 			m = c.modify
-			{ mask: Sig.cell_bit(c.cell), writes: Sig.one_cell(c.cell), get: |e| g(Box.unbox(store_get(e))), modify: |e, f| store_over(e, |st| m(st, f)) }
+			{ mask: Sig.cell_bit(c.cell), writes: CellAt(c.cell), get: |e| g(Box.unbox(store_get(e))), modify: |e, f| store_over(e, |st| m(st, f)) }
 		}
 
 		## A [Write] that replaces the cell with `value`, for the list a
@@ -324,8 +324,9 @@ Core := [].{
 	## decision must not throw away one of its own writes: a `Replace` of a
 	## cell an earlier write of the same list wrote is a contract error,
 	## unless that earlier write replaced a wider group of cells, which a
-	## write of one of them refines (`writes_cells`).
-	Write(st) :: { first : U64, count : U64, kind : [Replace, Change], apply : (st -> st) }
+	## write of one of them refines (`writes_cells`). A `Post` adds to an outbox,
+	## which nothing takes back, so no write can discard it.
+	Write(st) :: { first : U64, count : U64, kind : [Replace, Change, Post], apply : (st -> st) }
 
 	## A handler that writes the cells `decide` names for the event's payload:
 	## one pure function decides the whole transition. A cell it does not
@@ -459,6 +460,131 @@ Core := [].{
 	cell : a -> Cells(whole, a, Cell(whole, a))
 	cell = |init| { init, count: 1, make: |base, get, modify| { cell: base, get, modify, put: |w, value| modify(w, |_| value) }, restart: |_| init, tables: |_, _, _| [] }
 
+	## The description of one outbox: what a decision posts, for an `on_post` site
+	## to send at the end of the turn. A group's reset keeps the posts, because
+	## each stands for something that was done.
+	outbox_cell : {} -> Cells(whole, Posts(a), OutboxCell(whole, a))
+	outbox_cell = |_| {
+		init: { items: [] },
+		count: 1,
+		make: |base, get, modify| { cell: base, get, modify },
+		restart: |posts| posts,
+		tables: |base, get, modify| [
+			{
+				cell: base,
+				clear: |w| modify(w, |_| { items: [] }),
+				stamp: |w| w,
+				live: |w| w,
+				finish: |w| w,
+				ready: |w| get(w).items.is_empty(),
+				follow: Outbox,
+			},
+		],
+	}
+
+	## What an outbox holds: the posts of this turn, in order. When the turn ends
+	## they were sent.
+	Posts(a) := { items : List(a) }
+
+	## An outbox of the store `st`. It is not a [Cell], so nothing reads it but the
+	## site that sends it, and nothing replaces it.
+	OutboxCell(st, a) :: { cell : U64, get : (st -> Posts(a)), modify : (st, (Posts(a) -> Posts(a)) -> st) }.{
+
+		## A [Write] that posts `item`.
+		post : OutboxCell(st, a), a -> Write(st)
+		post = |{ cell: at, modify, .. }, item| { first: at, count: 1, kind: Post, apply: |st| modify(st, |posts| posted_one(posts, item)) }
+
+		## The outbox as an [Outbox] of the context where this is called.
+		as_outbox : OutboxCell(st, a) -> Outbox(ctx, a)
+			where [ctx.store : () -> StoreReach(ctx, st)]
+		as_outbox = |{ cell: at, get, modify }| {
+			as_cell : Cell(st, Posts(a))
+			as_cell = { cell: at, get, modify, put: |st, value| modify(st, |_| value) }
+			outbox_of(as_cell.as_state(), at)
+		}
+
+		## What sends the posts of this outbox, for `Store.sending`.
+		sent_by : OutboxCell(st, a), Sender(Root(st), a) -> StoreSender(st)
+		sent_by = |box, sender| { cell: box.cell, site: (sender.here)(box.as_outbox()) }
+	}
+
+	## What sends the posts of an outbox: `on_post` and `on_post_by`. It makes its
+	## site in the context `ctx`, or in the layer of an outbox made there, and `late`
+	## answers what it would send for the posts of a layer that has gone, and
+	## neither names the types of an answer.
+	Sender(ctx, a) :: { here : (Outbox(ctx, a) -> Elem(ctx)), inside : (Outbox(In(ctx, Posts(a)), a) -> Elem(In(ctx, Posts(a)))), late : (In(ctx, Posts(a)), U64, List(U32) -> List(Late(In(ctx, Posts(a))))) }.{
+
+		## The same sender, started afresh when `key` changes: what it has sent then
+		## has the fate of a request whose site goes away.
+		restarted_by : Sender(ctx, a), Signal(ctx, k) -> Sender(ctx, a)
+			where [k.is_eq : k, k -> Bool]
+		restarted_by = |{ here, inside, late }, key| {
+			here: |box| Core.remount_on(key, || here(box)),
+			inside: |box| Core.remount_on(key.lift(), || inside(box)),
+			late,
+		}
+	}
+
+	## The sender of one outbox of the store `st`, a site at the root.
+	StoreSender(st) :: { cell : U64, site : Elem(Root(st)) }
+
+	## An outbox as context `ctx` reaches it: the layer of a local one (`outbox`),
+	## or a cell of the store (`OutboxCell.as_outbox`). `id` tells the outboxes of the
+	## page apart: a cell's position, or above those a number of its own. `posts`
+	## reports each write as one post.
+	Outbox(ctx, a) :: { posts : State(ctx, Posts(a)), id : U64 }.{
+
+		## A handler that posts `item`.
+		post : Outbox(ctx, a), a -> HandlerOf(ctx, p)
+		post = |{ posts, .. }, item| posts.update(|held| posted_one(held, item))
+
+		## A handler that posts what `items` answers for a reading, taken when the
+		## event fires, and the event's payload.
+		post_by : Outbox(ctx, a), Signal(ctx, b), (b, p -> List(a)) -> HandlerOf(ctx, p)
+		post_by = |box, reading, items| {
+			read = reading.read
+			{
+				run: |env, payload, _| {
+					value = read(env)
+					post_all(box, env, items(value, payload))
+				},
+			}
+		}
+
+		## A [Reaction] that posts what `items` answers for the value that a request
+		## was issued for and its result.
+		on_result : Outbox(ctx, a), (b, result -> List(a)) -> Reaction(ctx, b, result)
+		on_result = |box, items| { run: |env, value, res, _| post_all(box, env, items(value, res)), progress: NoUpdates }
+
+		## Use an outbox from the enclosing context inside a layer nested in it.
+		lift : Outbox(ctx, a) -> Outbox(In(ctx, t), a)
+		lift = |{ posts, id }| { posts: posts.lift(), id }
+
+		## Use an outbox from the enclosing context inside a row nested in it.
+		lift_row : Outbox(ctx, a) -> Outbox(row, a)
+			where [row.row_key : () -> KeyReach(row, ctx, k)]
+		lift_row = |{ posts, id }| { posts: posts.lift_row(), id }
+	}
+
+	## An outbox of its own for `body`, one for each mount of the site, with what
+	## sends its posts. It is a layer as a `state` is, which is emptied when the
+	## posts of a turn were sent. The sender is a site of the layer, after `body`, so
+	## neither is ever on the page without the other.
+	outbox : Sender(ctx, a), (Outbox(In(ctx, Posts(a)), a) -> Elem(In(ctx, Posts(a)))) -> Elem(ctx)
+	outbox = |sender, body| Site(
+		Mount(
+			|env, args, tx| {
+				depth = Sig.layer(args.depth)
+				(id, t1) = life_step(tx, FxCore.new_id)
+				mount_layer({ items: [] }, with_sender(sender, body, { depth, id }), Outbox(outbox_end(sender, { depth, id }, args.path)), env, args, t1)
+			},
+		),
+		|d| {
+			d1 = Sig.layer(d)
+			layer_reads(with_sender(sender, body, { depth: d1, id: 0 }), d1)
+		},
+	)
+
 	## What the root site needs of a table cell of the store `st`: the cell's
 	## position, `clear` for initialization, and `finish` to rearm the next
 	## writing turn without changing the retained record, and `ready` to
@@ -471,10 +597,14 @@ Core := [].{
 	## that takes part in a selection does when the writes of an event are in
 	## place, before any reader sees them; it names the cell it changed. It is
 	## left out while nothing is `due`.
+	##
+	## An outbox is among them too. The root clears it once it was sent, so that
+	## it is `ready` when it holds no posts.
 	TableCell(st) : { cell : U64, clear : (st -> st), stamp : (st -> st), live : (st -> st), finish : (st -> st), ready : (st -> Bool), follow : Follow(st) }
 
-	## Whether a cell takes part in a selection, and its step if it does.
-	Follow(st) : [Alone, Follow({ due : (st -> Bool), step : (st -> { st : st, wrote : Sig.Wrote }) })]
+	## Whether a cell takes part in a selection, and its step if it does, or is an
+	## outbox.
+	Follow(st) : [Alone, Outbox, Follow({ due : (st -> Bool), step : (st -> { st : st, wrote : Sig.Wrote }) })]
 
 	## A table cell whose rows can be selected, and the cell of its selection.
 	## `lets` says which rows can be selected, and `keys_of` finds
@@ -672,7 +802,7 @@ Core := [].{
 
 	## A program's store, built once from its [Cells]: the storage it starts
 	## with, its cells, and the bookkeeping for its table cells.
-	Store(st, h) := { init : st, cells : h, tables : Tables(st) }.{
+	Store(st, h) := { init : st, cells : h, tables : Tables(st), senders : List(StoreSender(st)) }.{
 
 		## The record of cells the [Cells] described.
 		cells : Store(st, h) -> h
@@ -687,14 +817,24 @@ Core := [].{
 		with_initial : Store(st, h), Cell(st, a), a -> Store(st, h)
 		with_initial = |s, c, value| {
 			put = c.put
-			{ init: s.tables.cells.fold(put(s.init, value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables }
+			{ init: s.tables.cells.fold(put(s.init, value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables, senders: s.senders }
 		}
 
 		## What the root site starts with: storage whose tables have no changes
 		## and carry live identities, and its table-cell bookkeeping. Restamping
 		## only here keeps pure Store values out of the live identity space.
+		## A store that leaves an outbox without a sender doesn't start.
 		initial : Store(st, h) -> Start(st)
-		initial = |s| { st: s.tables.cells.fold(s.init, |st, _, t| (t.live)((t.clear)(st))), tables: s.tables }
+		initial = |s| match sender_problem(s.tables.outboxes, s.senders) {
+			Some(problem) => crash problem
+			None => { st: s.tables.cells.fold(s.init, |st, _, t| (t.live)((t.clear)(st))), tables: s.tables, senders: s.senders }
+		}
+
+		## The same store with what sends its outboxes. Each has exactly one, a site
+		## at the root for as long as the program runs, so an answer that comes when
+		## its part of the page has gone can still post.
+		sending : Store(st, h), List(StoreSender(st)) -> Store(st, h)
+		sending = |{ init, cells: handles, tables, senders }, more| { init, cells: handles, tables, senders: senders.concat(more) }
 
 		## Apply one pure turn, validating the same-cell rule before any write.
 		## Generated table modifiers begin recording once; the live root's
@@ -704,24 +844,29 @@ Core := [].{
 		## A first modifier may reclaim its preceding writing turn's recorded
 		## keys before applying its function.
 		after : Store(st, h), List(Write(st)) -> Store(st, h)
-		after = |{ init, cells: handles, tables }, writes| {
+		after = |{ init, cells: handles, tables, senders }, writes| {
 			named = writes_cells(writes, After)
-			{ st: next, wrote } = follow_tables(writes.fold(init, |st, w| (w.apply)(st)), tables, named)
-			{ init: end_tables(next, tables, wrote), cells: handles, tables }
+			sent = clear_cells(init, tables, tables.outboxes)
+			{ st: next, wrote } = follow_tables(writes.fold(sent, |st, w| (w.apply)(st)), tables, named)
+			{ init: end_tables(next, tables, wrote), cells: handles, tables, senders }
 		}
 
 		## What `c` holds in the store's starting storage: with `after`, what
 		## a transition left in a cell.
 		read : Store(st, h), Cell(st, a) -> a
 		read = |s, c| (c.get)(s.init)
+
+		## What the last `after` posted to `box`, in order.
+		posted : Store(st, h), OutboxCell(st, a) -> List(a)
+		posted = |s, box| (box.get)(s.init).items
 	}
 
 	## What a root site starts with (see `Store.initial`).
-	Start(st) : { st : st, tables : Tables(st) }
+	Start(st) : { st : st, tables : Tables(st), senders : List(StoreSender(st)) }
 
 	## The start of a program without a store.
 	no_store : Start({})
-	no_store = { st: {}, tables: index_tables(Dict.empty()) }
+	no_store = { st: {}, tables: index_tables(Dict.empty()), senders: [] }
 
 	## The store the cells `d` describe, named by `tag`: a value of a type
 	## the app declares for this store and no other. Its storage is
@@ -737,7 +882,7 @@ Core := [].{
 			{ st: f(held) }
 		}
 		tables = (d.tables)(0, |w| w.st, over).fold(Dict.empty(), |index, descriptor| index.insert(descriptor.cell, descriptor))
-		{ init: tables.fold({ st: d.init }, |st, _, t| (t.stamp)(st)), cells: m(0, |w| w.st, over), tables: index_tables(tables) }
+		{ init: tables.fold({ st: d.init }, |st, _, t| (t.stamp)(st)), cells: m(0, |w| w.st, over), tables: index_tables(tables), senders: [] }
 	}
 
 	# Nominal rather than opaque (`::`): with the pinned compiler an opaque
@@ -912,10 +1057,10 @@ Core := [].{
 	## receive the value uniquely owned, so list and record updates happen in place.
 	##
 	## `mask` is what a reader of the handle listens to and `writes` what a
-	## write through it reports. For a state layer both name the layer; a
+	## write through it reports (`Sig.written_by`). For a state layer both name the layer; a
 	## store cell seen as a state (`Cell.as_state`) names the cell, and a view
 	## row's handle reads the row's layer and writes the table's cell.
-	State(ctx, s) := { mask : Sig.Mask, writes : Sig.Wrote, get : (ctx -> s), modify : (ctx, (s -> s) -> ctx) }.{
+	State(ctx, s) := { mask : Sig.Mask, writes : Sig.Target, get : (ctx -> s), modify : (ctx, (s -> s) -> ctx) }.{
 
 		## The state's current value.
 		signal : State(ctx, s) -> Signal(ctx, s)
@@ -925,7 +1070,7 @@ Core := [].{
 		## payload.
 		update : State(ctx, s), (s -> s) -> HandlerOf(ctx, p)
 		update = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, _, _| (modify(e, f), wrote) }
+			{ run: |e, _, _| (modify(e, f), Sig.written_by(wrote)) }
 		}
 
 		## A handler whose reducer also receives `v`, read in the handler's context
@@ -937,7 +1082,7 @@ Core := [].{
 			{
 				run: |e, _, _| {
 					b = read(e)
-					(modify(e, |s| f(s, b)), wrote)
+					(modify(e, |s| f(s, b)), Sig.written_by(wrote))
 				},
 			}
 		}
@@ -948,19 +1093,19 @@ Core := [].{
 		## counted (`skipped`).
 		on_result : State(ctx, s), (s, a, result -> s) -> Reaction(ctx, a, result)
 		on_result = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, a, r, _| (modify(e, |s| f(s, a, r)), wrote), progress: NoUpdates }
+			{ run: |e, a, r, _| (modify(e, |s| f(s, a, r)), Sig.written_by(wrote)), progress: NoUpdates }
 		}
 
 		## Reduce a sampled transfer count into this state. Reparented writes to
 		## retired state are skipped in the same way as final-result writes.
 		on_progress : State(ctx, s), (s, a, Transfer -> s) -> ProgressReaction(ctx, a)
-		on_progress = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, transfer, _| (modify(env, |value| f(value, a, transfer)), wrote) }
+		on_progress = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, transfer, _| (modify(env, |value| f(value, a, transfer)), Sig.written_by(wrote)) }
 
 		## A handler whose reducer receives its typed payload: text, received
 		## file handles, or another kind chosen by its attach function.
 		set_value : State(ctx, s), (s, p -> s) -> HandlerOf(ctx, p)
 		set_value = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, p, _| (modify(e, |s| f(s, p)), wrote) }
+			{ run: |e, p, _| (modify(e, |s| f(s, p)), Sig.written_by(wrote)) }
 		}
 
 		## A handler whose reducer receives both `v`, read when the event fires, and
@@ -971,7 +1116,7 @@ Core := [].{
 			{
 				run: |e, p, _| {
 					b = read(e)
-					(modify(e, |s| f(s, b, p)), wrote)
+					(modify(e, |s| f(s, b, p)), Sig.written_by(wrote))
 				},
 			}
 		}
@@ -1221,20 +1366,12 @@ Core := [].{
 		Mount(
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
-				elem = body(state_handle(depth))
-				(block, tx1) = mount_block(In.{ outer: env, value: init }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, tx)
-				reads = Sig.without(block.reads, Sig.own_bit(depth))
-				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: State, depth, reads, static: Sig.without(elem_reads(body(state_handle(depth)), depth), Sig.own_bit(depth)) })) else tx1
-				(state_inst(init, block, depth, Settled), reads, mounted)
+				mount_layer(init, body(state_handle(depth)), State(depth), env, args, tx)
 			},
 		),
-		# The static reads exclude this layer's own bit below depth 64: a write
-		# to this state starts at this site or joins a pass of an outer write
-		# that reaches it, so no pass from above ever carries this layer's bit.
 		|d| {
 			d1 = Sig.layer(d)
-			Sig.without(elem_reads(body(state_handle(d1)), d1), Sig.own_bit(d1))
+			layer_reads(body(state_handle(d1)), d1)
 		},
 	)
 
@@ -2043,7 +2180,7 @@ Core := [].{
 	## Reduce a non-final service frame into local state. Reparented writes to
 	## retired state are skipped in the same way as final-result writes.
 	state_update : State(ctx, s), (s, a, Services.Update -> s) -> UpdateReaction(ctx, a)
-	state_update = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, frame, _| (modify(env, |value| f(value, a, frame)), wrote) }
+	state_update = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, frame, _| (modify(env, |value| f(value, a, frame)), Sig.written_by(wrote)) }
 
 	## Ask all requests at this site that support non-final frames to deliver them
 	## at the requested sampling interval, using the original issued-for item.
@@ -2375,48 +2512,20 @@ Core := [].{
 		)
 	}
 
-	## An outbox: the latest thing a handler posted, numbered, for
-	## `on_post` to send. It lives in the app's state, so the reducer that
-	## changes the state also decides what is sent.
-	Outbox(a) :: { serial : U64, posted : [Unposted, Posted(a)] }.{
+	## `on_post(plan, react)` sends an outbox: at the end of a turn that posted to it,
+	## issue `plan(item)` for each post, in order; each result reaches `react` with
+	## its item. Nothing is cancelled. When every slot is taken, a request waits for
+	## one and is sent in the order of the posts, where other sites are answered
+	## `Refused`. A subscription never waits.
+	on_post : (item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Sender(ctx, item)
+	on_post = |plan, react| sender_of(|_, item| plan(item), react)
 
-		## Two outboxes are equal when they hold the same post: a post is
-		## never equal to the one before it, even with an equal item, so
-		## each post is sent and comparing costs nothing.
-		is_eq : Outbox(a), Outbox(a) -> Bool
-		is_eq = |x, y| x.serial == y.serial
-
-		## Post `item`: the `on_post` site watching this outbox sends it in
-		## the turn that posted it.
-		post : Outbox(a), a -> Outbox(a)
-		post = |box, item| { serial: box.serial + 1, posted: Posted(item) }
-
-		## The latest post, or `Unposted`: for tests of the reducer.
-		last : Outbox(a) -> [Unposted, Posted(a)]
-		last = |box| box.posted
-	}
-
-	## An outbox with nothing posted.
-	outbox : {} -> Outbox(a)
-	outbox = |_| { serial: 0, posted: Unposted }
-
-	## `on_post(v, plan, react)`: in the turn a handler posts `item` to the
-	## outbox `v`, issue `plan(item)`; each result reaches `react` with the
-	## item. Nothing is issued at mount and nothing is cancelled, as with
-	## `watch_changes`. Two posts to one outbox in one turn are a contract
-	## error, since the first would never be sent. When every slot is taken, a
-	## request waits for one and is sent in the order of the posts, where other
-	## sites are answered `Refused`. A subscription never waits.
-	on_post : Signal(ctx, Outbox(item)), (item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
-	on_post = |v, plan, react| effect(v, False, |_| [], posted_step(plan), posted_reaction(react), Posts)
-
-	## Issue a small posted intent using a reading sampled only when it is sent.
-	## Both signals declare reads, but the site's retained value and each result's
-	## issued-for value are the outbox item alone, never this transient reading.
-	on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
-	on_post_by = |box, reading, plan, react| {
-		watched = { ..box, mask: Sig.mask_or(eff_mask(box), eff_mask(reading)), sel: NoSel }
-		effect_reading(watched, False, |_, _| [], |env, before, value, path| posted_step(|item| plan((reading.read)(env), item))(before, value, path), posted_reaction(react), Posts)
+	## `on_post` whose plan is given a reading, sampled when a post is sent. The
+	## site wakes for the posts alone, and keeps the item and never the reading.
+	on_post_by : Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Sender(ctx, item)
+	on_post_by = |reading, plan, react| {
+		read = reading.read
+		sender_of(|env, item| plan(read(env), item), react)
 	}
 
 	## The `resource` configuration of a layer that follows the answer to one
@@ -4571,10 +4680,34 @@ Out(ctx) := [Done, Pending(ctx, Sig.Wrote), Orphaned(List(Orphan(ctx)))]
 ## "Disposal and reparenting"): it survives and reparents to the
 ## nearest surviving ancestor site. `run` applies its reaction in that
 ## ancestor's current environment: writes to states that were retired
-## with the disposed scope land in a snapshot that is discarded (the third
-## part of its answer counts them), writes to surviving states commit, and
+## with the disposed scope land in a snapshot that is discarded (`skipped`
+## counts them), writes to surviving states commit, and
 ## the write set names only surviving layers.
-Orphan(ctx) : { id : U64, run : (ctx, EffectInput -> (ctx, Sig.Wrote, U64)) }
+Orphan(ctx) : { id : U64, run : Answering(ctx) }
+
+Answering(ctx) := [Answering((ctx, EffectInput -> Answered(ctx)))]
+
+## What an orphan's reaction did: the environment after it, what it wrote, how many
+## of its writes went to a state that has gone, and what it posted to an outbox
+## that has gone. The site that adopted the orphan sends those posts, and their
+## requests are orphans that it adopts too.
+Answered(ctx) : { env : ctx, wrote : Sig.Wrote, skipped : U64, late : List(Late(ctx)) }
+
+Late(ctx) : { outbox : U64, requests : List({ held : HeldRequest, run : Answering(ctx) }) }
+
+answer_run : Answering(ctx), ctx, EffectInput -> Answered(ctx)
+answer_run = |answering, env, input| match answering {
+	Answering(run) => run(env, input)
+}
+
+## An answer that writes to nothing but its environment.
+plain_answer : (ctx, EffectInput -> (ctx, Sig.Wrote)) -> Answering(ctx)
+plain_answer = |run| Answering(
+	|env, input| {
+		(next, wrote) = run(env, input)
+		{ env: next, wrote, skipped: 0, late: [] }
+	},
+)
 
 ## The orphans that one site has adopted, by id. An orphan is two words, so
 ## each is in a box (see `IdIndex`).
@@ -6227,8 +6360,9 @@ dispose_block = |block, env, remove, tx| match block {
 ## the layers written below it join, and then sends the `Settle` walk down
 ## the event's path (`path`, `pos` and `h` are the event's) for those the
 ## pass did not reach.
-state_settle : Block(In(ctx, s)), U64, [Settled, Waiting], Out(In(ctx, s)), List(U32), U64, U32, Tx -> (Inst(ctx), Out(ctx), Tx)
-state_settle = |block, depth, waits, out, path, pos, h, tx| {
+state_settle : Block(In(ctx, s)), Layer(ctx, s), Out(In(ctx, s)), List(U32), U64, U32, Tx -> (Inst(ctx), Out(ctx), Tx)
+state_settle = |block, layer, out, path, pos, h, tx| {
+	depth = depth_of(layer)
 	match out {
 		Done => crash "internal: fire must hand the environment back"
 		Orphaned(_) => crash "internal: fire must hand the environment back"
@@ -6238,21 +6372,29 @@ state_settle = |block, depth, waits, out, path, pos, h, tx| {
 			# what is handed up, never depend on a shared signature bit.
 			match Sig.at_state(mask, depth) {
 				# An earlier answer of the same turn may have written it.
-				Untouched => (state_inst(s2, block, depth, waits), Pending(next_outer, mask), tx)
-				Starts(_) if answers_of(tx).open => (state_inst(s2, block, depth, Waiting), Pending(next_outer, mask), tx)
-				Waits => (state_inst(s2, block, depth, Waiting), Pending(next_outer, mask), tx)
+				Untouched => match waits_of(layer) {
+					Settled => {
+						sent = turn_sent(layer, s2, tx)
+						(state_inst(emptied_layer(layer, s2, sent), block, layer_settled(layer)), Pending(next_outer, mask), forget_layer(layer, sent, tx))
+					}
+					Waiting => (state_inst(s2, block, layer_waiting(layer)), Pending(next_outer, mask), tx)
+				}
+				Starts(_) if answers_of(tx).open => (state_inst(s2, block, layer_waiting(layer)), Pending(next_outer, mask), tx)
+				Waits => (state_inst(s2, block, layer_waiting(layer)), Pending(next_outer, mask), tx)
 				Starts({ walk: waiting }) => {
 					# Every write of the turn is in place by now, and this is the
 					# outermost layer it wrote: its pass starts here.
-					(b3, t3) = refresh(block, In.{ outer: next_outer, value: s2 }, Turn(Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), PassFrom(depth)))
+					(b3, t3) = refresh(block, In.{ outer: next_outer, value: s2 }, Turn(Sig.bit(depth)), probe_note(bump(order_posts(tx, mask), w_dirty_roots, 1), PassFrom(depth)))
 					if Sig.is_empty(waiting) or pos >= path.len() {
-						(state_inst(s2, b3, depth, Settled), Pending(next_outer, Sig.none), t3)
+						sent = turn_sent(layer, s2, t3)
+						(state_inst(emptied_layer(layer, s2, sent), b3, layer_settled(layer)), Pending(next_outer, Sig.none), forget_layer(layer, sent, t3))
 					} else {
 						# Then the walk for the written layers below it that the
 						# pass did not reach: they lie on the event's path.
 						(b4, settled, t4) = fire_kid(b3, In.{ outer: next_outer, value: s2 }, path, pos, h, Settle(waiting, False), t3)
 						(outer, s4) = state_out(settled)
-						(state_inst(s4, b4, depth, Settled), Pending(outer, Sig.none), t4)
+						sent = turn_sent(layer, s4, t4)
+						(state_inst(emptied_layer(layer, s4, sent), b4, layer_settled(layer)), Pending(outer, Sig.none), forget_layer(layer, sent, t4))
 					}
 				}
 			}
@@ -6266,36 +6408,42 @@ state_settle = |block, depth, waits, out, path, pos, h, tx| {
 ## and the layers written below it join as that refresh reaches them. The
 ## walk then goes on down the event's path while it names a layer further
 ## down.
-state_walk : s, Block(In(ctx, s)), ctx, U64, [Settled, Waiting], [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
-state_walk = |s, block, env, depth, waits, on, path, pos, h, payload, tx| {
-	match waits {
+state_walk : s, Block(In(ctx, s)), ctx, Layer(ctx, s), [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
+state_walk = |s, block, env, layer, on, path, pos, h, payload, tx| {
+	depth = depth_of(layer)
+	match waits_of(layer) {
 		Waiting => {
 			(b2, t2) = refresh(block, In.{ outer: env, value: s }, Turn(Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), Walked(depth)))
-			state_walk_on(s, b2, env, depth, on, path, pos, h, payload, t2)
+			state_walk_on(s, b2, env, layer, on, path, pos, h, payload, t2)
 		}
-		Settled => state_walk_on(s, block, env, depth, on, path, pos, h, payload, tx)
+		Settled => state_walk_on(s, block, env, layer, on, path, pos, h, payload, tx)
 	}
 }
 
 ## The rest of a `Settle` walk at a state site whose own layer is settled:
 ## on to the child the event's path names, if the walk names a layer
 ## further down.
-state_walk_on : s, Block(In(ctx, s)), ctx, U64, [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
-state_walk_on = |s, block, env, depth, on, path, pos, h, payload, tx| {
+state_walk_on : s, Block(In(ctx, s)), ctx, Layer(ctx, s), [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
+state_walk_on = |s, block, env, layer, on, path, pos, h, payload, tx| {
 	match (on, fire_target(block, path, pos)) {
 		(Further, Kid) => {
 			(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
 			(outer, s2) = state_out(out)
-			(state_inst(s2, b2, depth, Settled), Pending(outer, Sig.none), t2)
+			sent = turn_sent(layer, s2, t2)
+			(state_inst(emptied_layer(layer, s2, sent), b2, layer_settled(layer)), Pending(outer, Sig.none), forget_layer(layer, sent, t2))
 		}
 		(_, Leaf) => {
 			(b2, t2) = match payload {
 				Settle(_, True) => refresh(block, In.{ outer: env, value: s }, Turn(Sig.empty), tx)
 				_ => (block, tx)
 			}
-			(state_inst(s, b2, depth, Settled), Pending(env, Sig.none), t2)
+			sent = turn_sent(layer, s, t2)
+			(state_inst(emptied_layer(layer, s, sent), b2, layer_settled(layer)), Pending(env, Sig.none), forget_layer(layer, sent, t2))
 		}
-		_ => (state_inst(s, block, depth, Settled), Pending(env, Sig.none), tx)
+		_ => {
+			sent = turn_sent(layer, s, tx)
+			(state_inst(emptied_layer(layer, s, sent), block, layer_settled(layer)), Pending(env, Sig.none), forget_layer(layer, sent, tx))
+		}
 	}
 }
 
@@ -6311,8 +6459,114 @@ state_out = |out| match out {
 	Orphaned(_) => crash "internal: fire must hand the environment back"
 }
 
+## A layer: a state, or an outbox, whose value is emptied when its posts were
+## sent. Each at its absolute depth, and again while it waits (`state_inst`). A
+## plain state is no larger for what an outbox needs.
+Layer(ctx, s) : [State(U64), StateWaits(U64), Outbox(OutboxEnd(ctx, s)), OutboxWaits(OutboxEnd(ctx, s))]
+
+## What the end of a turn needs of a local outbox: its `Outbox.id`, whether it
+## holds posts, its value without any, and its site, which an error names. When the
+## layer has gone, also what an answer that came later posted (`lower_in`). It is one function,
+## because a turn below any state copies the state's block while a record that
+## depends on the state's type is held beside it (Roc 0.1.0; `turn-cost` counts it).
+OutboxEnd(ctx, s) : (AskedEnd(ctx, s) -> ToldEnd(ctx, s))
+
+AskedEnd(ctx, s) : [Depth, Id, Holds(s), Empty, Late(In(ctx, s))]
+
+ToldEnd(ctx, s) : [At(U64), Holding(List(U32)), HoldsNone, Emptied(s), Posted(List(Late(In(ctx, s))))]
+
+outbox_end : Core.Sender(ctx, a), { depth : U64, id : U64 }, List(U32) -> OutboxEnd(ctx, Core.Posts(a))
+outbox_end = |sender, { depth, id }, path| |asked| match asked {
+	Depth => At(depth)
+	Id => At(id)
+	Late(env) => Posted((sender.late)(env, id, path))
+	Holds({ items }) => if (items.is_empty()) HoldsNone else Holding(path)
+	Empty => Emptied({ items: [] })
+}
+
+depth_of : Layer(ctx, s) -> U64
+depth_of = |layer| match layer {
+	State(depth) | StateWaits(depth) => depth
+	Outbox(end) | OutboxWaits(end) => match end(Depth) {
+		At(depth) => depth
+		_ => crash "internal: Core.depth_of: an outbox without a depth"
+	}
+}
+
+waits_of : Layer(ctx, s) -> [Settled, Waiting]
+waits_of = |layer| match layer {
+	State(_) | Outbox(_) => Settled
+	StateWaits(_) | OutboxWaits(_) => Waiting
+}
+
+layer_settled : Layer(ctx, s) -> Layer(ctx, s)
+layer_settled = |layer| match layer {
+	StateWaits(depth) => State(depth)
+	OutboxWaits(end) => Outbox(end)
+	_ => layer
+}
+
+layer_waiting : Layer(ctx, s) -> Layer(ctx, s)
+layer_waiting = |layer| match layer {
+	State(depth) => StateWaits(depth)
+	Outbox(end) => OutboxWaits(end)
+	_ => layer
+}
+
+outbox_id : OutboxEnd(ctx, s) -> U64
+outbox_id = |end| match end(Id) {
+	At(id) => id
+	_ => crash "internal: Core.outbox_id: an outbox without an id"
+}
+
+## Whether this turn sent what the layer holds. It is asked when everything below
+## the layer was refreshed or is gone, its sender with it, so an outbox that wasn't
+## sent holds nothing.
+turn_sent : Layer(ctx, s), s, Tx -> Bool
+turn_sent = |layer, s, tx| match layer {
+	State(_) | StateWaits(_) => False
+	Outbox(end) | OutboxWaits(end) => if FxCore.is_sent(tx.fx.life.used.posts, outbox_id(end)) {
+		True
+	} else match end(Holds(s)) {
+		Holding(path) => crash "internal: Core.turn_sent: the outbox at site ${show_path(path)} still holds posts"
+		_ => False
+	}
+}
+
+emptied_layer : Layer(ctx, s), s, Bool -> s
+emptied_layer = |layer, s, sent| match layer {
+	Outbox(end) | OutboxWaits(end) if sent => match end(Empty) {
+		Emptied(empty) => empty
+		_ => crash "internal: Core.emptied_layer: an outbox without an empty value"
+	}
+	_ => s
+}
+
+forget_layer : Layer(ctx, s), Bool, Tx -> Tx
+forget_layer = |layer, sent, tx| match layer {
+	Outbox(end) | OutboxWaits(end) if sent => with_life(tx, |life| FxCore.sent_done(life, outbox_id(end)))
+	_ => tx
+}
+
+## Mount a layer's block and make its instance.
+mount_layer : s, Elem(In(ctx, s)), Layer(ctx, s), ctx, Args, Tx -> (Inst(ctx), Sig.Mask, Tx)
+mount_layer = |init, elem, layer, env, args, tx| {
+	depth = depth_of(layer)
+	(block, tx1) = mount_block(In.{ outer: env, value: init }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, tx)
+	reads = Sig.without(block.reads, Sig.own_bit(depth))
+	# The probe's `Mounted` fact, built only while a harness records.
+	mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: State, depth, reads, static: layer_reads(elem, depth) })) else tx1
+	(state_inst(init, block, layer), reads, mounted)
+}
+
+## The static reads exclude the layer's own bit below depth 64: a write
+## to this state starts at this site or joins a pass of an outer write
+## that reaches it, so no pass from above ever carries this layer's bit.
+layer_reads : Elem(In(ctx, s)), U64 -> Sig.Mask
+layer_reads = |elem, depth| Sig.without(elem_reads(elem, depth), Sig.own_bit(depth))
+
 ## A state site: `s` is this layer's value at absolute depth `depth`.
-## `waits` is `Waiting` from the moment an event that wrote this layer
+## The layer is waiting (`waits_of`) from the moment an event that wrote this layer
 ## below another of its writes unwinds through the site (`Sig.at_state`)
 ## until its readers are refreshed, in the same turn: by the pass of the
 ## outer write, if that pass reaches the site, and otherwise by the
@@ -6320,15 +6574,16 @@ state_out = |out| match out {
 ## TODO compiler: through the host's box, a Boxy build copies a large local
 ## state on each write; a specialized build writes it in place (design.md,
 ## compiler limitations: the Boxy sparse-write row, Roc 0.1.0 only).
-state_inst : s, Block(In(ctx, s)), U64, [Settled, Waiting] -> Inst(ctx)
-state_inst = |s0, block0, depth0, waits0| {
-	held = { s: s0, block: block0, depth: depth0, waits: waits0 }
+state_inst : s, Block(In(ctx, s)), Layer(ctx, s) -> Inst(ctx)
+state_inst = |s0, block0, layer0| {
+	held = { s: s0, block: block0, layer: layer0 }
 	Inst(
 		|env, msg, tx| {
-			{ s, block, depth, waits } = held
+			{ s, block, layer } = held
+			depth = depth_of(layer)
 			match msg {
 				Changed(pass) => {
-					match waits {
+					match waits_of(layer) {
 						Waiting => {
 							# The pass of a write above this layer has reached its
 							# site: the layer joins it. Its bit is added here, so it
@@ -6336,33 +6591,35 @@ state_inst = |s0, block0, depth0, waits0| {
 							# reader below of both writes is evaluated once.
 							inside = In.{ outer: env, value: s }
 							(b2, t2) = refresh(block, inside, Sig.joined(pass, Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), Joined(depth)))
-							(state_inst(inside.value, b2, depth, Settled), Done, t2)
+							sent = turn_sent(layer, inside.value, t2)
+							(state_inst(emptied_layer(layer, inside.value, sent), b2, layer_settled(layer)), Done, forget_layer(layer, sent, t2))
 						}
 						Settled => if Sig.enters(pass, block.reads) {
 							inside = In.{ outer: env, value: s }
 							(b2, t2) = refresh(block, inside, pass, tx)
-							(state_inst(inside.value, b2, depth, Settled), Done, t2)
+							sent = turn_sent(layer, inside.value, t2)
+							(state_inst(emptied_layer(layer, inside.value, sent), b2, layer_settled(layer)), Done, forget_layer(layer, sent, t2))
 						} else {
-							(state_inst(s, block, depth, Settled), Done, tx)
+							(state_inst(s, block, layer_settled(layer)), Done, tx)
 						}
 					}
 				}
 				Fire(path, pos, h, payload) => {
 					match finish_event(payload, depth) {
-						Ok(on) => state_walk(s, block, env, depth, waits, on, path, pos, h, payload, tx)
+						Ok(on) => state_walk(s, block, env, layer, on, path, pos, h, payload, tx)
 						Err(Fires) => {
 							# `s` moves into the environment here and is never used again on
 							# this path, so a reducer below sees it uniquely owned.
 							match fire_target(block, path, pos) {
 								Leaf => {
 									(b2, out, t2) = fire_leaf(block, In.{ outer: env, value: s }, h, payload, path, tx)
-									state_settle(b2, depth, waits, out, path, pos, h, t2)
+									state_settle(b2, layer, out, path, pos, h, t2)
 								}
 								Kid => {
 									(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
-									state_settle(b2, depth, waits, out, path, pos, h, t2)
+									state_settle(b2, layer, out, path, pos, h, t2)
 								}
-								Miss => state_settle(block, depth, waits, Pending(In.{ outer: env, value: s }, Sig.none), path, pos, h, tx)
+								Miss => state_settle(block, layer, Pending(In.{ outer: env, value: s }, Sig.none), path, pos, h, tx)
 							}
 						}
 					}
@@ -6370,12 +6627,12 @@ state_inst = |s0, block0, depth0, waits0| {
 				Asks(hit) => {
 					inside = In.{ outer: env, value: s }
 					(b2, t2) = ask_kids(block, inside, hit, tx)
-					(state_inst(inside.value, b2, depth, waits), Done, t2)
+					(state_inst(inside.value, b2, layer), Done, t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(tx, AtSite({ kind: State, depth, waiting: is_waiting(waits), own: Sig.empty, cap: Sig.empty })), ValueHeld(Str.inspect(s)))))
+				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(tx, AtSite({ kind: State, depth, waiting: is_waiting(waits_of(layer)), own: Sig.empty, cap: Sig.empty })), ValueHeld(Str.inspect(s)))))
 				Dispose(remove) => {
 					(orph, t2) = dispose_block(block, In.{ outer: env, value: s }, remove, tx)
-					(noop({}), Orphaned(lower_in(orph, s, depth)), t2)
+					(noop({}), Orphaned(lower_layer(orph, s, layer)), forget_layer(layer, turn_sent(layer, s, t2), t2))
 				}
 			}
 		},
@@ -6712,7 +6969,7 @@ branches_inst = |w0, cur0, adopted0, fresh0, block0| {
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
+							(ad2, out, t2) = adopt_deliver(adopted, env, res, w.path, tx)
 							(branches_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
@@ -6794,19 +7051,22 @@ block_inst = |block0| {
 ## The instance moves the store into each call's Root context and takes it back
 ## from Pending. The Changed pass rearms only written tables after refreshing
 ## readers; their last writing turn's record remains until the next write.
+## The bookkeeping never changes, so it is in a box: each turn makes this
+## instance twice, and would copy it each time.
 ## TODO compiler: through the host's box, a Boxy build copies a large store
 ## cell or a table's rows on each sparse write of it; a specialized build
 ## writes them in place (design.md, compiler limitations: the Boxy
 ## sparse-write row, Roc 0.1.0 only).
-store_inst : Tables(st), Sig.Wrote, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
-store_inst = |tables0, wrote0, block0, ingress0| {
-	held = { tables: tables0, wrote: wrote0, block: block0, ingress: ingress0 }
+store_inst : Box(Tables(st)), Sig.Cells, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
+store_inst = |shelf0, cells0, block0, ingress0| {
+	held = { shelf: shelf0, cells: cells0, block: block0, ingress: ingress0 }
 	Inst(
 		|env, msg, tx| {
-			{ tables, wrote, block, ingress } = held
+			{ shelf, cells, block, ingress } = held
 			match msg {
 				Changed(pass) => {
 					(b2, t2) = refresh(block, env, pass, tx)
+					tables = Box.unbox(shelf)
 					# The settle check (`Core.settled`) also asks every table cell,
 					# drawn or not, whether its last writing turn rearmed it:
 					# O(tables), which only a harness pays.
@@ -6814,12 +7074,14 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 						Check => unrearmed(tables, Box.unbox(env.store), t2)
 						Turn(_) => t2
 					}
+					(after, t4) = empty_sent(env, tables, t3)
+					wrote = Sig.of_cells(cells)
 					ended = if !Sig.reaches(wrote, tables.written) {
-						env
-					} else match env {
+						after
+					} else match after {
 						Root.({ store: boxed }) => Root.{ store: Box.box(end_tables(Box.unbox(boxed), tables, wrote)) }
 					}
-					(store_inst(tables, Sig.none, b2, ingress), Pending(ended, Sig.none), t3)
+					(store_inst(shelf, Sig.no_cells, b2, ingress), Pending(ended, Sig.none), t4)
 				}
 				Fire([], 0, 0, RootIngress(phase, record, handles)) => match ingress {
 					NoIngress => match Core.ingress_phase(NoReceiver, phase) {
@@ -6830,7 +7092,7 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 						match Core.ingress_phase(Receives(receiver.phase), phase) {
 							Ok({ phase: accepted, next }) => {
 								(updated, writes) = (receiver.run)(env, accepted, record, handles)
-								store_settle(block, tables, wrote, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
+								store_settle(block, shelf, cells, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
 							}
 							Err(reason) => crash "contract: ${reason} at program root ingress"
 						}
@@ -6839,19 +7101,19 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 				Fire(path, pos, h, payload) => match fire_target(block, path, pos) {
 					Leaf => {
 						(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-						store_settle(b2, tables, wrote, out, t2, ingress)
+						store_settle(b2, shelf, cells, out, t2, ingress)
 					}
 					Kid => {
 						(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-						store_settle(b2, tables, wrote, out, t2, ingress)
+						store_settle(b2, shelf, cells, out, t2, ingress)
 					}
-					Miss => store_settle(block, tables, wrote, Pending(env, Sig.none), tx, ingress)
+					Miss => store_settle(block, shelf, cells, Pending(env, Sig.none), tx, ingress)
 				}
 				Asks(hit) => {
 					(b2, t2) = ask_kids(block, env, hit, tx)
-					(store_inst(tables, wrote, b2, ingress), Pending(env, Sig.none), t2)
+					(store_inst(shelf, cells, b2, ingress), Pending(env, Sig.none), t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Root, depth: 0, waiting: !Sig.is_empty(wrote), own: Sig.empty, cap: Sig.empty }))))
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Root, depth: 0, waiting: !Sig.is_empty(Sig.of_cells(cells)), own: Sig.empty, cap: Sig.empty }))))
 				Dispose(remove) => {
 					(_, t2) = dispose_block(block, env, remove, tx)
 					(noop({}), Orphaned([]), t2)
@@ -6908,8 +7170,9 @@ expect {
 ## The store's table cells, as the root site holds them: what it needs of
 ## each, the signature bits of all of them, and those of the cells that take
 ## part in a selection, so a store without one never looks for any. `followers`
-## are the same cells, to ask whether one has something to do.
-Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask, following : Sig.Mask, followers : List({ cell : U64, due : (st -> Bool) }) }
+## are the same cells, to ask whether one has something to do. `outboxes` are the
+## positions of the outboxes.
+Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask, outboxes : List(U64), following : Sig.Mask, followers : List({ cell : U64, due : (st -> Bool) }) }
 
 index_tables : Dict(U64, Core.TableCell(st)) -> Tables(st)
 index_tables = |cells| {
@@ -6919,14 +7182,21 @@ index_tables = |cells| {
 		[],
 		|found, cell, { follow, .. }| match follow {
 			Follow({ due, .. }) => found.append({ cell, due })
-			Alone => found
+			Alone | Outbox => found
+		},
+	),
+	outboxes: cells.fold(
+		[],
+		|found, cell, { follow, .. }| match follow {
+			Outbox => found.append(cell)
+			Alone | Follow(_) => found
 		},
 	),
 	following: cells.fold(
 		Sig.empty,
 		|bits, position, { follow, .. }| match follow {
 			Follow(_) => Sig.mask_or(bits, Sig.cell_bit(position))
-			Alone => bits
+			Alone | Outbox => bits
 		},
 	),
 }
@@ -6952,6 +7222,77 @@ end_tables = |st, tables, wrote| {
 				Err(_) => state
 			},
 		)
+	}
+}
+
+## Add a post to what an outbox holds.
+posted_one : Core.Posts(a), a -> Core.Posts(a)
+posted_one = |{ items }, item| { items: items.append(item) }
+
+posted_all : Core.Posts(a), List(a) -> Core.Posts(a)
+posted_all = |{ items }, more| { items: items.concat(more) }
+
+## An outbox whose posts are in `posts`.
+outbox_of : State(ctx, Core.Posts(a)), U64 -> Core.Outbox(ctx, a)
+outbox_of = |{ mask, writes, get, modify }, id| {
+	posts: {
+		mask,
+		writes: PostAt(
+			id,
+			match writes {
+				CellAt(_) | PostAt(_, OfCell) => OfCell
+				LayerAt(depth) | PostAt(_, OfLayer(depth)) => OfLayer(depth)
+			},
+		),
+		get,
+		modify,
+	},
+	id,
+}
+
+## Post what a handler or a reaction decided on, and nothing for no items.
+post_all : Core.Outbox(ctx, a), ctx, List(a) -> (ctx, Sig.Wrote)
+post_all = |{ posts: { writes, modify, .. }, id }, env, items| if items.is_empty() {
+	(env, Sig.none)
+} else {
+	(modify(env, |held| posted_all(held, items)), Sig.posting(Sig.written_by(writes), { outbox: id, count: items.len() }))
+}
+
+## Why a store can't start with these senders: each of its outboxes needs one.
+sender_problem : List(U64), List(Core.StoreSender(st)) -> [None, Some(Str)]
+sender_problem = |outboxes, senders| outboxes.fold(
+	None,
+	|problem, cell| if (problem != None) problem else match senders.count_if(|sender| sender.cell == cell) {
+		0 => Some("contract: the outbox in cell ${cell.to_str()} of the store has no sender, so nothing would send its posts. Add one to the list of Store.sending.")
+		1 => None
+		_ => Some("contract: the outbox in cell ${cell.to_str()} of the store has more than one sender. Leave one in the list of Store.sending.")
+	},
+)
+
+## Clear the cells at these positions.
+clear_cells : st, Tables(st), List(U64) -> st
+clear_cells = |st, tables, cells| {
+	var $st = st
+	var $at = 0
+	while $at < cells.len() {
+		$st = match tables.cells.get(cells.get($at) ?? crash "internal: Core.clear_cells: position") {
+			Ok({ clear, .. }) => clear($st)
+			Err(_) => crash "internal: Core.clear_cells: a cell the root doesn't hold"
+		}
+		$at = $at + 1
+	}
+	$st
+}
+
+## Empty the outboxes that this turn sent. A site can't, because a refresh reads
+## the store and doesn't write it. Costs nothing in a turn that sent none.
+empty_sent : Root(st), Tables(st), Tx -> (Root(st), Tx)
+empty_sent = |env, tables, tx| if !FxCore.has_posts(tx.fx.life.used.posts) {
+	(env, tx)
+} else match env {
+	Root.({ store: boxed }) => {
+		(sent, t1) = life_step(tx, FxCore.take_sent)
+		(Root.{ store: Box.box(clear_cells(Box.unbox(boxed), tables, sent)) }, t1)
 	}
 }
 
@@ -6996,10 +7337,11 @@ any_due = |st, tables, wrote| {
 ## After an event, return its root environment intact to the instance and
 ## keep only the write set for end-of-turn table rearming. The turn moves that
 ## store into its one Changed pass before any later input can write again.
-store_settle : Block(Root(st)), Tables(st), Sig.Wrote, Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
-store_settle = |block, tables, before, out, tx, ingress| match out {
+store_settle : Block(Root(st)), Box(Tables(st)), Sig.Cells, Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
+store_settle = |block, shelf, before, out, tx, ingress| match out {
 	# Answers that share a turn end their tables together.
 	Pending(env, named) => {
+		tables = Box.unbox(shelf)
 		open = answers_of(tx).open
 		due = Sig.reaches(named, tables.following) and (
 			match env {
@@ -7007,11 +7349,11 @@ store_settle = |block, tables, before, out, tx, ingress| match out {
 			}
 		)
 		if !due {
-			(store_inst(tables, if (open) Sig.union(before, named) else named, block, ingress), Pending(env, named), tx)
+			(store_inst(shelf, Sig.only_cells(if (open) Sig.union(Sig.of_cells(before), named) else named), block, ingress), Pending(env, named), tx)
 		} else match env {
 			Root.({ store: boxed }) => {
 				{ st, wrote } = follow_tables(Box.unbox(boxed), tables, named)
-				(store_inst(tables, if (open) Sig.union(before, wrote) else wrote, block, ingress), Pending(Root.{ store: Box.box(st) }, wrote), tx)
+				(store_inst(shelf, Sig.only_cells(if (open) Sig.union(Sig.of_cells(before), wrote) else wrote), block, ingress), Pending(Root.{ store: Box.box(st) }, wrote), tx)
 			}
 		}
 	}
@@ -7065,7 +7407,7 @@ writes_cells = |writes, by| {
 				earlier = writes.get($j) ?? crash "internal: a write before this one"
 				meets = earlier.first < w.first + w.count and w.first < earlier.first + earlier.count
 				refines = earlier.kind == Replace and earlier.count > w.count and earlier.first <= w.first and w.first + w.count <= earlier.first + earlier.count
-				if meets and !refines {
+				if meets and !refines and earlier.kind != Post {
 					at = if (earlier.first > w.first) earlier.first else w.first
 					who = match by {
 						Handler(ProgramIngress) => "the decision at program root ingress"
@@ -7078,7 +7420,8 @@ writes_cells = |writes, by| {
 				$j = $j + 1
 			}
 		}
-		$cells = Sig.union($cells, Sig.cells_span(w.first, w.count))
+		cells = Sig.cells_span(w.first, w.count)
+		$cells = Sig.union($cells, if (w.kind == Post) Sig.posting(cells, { outbox: w.first, count: 1 }) else cells)
 		$i = $i + 1
 	}
 	$cells
@@ -7889,7 +8232,7 @@ fire_nested = |kid, made, env, arriving, tx| match kid {
 		}
 		match leaf_fx(path, pos, payload) {
 			Ok(arrived) => {
-				(adopted2, out, tx1) = adopt_deliver(adopted, env, arrived, tx)
+				(adopted2, out, tx1) = adopt_deliver(adopted, env, arrived, path, tx)
 				(Branch({ choice, at, adopted: adopted2, fresh: False, body }), out, tx1)
 			}
 			Err(_) => {
@@ -9230,7 +9573,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
 						res = fx ?? crash "internal: Core.each_inst: fx"
-						(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
+						(ad2, out, t2) = adopt_deliver(adopted, env, res, cfg.path, tx)
 						(each_inst(cfg, rows, ad2, cols), out, t2)
 					} else if !is_live(cols, si) {
 						# No such row any more, or a `Settle` come as far as a row's
@@ -9580,7 +9923,7 @@ view_row_of = |source, depth, path, { read, write, kind }| {
 	modify = source.modify
 	{
 		mask: Sig.bit(depth),
-		writes: Sig.one_cell(source.cell),
+		writes: CellAt(source.cell),
 		get: |e| match read(get(Box.unbox(store_get(e.outer))), e.key) {
 			Ok(row) => row
 			Err(Missing) => crash "contract: a drawn row of the ${kind} at site ${show_path(path)} was read after its key left the table: a handler that removes a row must not read that row afterwards in the same event"
@@ -9844,7 +10187,7 @@ view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
 						res = fx ?? crash "internal: Core.view_inst: fx"
-						(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
+						(ad2, out, t2) = adopt_deliver(adopted, env, res, cfg.path, tx)
 						(view_inst(cfg, shows, asked, drawn, ad2, cols, slots), out, t2)
 					} else if pos >= path.len() and fires(payload) {
 						# The site's own event, heard on its parent element. The
@@ -9969,7 +10312,7 @@ elem_reads = |elem, depth| match elem {
 state_handle : U64 -> State(In(ctx, s), s)
 state_handle = |depth| {
 	mask: Sig.bit(depth),
-	writes: Sig.one_layer(depth),
+	writes: LayerAt(depth),
 	get: |e| e.value,
 	modify: |e, f| {
 		{ outer, value } = e
@@ -10021,7 +10364,7 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
+							(ad2, out, t2) = adopt_deliver(adopted, env, res, w.path, tx)
 							(remount_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
@@ -10197,7 +10540,7 @@ derive_settle = |input, block, depth, out, tx| {
 ## Mount `elem` with the in-flight bound `max` and the program's catalogue,
 ## running any follow-up turns the mount queued.
 mount_in : U64, Catalogue, st, Elem(Root(st)) -> App(st)
-mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: index_tables(Dict.empty()) }, elem)
+mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: index_tables(Dict.empty()), senders: [] }, elem)
 
 ## `mount_in` for a root whose store starts as `start`: the root
 ## site also takes what it needs of the store's table cells.
@@ -10206,7 +10549,7 @@ mount_start = |max, programs, start, elem| mount_initial(max, programs, start, e
 
 ## Build a cold plan before draining its queued initial reactions.
 mount_initial : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, [None, Some({ mode : U8, entry : U32 })], RootIngress(st), Services.Budget -> App(st)
-mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, budget| {
+mount_initial = |max, programs, { st, tables, senders }, view, enclosing, cold, ingress, budget| {
 	{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = new_tx([])
 	tx0 = {
 		cmds,
@@ -10237,8 +10580,11 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, 
 		Some({ mode, entry }) => emit_op(tx0, 28, |bytes| put_u32(bytes.append(mode), entry))
 	}
 	boxed = Box.box(st)
+	# After the view, so a command that a post sends meets the page as the turn
+	# leaves it.
+	elem = if (senders.is_empty()) view else Fragment([view].concat(senders.map(|{ site, .. }| site)))
 	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, over: Sig.empty, enclosing }, tx1)
-	initial = Core.App.(AppBody.{ store: Root.{ store: boxed }, root: store_inst(tables, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
+	initial = Core.App.(AppBody.{ store: Root.{ store: boxed }, root: store_inst(Box.box(tables), Sig.no_cells, block, ingress), tx: flush_turn(tx, programs), programs })
 	match cold {
 		Some(_) => {
 			Core.App.(AppBody.({ store, root, tx: waiting, programs: names })) = initial
@@ -10612,7 +10958,7 @@ settle_answers = |Core.App.(AppBody.({ store, root, tx, programs }))| {
 	if begun {
 		var $env = store
 		var $root = root
-		var $tx = with_answers(tx, { ..answers_none, acts })
+		var $tx = order_posts(with_answers(tx, { ..answers_none, acts }), cells)
 		if !Sig.is_empty(cells) {
 			mask = Sig.mask_of(cells)
 			(root2, out, tx2) = call($root, $env, Changed(Turn(mask)), probe_note(bump($tx, w_dirty_roots, Sig.count(cells)), RootPass(mask)))
@@ -10762,15 +11108,13 @@ combine_updates = |first, second| match (first, second) {
 ## which checks the change).
 EffectCfg(ctx, a, h) : { v : Signal(ctx, a), plan : (ctx, a -> List(Planned(h))), step : (ctx, a, a, List(U32) -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32), only : Delivery(ctx, h) }
 
-## Only the requests of posts may wait for a slot, because each stands for
-## something that the user did once. The others follow a value and ask again.
 ## `step` is the last step, which each request carries. The question reads the environment
 ## supplied to an orphan's eventual turn, never a captured store or context.
-Delivery(ctx, h) : [Every, Posts, Current({ step : U64, question : (ctx, h -> Bool) })]
+Delivery(ctx, h) : [Every, Current({ step : U64, question : (ctx, h -> Bool) })]
 
 accepts_result : Delivery(ctx, h), Owned(h) -> Bool
 accepts_result = |only, entry| match only {
-	Every | Posts => True
+	Every => True
 	Current({ step, .. }) => entry.step == step
 }
 
@@ -10778,12 +11122,11 @@ accepts_result = |only, entry| match only {
 ## counts them.
 issue_effect : EffectCfg(ctx, a, h), { tx : Tx, planned : List(Planned(h)), owned : Waits(h) } -> (EffectCfg(ctx, a, h), Tx, Waits(h))
 issue_effect = |cfg, { tx, planned, owned }| {
-	(only, approved, now, may_wait) = match cfg.only {
-		Every => (Every, planned, 0, False)
-		Posts => (Posts, planned, 0, True)
-		Current({ step, question }) => (Current({ step: step + 1, question }), check_site_plan(planned, { site: Current, path: cfg.path }), step + 1, False)
+	(only, approved, now) = match cfg.only {
+		Every => (Every, planned, 0)
+		Current({ step, question }) => (Current({ step: step + 1, question }), check_site_plan(planned, { site: Current, path: cfg.path }), step + 1)
 	}
-	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now, may_wait })
+	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now, of: Site })
 	({ ..cfg, only }, next, issued)
 }
 
@@ -10896,10 +11239,10 @@ put_service_body = |head, { payload, handles }| {
 ## Admit an awaited request. When the table is full, one that a post asked for
 ## waits and any other is refused.
 fx_admit : Tx, List(U32), Request -> (U64, Tx)
-fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, { progress_ms: 0, may_wait: False })
+fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, { ticket: 0, progress_ms: 0, may_wait: False })
 
-fx_admit_progress : Tx, List(U32), Request, { progress_ms : U32, may_wait : Bool } -> (U64, Tx)
-fx_admit_progress = |tx, path, req, { progress_ms, may_wait }| {
+fx_admit_progress : Tx, List(U32), Request, { ticket : U64, progress_ms : U32, may_wait : Bool } -> (U64, Tx)
+fx_admit_progress = |tx, path, req, { ticket: known, progress_ms, may_wait }| {
 	{ exclusive, local, busy } = match req {
 		ServiceRequest(sent) => {
 			{ kind, payload, policy, local_refusal, .. } = Services.request_data(sent)
@@ -10919,7 +11262,7 @@ fx_admit_progress = |tx, path, req, { progress_ms, may_wait }| {
 		_ => { exclusive: 0, local: None, busy: Refused }
 	}
 	check_request_ids(tx)
-	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, wait: if (may_wait) Hold({ request: req, progress_ms }) else No, local, busy, full: Refused }))
+	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { ticket: known, path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, wait: if (may_wait) Hold({ request: req, progress_ms }) else No, local, busy, full: Refused }))
 	# Only an admitted request contributes an effect record to the batch.
 	match admission {
 		Refused(id) => (id, turn_end_later(t1, path, req))
@@ -11042,18 +11385,22 @@ turn_end_later = |tx, path, req| {
 }
 
 ## Queue a follow-up turn for `path` with result `res`.
-fx_follow : Tx, List(U32), Result -> (U64, Tx)
-fx_follow = |tx, path, res| life_step(tx, |life| FxCore.follow(life, path, res))
+fx_follow : Tx, U64, List(U32), Result -> (U64, Tx)
+fx_follow = |tx, ticket, path, res| life_step(tx, |life| FxCore.follow(life, ticket, path, res))
 
 ## Issue a site's requests for value `a`.
 issue : Tx, List(U32), List(Planned(h)), Waits(h) -> (Tx, Waits(h))
 issue = |tx, path, reqs, owned| issue_progress(tx, path, reqs, owned, 0)
 
 issue_progress : Tx, List(U32), List(Planned(h)), Waits(h), U32 -> (Tx, Waits(h))
-issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0, may_wait: False })
+issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0, of: Site })
 
-issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64, may_wait : Bool } -> (Tx, Waits(h))
-issue_step = |tx, path, reqs, owned, { progress_ms, step, may_wait }| {
+## Issue what a plan answered. The requests of a post are held until the turn ends
+## (`send_held`): the order of all posts is known there. A site also reads the turn
+## while the calls around it hold it too, so taking a slot here would copy every
+## request that waits.
+issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64, of : [Site, Post] } -> (Tx, Waits(h))
+issue_step = |tx, path, reqs, owned, { progress_ms, step, of }| {
 	var $tx = tx
 	var $issued = []
 	var $at = 0
@@ -11062,43 +11409,71 @@ issue_step = |tx, path, reqs, owned, { progress_ms, step, may_wait }| {
 		a = planned.held
 		at = $at
 		$at = $at + 1
-		match req {
-			ViewTransition(types) => {
-				$tx = with_fx($tx, |fx| collect_transition(fx, types))
-			}
-			Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) => {
-				# Settled at the end of the turn (see [TurnEnd]).
-				$tx = turn_end_later($tx, path, req)
-			}
-			Self => {
-				(id, t1) = fx_follow($tx, path, Now)
-				$tx = t1
-				$issued = $issued.append(by_id({ id, sub: False, keep: False, a, at, step }))
-			}
-			ServiceCommand(sent) => {
-				{ kind, payload, handles } = Services.command_data(sent)
-				{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = $tx
-				$tx = {
-					cmds: put_service_body(put_u16(cmds.append(33), kind), { payload, handles }),
-					next,
-					free,
-					routes,
-					work: add_work(work, w_service_commands, 1),
-					paths,
-					site_free,
-					observations,
-					probe,
-					fx: { ..fx, focus: fx.focus.append(CheckService(kind, payload, path)) },
+		$tx = match if (of == Post) life_step($tx, |life| FxCore.hold(life, { path, req: { request: req, progress_ms } })) else issue_one($tx, path, req, { ticket: 0, progress_ms, may_wait: False }) {
+			(id, t1) => {
+				if is_owned(req) {
+					$issued = $issued.append(by_id({ id, sub: is_sub(req), keep: is_kept(req), a, at, step }))
 				}
-			}
-			_ => {
-				(id, t1) = fx_admit_progress($tx, path, req, { progress_ms, may_wait })
-				$tx = t1
-				$issued = $issued.append(by_id({ id, sub: is_sub(req), keep: is_kept(req), a, at, step }))
+				t1
 			}
 		}
 	}
 	($tx, owned.add_all($issued))
+}
+
+## Whether a site waits for an answer to a request.
+is_owned : Request -> Bool
+is_owned = |req| match req {
+	ViewTransition(_) | Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) | ServiceCommand(_) => False
+	_ => True
+}
+
+## Issue one request, and answer the id by which its site knows it: its `ticket`
+## when it was held. The id says nothing where the site waits for no answer.
+issue_one : Tx, List(U32), Request, { ticket : U64, progress_ms : U32, may_wait : Bool } -> (U64, Tx)
+issue_one = |tx, path, req, { ticket, progress_ms, may_wait }| match req {
+	ViewTransition(types) => (0, with_fx(tx, |fx| collect_transition(fx, types)))
+	# Settled at the end of the turn (see [TurnEnd]).
+	Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) => (0, turn_end_later(tx, path, req))
+	Self => fx_follow(tx, ticket, path, Now)
+	ServiceCommand(sent) => {
+		{ kind, payload, handles } = Services.command_data(sent)
+		{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
+		(
+			0,
+			{
+				cmds: put_service_body(put_u16(cmds.append(33), kind), { payload, handles }),
+				next,
+				free,
+				routes,
+				work: add_work(work, w_service_commands, 1),
+				paths,
+				site_free,
+				observations,
+				probe,
+				fx: { ..fx, focus: fx.focus.append(CheckService(kind, payload, path)) },
+			},
+		)
+	}
+	_ => fx_admit_progress(tx, path, req, { ticket, progress_ms, may_wait })
+}
+
+## Note the order of a turn's posts before the pass that takes them, when they went
+## to more than one outbox. Those of one are taken in their order as it is.
+order_posts : Tx, Sig.Wrote -> Tx
+order_posts = |tx, { posts, .. }| if (Sig.is_mixed(posts)) with_life(tx, |life| FxCore.order_posts(life, posts)) else tx
+
+## Issue the requests of the turn's posts, when it ends.
+send_held : Tx -> Tx
+send_held = |tx| if !FxCore.has_posts(tx.fx.life.used.posts) {
+	tx
+} else {
+	(held, t1) = life_step(tx, FxCore.take_held)
+	var $tx = t1
+	for { ticket, path, req: { request, progress_ms } } in held {
+		$tx = issue_one($tx, path, request, { ticket, progress_ms, may_wait: True }).1
+	}
+	$tx
 }
 
 ## A disposed site's requests (design.md, "Disposal and reparenting"):
@@ -11116,10 +11491,7 @@ fx_dispose = |tx, react, owned, site| {
 				a = entry.a
 				{
 					id: entry.id,
-					run: |current, input| {
-						(next, wrote) = run(current, a, input, site)
-						(next, wrote, 0)
-					},
+					run: plain_answer(|current, input| run(current, a, input, site)),
 				}
 			},
 		},
@@ -11148,7 +11520,7 @@ fx_dispose_by = |tx, { owned, orphan }| {
 ## question code. Older orphans need neither snapshot nor reader.
 effect_dispose : EffectCfg(ctx, a, h), { tx : Tx, owned : Waits(h) } -> (List(Orphan(ctx)), Tx)
 effect_dispose = |cfg, { tx, owned }| match cfg.only {
-	Every | Posts => fx_dispose(tx, cfg.react, owned, cfg.path)
+	Every => fx_dispose(tx, cfg.react, owned, cfg.path)
 	Current({ step, question }) => {
 		react = cfg.react
 		path = cfg.path
@@ -11160,12 +11532,9 @@ effect_dispose = |cfg, { tx, owned }| match cfg.only {
 					asked = entry.a
 					{
 						id: entry.id,
-						run: |current, input| if question(current, asked) {
-							(next, wrote) = run_reaction(react, current, asked, input, path)
-							(next, wrote, 0)
-						} else (current, Sig.none, 0),
+						run: plain_answer(|current, input| if (question(current, asked)) run_reaction(react, current, asked, input, path) else (current, Sig.none)),
 					}
-				} else { id: entry.id, run: |current, _input| (current, Sig.none, 0) },
+				} else { id: entry.id, run: plain_answer(|current, _input| (current, Sig.none)) },
 			},
 		)
 	}
@@ -11198,73 +11567,125 @@ leaf_fx = |path, pos, payload| {
 ## Deliver a result to an adopted orphan: its reaction runs in this
 ## site's current environment; writes to retired states are counted as
 ## skipped. An id this site does not hold is dropped and counted stale.
-adopt_deliver : Adopted(ctx), ctx, Arrived, Tx -> (Adopted(ctx), Out(ctx), Tx)
-adopt_deliver = |adopted, env, { id, input: res }, tx| {
+adopt_deliver : Adopted(ctx), ctx, Arrived, List(U32), Tx -> (Adopted(ctx), Out(ctx), Tx)
+adopt_deliver = |adopted, env, { id, input: res }, path, tx| {
 	match adopted.get(id) {
 		Ok(boxed) => {
 			run = Box.unbox(boxed).run
 			kept = if (keeps_owned(res)) adopted else adopted.remove(id)
-			(e2, m, sk) = run(env, res)
-			(kept, Pending(e2, m), with_life(count_delivery(tx, res), |life| FxCore.count(life, Skipped(sk))))
+			{ env: after, wrote, skipped, late } = answer_run(run, env, res)
+			(all, t1) = hold_late(kept, late, path, with_life(count_delivery(tx, res), |life| FxCore.count(life, Skipped(skipped))))
+			(all, Pending(after, wrote), t1)
 		}
 		Err(_) => (adopted, Pending(env, Sig.none), fx_count(tx, Stale))
 	}
 }
 
-## Lower orphans through a state or derived layer at `depth` being
-## disposed with final value `v`: the layer is a discarded snapshot.
-lower_in : List(Orphan(In(ctx, s))), s, U64 -> List(Orphan(ctx))
-lower_in = |os, v, depth| {
-	os.map(
-		|o| {
-			run = o.run
-			{
-				id: o.id,
-				run: |e, r| {
-					(inner, m, sk) = run(In.{ outer: e, value: v }, r)
-					{ outer, value: _ } = inner
-					(outer, Sig.below(m, depth), if (Sig.is_empty(Sig.from(m, depth))) sk else sk + 1)
-				},
+## Take the posts that a reaction made to an outbox that has gone. They are sent at the
+## end of the turn, in the order of all posts, and this site gets their answers.
+## Only what goes on after its site has gone is asked for: the rest would be
+## cancelled with the site, and counts as skipped.
+hold_late : Adopted(ctx), List(Late(ctx)), List(U32), Tx -> (Adopted(ctx), Tx)
+hold_late = |adopted, late, path, tx| {
+	var $adopted = adopted
+	var $tx = tx
+	for { outbox, requests } in late {
+		from = $tx.fx.life.inner
+		for { held, run } in requests {
+			(is_command, stays) = match held.request {
+				Self => (False, False)
+				_ if is_owned(held.request) => (False, is_kept(held.request))
+				_ => (True, True)
 			}
+			if stays {
+				(ticket, t1) = life_step($tx, |life| FxCore.hold(life, { path, req: held }))
+				$tx = t1
+				if !is_command {
+					$adopted = adopts($adopted, [{ id: ticket, run }])
+				}
+			} else {
+				$tx = with_life($tx, |life| FxCore.count(life, Skipped(1)))
+			}
+		}
+		$tx = with_life($tx, |life| FxCore.held_post(life, { outbox, from }))
+	}
+	($adopted, $tx)
+}
+
+## Lower orphans through a derived layer at `depth` being disposed with final value
+## `v`: the layer is a discarded snapshot.
+lower_in : List(Orphan(In(ctx, s))), s, U64 -> List(Orphan(ctx))
+lower_in = |orphans, v, depth| lower_by(orphans, { enter: |outer| In.{ outer, value: v }, leave: |{ outer, .. }| outer, depth, posted: |_| NoOutbox })
+
+## The same for a layer of a state or an outbox. What a reaction posts to an outbox that
+## has gone is sent all the same, with the last value of each layer that has gone.
+lower_layer : List(Orphan(In(ctx, s))), s, Layer(ctx, s) -> List(Orphan(ctx))
+lower_layer = |orphans, v, layer| if orphans.is_empty() {
+	[]
+} else {
+	held = emptied_layer(layer, v, True)
+	lower_by(
+		orphans,
+		{
+			enter: |outer| In.{ outer, value: held },
+			leave: |{ outer, .. }| outer,
+			depth: depth_of(layer),
+			posted: |env| match layer {
+				State(_) | StateWaits(_) => NoOutbox
+				Outbox(end) | OutboxWaits(end) => match end(Late(env)) {
+					Posted(late) => Late(late)
+					_ => crash "internal: Core.lower_layer: an outbox without what it would send"
+				}
+			},
 		},
 	)
 }
 
 ## Lower orphans through a removed row (key and item are snapshots).
 lower_row : List(Orphan(Row(ctx, item))), Str, item, U64 -> List(Orphan(ctx))
-lower_row = |os, key, item, depth| {
-	os.map(
-		|o| {
-			run = o.run
-			{
-				id: o.id,
-				run: |e, r| {
-					(row, m, sk) = run(Row.{ outer: e, key, item }, r)
-					{ outer, key: _, item: _ } = row
-					(outer, Sig.below(m, depth), if (Sig.is_empty(Sig.from(m, depth))) sk else sk + 1)
-				},
-			}
-		},
-	)
-}
+lower_row = |orphans, key, item, depth| lower_by(orphans, { enter: |outer| Row.{ outer, key, item }, leave: |{ outer, .. }| outer, depth, posted: |_| NoOutbox })
 
 ## Lower orphans through a removed view row (its key is a snapshot).
 lower_view_row : List(Orphan(ViewRow(ctx, k))), k, U64 -> List(Orphan(ctx))
-lower_view_row = |os, key, depth| {
-	os.map(
-		|o| {
-			run = o.run
-			{
-				id: o.id,
-				run: |e, r| {
-					(row, m, sk) = run(ViewRow.{ outer: e, key }, r)
-					{ outer, key: _ } = row
-					(outer, Sig.below(m, depth), if (Sig.is_empty(Sig.from(m, depth))) sk else sk + 1)
-				},
-			}
-		},
-	)
-}
+lower_view_row = |orphans, key, depth| lower_by(orphans, { enter: |outer| ViewRow.{ outer, key }, leave: |{ outer, .. }| outer, depth, posted: |_| NoOutbox })
+
+## How to run an answer of a scope that has gone from the scope around it: `enter`
+## makes its environment, `leave` takes the surviving one back out, `depth` is the
+## layer between them, and `posted` answers what its outbox would send.
+Lowering(outer, inner) : { enter : (outer -> inner), leave : (inner -> outer), depth : U64, posted : (inner -> [NoOutbox, Late(List(Late(inner)))]) }
+
+lower_by : List(Orphan(inner)), Lowering(outer, inner) -> List(Orphan(outer))
+lower_by = |orphans, how| orphans.map(|{ id, run }| { id, run: lower_run(run, how) })
+
+lower_run : Answering(inner), Lowering(outer, inner) -> Answering(outer)
+lower_run = |run, how| Answering(
+	|outer, input| {
+		{ env, wrote, skipped, late } = answer_run(run, (how.enter)(outer), input)
+		here = !Sig.is_empty(Sig.from(wrote, how.depth))
+		(all, lost) = if !here {
+			(late, 0)
+		} else match (how.posted)(env) {
+			NoOutbox => (late, 1)
+			Late(more) => (late.concat(more), 0)
+		}
+		{
+			env: (how.leave)(env),
+			wrote: Sig.below(wrote, how.depth),
+			skipped: skipped + lost,
+			late: all.map(|{ outbox, requests }| { outbox, requests: requests.map(|asked| { held: asked.held, run: lower_run(asked.run, how) }) }),
+		}
+	},
+)
+
+## An answer that runs only while `lets` says so of the environment, and counts as
+## skipped otherwise, and so for all that comes of it.
+answer_while : Answering(ctx), (ctx -> Bool) -> Answering(ctx)
+answer_while = |run, lets| Answering(
+	|env, input| if lets(env) {
+		answered = answer_run(run, env, input)
+		{ ..answered, late: answered.late.map(|{ outbox, requests }| { outbox, requests: requests.map(|asked| { held: asked.held, run: answer_while(asked.run, lets) }) }) }
+	} else { env, wrote: Sig.none, skipped: 1, late: [] },
+)
 
 ## The selectors of a template's holes, as its site's columns start them.
 plan_selectors : Plan(r) -> List(Selector(r))
@@ -11308,13 +11729,15 @@ take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 			row_key = d.item
 			captured = orphan_stamp(now_env, row_key)
 			for lowered in lower_view_row(d.orphans, row_key, depth) {
-				run = lowered.run
 				$o = $o.append({
 					id: lowered.id,
-					run: |e, r| match captured {
-						Ok(expected) => if (live_stamp(e, row_key) == Ok(expected)) run(e, r) else (e, Sig.none, 1)
-						Err(Missing) => (e, Sig.none, 1)
-					},
+					run: answer_while(
+						lowered.run,
+						|env| match captured {
+							Ok(expected) => live_stamp(env, row_key) == Ok(expected)
+							Err(Missing) => False
+						},
+					),
 				})
 			}
 		}
@@ -11323,13 +11746,13 @@ take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 }
 
 ## An effect site. `initial`: also issue for the value at mount.
-effect : Signal(ctx, a), Bool, (a -> List(Core.Ask(output, error))), (a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Posts, Current] -> Elem(ctx)
+effect : Signal(ctx, a), Bool, (a -> List(Core.Ask(output, error))), (a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Current] -> Elem(ctx)
 	where [a.is_eq : a, a -> Bool]
 effect = |v, initial, plan, step, react, delivery| effect_reading(v, initial, |_, value| plan(value), |_, before, value, path| step(before, value, path), react, delivery)
 
 ## The plan borrows the current environment only while issuing. The site
 ## retains its watched value, never a reading used to construct the requests.
-effect_reading : Signal(ctx, a), Bool, (ctx, a -> List(Core.Ask(output, error))), (ctx, a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Posts, Current] -> Elem(ctx)
+effect_reading : Signal(ctx, a), Bool, (ctx, a -> List(Core.Ask(output, error))), (ctx, a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Current] -> Elem(ctx)
 	where [a.is_eq : a, a -> Bool]
 effect_reading = |v, initial, plan, step, react, delivery| Site(
 	Mount(
@@ -11344,7 +11767,6 @@ effect_reading = |v, initial, plan, step, react, delivery| Site(
 				path: args.path,
 				only: match delivery {
 					Every => Every
-					Posts => Posts
 					Current => Current({ step: 0, question: |current, held| question(current) == held.value })
 				},
 			}
@@ -11359,6 +11781,151 @@ effect_reading = |v, initial, plan, step, react, delivery| Site(
 	),
 	|_| eff_mask(v),
 )
+
+## Fixed for an `on_post` site: the outbox, what it holds, and what to do
+## with each post. Only these requests may wait for a slot, because each stands for
+## something that was done once. The other sites follow a value and ask again.
+PostCfg(ctx, a, h) : { id : U64, mask : Sig.Mask, items : (ctx -> List(a)), plan : (ctx, a -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32) }
+
+post_site : Core.Outbox(ctx, item), (ctx, item -> List(Core.Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
+post_site = |{ posts: { mask, get, .. }, id }, plan, react| Site(
+	Mount(
+		|env, args, tx| {
+			cfg = { id, mask, items: |e| get(e).items, plan: |e, item| hold_asks(item, plan(e, item)), react: held_reaction(react), path: args.path }
+			(t1, owned) = send_posts(cfg, env, no_waits(), acts_on(count_evals(tx, 1), Sig.mask_or(args.over, mask)))
+			(post_inst(cfg, owned), mask, t1)
+		},
+	),
+	|_| mask,
+)
+
+sender_of : (ctx, item -> List(Core.Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Core.Sender(ctx, item)
+sender_of = |plan, react| {
+	here: |box| post_site(box, plan, react),
+	inside: |box| post_site(box, |{ outer, .. }, item| plan(outer, item), lifted_reaction(react)),
+	late: |{ outer, value }, outbox, path| value.items.map(|item| late_post(outbox, hold_asks(item, plan(outer, item)), held_reaction(lifted_reaction(react)), path)),
+}
+
+## What a sender would do for a post, had its layer not gone.
+late_post : U64, List(Planned(h)), Reaction(ctx, h, Result), List(U32) -> Late(ctx)
+late_post = |outbox, planned, react, path| {
+	outbox,
+	requests: planned.map(
+		|{ request, held }| {
+			held: { request, progress_ms: progress_interval(react) },
+			run: Answering(
+				|env, input| {
+					(next, wrote) = run_reaction(react, env, held, input, path)
+					{ env: next, wrote, skipped: 0, late: [] }
+				},
+			),
+		},
+	),
+}
+
+## A reaction of the enclosing context inside a layer nested in it.
+lifted_reaction : Core.Reaction(ctx, a, result) -> Core.Reaction(In(ctx, s), a, result)
+lifted_reaction = |reaction| {
+	run = reaction.run
+	{
+		run: |env, a, res, site| {
+			{ outer, value } = env
+			(after, wrote) = run(outer, a, res, site)
+			(In.{ outer: after, value }, wrote)
+		},
+		progress: match reaction.progress {
+			NoUpdates => NoUpdates
+			Reporting(report) => Reporting({
+				every_ms: report.every_ms,
+				run: |env, a, frame, site| {
+					{ outer, value } = env
+					(after, wrote) = (report.run)(outer, a, frame, site)
+					(In.{ outer: after, value }, wrote)
+				},
+			})
+		},
+	}
+}
+
+## The content of an outbox's layer: what `body` shows, then the sender.
+with_sender : Core.Sender(ctx, a), (Core.Outbox(In(ctx, Core.Posts(a)), a) -> Elem(In(ctx, Core.Posts(a)))), { depth : U64, id : U64 } -> Elem(In(ctx, Core.Posts(a)))
+with_sender = |sender, body, { depth, id }| {
+	box = outbox_of(state_handle(depth), id)
+	Fragment([body(box), (sender.inside)(box)])
+}
+
+## Plan what the outbox holds, unless its site has already in this turn: a sender
+## that starts afresh sends what was posted before it goes. The root or the layer
+## that holds the outbox empties it when the pass is over (`empty_sent`,
+## `emptied_layer`).
+send_posts : PostCfg(ctx, a, h), ctx, Waits(h), Tx -> (Tx, Waits(h))
+send_posts = |cfg, env, owned, tx| {
+	items = (cfg.items)(env)
+	if items.is_empty() or FxCore.is_sent(tx.fx.life.used.posts, cfg.id) {
+		(tx, owned)
+	} else {
+		plan = cfg.plan
+		var $tx = with_life(tx, |life| FxCore.note_sent(life, cfg.id))
+		var $owned = owned
+		var $at = 0
+		while $at < items.len() {
+			planned = plan(env, items.get($at) ?? crash "internal: Core.send_posts: post")
+			from = $tx.fx.life.inner
+			(next, issued) = issue_step($tx, cfg.path, planned, $owned, { progress_ms: progress_interval(cfg.react), step: 0, of: Post })
+			$tx = with_life(next, |life| FxCore.held_post(life, { outbox: cfg.id, from }))
+			$owned = issued
+			$at = $at + 1
+		}
+		($tx, $owned)
+	}
+}
+
+post_inst : PostCfg(ctx, a, h), Waits(h) -> Inst(ctx)
+post_inst = |cfg0, owned0| {
+	held = { cfg: cfg0, owned: owned0 }
+	Inst(
+		|env, msg, tx| {
+			{ cfg, owned } = held
+			match msg {
+				Changed(pass) => {
+					if !Sig.meets(pass, cfg.mask) {
+						(post_inst(cfg, owned), Done, tx)
+					} else {
+						(t1, owned2) = send_posts(cfg, env, owned, count_evals(tx, 1))
+						(post_inst(cfg, owned2), Done, t1)
+					}
+				}
+				Fire(path, pos, _, payload) => match leaf_fx(path, pos, payload) {
+					Ok({ id, input }) => match take_answered(owned, id, input) {
+						Ok((entry, kept)) => {
+							react = cfg.react
+							site = cfg.path
+							next = post_inst(cfg, kept)
+							(env2, wrote) = run_reaction(react, env, entry.a, input, site)
+							(next, Pending(env2, wrote), count_delivery(tx, input))
+						}
+						Err(_) => (post_inst(cfg, owned), Pending(env, Sig.none), fx_count(tx, Stale))
+					}
+					Err(_) => (post_inst(cfg, owned), Pending(env, Sig.none), tx)
+				}
+				Asks(hit) => {
+					reads = Sig.intersects(hit, cfg.mask)
+					asked = count_asked(tx, reads)
+					acts = reads and !(cfg.items)(env).is_empty()
+					(post_inst(cfg, owned), Done, if (acts) answers_due(asked) else asked)
+				}
+				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: cfg.mask, cap: Sig.empty })), Owns(wait_ids(owned))))
+				Dispose(_) => {
+					# The post was made while the site was there, so it goes out, and
+					# what becomes of the request is the rule for any disposed site.
+					(t1, owned2) = send_posts(cfg, env, owned, tx)
+					(orph, t2) = fx_dispose(t1, cfg.react, owned2, cfg.path)
+					(noop({}), Orphaned(orph), t2)
+				}
+			}
+		},
+	)
+}
 
 ## An `on_cleanup` site: it holds nothing while it is live, and on disposal
 ## issues its plan's commands with no owner, since none awaits a result.
@@ -11660,45 +12227,6 @@ collected = |jobs, job_state| {
 	{ request: Idle, answer: Answered($outputs) }
 }
 
-## What `on_post` issues when its outbox changes from `last` to `box`: the
-## requests for the new post. The serial moves by one for each post, so a
-## jump of more than one means a handler posted again before the site saw
-## the first post, which would never be sent: a contract error.
-posted_step : (item -> List(request)) -> (Core.Outbox(item), Core.Outbox(item), List(U32) -> List(request))
-posted_step = |plan| |last, box, path| {
-	{ serial: was, posted: _ } = last
-	{ serial, posted } = box
-	if serial > was + 1 {
-		crash "contract: on_post's outbox was posted ${(serial - was).to_str()} times in one turn, so only the last post would be sent; post a list to send several things at once (site ${show_path(path)})"
-	}
-	match posted {
-		Posted(item) => plan(item)
-		Unposted => []
-	}
-}
-
-## A reaction to a post's results, given the item posted.
-posted_reaction : Core.Reaction(ctx, item, result) -> Core.Reaction(ctx, Core.Outbox(item), result)
-posted_reaction = |react| {
-	run = react.run
-	{
-		progress: match react.progress {
-			NoUpdates => NoUpdates
-			Reporting(report) => Reporting({
-				every_ms: report.every_ms,
-				run: |env, box, frame, site| match box.last() {
-					Posted(item) => (report.run)(env, item, frame, site)
-					Unposted => (env, Sig.none)
-				},
-			})
-		},
-		run: |env, box, res, site| match box.last() {
-			Posted(item) => run(env, item, res, site)
-			Unposted => (env, Sig.none)
-		},
-	}
-}
-
 ## A `follow` layer settled by one result.
 settled_remote : Try(output, error) -> Core.Remote(output, error)
 settled_remote = |outcome| match outcome {
@@ -11871,10 +12399,7 @@ resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
 								asked = (entry.a, entry.at)
 								{
 									id: entry.id,
-									run: |current, input| {
-										(next, wrote) = run_reaction(react, current, asked, input, path)
-										(next, wrote, 0)
-									},
+									run: plain_answer(|current, input| run_reaction(react, current, asked, input, path)),
 								}
 							},
 						},
@@ -12046,6 +12571,7 @@ fired_turn = |root2, out, tx2, path, h, programs| {
 	(env2, writes) = root_env_answer(out)
 	force = tx2.observations.echo != NoEcho
 	{ pass, walk } = Sig.at_root(writes)
+	tx3 = order_posts(tx2, writes)
 	match pass {
 		# The root's pass is for cells (design.md, "One turn"). A turn that
 		# wrote local state alone, or nothing, has nothing for it to carry:
@@ -12054,11 +12580,11 @@ fired_turn = |root2, out, tx2, path, h, programs| {
 		# at their own sites, and the walk reaches any left waiting. Each
 		# branch returns the instance itself, so the store never meets a
 		# rebuilt one in a value (roc-lang/roc#12846).
-		NoPass => end_written_turn(root2, env2, tx2, { path, h, waiting: walk, force }, programs)
+		NoPass => end_written_turn(root2, env2, tx3, { path, h, waiting: walk, force }, programs)
 		Cells(mask) => {
-			(root3, answer3, tx3) = call(root2, env2, Changed(Turn(mask)), probe_note(bump(tx2, w_dirty_roots, Sig.count(Sig.cells_of(writes))), RootPass(mask)))
+			(root3, answer3, tx4) = call(root2, env2, Changed(Turn(mask)), probe_note(bump(tx3, w_dirty_roots, Sig.count(Sig.cells_of(writes))), RootPass(mask)))
 			(env3, _) = root_env_answer(answer3)
-			end_written_turn(root3, env3, tx3, { path, h, waiting: walk, force }, programs)
+			end_written_turn(root3, env3, tx4, { path, h, waiting: walk, force }, programs)
 		}
 	}
 }
@@ -12078,10 +12604,11 @@ end_written_turn = |root, env, tx, { path, h, waiting, force }, programs| {
 ## The end of a turn (see [TurnEnd]): command 18 REF for each focus or
 ## scroll request and checks against the instance's declarations, in issue order.
 ##
+## The posts that were held are sent first, because each may ask for such a command.
 ## The requests that wait are served last, once for the turn, when every
 ## request that it gave up has left its slot.
 flush_turn : Tx, Catalogue -> Tx
-flush_turn = |incoming, programs| serve_waiting(flush_checks(incoming, programs))
+flush_turn = |incoming, programs| serve_waiting(flush_checks(send_held(incoming), programs))
 
 flush_checks : Tx, Catalogue -> Tx
 flush_checks = |incoming, programs| {
@@ -12381,6 +12908,7 @@ expect {
 		written: Sig.cell_bit(6),
 		following: Sig.empty,
 		followers: [],
+		outboxes: [],
 	}
 	(first, second) = end_tables((edited, edited), tables, Sig.one_cell(262))
 	(untouched, _) = end_tables((edited, edited), tables, Sig.one_layer(6))
@@ -12395,7 +12923,7 @@ expect {
 		.insert(6.U64, { cell: 6, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a + 1, b), ready: |_| True, follow: Alone })
 		.insert(70, { cell: 70, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a, b + 1), ready: |_| True, follow: Alone })
 		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "internal: Core.expect: an unwritten table finalizer was invoked", ready: |_| True, follow: Alone })
-	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)), following: Sig.empty, followers: [] }
+	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)), following: Sig.empty, followers: [], outboxes: [] }
 	wrote = Sig.union(Sig.one_cell(6), Sig.one_cell(70))
 	{
 		selected: end_tables((0.U64, 0.U64), tables, Sig.union(wrote, wrote)),
@@ -13744,40 +14272,24 @@ expect {
 	{ guards: tx_of(changed).fx.guard.live, emitted: tx_of(changed).fx.guard.emitted, commands: Core.work_counters(changed).get(46), pending: Core.fx_live(changed), settled: Core.settled(changed).is_ok() } == { guards: 0, emitted: False, commands: Ok(2), pending: [], settled: True }
 }
 
-## A selected-row reading contributes its selection dependency even though
-## its ordinary mask is zero, without being sampled while the site is built.
-expect {
-	selection : Signal(Root({}), Str)
-	selection = { mask: Sig.bit(3), read: |_| "chosen", sel: NoSel }
-	row : RowRef(Root({}), Str)
-	row = { depth: 1 }
-	reading = row.select(Core.keyed(selection, 11.U64, 22.U64))
-	box : Signal(Row(Root({}), Str), Outbox(U64))
-	box = { mask: Sig.bit(1), read: |_| Core.outbox({}), sel: NoSel }
-	elem_reads(Core.on_post_by(box, reading, |_, _| [], Core.ignore({})), 1) == Sig.mask_or(Sig.bit(1), Sig.bit(3))
-}
-
 ## A normal reading is not evaluated at mount or for a reading-only write;
 ## posting samples its settled value and retains the small marker alone.
 expect {
-	initial = Core.mount(
-		Core.state(
-			{ out: Core.outbox({}), value: 0.U64 },
-			|state| Core.element(
-				"main",
-				[],
-				[
-					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 1 }))], []),
-					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 2, out: value.out.post(7.U64) }))], []),
-					Core.on_post_by(state.signal().map(|value| value.out), state.signal().map(|value| if (value.value == 2) value.value else crash "internal: Core.expect: reading sampled without a post"), |value, item| [Core.command(ServiceCommand(Services.command({ kind: 100, payload: "${value.to_str()}:${item.to_str()}".to_utf8(), handles: [] })))], Core.ignore({})),
-				],
-			),
-		),
+	store = Core.store_of({}, { out: Core.outbox_cell({}), value: Core.cell(0.U64) }.Core.Cells)
+	cells = store.cells()
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.value.set(1)]))], []),
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.out.post(7.U64), cells.value.set(2)]))], []),
+		],
 	)
-	(ready, _) = Core.take_cmds(initial, [])
+	sends = [cells.out.sent_by(Core.on_post_by(cells.value.signal().map(|value| if (value == 2) value else crash "internal: Core.expect: reading sampled without a post"), |value, item| [Core.command(ServiceCommand(Services.command({ kind: 100, payload: "${value.to_str()}:${item.to_str()}".to_utf8(), handles: [] })))], Core.ignore({})))]
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.sending(sends).initial(), view), [])
 	(changed, empty) = Core.take_cmds(Core.event(ready, 2, 0, ""), [])
-	(posted, commands) = Core.take_cmds(Core.event(changed, 3, 1, ""), [])
-	{ empty, commands, settled: Core.settled(posted).is_ok() } == { empty: [], commands: put_service_body(put_u16([0, 33], 100), { payload: [50, 58, 55], handles: [] }), settled: True }
+	(sent, commands) = Core.take_cmds(Core.event(changed, 3, 1, ""), [])
+	{ empty, commands, settled: Core.settled(sent).is_ok() } == { empty: [], commands: put_service_body(put_u16([0, 33], 100), { payload: [50, 58, 55], handles: [] }), settled: True }
 }
 
 ## Progress keeps an admitted id live after disposal, while both progress and
@@ -13824,22 +14336,20 @@ expect {
 }
 
 ## A posted transfer reports against its original item, without passing a
-## progress payload to the final-result reaction or retaining the outbox wrapper.
+## progress payload to the final-result reaction.
 expect {
-	mounted = Core.mount(
-		Core.state(
-			{ box: Core.outbox({}), count: 0.U64 },
-			|state| Core.element(
-				"main",
-				[],
-				[
-					Core.element("button", [Core.on("click", state.update(|value| { ..value, box: value.box.post(9.U64) }))], []),
-					Core.text_s(state.signal().map(|value| value.count.to_str())),
-					Core.on_post(state.signal().map(|value| value.box), |_| [test_ask(OneShotWithProgress)], Core.ignore({}).with_progress({}, state.on_progress(|value, item, transfer| { ..value, count: item + transfer.done }))),
-				],
-			),
-		),
+	store = Core.store_of({}, { box: Core.outbox_cell({}), count: Core.cell(0.U64) }.Core.Cells)
+	cells = store.cells()
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.box.post(9.U64)]))], []),
+			Core.text_s(cells.count.signal().map(U64.to_str)),
+		],
 	)
+	sends = [cells.box.sent_by(Core.on_post(|_| [test_ask(OneShotWithProgress)], Core.ignore({}).with_progress({}, Core.store_progress(|item, transfer| [cells.count.set(item + transfer.done)]))))]
+	mounted = Core.mount_store(32, store.sending(sends).initial(), view)
 	(clean, _) = Core.take_cmds(mounted, [])
 	posted = Core.event(clean, 2, 0, "")
 	(before, _) = Core.take_cmds(posted, [])
@@ -13863,36 +14373,38 @@ post_ask = |dispose| Core.make_ask(
 	},
 )
 
-## Run steps on a page whose node 2 posts the next number and whose node 3
-## hides the part that sends. It gives the commands of each step, the numbers
-## whose answers came and the counters.
-posting : [Keep, Cancel], U64, List([Post, Hide, Answer(U64)]) -> { steps : List(List(U8)), log : List(U64), stats : { issued : U64, refused : U64, cancelled : U64, live : U64, waited : U64, dropped : U64, waiting : U64 }, settled : Bool }
+## Run steps on a page whose buttons post the next number, once or twice, start
+## the sender afresh, or do both in one turn. A step gives its commands. `log` has
+## the numbers whose answers came.
+Posting : [Post, Twice, Restart, PostRestart, Answer(U64)]
+
+posting : [Keep, Cancel], U64, List(Posting) -> { steps : List(List(U8)), log : List(U64), stats : { issued : U64, refused : U64, cancelled : U64, live : U64, waited : U64, dropped : U64, waiting : U64 }, settled : Bool, kept : List(U64) }
 posting = |dispose, max, steps| {
-	store = Core.store_of({}, { log: Core.cell([]), shown: Core.cell(True) }.Core.Cells)
+	store = Core.store_of({}, { log: Core.cell([]), round: Core.cell(0.U64), upcoming: Core.cell(1.U64), box: Core.outbox_cell({}) }.Core.Cells)
 	cells = store.cells()
-	view = Core.state(
-		{ box: Core.outbox({}), next: 1.U64 },
-		|state| Core.element(
-			"main",
-			[],
-			[
-				Core.element("button", [Core.on("click", state.update(|value| { box: value.box.post(value.next), next: value.next + 1 }))], []),
-				Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.shown.set(False)]))], []),
-				Core.when(
-					cells.shown.signal(),
-					|| Core.on_post(state.signal().map(|value| value.box), |_| [post_ask(dispose)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])),
-					|| Core.text(""),
-				),
-			],
-		),
+	restart = cells.round.update(|round| round + 1)
+	post = |number| [cells.upcoming.set(number + 1), cells.box.post(number)]
+	posts = |writes| Core.on("click", Core.store_handler_by(cells.upcoming.signal(), |number, _| writes(number)))
+	sender = Core.on_post(|_| [post_ask(dispose)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])).restarted_by(cells.round.signal())
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [posts(post)], []),
+			Core.element("button", [posts(|number| [cells.box.post(number), cells.box.post(number + 1), cells.upcoming.set(number + 2)])], []),
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [restart]))], []),
+			Core.element("button", [posts(|number| post(number).append(restart))], []),
+		],
 	)
-	(clean, _) = Core.take_cmds(Core.mount_store(max, store.initial(), view), [])
+	(clean, _) = Core.take_cmds(Core.mount_store(max, store.sending([cells.box.sent_by(sender)]).initial(), view), [])
 	var $page = clean
 	var $commands = []
 	for step in steps {
 		after = match step {
 			Post => Core.event($page, 2, 0, "")
-			Hide => Core.event($page, 3, 1, "")
+			Twice => Core.event($page, 3, 1, "")
+			Restart => Core.event($page, 4, 2, "")
+			PostRestart => Core.event($page, 5, 3, "")
 			Answer(id) => Core.result($page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
 		}
 		(taken, bytes) = Core.take_cmds(after, [])
@@ -13901,7 +14413,203 @@ posting = |dispose, max, steps| {
 	}
 	(st, _) = Core.split($page)
 	{ issued, refused, cancelled, live, waited, dropped, waiting, .. } = Core.fx_stats($page)
-	{ steps: $commands, log: (cells.log.get)(st), stats: { issued, refused, cancelled, live, waited, dropped, waiting }, settled: Core.settled($page).is_ok() }
+	{ steps: $commands, log: (cells.log.get)(st), stats: { issued, refused, cancelled, live, waited, dropped, waiting }, settled: Core.settled($page).is_ok(), kept: (cells.box.get)(st).items }
+}
+
+## Every post of a turn is sent in it, in order and once, and the outbox is empty
+## afterwards.
+expect {
+	seen = posting(Keep, 8, [Twice, Restart, Post, Answer(2), Answer(1), Answer(3)])
+	request = |id| put_req([32], id, post_ask(Keep).sent(), 0)
+	seen.steps.get(0) == Ok([0].concat(request(1)).concat(request(2))) and seen.steps.get(2) == Ok([0].concat(request(3))) and seen.log == [2, 1, 3] and seen.stats.issued == 3 and seen.kept == [] and seen.settled
+}
+
+## A sender that starts afresh in the turn of a post sends it once when it is kept.
+## One that is stopped with its site isn't sent, and stops what runs.
+expect {
+	kept = posting(Keep, 8, [PostRestart, Answer(1)])
+	stopped = posting(Cancel, 8, [Post, PostRestart, Post])
+	(kept.log, kept.stats.issued, kept.kept, kept.settled) == ([1], 1, [], True) and (stopped.stats.issued, stopped.stats.cancelled, stopped.stats.live, stopped.kept, stopped.settled) == (2, 1, 1, [], True)
+}
+
+## A store doesn't start while an outbox has no sender, or has two.
+expect {
+	store = Core.store_of({}, { first: Core.outbox_cell({}), count: Core.cell(0.U64), second: Core.outbox_cell({}) }.Core.Cells)
+	cells = store.cells()
+	numbers = cells.first.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.count.set(item)])))
+	words = cells.second.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.count.set(Str.count_utf8_bytes(item))])))
+	problem = |senders| match sender_problem(store.tables.outboxes, senders) {
+		None => "none"
+		Some(text) => text
+	}
+	problem([words, numbers]) == "none" and problem([numbers]).contains("the outbox in cell 2 of the store has no sender") and problem([numbers, words, numbers]).contains("the outbox in cell 0 of the store has more than one")
+}
+
+## An answer can come when the part of the page that asked has gone, and what it
+## posts still goes out: the store's senders live as long as the program.
+expect {
+	store = Core.store_of({}, { shown: Core.cell(True), log: Core.cell([]), late: Core.outbox_cell({}) }.Core.Cells)
+	cells = store.cells()
+	part = || Core.outbox(
+		Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.late.post(item + 1), cells.late.post(item + 2)])),
+		|asking| Core.element("button", [Core.on("click", asking.post(10.U64))], []),
+	)
+	view = Core.element("main", [], [Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.shown.set(False)]))], []), Core.when(cells.shown.signal(), part, || Core.text(""))])
+	sends = [cells.late.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])))]
+	answered = |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+	(clean, _) = Core.take_cmds(Core.mount_store(8, store.sending(sends).initial(), view), [])
+	asked = Core.event(clean, 4, 0, "")
+	gone = Core.event(asked, 2, 0, "")
+	late = answered(gone, 1)
+	last = answered(answered(late, 2), 3)
+	(st, _) = Core.split(last)
+	([asked, gone, late].map(|page| Core.fx_stats(page).issued), (cells.log.get)(st), Core.settled(last).is_ok()) == ([1, 1, 3], [11, 12], True)
+}
+
+## A local outbox follows the same rules. Of two mounts each sends only its own
+## posts, and joined to a state's handler it reads what that wrote. A post from a
+## layer or a row below it goes out, and so does one of the turn in which the part
+## goes away.
+expect {
+	store = Core.store_of({}, { log: Core.cell([]), page: Core.cell(True) }.Core.Cells)
+	cells = store.cells()
+	button = |handler| Core.element("button", [Core.on("click", handler)], [])
+	leave = Core.store_handler(|_| [cells.page.set(False)])
+	part = |name| Core.state(
+		1.U64,
+		|own| Core.outbox(
+			Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append((name, item)))])),
+			|box| {
+				state = own.lift()
+				Core.element(
+					"main",
+					[],
+					[
+						button(state.update(|n| n + 1).also(box.post_by(state.signal(), |n, _| [n, n * 10]))),
+						button(box.post(7).also(leave)),
+						Core.state({}, |_| button(box.lift().post(8))),
+						Core.each(Core.const(Core.Rows.by_position([9.U64])), |_| button(box.lift_row().post(9))),
+					],
+				)
+			},
+		),
+	)
+	view = Core.when(cells.page.signal(), || Core.element("div", [], [part("a"), part("b")]), || Core.text(""))
+	(clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	press = |page, node, handler| Core.event(page, node, handler, "")
+	walk = |events| {
+		var $page = clean
+		for step in events {
+			$page = step($page)
+		}
+		issued = Core.fx_stats($page).issued
+		for id in (1.U64).to(issued) {
+			$page = Core.result($page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+		}
+		(st, _) = Core.split($page)
+		((cells.log.get)(st), Core.settled($page).is_ok())
+	}
+	# The nodes of part a and part b, and the handler of each in its block.
+	both = walk([|page| press(page, 4, 0), |page| press(page, 10, 0), |page| press(page, 4, 0)])
+	below = walk([|page| press(page, 6, 0), |page| press(page, 14, 0)])
+	leaving = walk([|page| press(page, 11, 1)])
+	(both, below, leaving) == (([("a", 2), ("a", 20), ("b", 2), ("b", 20), ("a", 3), ("a", 30)], True), ([("a", 8), ("b", 9)], True), ([("b", 7)], True))
+}
+
+## Every post of a turn is sent in the order in which they were made, whichever outbox
+## it went to and wherever that is on the page.
+expect {
+	store = Core.store_of({}, { log: Core.cell([]), out: Core.outbox_cell({}) }.Core.Cells)
+	cells = store.cells()
+	noted = |name| Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append((name, item)))]))
+	outside = cells.out.as_outbox().lift().lift()
+	view = Core.outbox(
+		noted("outer"),
+		|outer| Core.outbox(
+			noted("inner"),
+			|inner| {
+				above = outer.lift()
+				all = inner.post(1.U64).also(outside.post(2)).also(above.post(3)).also(inner.post(4)).also(above.post(5)).also(outside.post(6))
+				two = above.post(7).also(inner.post(8))
+				Core.element("main", [], [Core.element("button", [Core.on("click", all)], []), Core.element("button", [Core.on("click", two)], [])])
+			},
+		),
+	)
+	(clean, _) = Core.take_cmds(Core.mount_store(4, store.sending([cells.out.sent_by(noted("store"))]).initial(), view), [])
+	asked = Core.event(Core.event(clean, 2, 0, ""), 3, 1, "")
+	answered = (1.U64).to(8).fold(asked, |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))))
+	(st, _) = Core.split(answered)
+	{ issued, waited, live, .. } = Core.fx_stats(answered)
+	((cells.log.get)(st), issued, waited, live, Core.settled(answered).is_ok()) == ([("inner", 1), ("store", 2), ("outer", 3), ("inner", 4), ("outer", 5), ("store", 6), ("outer", 7), ("inner", 8)], 8, 4, 0, True)
+}
+
+## A part of the page that has gone still sends what its answers post, in the order of
+## all posts and with the last values that it had. A request that is stopped with its
+## part has no answer, and a late post that asks for such a request sends nothing.
+expect {
+	closing = |first_ask, late_ask| {
+		store = Core.store_of({}, { shown: Core.cell(True), word: Core.cell("old"), log: Core.cell([]), out: Core.outbox_cell({}) }.Core.Cells)
+		cells = store.cells()
+		noted = |name| Core.store_reaction(|item, _| [cells.log.update(|log| log.append((name, item)))])
+		words = |own| own.signal().map2(cells.word.signal(), |mine, shared| "${mine} ${shared}")
+		part = || Core.state(
+			"first",
+			|own| Core.outbox(
+				Core.on_post_by(words(own), |read, _| if (read == "last new") [post_ask(late_ask)] else [], noted("late")),
+				|outer| Core.outbox(
+					Core.on_post(
+						|_| [post_ask(first_ask)],
+						outer.on_result(|item, _| [item + 1]).also(cells.out.as_outbox().on_result(|item, _| [item + 2])).also(outer.on_result(|item, _| [item + 3, item + 4])),
+					),
+					|inner| Core.element("button", [Core.on("click", inner.post(10.U64).also(own.lift().lift().update(|_| "last")))], []),
+				),
+			),
+		)
+		leave = Core.store_handler(|_| [cells.shown.set(False), cells.word.set("new")])
+		view = Core.element("main", [], [Core.element("button", [Core.on("click", leave)], []), Core.when(cells.shown.signal(), part, || Core.text(""))])
+		(clean, _) = Core.take_cmds(Core.mount_store(2, store.sending([cells.out.sent_by(Core.on_post(|_| [post_ask(Keep)], noted("store")))]).initial(), view), [])
+		gone = Core.event(Core.event(clean, 4, 0, ""), 2, 0, "")
+		answered = (1.U64).to(5).fold(gone, |page, id| if (Core.fx_stats(page).issued < id) page else Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))))
+		(st, _) = Core.split(answered)
+		{ issued, skipped, live, waiting, .. } = Core.fx_stats(answered)
+		{ log: (cells.log.get)(st), counts: (issued, skipped, live, waiting), settled: Core.settled(answered).is_ok() }
+	}
+	(closing(Keep, Keep), closing(Keep, Cancel), closing(Cancel, Keep)) == (
+		{ log: [("late", 11), ("store", 12), ("late", 13), ("late", 14)], counts: (5, 0, 0, 0), settled: True },
+		{ log: [("store", 12)], counts: (2, 3, 0, 0), settled: True },
+		{ log: [], counts: (1, 0, 0, 0), settled: True },
+	)
+}
+
+## The posts of two outboxes of the store are sent in the order of all of them.
+## A post that a reaction makes goes out at the end of the turn of its answer. A reset takes nothing back, before or after the post.
+expect {
+	store = Core.store_of({}, { boxes: { early: Core.outbox_cell({}), late: Core.outbox_cell({}), count: Core.cell(0.U64) }.Core.Cells.with_reset(|boxes, reset| { boxes, reset }), log: Core.cell([]) }.Core.Cells)
+	cells = store.cells()
+	{ boxes, reset } = cells.boxes
+	writes = [boxes.late.post(1.U64), boxes.early.post(2.U64), reset, boxes.late.post(3), boxes.count.update(|n| n + 1)]
+	log = |item| cells.log.update(|all| all.append(item))
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| writes))], []),
+		],
+	)
+	sends = [
+		boxes.early.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| if (item == 2) [log(item), boxes.early.post(4), boxes.early.post(5)] else [log(item)]))),
+		boxes.late.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [log(item)]))),
+	]
+	answered = |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+	(clean, _) = Core.take_cmds(Core.mount_store(8, store.sending(sends).initial(), view), [])
+	first = Core.event(clean, 2, 0, "")
+	second = answered(first, 2)
+	issued = [Core.fx_stats(first).issued, Core.fx_stats(second).issued]
+	last = [1, 3, 4, 5].fold(second, answered)
+	(st, _) = Core.split(last)
+	pure = store.after(writes)
+	later = pure.after([boxes.early.post(6)])
+	issued == [3, 5] and (cells.log.get)(st) == [2, 1, 3, 4, 5] and Core.settled(last).is_ok() and (pure.posted(boxes.early), pure.posted(boxes.late), later.posted(boxes.early), later.posted(boxes.late)) == ([2], [1, 3], [6], [])
 }
 
 ## A post that waits keeps the handles that it names, and not its payload, until
@@ -13919,9 +14627,9 @@ expect {
 		},
 	)
 	fresh = with_life(new_tx([]), |life| { ..life, max: 1 })
-	(first, t1) = fx_admit_progress(fresh, [0], ask([]).sent(), { progress_ms: 0, may_wait: True })
-	(_, t2) = fx_admit_progress(t1, [0], ask([Services.from_box(Box.box(7.U64))]).sent(), { progress_ms: 0, may_wait: True })
-	(_, t3) = fx_admit_progress(t2, [0], ask([]).sent(), { progress_ms: 0, may_wait: True })
+	(first, t1) = fx_admit_progress(fresh, [0], ask([]).sent(), { ticket: 0, progress_ms: 0, may_wait: True })
+	(_, t2) = fx_admit_progress(t1, [0], ask([Services.from_box(Box.box(7.U64))]).sent(), { ticket: 0, progress_ms: 0, may_wait: True })
+	(_, t3) = fx_admit_progress(t2, [0], ask([]).sent(), { ticket: 0, progress_ms: 0, may_wait: True })
 	waiting = served(t3)
 	(_, t4) = life_step(waiting, |life| FxCore.arrive(life, first, Final({ ends: True })))
 	(held(waiting), held(served(t4))) == ([{ payload: [], tokens: [7] }, { payload: [], tokens: [] }], [{ payload: [], tokens: [] }])
@@ -13934,26 +14642,27 @@ expect {
 	request = |op, id| put_req([0, op], id, post_ask(Keep).sent(), 0)
 	send = |ticket, id| put_u64(put_u64([0, 35], ticket), id)
 	seen == {
-		steps: [request(32, 1), request(34, 1), request(34, 2), send(1, 2), send(2, 3), []],
+		steps: [request(32, 1), request(34, 2), request(34, 3), send(2, 2), send(3, 3), []],
 		log: [1, 2, 3],
 		stats: { issued: 3, refused: 0, cancelled: 0, live: 0, waited: 2, dropped: 0, waiting: 0 },
 		settled: True,
+		kept: [],
 	}
 }
 
 ## When the part of the page that posted goes away, a kept request goes on
 ## waiting and is answered where a part remains.
 expect {
-	seen = posting(Keep, 1, [Post, Post, Hide, Answer(1), Answer(2)])
+	seen = posting(Keep, 1, [Post, Post, Restart, Answer(1), Answer(2)])
 	seen.log == [1, 2] and seen.stats == { issued: 2, refused: 0, cancelled: 0, live: 0, waited: 1, dropped: 0, waiting: 0 } and seen.settled
 }
 
 ## A request that isn't kept is dropped, and the host hears of it. The slot
 ## that the same turn frees goes to nobody.
 expect {
-	seen = posting(Cancel, 1, [Post, Post, Hide])
+	seen = posting(Cancel, 1, [Post, Post, Restart])
 	bytes = seen.steps.last() ?? []
-	seen.log == [] and seen.stats == { issued: 1, refused: 0, cancelled: 1, live: 0, waited: 1, dropped: 1, waiting: 0 } and seen.settled and Str.inspect(bytes).contains("14, 1, 0, 0, 0, 0, 0, 0, 0, 36, 1, 0, 0, 0, 0, 0, 0, 0")
+	seen.log == [] and seen.stats == { issued: 1, refused: 0, cancelled: 1, live: 0, waited: 1, dropped: 1, waiting: 0 } and seen.settled and Str.inspect(bytes).contains("14, 1, 0, 0, 0, 0, 0, 0, 0, 36, 2, 0, 0, 0, 0, 0, 0, 0")
 }
 
 ## The first subscription over the limit is refused with a sentence that names
@@ -14033,7 +14742,7 @@ expect {
 ## writes it, and preserves that handler's exact write set.
 expect {
 	handler : Core.HandlerOf({ count : U64 }, U64)
-	handler = { run: |env, amount, _| ({ count: env.count + amount }, { lo: 2, hi: [], cells: 4, more: [] }) }
+	handler = { run: |env, amount, _| ({ count: env.count + amount }, { ..Sig.one_layer(1), cells: 4 }) }
 	reading : Core.Signal({ count : U64 }, U64)
 	reading = { mask: Sig.bit(0), read: |env| env.count, sel: NoSel }
 	mapped = handler.from_payload_by(reading, |before, text| before + (U64.from_str(text) ?? 0))
