@@ -1780,6 +1780,9 @@ much each one asks for. These rules keep the cost of one view small.
   its iterator in a build of general functions, three for each element. The
   holes and the nested sites of a row and of a branch in it are walked in the same way,
   because a `for` allocates for an empty list too.
+- **A list has room for its rows before they are placed.** The number of rows
+  that a site mounts with is known, and a list that grows a row at a time copies
+  what it holds at each step.
 - **A check walks a list only when it has to.** The handlers of an element
   are compared when it has two or more, and the reports of its children are
   collected when one of them has a range.

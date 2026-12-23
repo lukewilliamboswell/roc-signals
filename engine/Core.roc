@@ -1344,7 +1344,7 @@ Core := [].{
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
 				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, source: eff_mask(rows), over: args.over, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
 				list = (rows.read)(env)
-				(cols, tx4) = append_rows(cfg, cols_empty(plan), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
+				(cols, tx4) = append_rows(cfg, cols_for(plan, list.items.len()), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
 				# Nested sites in the template report their static reads (kreads),
 				# which also covers rows mounted later.
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
@@ -8197,26 +8197,35 @@ Cols(r, item) : {
 	rnodes : List(U32),
 }
 
-cols_empty : Plan(r) -> Cols(r, item)
-cols_empty = |plan| {
-	items: [],
-	keys: [],
-	order: [],
-	free: [],
-	index: index_empty,
-	lasts: List.repeat([], plan.ncols),
-	kids: [],
-	made: List.repeat(Unmade, plan.branches),
-	binds: [],
-	pend: [],
-	dirty: [],
-	sels: plan_selectors(plan),
-	known: False,
-	kid_mask: Sig.empty,
-	dropped: [],
-	shown: [],
-	pending_echo: NoEcho,
-	rnodes: [],
+## The columns of a site without a row yet, with room for the `count` that it
+## mounts with, so that no column grows while they are placed.
+cols_for : Plan(r), U64 -> Cols(r, item)
+cols_for = |plan, count| {
+	nested = if (plan.mounts.is_empty()) 0 else count
+	var $lasts = List.with_capacity(plan.ncols)
+	while $lasts.len() < plan.ncols {
+		$lasts = $lasts.append(List.with_capacity(count))
+	}
+	{
+		items: List.with_capacity(count),
+		keys: List.with_capacity(count),
+		order: List.with_capacity(count),
+		free: [],
+		index: index_empty,
+		lasts: $lasts,
+		kids: List.with_capacity(nested),
+		made: List.repeat(Unmade, plan.branches),
+		binds: List.with_capacity(nested),
+		pend: List.with_capacity(count),
+		dirty: [],
+		sels: plan_selectors(plan),
+		known: False,
+		kid_mask: Sig.empty,
+		dropped: [],
+		shown: List.with_capacity(count),
+		pending_echo: NoEcho,
+		rnodes: List.with_capacity(count),
+	}
 }
 
 ## Construction-site path for diagnostics: child positions from the root.
@@ -9329,7 +9338,8 @@ view_site = |source, parts, template| reporting(
 				rows = get(env)
 				{ view, placed } = (parts.build)(rows, q, window, show_path(args.path))
 				# The query, the window, and the rows the build placed with the query.
-				(cols, slots, tx4) = view_enter(cfg, cols_empty(plan), |_, key| ViewRow.{ outer: env, key }, (parts.shown)(view), count_evals(tx3, 2 + placed))
+				keys = (parts.shown)(view)
+				(cols, slots, tx4) = view_enter(cfg, cols_for(plan, keys.len()), |_, key| ViewRow.{ outer: env, key }, keys, count_evals(tx3, 2 + placed))
 				base_reads = Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window))
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
 				if args.parent == 0 and reports(parts.report) {
