@@ -7478,8 +7478,11 @@ path_of = |{ above, slot, child, .. }| match slot {
 	NoSlot => above.append(child)
 }
 
+## A nested site can read any layer below the row, which no row above it knows.
+## The cells that it reads are in `kreads`: named as every cell, a write of any of
+## them would take the turn into every row.
 row_scope : EachCfg(r, find) -> RowScope
-row_scope = |cfg| { depth: cfg.depth, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.every, Sig.upto(cfg.depth))), over: cfg.over }
+row_scope = |cfg| { depth: cfg.depth, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.all_layer_bits, Sig.upto(cfg.depth))), over: cfg.over }
 
 ## The holes a template of `elem` would have, or why it can have none. A
 ## template counts in single bytes, where a page has no such limit. It also

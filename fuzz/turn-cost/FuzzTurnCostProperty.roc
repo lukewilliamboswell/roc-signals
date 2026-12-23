@@ -9,14 +9,15 @@ import harness.EngineTurn
 ## table has both, so a turn that changes many rows pays them for each row.
 ## And what a turn in one row of a list, or of a table view, pays for each other
 ## row that is drawn, and one in the body of a `remount_on` for each other state
-## there.
+## there. And what a write of one row of a table pays for each other row that is
+## drawn, when each row holds a branch that reads its value.
 ##
 ## Each example takes the same turns on two pages that differ in the number of
 ## one part, in the regions `mount <part> <count>`. `Scaling.mount_limits` keeps
 ## the limits and judges the difference, as it does for `mount-cost`. That gate
 ## is in another suite, because in a specialized build the types of one
 ## example change what another one costs.
-Example : [Layers, Beside, Listed, Viewed, Remounted]
+Example : [Layers, Beside, Listed, Viewed, Remounted, Written]
 
 Passage := [Passage]
 
@@ -43,8 +44,8 @@ shown = || cells.count.signal().map(U64.to_str)
 
 ## Take the turns, after one that leaves the page as any later turn finds it, in
 ## the region of `count` times `part`: how many each turn meets.
-turned! = |region, view| paged!(
-	region,
+turned! = |{ part, count }, view| paged!(
+	{ part, count, evals: 1 },
 	"turn",
 	|| store.with_initial(cells.count, 0),
 	|| Engine.element(
@@ -57,8 +58,9 @@ turned! = |region, view| paged!(
 	),
 )
 
-## `aimed` is the test id of the control that each turn clicks.
-paged! = |{ part, count }, aimed, begin, view| {
+## `aimed` is the test id of the control that each turn clicks, and `evals` what
+## a turn evaluates. It gives the readers that the turns tested.
+paged! = |{ part, count, evals }, aimed, begin, view| {
 	program = Engine.program_store({}, begin, view)
 	var $page = EngineTurn.mount(program, { before: [aimed], aimed })
 	var $left = turns
@@ -68,9 +70,10 @@ paged! = |{ part, count }, aimed, begin, view| {
 		$left = $left - 1
 	}
 	_stats = measurement.finish!()
-	if EngineTurn.work($page).evals != 1 {
-		crash "turn-cost ${part}: a turn did not evaluate its one reader"
+	if EngineTurn.work($page).evals != evals {
+		crash "turn-cost ${part}: a turn evaluated ${EngineTurn.work($page).evals.to_str()} times and not ${evals.to_str()}"
 	}
+	EngineTurn.readers($page)
 }
 
 ## The text that the turn changes, with `count` others that read the state.
@@ -93,10 +96,10 @@ numbers = |count| {
 
 ## A turn in one row of a list with `count` rows, and of a table view that draws
 ## as many.
-listed! = |count| paged!({ part: "turn-listed", count }, "own", || shelf.with_initial(shelves.other, 0), || Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.by_position(numbers(count))), |_| counted())]))
+listed! = |count| paged!({ part: "turn-listed", count, evals: 1 }, "own", || shelf.with_initial(shelves.other, 0), || Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.by_position(numbers(count))), |_| counted())]))
 
 viewed! = |count| paged!(
-	{ part: "turn-viewed", count },
+	{ part: "turn-viewed", count, evals: 1 },
 	"own",
 	|| shelf.with_initial(shelves.rows, Engine.Table.from_list(numbers(count).map(|key| { key, row: key })) ?? Engine.Table.empty({})),
 	|| Engine.element("ul", [], [Engine.table_view(shelves.rows, { query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const({ start: 0, count }) }, |_, _| counted())]),
@@ -104,40 +107,64 @@ viewed! = |count| paged!(
 
 ## A turn in one of `count` states in the body of a `remount_on`.
 remounted! = |count| paged!(
-	{ part: "turn-remounted", count },
+	{ part: "turn-remounted", count, evals: 1 },
 	"own",
 	|| shelf.with_initial(shelves.other, 0),
 	|| Engine.remount_on(shelves.other.signal(), || Engine.element("ul", [], List.repeat(counted(), count))),
 )
 
+## A write of one row of a table, of which a view draws `count` rows. The branches
+## of the other rows don't read it, so the turn doesn't go to them either.
+written! = |count| paged!(
+	{ part: "turn-written", count, evals: 3 },
+	"write",
+	|| shelf.with_initial(shelves.rows, Engine.Table.from_list(numbers(count).map(|key| { key, row: key })) ?? Engine.Table.empty({})),
+	|| Engine.element(
+		"main",
+		[],
+		[
+			Engine.element("button", [Engine.test_id("write"), Engine.on("click", Engine.does([shelves.rows.update(|table| table.update(0, |value| value + 2))]))], []),
+			Engine.element("ul", [], [Engine.table_view(shelves.rows, { query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const({ start: 0, count }) }, |_, row| Engine.element("li", [], [Engine.when(row.signal().map(|value| value % 2 == 0), || Engine.text("even"), || Engine.text("odd"))]))]),
+		],
+	),
+)
+
 test! : Example => Fuzz.Outcome
 test! = |example| match example {
 	Layers => {
-		turned!({ part: "turn-state", count: 0 }, Engine.text_s(shown()))
-		turned!(
+		_ = turned!({ part: "turn-state", count: 0 }, Engine.text_s(shown()))
+		_ = turned!(
 			{ part: "turn-state", count: 3 },
 			Engine.state(0.U64, |_| Engine.state(0.U64, |_| Engine.state(0.U64, |_| Engine.text_s(shown().lift().lift().lift())))),
 		)
 		Fuzz.keep
 	}
 	Beside => {
-		turned!({ part: "turn-beside", count: 8 }, beside(8))
-		turned!({ part: "turn-beside", count: 40 }, beside(40))
+		_ = turned!({ part: "turn-beside", count: 8 }, beside(8))
+		_ = turned!({ part: "turn-beside", count: 40 }, beside(40))
 		Fuzz.keep
 	}
 	Listed => {
-		listed!(64)
-		listed!(256)
+		_few = listed!(64)
+		_many = listed!(256)
 		Fuzz.keep
 	}
 	Remounted => {
-		remounted!(64)
-		remounted!(256)
+		_few = remounted!(64)
+		_many = remounted!(256)
+		Fuzz.keep
+	}
+	Written => {
+		few = written!(64)
+		many = written!(256)
+		if few != many {
+			crash "turn-cost turn-written: readers tested: ${few.to_str()} with 64 rows and ${many.to_str()} with 256"
+		}
 		Fuzz.keep
 	}
 	Viewed => {
-		viewed!(64)
-		viewed!(256)
+		_few = viewed!(64)
+		_many = viewed!(256)
 		Fuzz.keep
 	}
 }
@@ -150,6 +177,7 @@ fuzz_target = Fuzz.target_with!({
 		Fuzz.example({ name: "turn-listed", revision: "1", make: || Listed }),
 		Fuzz.example({ name: "turn-viewed", revision: "1", make: || Viewed }),
 		Fuzz.example({ name: "turn-remounted", revision: "1", make: || Remounted }),
+		Fuzz.example({ name: "turn-written", revision: "1", make: || Written }),
 	],
 	generator: Fuzz.map(Fuzz.u8, |byte| if (byte % 2 == 0) Layers else Beside),
 	test!,

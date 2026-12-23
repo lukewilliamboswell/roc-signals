@@ -134,6 +134,10 @@ EngineTurn := [].{
 		{}
 	}
 
+	## The readers that the page's turns have tested since it mounted.
+	readers : Mounted(st) -> U64
+	readers = |mounted| Core.work_counters(mounted.page).get(57) ?? 0
+
 	## Crash, naming `name` and the rule `readers tested`, unless one turn of
 	## the page `setup` mounts at `n` and at `4n` goes over exactly
 	## `expected` of that size readers (`readers_tested`). A pass that tests
@@ -143,8 +147,8 @@ EngineTurn := [].{
 	tested = |{ name, n, setup, expected }| {
 		count = |size| {
 			page = setup(size)
-			before = Core.work_counters(page.page).get(57) ?? 0
-			(Core.work_counters(EngineTurn.turn(page).page).get(57) ?? 0) - before
+			before = EngineTurn.readers(page)
+			EngineTurn.readers(EngineTurn.turn(page)) - before
 		}
 		small = count(n)
 		large = count(4 * n)
