@@ -3745,11 +3745,9 @@ picks_tracker = |get, held| Tracker({
 		picks = get(e)
 		marks = match held {
 			Unknown => All
-			Seen(seen) => match SelectionCore.Picks.changed_since(picks, seen) {
+			Seen(seen) => match SelectionCore.Picks.changed_since(picks, { seen, most: drawn.count.minus_saturated(1) }) {
 				Many => All
-				Keys(keys) => if keys.len() >= drawn.count {
-					All
-				} else {
+				Keys(keys) => {
 					find = drawn.slot
 					var $slots = []
 					for key in keys {

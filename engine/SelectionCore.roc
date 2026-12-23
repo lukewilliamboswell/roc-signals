@@ -96,14 +96,16 @@ SelectionCore := [].{
 		is_changed : Picks(k) -> Bool
 		is_changed = |picks| picks.version != picks.from
 
-		## The keys changed since `seen`, if that is known.
-		changed_since : Picks(k), U64 -> [Keys(List(k)), Many]
-		changed_since = |picks, seen| if seen == picks.version {
+		## The keys changed since `seen`, if that is known and there are at most
+		## `most`. A reader that would pass over everything for more of them
+		## says so here, so that no list of every row is made for it.
+		changed_since : Picks(k), { seen : U64, most : U64 } -> [Keys(List(k)), Many]
+		changed_since = |picks, { seen, most }| if seen == picks.version {
 			Keys([])
 		} else if seen == picks.from {
 			match picks.wrote {
-				Keys(lists) => Keys(lists.joined())
-				Many => Many
+				Keys(lists) if lists.item_count() <= most => Keys(lists.joined())
+				_ => Many
 			}
 		} else {
 			Many
@@ -183,7 +185,7 @@ SelectionCore := [].{
 						} else {
 							Rewritten
 						}
-						match (written, picks.changed_since(old.version)) {
+						match (written, picks.changed_since({ seen: old.version, most: table.len() // 4 })) {
 							(Keys(rows), Keys(keys)) if (rows.len() + keys.len()) * 4 <= table.len() => {
 								var $count = old.count
 								var $came = NotOne
@@ -484,6 +486,26 @@ Chain(a) := [End, Link(a, Chain(a))].{
 	is_empty = |chain| match chain {
 		End => True
 		Link(_, _) => False
+	}
+
+	## How many items the lists in a chain of them hold.
+	item_count : Chain(List(b)) -> U64
+	item_count = |chain| {
+		var $count = 0
+		var $rest = chain
+		var $more = !chain.is_empty()
+		while $more {
+			match $rest {
+				Link(items, before) => {
+					$count = $count + items.len()
+					$rest = before
+				}
+				End => {
+					$more = False
+				}
+			}
+		}
+		$count
 	}
 
 	## The items of the lists in a chain of them, once each time they occur.
@@ -943,7 +965,7 @@ expect {
 	turn = |picks, asked| picks.rest().ask(asked).answer(table, |_, _| True)
 	toggled = (0.U64).until(40).fold(turn(SelectionCore.Picks.none(table), Select([3])), |picks, at| turn(picks, if (at % 2 == 0) Add([1]) else Remove([1])))
 	cleared = turn(toggled, Clear)
-	cleared.changed_since(cleared.version_of() - 1) == Keys([3])
+	(cleared.changed_since({ seen: cleared.version_of() - 1, most: 1 }), cleared.changed_since({ seen: cleared.version_of() - 1, most: 0 })) == (Keys([3]), Many)
 }
 
 ## A count is corrected from the keys that changed. `keep` stops for any other
