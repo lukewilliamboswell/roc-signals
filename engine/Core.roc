@@ -4847,8 +4847,15 @@ Probe : [Quiet, Recording(List(Core.Fact))]
 
 ## Note one fact if a harness is recording. An event fact is built from
 ## scalars the call site already holds, so building it allocates nothing.
+## The turn's record is taken apart only to add a fact.
 probe_note : Tx, Core.Fact -> Tx
-probe_note = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, fact| match probe {
+probe_note = |tx, fact| match tx.probe {
+	Quiet => tx
+	Recording(_) => add_fact(tx, fact)
+}
+
+add_fact : Tx, Core.Fact -> Tx
+add_fact = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, fact| match probe {
 	Quiet => { cmds, next, free, routes, work, paths, site_free, observations, fx, probe: Quiet }
 	Recording(facts) => { cmds, next, free, routes, work, paths, site_free, observations, fx, probe: Recording(facts.append(fact)) }
 }
