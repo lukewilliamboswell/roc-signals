@@ -27,7 +27,8 @@ import harness.EngineTurn
 ## page is a cell that holds its keyed rows, and the click moves the part by
 ## one row and makes it four longer. Its keys were checked when the page
 ## came, so its budget is the rows of the part alone: the same work,
-## commands and bytes at every L.
+## commands and bytes at every L. `Kept` is the same turn of a list that also
+## draws one row from outside the part, as it does while that row is edited.
 ##
 ## The property measures the turn at L and 4L: the exact rows created,
 ## removed, reused, updated and moved, scopes created and disposed, and
@@ -44,7 +45,7 @@ import harness.EngineTurn
 ## comparison), and the reverse against `NLogN`, the bound of the plan's
 ## longest increasing run, though its swapped ends are linear, and the part
 ## against `Constant`.
-Op : [Append, Change, Swap, Remove, Reverse, Part]
+Op : [Append, Change, Swap, Remove, Reverse, Part, Kept]
 
 Input : { op : Op, rows : U64 }
 
@@ -53,7 +54,7 @@ Item : { id : U64, value : U64 }
 EachRoom := [EachRoom]
 
 ## `items` is the list that the page's own turns change. `page` and `part`
-## are the page of `Part` and the part of it that is drawn.
+## are the page of `Part` and `Kept` and the part of it that is drawn.
 store = Engine.store(EachRoom.EachRoom, { items: Engine.cell([]), page: Engine.cell(Engine.Rows.by_position([])), part: Engine.cell({ start: 10, count: 20 }) }.Engine.Cells)
 
 cells = store.cells()
@@ -110,24 +111,28 @@ rows_of = |rows| Engine.element("ul", [], [Engine.each(rows, |row| Engine.elemen
 
 program : Input -> Engine.Program(_)
 program = |{ op, rows: n }| match op {
-	Part => Engine.program_store(
-		{},
-		|| store.with_initial(cells.page, Engine.Rows.distinct(items(n), key)),
-		|| Engine.element(
-			"div",
-			[],
-			[
-				button("turn", cells.part.update(|{ start, count }| { start: start + 1, count: count + 4 })),
-				rows_of(cells.page.signal().map2(cells.part.signal(), |page, part| page.slice(part))),
-			],
-		),
-	)
+	Part => parted(n, |page, part| page.slice(part))
+	Kept => parted(n, |page, part| page.slice(part).union(page.slice({ start: 0, count: 1 })))
 	Append => whole(Append, n)
 	Change => whole(Change, n)
 	Swap => whole(Swap, n)
 	Remove => whole(Remove, n)
 	Reverse => whole(Reverse, n)
 }
+
+## The page of `n` rows that a list draws `drawn` of.
+parted = |n, drawn| Engine.program_store(
+	{},
+	|| store.with_initial(cells.page, Engine.Rows.distinct(items(n), key)),
+	|| Engine.element(
+		"div",
+		[],
+		[
+			button("turn", cells.part.update(|{ start, count }| { start: start + 1, count: count + 4 })),
+			rows_of(cells.page.signal().map2(cells.part.signal(), drawn)),
+		],
+	),
+)
 
 ## The page that draws its whole list.
 whole = |op, n| Engine.program_store(
@@ -150,7 +155,7 @@ mounted : Op -> (U64 -> EngineTurn.Mounted(_))
 mounted = |op| |n| {
 	before = match op {
 		Reverse => ["grow", "warm", "turn"]
-		Part => ["turn"]
+		Part | Kept => ["turn"]
 		_ => ["grow", "warm"]
 	}
 	EngineTurn.mount(program({ op, rows: n }), { before, aimed: "turn" })
@@ -175,6 +180,8 @@ work = |op| |n| {
 		# The part goes from 24 rows to 28, one row further: its first row
 		# leaves, five come, and 23 stay as they are.
 		Part => { ..none, rows_created: 5, rows_removed: 1, rows_reused: 23, scopes_created: 5, scopes_disposed: 1, evals: 6 }
+		# The row from outside the part stays last, and stays as it is.
+		Kept => { ..none, rows_created: 5, rows_removed: 1, rows_reused: 24, scopes_created: 5, scopes_disposed: 1, evals: 6 }
 	}
 }
 
@@ -186,6 +193,7 @@ name_of = |op| match op {
 	Remove => "remove"
 	Reverse => "reverse"
 	Part => "part"
+	Kept => "kept"
 }
 
 test! : Input => Fuzz.Outcome
@@ -193,14 +201,14 @@ test! = |{ op, rows: n }| EngineTurn.gate_work!({
 	name: "each-turn-scaling ${name_of(op)}",
 	n,
 	setup: mounted(op),
-	bytes: if (op == Part) Flat(64) else Below(5),
+	bytes: if (op == Part or op == Kept) Flat(64) else Below(5),
 	retains: Flat(64),
 	commands: if (op == Reverse) Any else Same,
 	work: work(op),
 })
 
 ops : List(Op)
-ops = [Append, Change, Swap, Remove, Reverse, Part]
+ops = [Append, Change, Swap, Remove, Reverse, Part, Kept]
 
 fuzz_target = Fuzz.target_with!({
 	name: "each-turn-scaling",
@@ -208,13 +216,14 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 6 {
+			|byte| match byte % 7 {
 				0 => Append
 				1 => Change
 				2 => Swap
 				3 => Remove
 				4 => Reverse
-				_ => Part
+				5 => Part
+				_ => Kept
 			},
 		),
 		rows: Fuzz.map(Fuzz.u64_in(1, 8), |k| 768 * k),
@@ -232,7 +241,7 @@ bench_workloads = ops.map(|op| EngineTurn.workload({ name: "each-turn ${name_of(
 growth_of : Op -> Target.Growth
 growth_of = |op| match op {
 	Reverse => NLogN
-	Part => Constant
+	Part | Kept => Constant
 	_ => Linear
 }
 

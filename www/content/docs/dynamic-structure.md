@@ -83,11 +83,13 @@ surviving rows keep their nodes and move if they must, and only added,
 removed or changed rows cost work on the page. The comparison itself is
 linear in the list. To draw a part of a longer list, give `each`
 `rows.slice({ start, count })`: the rows keep their keys, and only those in the
-part are compared. That suits a list that is small or computed, such as the
-options of a select, the items of an answer, or a few rows in local state as
-here. Rows the user edits by key, and anything sorted, filtered or long,
-belong in a table drawn through a table view, where a write names its row and
-nothing is compared: see [Tables and Table Views](@/docs/tables-and-views.md).
+part are compared. `part.union(other)` adds the rows of `other` whose keys the
+part doesn't have, such as one row that must stay. `each` suits a list that is
+small or computed, such as the options of a select, the items of an answer, or
+a few rows in local state as here. Rows the user edits by key, and anything
+sorted, filtered or long, belong in a table drawn through a table view, where a
+write names its row and nothing is compared: see [Tables and Table
+Views](@/docs/tables-and-views.md).
 
 ### Keyed selection
 

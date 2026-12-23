@@ -4784,7 +4784,7 @@ know nothing of the platform.
   of a plain row of one, five and ten fields to a limit; and `fuzz/each-turn-scaling`,
   `fuzz/dispose-scaling` and `fuzz/row-width-scaling` hold `each` list
   changes (append, change one value, swap, remove, reverse, draw another
-  part of a page), scope and
+  part of a page, with a row from outside it and without), scope and
   row disposal (including exact zero-leak mount/dispose cycles), and wide
   static row templates to their budgets and exact work counts.
   `tests/runtime/runtime-scaling.mjs` holds the browser runtime and Wasm
@@ -5418,7 +5418,9 @@ Rows.from_list : List(item), (item -> Str) -> Try(Rows(item), [DuplicateKey(Str)
 Rows.distinct : List(item), (item -> Str) -> Rows(item)                 # the first item of each key
 Rows.by_position : List(item) -> Rows(item)                             # keys "0", "1", ...
 Rows.slice : Rows(item), { start : U64, count : U64 } -> Rows(item)     # the rows there are, with their keys; copies none
+Rows.union : Rows(item), Rows(item) -> Rows(item)                       # the first's rows, then those of the second whose keys it lacks
 Rows.to_list : Rows(item) -> List(item)
+Rows.keys : Rows(item) -> List(Str)                                     # in order
 Rows.len : Rows(item) -> U64
 each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 RowRef.key : RowRef(o, item) -> Signal(Row(o, item), Str)

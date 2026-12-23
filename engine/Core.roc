@@ -1295,14 +1295,45 @@ Core := [].{
 		## No key is computed or compared, and no row is copied: the part shares
 		## the lists of `rows`, which stay in memory as long as it does.
 		slice : Rows(item), { start : U64, count : U64 } -> Rows(item)
-		slice = |{ items, keys }, { start, count }| {
-			items: items.sublist({ start, len: count }),
-			keys: keys.sublist({ start, len: count }),
+		slice = |rows, { start, count }| {
+			items: rows.items.sublist({ start, len: count }),
+			keys: rows.keys.sublist({ start, len: count }),
+		}
+
+		## The rows of `rows`, then those of `more` whose keys `rows` does not
+		## have: a part of one page and a row of another, for example. Where
+		## both hold a key, the row of `rows` is the one kept. So rows keyed by
+		## position lose rows here: the first of `more` has the key `"0"` as
+		## the first of `rows` does. Looks at every key of both, and copies
+		## `rows` when it is a slice or still in use: cheap for a part and one
+		## row, and as dear as the page for a whole page.
+		union : Rows(item), Rows(item) -> Rows(item)
+		union = |rows, more| {
+			var $held = Dict.with_capacity(rows.keys.len())
+			for key in rows.keys {
+				$held = $held.insert(key, {})
+			}
+			var $items = rows.items
+			var $keys = rows.keys
+			var $at = 0.U64
+			for key in more.keys {
+				if !$held.contains(key) {
+					item = more.items.get($at) ?? crash "internal: Core.Rows.union: item"
+					$items = $items.append(item)
+					$keys = $keys.append(key)
+				}
+				$at = $at + 1
+			}
+			{ items: $items, keys: $keys }
 		}
 
 		## The items in order, without their keys.
 		to_list : Rows(item) -> List(item)
 		to_list = |{ items, keys: _ }| items
+
+		## The keys in order, without the items.
+		keys : Rows(item) -> List(Str)
+		keys = |{ items: _, keys: held }| held
 
 		## The number of rows.
 		len : Rows(item) -> U64
@@ -15182,6 +15213,28 @@ expect {
 		part([]).slice({ start: 0, count: 1 }) == part([]),
 		Core.Rows.by_position(["x", "x"]).slice({ start: 1, count: 1 }) == Core.Rows.from_list(["x"], |_| "1")?,
 	].all(|held| held)
+}
+
+## A union has the rows of the first, then those of the second whose keys the
+## first lacks, in their order. Its keys are in the order of its rows.
+expect {
+	item = |id, text| { id, text }
+	rows = |items| Core.Rows.distinct(items, |x| x.id)
+	new = rows([item("b", "new"), item("c", "new")])
+	old = rows([item("a", "old"), item("b", "old"), item("d", "old")])
+	{
+		both: new.union(old),
+		keys: new.union(old).keys(),
+		between: new.slice({ start: 0, count: 1 }).union(old.slice({ start: 2, count: 1 })).union(new.slice({ start: 1, count: 1 })).keys(),
+		none: rows([]).union(old) == old and old.union(rows([])) == old,
+		same: new.union(new) == new,
+	} == {
+		both: rows([item("b", "new"), item("c", "new"), item("a", "old"), item("d", "old")]),
+		keys: ["b", "c", "a", "d"],
+		between: ["b", "d", "c"],
+		none: True,
+		same: True,
+	}
 }
 
 ## A list that grows from a part of a page to the whole page keeps the rows

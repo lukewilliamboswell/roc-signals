@@ -334,7 +334,7 @@ Release := [].{
 		\\
 		\\## A part of a keyed list
 		\\
-		\\`Engine.Rows.slice(rows, { start, count })` is a part of rows whose keys were already checked. It copies no row and compares no key, so a list can draw a part of a large page at the cost of that part.
+		\\`Engine.Rows.slice(rows, { start, count })` is a part of rows whose keys were already checked. It copies no row and compares no key, so a list can draw a part of a large page at the cost of that part. `Engine.Rows.union(rows, more)` adds the rows of `more` whose keys `rows` doesn't have, and `Engine.Rows.keys(rows)` gives the keys in order.
 		\\
 		\\## Keyed selections and ordered tables
 		\\

@@ -1006,7 +1006,8 @@ Engine := [].{
 	## (which answers `DuplicateKey(key)` rather than poisoning), keep the first
 	## item of each key with `Rows.distinct`, or key by 0-based position with
 	## `Rows.by_position`. Draw a part of a page with `Rows.slice`, which keeps
-	## the keys and costs the same for a page of any size.
+	## the keys and costs the same for a page of any size, add rows from
+	## elsewhere with `Rows.union`, and read the keys with `Rows.keys`.
 	Rows(item) : SharedEngine.Rows(item)
 
 	## `each(rows, template)` renders one row per keyed item of `rows`.
