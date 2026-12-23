@@ -723,6 +723,20 @@ Checks := [].{
 		Ok(crash_prefix_problems($files))
 	}
 
+	## No local of the engine, the platform, the scripts or the fuzz targets may
+	## have the name of a definition of its module. A newer Roc warns about it,
+	## which fails a build, and Roc 0.1.0 says nothing.
+	hidden_names! : Str => Try(List(Str), _)
+	hidden_names! = |root| {
+		var $problems = []
+		for dir in ["engine", "platform", "scripts", "fuzz"] {
+			for path in SpecSuite.roc_files!("${root}/${dir}")? {
+				$problems = $problems.concat(hidden_name_problems(path.drop_prefix("${root}/"), Path.read_utf8!(Path.utf8(path))?))
+			}
+		}
+		Ok($problems)
+	}
+
 	## Add a stage's problems to those a gate has collected. A stage that
 	## cannot run (a tool that will not start, a build that will not link)
 	## aborts the gate with its error instead; the problems collected before
@@ -893,6 +907,49 @@ crash_prefix_problems = |files| {
 	$problems
 }
 
+## Each local of a source whose name the module defines at its top level.
+hidden_name_problems : Str, Str -> List(Str)
+hidden_name_problems = |path, text| {
+	lines = text.split_on("\n")
+	module_names = lines.keep_if(|line| !line.starts_with("\t")).map(assigned).join()
+	var $problems = []
+	var $line_no = 1.U64
+	for line in lines {
+		code = line.trim_start().drop_prefix("var ")
+		own = if (line.starts_with("\t")) assigned(code) else []
+		for name in own.concat(parameters(code)) {
+			if !code.starts_with("#") and module_names.contains(name) {
+				$problems = $problems.append("${path}:${$line_no.to_str()}: the local ${name} has the name of a definition of its module; give one of them another name")
+			}
+		}
+		$line_no = $line_no + 1
+	}
+	$problems
+}
+
+## The names that a line binds before its ` = `.
+assigned : Str -> List(Str)
+assigned = |code| match code.split_on(" = ").first() {
+	Ok(pattern) if pattern != code => bound(pattern)
+	_ => []
+}
+
+## The names that the functions on a line take. A function's parameters stand
+## between two bars, so they are every second piece.
+parameters : Str -> List(Str)
+parameters = |code| code.split_on("|").map_with_index(|piece, index| if (index % 2 == 1) bound(piece) else []).join()
+
+## The names that a pattern binds, or none for text that is no pattern.
+bound : Str -> List(Str)
+bound = |pattern| {
+	in_pattern = |byte| (byte >= 'a' and byte <= 'z') or (byte >= '0' and byte <= '9') or [' ', ',', ':', '_', '.', '{', '}', '(', ')'].contains(byte)
+	if pattern.to_utf8().all(in_pattern) {
+		pattern.split_on(",").map(|part| part.split_on(":").last() ?? "").map(|part| Str.from_utf8_lossy(part.to_utf8().drop_if(|byte| [' ', '{', '}', '(', ')'].contains(byte))))
+	} else {
+		[]
+	}
+}
+
 ## Extract the string body of every `crash "..."` expression on one source line,
 ## ignoring `#` comments and plain string contents while still scanning `${...}`
 ## interpolations.
@@ -1008,4 +1065,10 @@ expect {
 			"platform/Foo.roc:3: unprefixed crash literal \"executor: not dom\"; prefix with contract:, resource_limit:, or internal:",
 			"platform/Dom.roc:2: unprefixed crash literal \"bare dom\"; prefix with contract:, resource_limit:, or internal:",
 		]
+}
+
+expect hidden_name_problems("A.roc", "opened = |out| out\n\tkept = 1\n") == []
+expect {
+	source = "opened = |out| out\nread = |text| {\n\topened = 1\n\t{ value: read, rest } = f(text)\n\tg(|opened, _| 2)\n\t# opened = 3\n\tf({ opened: 4 })\n}\n"
+	hidden_name_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:3", "A.roc:4", "A.roc:5"]
 }
