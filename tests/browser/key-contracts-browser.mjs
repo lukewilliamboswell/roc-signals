@@ -33,7 +33,7 @@ const fixtures = [
   ["media-undeclared", ["missing-media", "site"]],
   ["table-order-same", [], false],
   ["signal-text-manual-arity", ["Signal.from_interpolation", "parts", "segments"]],
-  ["keep-current-subscription", ["keep_current", "subscription", "site"]],
+  ["keep-current-subscription", ["keep_current", "answered more than once", "site /0"]],
   ["picker-latest", ["forbids supersession", "site /0"]],
   ["picker-current", ["forbids keep_current", "site /0"]],
   ["picker-resource", ["forbids supersession", "site /0"]],

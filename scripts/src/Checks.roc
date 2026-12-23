@@ -440,7 +440,7 @@ Checks := [].{
 		if in_browser.listed.is_empty() {
 			return Ok($problems)
 		}
-		{ code, .. } = Proc.output!({ program: o.node, args: [browser_test, "--wasm", wasm, "--runtime", SpecSuite.runtime, "--chrome", o.chrome], cwd: o.root })?
+		code = Proc.status!({ program: o.node, args: [browser_test, "--wasm", wasm, "--runtime", SpecSuite.runtime, "--chrome", o.chrome], cwd: o.root })?
 		Ok(if (code == 0) $problems else $problems.append("browser key contracts failed (see above)"))
 	}
 
