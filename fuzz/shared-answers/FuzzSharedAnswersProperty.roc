@@ -446,7 +446,7 @@ expect {
 fuzz_target = Fuzz.target_with!({
 	name: "shared-answers",
 	examples: examples.map(|{ name, case }| Fuzz.example({ name, revision: "2", make: || { events: encode(case), seed: 0, length: 0 } }))
-		.append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 6, length: 240 } })),
+		.append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 5, length: 240 } })),
 	generator: {
 		seed: Fuzz.u64_in(0, 2_147_483_647),
 		length: Fuzz.u8,
