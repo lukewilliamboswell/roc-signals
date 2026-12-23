@@ -666,8 +666,10 @@ a payload one instance sends another:
 
 {{ sample(file="wire.roc", region="bytes") }}
 
-Payloads use the pinned roc-cbor format. Records carry field names, dictionaries
-have sorted keys, and every number uses the writer's preferred representation.
+Payloads use the pinned roc-cbor format. Records carry field names, and every
+number uses the writer's preferred representation. Fields and dictionary entries
+keep their order, except in a preparation's input, where they are sorted so that
+equal inputs have the same bytes.
 The two instances are the same compiled module; payload bytes are not a format
 for an app to persist across releases. A float keeps its zero sign, while all
 NaN payloads become one canonical NaN. A dictionary with `F32` or `F64` keys

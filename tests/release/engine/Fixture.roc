@@ -40,7 +40,7 @@ Fixture := [].{
 	wire_check : {} -> {}
 	wire_check = |_| {
 		before = Attached.{ resource: EngineHost.handle_from_box(Box.box(7.U64)), label: "fixture", origin: Sent }
-		encoded = WireCodec.encode_with_handles("fixture", before) ?? crash "fixture resource did not encode"
+		encoded = WireCodec.encode_with_handles("fixture", before, AsGiven) ?? crash "fixture resource did not encode"
 		if encoded.handles.map(|slot| (WireCodec.attachment_data(slot)).handle.token()) != [7] {
 			crash "encoder lost a fixture handle"
 		}

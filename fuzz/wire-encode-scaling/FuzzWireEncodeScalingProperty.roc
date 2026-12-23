@@ -107,13 +107,14 @@ Way : [Written, Read]
 
 ## The most allocations that each added row may make, with one, five and ten
 ## fields. They are what a build that is not specialized makes with Roc 0.1.0,
-## in the dearer of `--opt=dev` and `--opt=size`; a specialized build makes
-## fewer. Most of a write is roc-cbor putting the keys in canonical order.
+## in the dearest of `--opt=dev`, `--opt=size` and the build that ships
+## (`--opt=speed --specialize=no`). A specialized build makes fewer. A write makes about six for each field: the functions that carry the
+## encoder's state, and a copy of the output for each text.
 ## A rise is a cost that the codec added: remove it, don't raise the limit.
 most : Way -> { one : U64, five : U64, ten : U64 }
 most = |way| match way {
-	Written => { one: 19, five: 141, ten: 256 }
-	Read => { one: 5, five: 22, ten: 42 }
+	Written => { one: 13, five: 39, ten: 71 }
+	Read => { one: 3, five: 12, ten: 22 }
 }
 
 ## Hold what a plain row costs to cross. A row has a limit of its own for each

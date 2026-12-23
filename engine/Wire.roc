@@ -263,8 +263,24 @@ expect {
 	words and tags and numbers and round_trips(empty) and round_trips(Set.from_list(["x", "y"]))
 }
 
-## Equal dictionaries encode alike, however they were built.
-expect WireCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])) == WireCodec.encode(Dict.from_list([("a", 1.U8), ("b", 2)]))
+## The bytes a host looks a payload without files up by.
+key_of : a -> List(U8) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), []))]
+key_of = |value| {
+	encoded : Try({ bytes : List(U8), handles : List(WireCodec.Attachment({})) }, [TooDeep, NanKeys])
+	encoded = WireCodec.encode_with_handles("key", value, ForLookup)
+	encoded.map_ok(|sent| sent.bytes) ?? []
+}
+
+## Equal dictionaries give the same key, however they were built, and an
+## ordinary payload keeps the order each has.
+expect {
+	one = Dict.from_list([("b", 2.U8), ("a", 1)])
+	other = Dict.from_list([("a", 1.U8), ("b", 2)])
+	key_of(one) == key_of(other)
+		and key_of(one) == WireCodec.encode(other)
+		and WireCodec.encode(one) != WireCodec.encode(other)
+		and WireCodec.decode(WireCodec.encode(one)) == Ok(other)
+}
 
 ## Nominal types that opt in, recursive ones included.
 expect round_trips(Tree.Node(Tree.Leaf, 3, Tree.Node(Tree.Leaf, 4, Tree.Leaf))) and round_trips(Nested.{ children: [Nested.{ children: [] }, Nested.{ children: [Nested.{ children: [] }] }] })
@@ -315,8 +331,12 @@ expect {
 	actual == expected
 }
 
-## Exact CBOR bytes pin encoded-key ordering, optional-field maps, tags,
-## sorted dictionary entries and a multi-byte byte-string head.
+## A key has its fields in the deterministic order of RFC 8949, the shorter
+## name first.
+expect key_of({ b9: 1.U8, b10: 2.U8, a_b: 3.U8, a1: 4.U8, a: 5.U8 }) == [165, 97, 97, 5, 98, 97, 49, 4, 98, 98, 57, 1, 99, 97, 95, 98, 3, 99, 98, 49, 48, 2]
+
+## Exact CBOR bytes pin the order of fields, optional-field maps, tags, the
+## order of a dictionary's entries and a multi-byte byte-string head.
 expect {
 	some : Profile
 	some = { name: "n", age: 9 }
@@ -331,11 +351,11 @@ expect {
 		\\dict: ${Str.inspect(WireCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])))}
 		\\count: ${Str.inspect(long)}
 	expected =
-		\\record: [165, 97, 97, 5, 98, 97, 49, 4, 98, 98, 57, 1, 99, 97, 95, 98, 3, 99, 98, 49, 48, 2]
+		\\record: [165, 97, 97, 5, 98, 97, 49, 4, 99, 97, 95, 98, 3, 99, 98, 49, 48, 2, 98, 98, 57, 1]
 		\\named: [162, 99, 97, 103, 101, 9, 100, 110, 97, 109, 101, 97, 110]
 		\\empty: [160]
 		\\tag: [161, 101, 76, 97, 114, 103, 101, 7]
-		\\dict: [162, 97, 97, 1, 97, 98, 2]
+		\\dict: [162, 97, 98, 2, 97, 97, 1]
 		\\count: [89, 1, 44]
 	actual == expected
 }
@@ -396,8 +416,8 @@ expect {
 	flag.is_err() and padded.is_err() and overflow.is_err()
 }
 
-## A record count above the type's field count, a named field out of order,
-## a named field the type lacks, and a missing required field are refused.
+## A record count above the type's field count, a named field the type lacks,
+## and a missing required field are refused. Named fields come in any order.
 expect {
 	wide : Try({ a : U8, b : U8 }, WireCodec.Error)
 	wide = WireCodec.decode([0xa3, 0x61, 97, 1, 0x61, 98, 2, 0x61, 99, 3])
@@ -407,16 +427,16 @@ expect {
 	unknown = WireCodec.decode([0xa1, 0x63, 122, 122, 122, 9])
 	missing : Try(Profile, WireCodec.Error)
 	missing = WireCodec.decode([0xa1, 0x63, 97, 103, 101, 9])
-	wide.is_err() and unordered.is_err() and unknown.is_err() and missing == Err(MissingRequiredField("name"))
+	wide.is_err() and unordered == Ok({ name: "n", age: 9 }) and unknown.is_err() and missing == Err(MissingRequiredField("name"))
 }
 
-## Dictionary keys out of order, or repeated, are refused.
+## Dictionary keys come in any order, and a repeated one is refused.
 expect {
 	unordered : Try(Dict(Str, U8), WireCodec.Error)
 	unordered = WireCodec.decode([0xa2, 0x61, 98, 2, 0x61, 97, 1])
 	repeated : Try(Dict(Str, U8), WireCodec.Error)
 	repeated = WireCodec.decode([0xa2, 0x61, 97, 1, 0x61, 97, 2])
-	unordered.is_err() and repeated.is_err()
+	unordered == Ok(Dict.from_list([("b", 2), ("a", 1)])) and repeated.is_err()
 }
 
 ## Nesting is counted in containers of the app's own data, at most 128 on

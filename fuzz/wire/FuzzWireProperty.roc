@@ -15,9 +15,10 @@ import engine.Wire
 ## type, decoding never crashes and its peak memory stays within a constant
 ## factor of the input's length. A decoded `Rich` re-encodes to a payload that
 ## decodes again to the same encoding. For the canonical types the decoder
-## must also be strict: an input it accepts is exactly the encoding of the
-## value it decodes to, so a lax rule (a non-minimal count, unsorted keys, a
-## field out of order) is caught as soon as mutation reaches it.
+## must also be strict: an input it accepts is as long as the encoding of the
+## value it decodes to, and that encoding decodes to the same value, so a lax
+## rule (a non-minimal count, a key met twice) is caught as soon as mutation
+## reaches it. The order of a record's fields is not such a rule.
 ##
 ## Every input is also decoded as `Filed`, a value holding files, against a
 ## table of two handles: decoding stays within the bound, every decoded file
@@ -228,8 +229,9 @@ check_bound! = |label, input, stats| {
 }
 
 ## Decode `input` as the canonical type `a`, within the memory bound. An
-## accepted input must be exactly the encoding of the value it decodes to.
-canonical! : Str, List(U8), (List(U8) -> Try(a, WireCodec.Error)) => {} where [a.Wire.Sendable]
+## accepted input must be the encoding of the value it decodes to, but for the
+## order of the fields.
+canonical! : Str, List(U8), (List(U8) -> Try(a, WireCodec.Error)) => {} where [a.Wire.Sendable, a.is_eq : a, a -> Bool]
 canonical! = |label, input, decode| {
 	measured = Star.measure!(label, || decode(input))
 	check_bound!(label, input, measured.stats)
@@ -241,7 +243,8 @@ canonical! = |label, input, decode| {
 		# one canonical form, so an accepted input never holds two NaN keys
 		# in one dictionary.
 		Ok(value) => match WireCodec.try_encode(value) {
-			Ok(bytes) if bytes != input => crash "an accepted ${label} input is not the encoding of the value it decodes to"
+			Ok(bytes) if bytes.len() != input.len() => crash "an accepted ${label} input is not as long as the encoding of the value it decodes to"
+			Ok(bytes) if bytes != input and decode(bytes) != Ok(value) => crash "the encoding of an accepted ${label} input decodes to another value"
 			Ok(_) => {}
 			Err(TooDeep) => {}
 			Err(NanKeys) => crash "an accepted ${label} input holds two NaN keys in one dictionary"
@@ -291,7 +294,7 @@ test! = |input| {
 			if !all.all(|f| within(f.facts)) {
 				crash "a decoded file's range lies outside its size"
 			}
-			again = match WireCodec.encode_with_handles("wire fuzz", value) {
+			again = match WireCodec.encode_with_handles("wire fuzz", value, AsGiven) {
 				Ok(encoded) => encoded
 				Err(TooDeep) => crash "a decoded Filed, which cannot nest, is refused as too deep"
 				Err(NanKeys) => crash "a decoded Filed, which has no dictionary, holds two NaN keys"
@@ -372,7 +375,7 @@ sample_filed = {
 	# not the `Try` the derivation omits as an absent optional field.
 	seed : Filed
 	seed = { title: "t", docs: [empty], extra: Err(Missing) }
-	match WireCodec.encode_with_handles("wire fuzz", seed) {
+	match WireCodec.encode_with_handles("wire fuzz", seed, AsGiven) {
 		Ok(encoded) => encoded.bytes
 		Err(TooDeep) => crash "a seed Filed, which cannot nest, is refused as too deep"
 		Err(NanKeys) => crash "a seed Filed, which has no dictionary, holds two NaN keys"

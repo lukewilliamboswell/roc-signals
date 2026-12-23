@@ -867,19 +867,27 @@ WireCodec := [].{
 	## its bytes, or refuse a value nested past `max_nesting` with `TooDeep`
 	## and one holding a dictionary with more than one NaN key with
 	## `NanKeys`. A handwritten encoder that writes the wrong number of
-	## items, or two equal keys in one map, is a contract fault naming the
-	## task: a derived encoder writes neither, since a derived dictionary's
-	## keys are unequal under their type's equality and only NaN keys are
-	## unequal yet written alike.
-	encode_with_handles : Str, a -> Try({ bytes : List(U8), handles : List(Attachment(scope)) }, [TooDeep, NanKeys])
+	## items is a contract fault naming the task. One that writes two equal
+	## keys in one map is refused by the reader.
+	##
+	## The caller says how the payload is used. `AsGiven` keeps the order that
+	## a record's fields and a dictionary's entries have, since both ends read
+	## any order, and sorting costs most of an encode of rows. `ForLookup` is
+	## for a payload that a host looks up by its bytes, such as the input that
+	## a worker's prepared state was made from: equal values give the same
+	## bytes, however their dictionaries were built.
+	encode_with_handles : Str, a, KeyOrder -> Try({ bytes : List(U8), handles : List(Attachment(scope)) }, [TooDeep, NanKeys])
 		where [a.encoder_for : Format -> (a, Enc(scope) -> Try(Enc(scope), []))]
-	encode_with_handles = |name, value| match encode_payload(value) {
+	encode_with_handles = |name, value, order| match encode_payload(value, order) {
 		Ok(Sent({ bytes, handles })) => Ok({ bytes, handles })
 		Ok(TooDeep) => Err(TooDeep)
 		Ok(NanKeys) => Err(NanKeys)
 		Err(CountMismatch) => crash "contract: worker task \"${name}\" encoded the wrong number of CBOR items"
 		Err(DuplicateMapKey) => crash "contract: worker task \"${name}\" encoded duplicate CBOR map keys"
 	}
+
+	## The order of a payload's keys (see `encode_with_handles`).
+	KeyOrder : [AsGiven, ForLookup]
 
 	## Decode an input or answer with the attachment values owned by its receiving
 	## instance. The worker layer supplies its task-specific failure message.
@@ -900,7 +908,7 @@ WireCodec := [].{
 	## Expose the writer's refusals to platform tests of own-encoded values.
 	try_encode : a -> Try(List(U8), [TooDeep, NanKeys]) where [a.encoder_for : Format -> (a, Enc({}) -> Try(Enc({}), []))]
 	try_encode = |value| {
-		encoded = WireCodec.encode_with_handles("payload", value)?
+		encoded = WireCodec.encode_with_handles("payload", value, AsGiven)?
 		if !encoded.handles.is_empty() {
 			crash "internal: a platform test encoded an attachment with try_encode; an attachment crosses only in a worker task's input or answer"
 		}
@@ -922,11 +930,11 @@ WireCodec := [].{
 ## A value past the nesting bound or with two NaN keys in one dictionary
 ## is refused before the writer is finished, so its placeholder and its
 ## equal keys are never checked or sent.
-encode_payload : a -> Try([Sent({ bytes : List(U8), handles : List(WireCodec.Attachment(scope)) }), TooDeep, NanKeys], [CountMismatch, DuplicateMapKey]) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), []))]
-encode_payload = |value| {
+encode_payload : a, WireCodec.KeyOrder -> Try([Sent({ bytes : List(U8), handles : List(WireCodec.Attachment(scope)) }), TooDeep, NanKeys], [CountMismatch, DuplicateMapKey]) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), []))]
+encode_payload = |value, order| {
 	Shape : a
 	encoding = WireCodec.Format.{}
-	{ writer, held } = Shape.encoder_for(encoding)(value, { writer: Cbor.Writer.new({ key_order: Sorted }), held: { handles: [], depth: 0, over: Bool.False, nan_key: Bool.False, nan_keys: Bool.False } })?
+	{ writer, held } = Shape.encoder_for(encoding)(value, { writer: Cbor.Writer.new({ key_order: if (order == ForLookup) Sorted else Given }), held: { handles: [], depth: 0, over: Bool.False, nan_key: Bool.False, nan_keys: Bool.False } })?
 	if held.over {
 		Ok(TooDeep)
 	} else if held.nan_keys {
@@ -942,7 +950,7 @@ encode_payload = |value| {
 decode_payload : List(U8), List(WireCodec.Attachment(scope)) -> Try(a, WireCodec.Error) where [a.parser_for : WireCodec.Format -> (WireCodec.State(scope) -> Try({ value : a, rest : WireCodec.State(scope) }, WireCodec.Error))]
 decode_payload = |bytes, handles| {
 	Shape : a
-	opened = Cbor.Reader.new(bytes, { key_order: Sorted, unknown_fields: Reject, max_depth: max_cbor_depth, forms: Encoder })?
+	opened = Cbor.Reader.new(bytes, { unknown_fields: Reject, max_depth: max_cbor_depth, forms: Encoder })?
 	encoding = WireCodec.Format.{}
 	{ value, rest } = Shape.parser_for(encoding)({ cbor: opened.cbor, reader: opened.reader, handles, dicts: no_dicts })?
 	Cbor.Reader.finish(reader_of(rest))?
