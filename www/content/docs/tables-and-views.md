@@ -319,11 +319,15 @@ that you give the table view.
 Engine.selected_in(
 	cells.contacts,
 	{ query, plan },
-	|count| Engine.element("p", [], [Engine.text_s(count.map(|n| "${n.to_str()} selected"))]),
+	|{ count, .. }| Engine.element("p", [], [Engine.text_s(count.map(|n| "${n.to_str()} selected"))]),
 )
 ```
 
-Like `derive`, it mounts its body once and gives it a signal. The label may
+The body also gets `only`, which is `One(key)` while exactly one selected row
+is shown and `NotOne` otherwise. Use it for a pane that shows the details of
+the selected row.
+
+Like `derive`, it mounts its body once and gives it signals. The label may
 stand anywhere, also with no list on the page. The number is corrected from
 the rows a click changed, so it costs the same in a long table. A new query
 passes over the table once while more than a few rows are selected.
@@ -380,6 +384,7 @@ Engine.table_view(cells.contacts.rows, { query, plan, window, ranges: Selecting(
 | --- | --- | --- |
 | `Only(place)` | Click | Selects the row and no other |
 | `Toggle(place)` | Command-click | Adds the row, or takes it out |
+| `ToggleAlone(place)` | Command-click in a list that selects one row | Selects the row and no other, or takes it out |
 | `Extend(place)` | Shift-click | Moves the end of the range to the row; other selected rows stay |
 | `Step({ by, extend })` | Down, Up, Page Down, with Shift for `extend` | Goes that many rows on, over those that can't be selected, and stops at the ends of the list |
 | `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows, or none |

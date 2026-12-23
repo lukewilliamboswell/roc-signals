@@ -233,11 +233,30 @@ model_page = |m| {
 	count = m.selected.len().to_str()
 	texts = |rows| in_window(m, rows).map(|{ key, row }| "${key.to_str()}:${row.to_str()}:${if (m.selected.contains(key)) "selected" else ""}")
 	kept = |rows| rows.map(|{ key, .. }| key).keep_if(|key| keeps(m.query, key) and m.selected.contains(key))
-	shown = kept(m.rows).len().to_str()
+	shown = match kept(m.rows) {
+		[key] => "only ${key.to_str()}"
+		keys => keys.len().to_str()
+	}
 	{ counts: [count, count, shown, shown], acted: { table: kept(by_key(m.rows)), ordered: kept(m.rows) }, table: texts(by_key(m.rows)), ordered: texts(m.rows) }
 }
 
-kept_label = |name, count| Engine.element("p", [Engine.test_id(name), Engine.attr_s("data-count", count.map(|n| n.to_str()))], [])
+kept_label = |name, { count, only }| Engine.element(
+	"p",
+	[
+		Engine.test_id(name),
+		Engine.attr_s(
+			"data-count",
+			count.map2(
+				only,
+				|n, one| match one {
+					One(key) => if (n == 1) "only ${key.to_str()}" else "${n.to_str()} and one"
+					NotOne => n.to_str()
+				},
+			),
+		),
+	],
+	[],
+)
 
 listed : Iter(U64) -> List(U64)
 listed = |keys| List.from_iter(keys)
@@ -261,8 +280,8 @@ page = |{}| {
 			Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(|payload| decoded(payload).map(writes_of).join()))], []),
 			label("table-count", table.selection),
 			label("ordered-count", ordered.selection),
-			Engine.selected_in(table, { query, plan }, |count| kept_label("table-kept", count)),
-			Engine.selected_in_ordered(ordered, { query, keep }, |count| kept_label("ordered-kept", count)),
+			Engine.selected_in(table, { query, plan }, |shown| kept_label("table-kept", shown)),
+			Engine.selected_in_ordered(ordered, { query, keep }, |shown| kept_label("ordered-kept", shown)),
 			Engine.element("button", [Engine.test_id("act"), Engine.on("click", Engine.handle_shown(table, { query, plan }, |keys, _| [cells.acted.update(|acted| { ..acted, table: listed(keys) })]).also(Engine.handle_shown_ordered(ordered, { query, keep }, |keys, _| [cells.acted.update(|acted| { ..acted, ordered: listed(keys) })])))], []),
 			Engine.element("p", [Engine.test_id("acted"), Engine.attr_s("data-keys", cells.acted.signal().map(|{ table: keys, ordered: others }| "${numbers(keys)};${numbers(others)}"))], []),
 			Engine.when(

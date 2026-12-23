@@ -1786,10 +1786,10 @@ Core := [].{
 	)
 
 	## `body`, given how many of a table's selected rows `keep` of the query
-	## lets through. The site keeps its count and corrects it from the keys
+	## lets through, and the key of the row if it is one. The site keeps its count and corrects it from the keys
 	## that a turn wrote or selected (`SelectionCore.Picks.tally`), so a click
 	## doesn't pass over the table.
-	selected_in : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }, (wrapped -> Table(k, v)), Signal(ctx, q), (q -> (k, v -> Bool)), (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+	selected_in : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }, (wrapped -> Table(k, v)), Signal(ctx, q), (q -> (k, v -> Bool)), ({ count : Signal(In(ctx, Tallied(q, k)), U64), only : Signal(In(ctx, Tallied(q, k)), [One(k), NotOne]) } -> Elem(In(ctx, Tallied(q, k)))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selected_in = |{ rows, selection }, rows_of, query, keep, body| {
 		## The context's type, named so its method can be called.
@@ -1808,7 +1808,10 @@ Core := [].{
 					{ query: asked, tally: (selection.get)(st).tally(rows_of((rows.get)(st)), keep(asked), seen) }
 				},
 			},
-			|kept| body(kept.map(|{ tally, .. }| SelectionCore.Tally.count_of(tally))),
+			|kept| body({
+				count: kept.map(|{ tally, .. }| SelectionCore.Tally.count_of(tally)),
+				only: kept.map(|{ tally, .. }| SelectionCore.Tally.only_of(tally)),
+			}),
 		)
 	}
 
@@ -1831,15 +1834,17 @@ Core := [].{
 		}
 	}
 
-	## What a `selected_in` site keeps: two are equal if they count the same.
-	Tallied(q) := { query : q, tally : SelectionCore.Tally }.{
+	## What a `selected_in` site keeps: two are equal if they count the same
+	## number, and the same row if it is one.
+	Tallied(q, k) := { query : q, tally : SelectionCore.Tally(k) }.{
 
-		## Whether two readings count the same number.
-		is_eq : Tallied(q), Tallied(q) -> Bool
-		is_eq = |a, b| SelectionCore.Tally.count_of(a.tally) == SelectionCore.Tally.count_of(b.tally)
+		## Whether two readings say the same.
+		is_eq : Tallied(q, k), Tallied(q, k) -> Bool
+			where [k.is_eq : k, k -> Bool]
+		is_eq = |a, b| SelectionCore.Tally.count_of(a.tally) == SelectionCore.Tally.count_of(b.tally) and SelectionCore.Tally.only_of(a.tally) == SelectionCore.Tally.only_of(b.tally)
 
 		## The number, for a failure's text.
-		to_inspect : Tallied(q) -> Str
+		to_inspect : Tallied(q, k) -> Str
 		to_inspect = |{ tally, .. }| "${SelectionCore.Tally.count_of(tally).to_str()} selected"
 	}
 

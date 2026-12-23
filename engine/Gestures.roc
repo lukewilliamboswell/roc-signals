@@ -17,7 +17,7 @@ Gestures := [].{
 
 	## What a list sends. The places are of the order it saw. `by` counts the
 	## rows that can be selected, up if it is negative.
-	Gesture : [Only(U64), Toggle(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
 
 	## A list on the page: a view of a table, sorted by the rows' values or in
 	## the table's own order. `s` is what the first sorts by.
@@ -28,7 +28,7 @@ Gestures := [].{
 	## does only in the same order.
 	fits : Gesture, { saw : U64, now : U64 } -> Bool
 	fits = |gesture, { saw, now }| match gesture {
-		Only(_) | Toggle(_) | Extend(_) | Activate(At(_)) => saw == now
+		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Activate(At(_)) => saw == now
 		Everything | Nothing | Step(_) | Activate(Focus) => True
 	}
 
@@ -49,17 +49,17 @@ Gestures := [].{
 		}
 		Only(place) => only(picks, place, where_, list_, selectable)
 		Toggle(place) => match row_at(place, picks, list_, selectable) {
-			Ok({ key, serial, state: Selected }) => {
-				after = done(picks.ask(Remove([key])), list_, selectable)
-				focus = { key, serial, place, picked: False }
-				{ picks: after.with_ends(Ends({ list: where_.list, order: where_.order, version: after.version_of(), anchor: NoAnchor, focus })), place: At(place), opens: NoRow }
-			}
+			Ok({ key, serial, state: Selected }) => taken_out(picks, { key, serial, place }, where_, list_, selectable)
 			Ok({ key, serial, state: Free }) => {
 				after = done(picks.ask(Add([key])), list_, selectable)
 				anchor = Anchor({ key, serial, place })
 				{ picks: after.with_ends(Ends({ list: where_.list, order: where_.order, version: after.version_of(), anchor, focus: { key, serial, place, picked: True } })), place: At(place), opens: NoRow }
 			}
 			_ => { picks, place: NoPlace, opens: NoRow }
+		}
+		ToggleAlone(place) => match row_at(place, picks, list_, selectable) {
+			Ok({ key, serial, state: Selected }) => taken_out(picks, { key, serial, place }, where_, list_, selectable)
+			_ => only(picks, place, where_, list_, selectable)
 		}
 		Extend(place) => match row_at(place, picks, list_, selectable) {
 			Ok({ state: Heading, .. }) => { picks, place: NoPlace, opens: NoRow }
@@ -145,6 +145,15 @@ row_at = |place, picks, list_, selectable| match keys_at(list_, [{ start: place,
 		Ok({ key, serial, state })
 	}
 	_ => Err(Missing)
+}
+
+## A selected row leaves, and the next step starts at it.
+taken_out : SelectionCore.Picks(k), { key : k, serial : U64, place : U64 }, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+taken_out = |picks, { key, serial, place }, { list, order }, list_, selectable| {
+	after = done(picks.ask(Remove([key])), list_, selectable)
+	focus = { key, serial, place, picked: False }
+	{ picks: after.with_ends(Ends({ list, order, version: after.version_of(), anchor: NoAnchor, focus })), place: At(place), opens: NoRow }
 }
 
 only : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
@@ -402,5 +411,5 @@ extended = |picks, place, { list, order }, list_, selectable| {
 	{ picks: after.with_ends(ends), place: At(place), opens: NoRow }
 }
 
-expect [Only(0), Toggle(0), Extend(0), Activate(At(0))].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
+expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Activate(At(0))].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
 expect [Everything, Nothing, Step({ by: 1, extend: False }), Activate(Focus)].all(|gesture| Gestures.fits(gesture, { saw: 1, now: 2 }))

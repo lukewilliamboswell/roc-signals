@@ -150,19 +150,20 @@ SelectionCore := [].{
 			}
 		}
 
-		## How many of the selected rows `keep` lets through, for a reader that
+		## How many of the selected rows `keep` lets through, and which it is if
+		## it is one, for a reader that
 		## counted before: `held` is what it had then, for the same `keep`.
 		##
 		## A few selected rows are looked up. Otherwise the count is corrected
 		## from the keys that the turn wrote or selected, if the reader saw the
 		## state the turn began with. Any other count is one pass over the
 		## table, which asks for the bit before it calls `keep`.
-		tally : Picks(k), Table(k, v), (k, v -> Bool), [First, After(Tally)] -> Tally
+		tally : Picks(k), Table(k, v), (k, v -> Bool), [First, After(Tally(k))] -> Tally(k)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		tally = |picks, table, keep, seen| {
 			set = picks.held.set
 			table_version = TableCore.version(table)
-			count = match picks.few {
+			(count, only) = match picks.few {
 				Few(keys) => counted(distinct(keys), set, table, keep)
 				Lots => match seen {
 					First => counted_all(set, table, keep)
@@ -177,25 +178,35 @@ SelectionCore := [].{
 						match (written, picks.changed_since(old.version)) {
 							(Keys(rows), Keys(keys)) if (rows.len() + keys.len()) * 4 <= table.len() => {
 								var $count = old.count
+								var $came = NotOne
 								for key in distinct(rows.concat(keys)) {
 									now = TableCore.entry_get(table, key)
 									was = if (rows.is_empty()) now else TableCore.entry_before(table, key)
 									before = counts(old.set, was, key, keep)
 									after = counts(set, now, key, keep)
+									if after {
+										$came = One(key)
+									}
 									if before and !after {
 										$count = $count - 1
 									} else if after and !before {
 										$count = $count + 1
 									}
 								}
-								$count
+								match $came {
+									One(key) if $count == 1 => (1, One(key))
+									# A row that didn't change is the one that is left.
+									_ if $count == 1 and old.count == 1 => (1, old.only)
+									_ if $count == 1 => counted_all(set, table, keep)
+									_ => ($count, NotOne)
+								}
 							}
 							_ => counted_all(set, table, keep)
 						}
 					}
 				}
 			}
-			{ count, set, version: picks.version, table_version }
+			{ count, only, set, version: picks.version, table_version }
 		}
 
 		## The keys of the selected rows that `keep` lets through, ordered by
@@ -304,13 +315,17 @@ SelectionCore := [].{
 		}
 	}
 
-	## How many selected rows a view keeps, and what was counted: the selection
-	## and the versions of it and of its table.
-	Tally :: { count : U64, set : SerialSet, version : U64, table_version : U64 }.{
+	## How many selected rows a view keeps, which it is if it is one, and what
+	## was counted: the selection and the versions of it and of its table.
+	Tally(k) :: { count : U64, only : [One(k), NotOne], set : SerialSet, version : U64, table_version : U64 }.{
 
 		## The number counted.
-		count_of : Tally -> U64
+		count_of : Tally(k) -> U64
 		count_of = |tally| tally.count
+
+		## The key of the row, if exactly one was counted.
+		only_of : Tally(k) -> [One(k), NotOne]
+		only_of = |tally| tally.only
 	}
 
 	## A table a turn wrote, and the rows that left it since the turn began.
@@ -584,21 +599,29 @@ counts = |set, entry, key, keep| match entry {
 	Err(_) => False
 }
 
-## How many of `keys`, and below of all rows, are such rows.
-counted : List(k), SerialSet, Table(k, v), (k, v -> Bool) -> U64
+## How many of `keys`, and below of all rows, are such rows, and which it is
+## if it is one.
+counted : List(k), SerialSet, Table(k, v), (k, v -> Bool) -> (U64, [One(k), NotOne])
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 counted = |keys, set, table, keep| {
 	var $count = 0.U64
+	var $last = NotOne
 	for key in keys {
 		if counts(set, TableCore.entry_get(table, key), key, keep) {
 			$count = $count + 1
+			$last = One(key)
 		}
 	}
-	$count
+	($count, if ($count == 1) $last else NotOne)
 }
 
-counted_all : SerialSet, Table(k, v), (k, v -> Bool) -> U64
-counted_all = |set, table, keep| if (set.len() == 0) 0 else TableCore.fold_entries(table, 0.U64, |n, key, { row, serial }| if (set.contains(serial) and keep(key, row)) n + 1 else n)
+## The key takes a second pass, which only a single row pays for.
+counted_all : SerialSet, Table(k, v), (k, v -> Bool) -> (U64, [One(k), NotOne])
+counted_all = |set, table, keep| {
+	count = if (set.len() == 0) 0 else TableCore.fold_entries(table, 0.U64, |n, key, { row, serial }| if (set.contains(serial) and keep(key, row)) n + 1 else n)
+	only = if (count == 1) TableCore.fold_entries(table, NotOne, |found, key, { row, serial }| if (set.contains(serial) and keep(key, row)) One(key) else found) else NotOne
+	(count, only)
+}
 
 ## Each key once.
 distinct : List(k) -> List(k)
@@ -933,6 +956,26 @@ expect {
 	cleared = turn(removed, written, [Select([6, 7, 8])])
 	fourth = cleared.tally(written, only([6, 7, 8]), After(third))
 	[first, second, third, fourth].map(SelectionCore.Tally.count_of) == [20, 21, 20, 2]
+}
+
+## The one row that a view shows is named however it came to be alone: it was
+## added, the others left, or another query shows no other. While it stays
+## alone, no other row is looked at.
+expect {
+	rows = Table.from_list((0.U64).until(100).fold([], |out, key| out.append({ key, row: "row" }))) ?? Table.empty({})
+	table = TableCore.begin_changes(TableCore.with_id(TableCore.watch(rows), 1))
+	turn = |picks, asked| picks.rest().ask(asked).answer(table, |_, _| True)
+	keys = (0.U64).until(80).fold([], |out, key| out.append(key))
+	many = turn(SelectionCore.Picks.none(table), Select(keys))
+	above = |least| |key, _| key >= least
+	none = many.tally(table, above(80), First)
+	came = turn(many, Add([90]))
+	added = came.tally(table, |key, _| if (key == 90) True else crash "internal: key ${key.to_str()} was looked at", After(none))
+	other = turn(came, Remove([3]))
+	same = other.tally(table, |key, _| if (key == 3) False else crash "internal: key ${key.to_str()} was looked at", After(added))
+	two = came.tally(table, above(79), First)
+	left = turn(came, Remove([90])).tally(table, above(79), After(two))
+	[none, added, same, two, left, many.tally(table, above(79), First)].map(SelectionCore.Tally.only_of) == [NotOne, One(90), One(90), NotOne, One(79), One(79)]
 }
 
 ## An ordered table gives its selected rows in its own order, over several

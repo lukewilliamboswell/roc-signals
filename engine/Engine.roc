@@ -688,31 +688,36 @@ Engine := [].{
 	}
 
 	## What a `selected_in` body's context adds to the one around it.
-	Tallied(q) : Core.Tallied(q)
+	Tallied(q, k) : Core.Tallied(q, k)
 
-	## `selected_in(contacts, { query, plan }, body)` gives `body` the number of
+	## What `selected_in` tells its body: how many selected rows the view
+	## shows, and the key of the row if it is one.
+	ShownSelected(ctx, k) : { count : Signal(ctx, U64), only : Signal(ctx, [One(k), NotOne]) }
+
+	## `selected_in(contacts, { query, plan }, body)` tells `body` about the
 	## selected rows that a view with this query and plan shows. Give it what
-	## the table view gets; the view needn't be on the page. It is the number
-	## for a label such as "3 selected", or for whether a command has rows to
-	## act on.
+	## the table view gets; the view needn't be on the page. `count` is their
+	## number, for a label such as "3 selected", or for whether a command has
+	## rows to act on. `only` is the key of the row if exactly one is selected,
+	## for a pane that shows its details.
 	##
 	## ```
-	## Engine.selected_in(cells.contacts, { query, plan }, |count| Html.p([], [Html.text_s(count.map(|n| "${n.to_str()} selected"))]))
+	## Engine.selected_in(cells.contacts, { query, plan }, |{ count, .. }| Html.p([], [Html.text_s(count.map(|n| "${n.to_str()} selected"))]))
 	## ```
 	##
 	## The body is mounted once, as in `derive`, and its readers wake only when
-	## the number changes. A click corrects the number from the rows it
+	## what they read changes. A click corrects the number from the rows it
 	## changed. A new query, and a table that is rewritten, cost one pass over
 	## the table while more than a few rows are selected.
-	selected_in : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+	selected_in : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (ShownSelected(In(ctx, Tallied(q, k)), k) -> Elem(In(ctx, Tallied(q, k)))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	selected_in = |{ rows, selection, .. }, { query, plan }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, inner, core_signal(query), |q| plan(q).keep, |count| body(SignalCore.varying(count)))
+	selected_in = |{ rows, selection, .. }, { query, plan }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, inner, core_signal(query), |q| plan(q).keep, |{ count, only }| body({ count: SignalCore.varying(count), only: SignalCore.varying(only) }))
 
 	## `selected_in` for an ordered table, with the `keep` of its
 	## `ordered_view_where`.
-	selected_in_ordered : SelectableOrderedTable(st, k, v), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Signal(In(ctx, Tallied(q)), U64) -> Elem(In(ctx, Tallied(q)))) -> Elem(ctx)
+	selected_in_ordered : SelectableOrderedTable(st, k, v), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (ShownSelected(In(ctx, Tallied(q, k)), k) -> Elem(In(ctx, Tallied(q, k)))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	selected_in_ordered = |{ rows, selection, .. }, { query, keep }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, |held| OrderedTableCore.rows_of(ordered_inner(held)), core_signal(query), keep, |count| body(SignalCore.varying(count)))
+	selected_in_ordered = |{ rows, selection, .. }, { query, keep }, body| Core.selected_in({ rows: rows.c, selection: selection.c }, |held| OrderedTableCore.rows_of(ordered_inner(held)), core_signal(query), keep, |{ count, only }| body({ count: SignalCore.varying(count), only: SignalCore.varying(only) }))
 
 	## A handler for a command on the selected rows that a view shows, such as
 	## Delete: `decide` gets their keys in the view's order. A selected row that
@@ -798,12 +803,14 @@ Engine := [].{
 	RowGestures(ctx, k, v) :: { g : Core.RowGestures(ctx, k, v) }
 
 	## What the user did on a list. `Only`, `Toggle` and `Extend` are a click,
-	## alone, with the key that adds one row, and with Shift. `Step` moves by
+	## alone, with the key that adds one row, and with Shift. `ToggleAlone` is
+	## `Toggle` in a list that selects one row at a time: the others leave.
+	## `Step` moves by
 	## that many rows that can be selected, up if `by` is negative, and stops
 	## at the ends of the list. `Activate` opens a row: the one at a place, or
 	## for Return the one that the user selected last. A place counts from 0
 	## in the view's order, also outside the window.
-	Gesture : [Only(U64), Toggle(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
 
 	## A gesture as the page sends it: with a number, which comes back in the
 	## answer, and the order that it saw, as in [AskedRanges].
