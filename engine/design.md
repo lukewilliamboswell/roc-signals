@@ -513,9 +513,17 @@ table. `selectable_ordered_table` is the same for an ordered table.
     keeps how far around the range nothing else is selected (`clear`), until
     the selection, the order or the table changes, so a run of headings is read
     once and not at every step.
-  - *Rows that are apart.* A step that extends from a row which the user has just
-    taken out leaves it out and starts another range at the next row, so the
-    keyboard can select rows that are apart, as a Command-click can.
+  - *What AppKit does.* The rules are those of an `NSTableView`, whose answers to
+    the same clicks and keys are the fixed cases of `selection-gestures`
+    (`appkit-selection.tsv`, written by `AppKitSelection.swift`). A step that
+    extends moves one edge of a block of selected rows and drops no other row: a
+    block that it meets joins the range. A range from the anchor to a clicked row
+    takes the place of the blocks at its two ends. After `Toggle` took a row out,
+    or after `Everything`, a step goes on from the last block, or from the first
+    if the range had gone up.
+  - *Rows that are apart.* AppKit has no key that takes a row out. After
+    `ToggleFocus` did, a step that extends leaves the row out and starts another
+    range at the next row, so the keyboard can select rows that are apart.
   - *Everything* replaces the selection with the rows that the query shows. A
     row that a search hides leaves it, so what a person sees selected after it is
     all that is selected.

@@ -1,4 +1,5 @@
 import engine.Core
+import "appkit-selection.tsv" as appkit : Str
 import engine.Engine
 import engine.Gestures
 import engine.OrderedTableCore exposing [OrderedTable]
@@ -71,7 +72,11 @@ hides = |query| |key, _| query == 0 or key % (query + 1) != 0
 ## `stands` says that nothing but gestures has changed the selection since the
 ## anchor and the focus were set. A range then goes on from the one before:
 ## a heading in it that an edit made an ordinary row stays unselected.
-Model : { chosen : List(U64), anchor : Try(U64, [None]), focus : Try({ key : U64, place : U64, picked : Bool }, [None]), order : U64, stands : Bool }
+Model : { chosen : List(U64), anchor : Try(U64, [None]), focus : Try({ key : U64, place : U64, was : Was }, [None]), order : U64, stands : Bool }
+
+## What the last gesture did at the focus: selected the row, took it out from
+## the keyboard, or left the next step to the first or last block.
+Was : [At, Out, Beside([First, Last])]
 
 ## What a list shows: its keys in order, and which can't be selected.
 Shown : { keys : List(U64), headings : List(U64) }
@@ -117,19 +122,27 @@ last_block = |shown, chosen| {
 key_at : Shown, U64 -> U64
 key_at = |{ keys, .. }, place| keys.get(place) ?? crash "selection-gestures: no row at ${place.to_str()}"
 
-focus_at : Shown, U64, Bool -> Try({ key : U64, place : U64, picked : Bool }, [None])
-focus_at = |shown, place, picked| Ok({ key: key_at(shown, place), place, picked })
+focus_at : Shown, U64, Was -> Try({ key : U64, place : U64, was : Was }, [None])
+focus_at = |shown, place, was| Ok({ key: key_at(shown, place), place, was })
 
 extend_to : Model, Shown, U64, U64 -> { model : Model, place : [At(U64), NoPlace] }
 extend_to = |model, shown, order, place| {
-	from = match model.anchor {
-		Ok(key) if model.order == order and model.chosen.contains(key) => place_in(shown.keys, key) ?? crash "selection-gestures: the anchor isn't shown"
-		_ => last_block(shown, model.chosen).map_ok(|{ first, .. }| first) ?? place
+	places = chosen_places(shown, model.chosen)
+	last = places.last()
+	near = match (model.anchor, model.focus) {
+		(Ok(key), Ok(_)) if model.order == order => if (model.chosen.contains(key)) place_in(shown.keys, key).map_err(|_| ListWasEmpty) else last
+		(Err(None), Ok({ place: out, .. })) if model.order == order => match places.keep_if(|at| at > out).first() {
+			Ok(at) => Ok(at)
+			Err(_) => last
+		}
+		_ => last
 	}
+	first = shown.keys.find_first_index(|key| !shown.headings.contains(key)) ?? place
+	from = near ?? first
 	between = |a, b| (U64.min(a, b)).until(U64.max(a, b) + 1).fold([], |out, at| out.append(at))
 	range = between(from, place)
 	old = match (model.anchor, model.focus) {
-		(Ok(key), Ok(focus)) if model.order == order and model.stands and model.chosen.contains(key) => between(from, focus.place)
+		(Ok(key), Ok(focus)) if model.order == order and model.stands and focus.was == At and model.chosen.contains(key) => between(from, focus.place)
 		_ => []
 	}
 	# A row of the old range that isn't selected now is one that an edit made
@@ -139,13 +152,89 @@ extend_to = |model, shown, order, place| {
 	gone = block(as_was, model.chosen, from).concat(block(as_was, model.chosen, place)).map(|at| key_at(shown, at))
 	put = range.keep_if(|at| chosen_at(as_was, model.chosen, at) != Heading).map(|at| key_at(shown, at))
 	chosen = model.chosen.drop_if(|key| gone.contains(key) or put.contains(key)).concat(put)
-	{ model: { chosen, anchor: Ok(key_at(shown, from)), focus: focus_at(shown, place, True), order, stands: True }, place: At(place) }
+	{ model: { chosen, anchor: Ok(key_at(shown, from)), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
 }
 
 only_at : Model, Shown, U64, U64 -> { model : Model, place : [At(U64), NoPlace] }
 only_at = |_, shown, order, place| {
 	key = key_at(shown, place)
-	{ model: { chosen: [key], anchor: Ok(key), focus: focus_at(shown, place, True), order, stands: True }, place: At(place) }
+	{ model: { chosen: [key], anchor: Ok(key), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
+}
+
+chosen_places : Shown, List(U64) -> List(U64)
+chosen_places = |shown, chosen| (0.U64).until(shown.keys.len()).fold([], |out, place| if (chosen_at(shown, chosen, place) == Selected) out.append(place) else out)
+
+## A step that extends, over the rows that can be selected and nothing else:
+## `at` counts only those. The rows between the anchor and the focus follow the
+## focus, and every other row stays as it is.
+stretched : Model, Shown, U64, I64 -> { model : Model, place : [At(U64), NoPlace] }
+stretched = |model, shown, order, by| {
+	rows = shown.keys.drop_if(|key| shown.headings.contains(key))
+	end = rows.len().to_i64_wrap() - 1
+	name = |at| rows.get(at.to_u64_wrap()) ?? crash "selection-gestures: no row at ${at.to_str()} that can be selected"
+	is_on = |chosen, at| at >= 0 and at <= end and chosen.contains(name(at))
+	edge = |chosen, at, way| {
+		var $at = at
+		while is_on(chosen, $at + way) {
+			$at = $at + way
+		}
+		$at
+	}
+	way = if (by < 0) -1 else 1
+	limit = |at| I64.max(0, I64.min(end, at))
+	hop = |at| if (by > end) end else if (by < 0 - end) 0 else limit(at + by)
+	within = |at, a, b| at >= I64.min(a, b) and at <= I64.max(a, b)
+	all = (0.I64).until(end + 1).fold([], |out, at| out.append(at))
+	settle = |chosen, anchor, focus, wanted| {
+		more = wanted == anchor and by.abs_diff(0) > focus.abs_diff(anchor)
+		start = if (focus != anchor and (more or (focus > anchor and wanted < anchor) or (focus < anchor and wanted > anchor))) focus else anchor
+		goal = if (!within(wanted, anchor, focus) and is_on(chosen, wanted)) edge(chosen, wanted, way) else wanted
+		left = all.keep_if(|at| within(at, anchor, focus) and !within(at, start, goal)).map(name)
+		come = all.keep_if(|at| within(at, start, goal) and !within(at, anchor, focus)).map(name)
+		kept = chosen.drop_if(|key| left.contains(key) or come.contains(key)).concat(come)
+		place = place_in(shown.keys, name(goal)) ?? crash "selection-gestures: a row isn't shown"
+		{ model: { chosen: kept, anchor: Ok(name(start)), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
+	}
+	ons = all.keep_if(|at| is_on(model.chosen, at))
+	from_block = |which| match if (which == First) ons.first() else ons.last() {
+		Err(_) => match walk_to(shown, step_from(model, shown, order), by) {
+			Err(None) => { model, place: NoPlace }
+			Ok(place) => {
+				key = key_at(shown, place)
+				{ model: { chosen: model.chosen.append(key), anchor: Ok(key), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
+			}
+		}
+		Ok(focus) => settle(model.chosen, edge(model.chosen, focus, if (which == First) 1 else -1), focus, hop(focus))
+	}
+	match model.focus {
+		Ok({ was: Beside(which), .. }) => from_block(if (model.order == order) which else Last)
+		Ok({ key, was, .. }) if model.order == order and shown.keys.contains(key) and !shown.headings.contains(key) and (was == Out or model.chosen.contains(key)) and !(was == Out and model.chosen.contains(key)) => {
+			at = (place_in(rows, key) ?? crash "selection-gestures: the focus isn't shown").to_i64_wrap()
+			next = at + way
+			if was == Out {
+				if next < 0 or next > end {
+					{ model, place: NoPlace }
+				} else if is_on(model.chosen, next) {
+					far = edge(model.chosen, next, way)
+					settle(model.chosen, next, far, hop(far))
+				} else {
+					chosen = model.chosen.append(name(next))
+					far = edge(chosen, next, way)
+					settle(chosen, next, far, if (way > 0) I64.max(far, hop(at)) else I64.min(far, hop(at)))
+				}
+			} else {
+				anchor = match model.anchor {
+					Ok(other) if model.stands and model.chosen.contains(other) => (place_in(rows, other) ?? at.to_u64_wrap()).to_i64_wrap()
+					_ => at
+				}
+				low = edge(model.chosen, I64.min(anchor, at), -1)
+				high = edge(model.chosen, I64.max(anchor, at), 1)
+				down = if (anchor != at) anchor < at else if ((low == at) == (high == at)) way > 0 else high == at
+				if (down) settle(model.chosen, low, high, hop(high)) else settle(model.chosen, high, low, hop(low))
+			}
+		}
+		_ => from_block(Last)
+	}
 }
 
 ## Where a step comes out, one row at a time.
@@ -168,26 +257,19 @@ walk_to = |shown, start, by| {
 	}
 }
 
-step_from : Model, Shown, U64, Bool -> [Row(U64), Gap(U64), Edge]
-step_from = |model, shown, order, extend| {
-	block_or = |otherwise| last_block(shown, model.chosen).map_ok(|{ last, .. }| Row(last)) ?? otherwise
+step_from : Model, Shown, U64 -> [Row(U64), Gap(U64), Edge]
+step_from = |model, shown, order| {
+	places = chosen_places(shown, model.chosen)
+	last = places.last().map_ok(|at| Row(at)) ?? Edge
 	match model.focus {
-		Err(None) => block_or(Edge)
+		Err(None) => last
 		# The user knows a row by what it says, so a row that the app set again
 		# is the same row, and one that is gone leaves its place.
-		Ok({ key, place, picked }) => {
-			match place_in(shown.keys, key) {
-				Err(_) => if (extend) block_or(Gap(place)) else Gap(place)
-				Ok(at) => if shown.headings.contains(key) {
-					Gap(at)
-				} else if extend and model.order != order {
-					block_or(Row(at))
-				} else if picked and !model.chosen.contains(key) {
-					block_or(Edge)
-				} else {
-					Row(at)
-				}
-			}
+		Ok({ key, place, was }) => match (was, place_in(shown.keys, key)) {
+			(Beside(First), _) if model.order == order => places.first().map_ok(|at| Row(at)) ?? Edge
+			(Beside(_), _) => last
+			(_, Err(_)) => Gap(place)
+			(_, Ok(at)) => if (shown.headings.contains(key)) Gap(at) else if (was == At and !model.chosen.contains(key)) last else Row(at)
 		}
 	}
 }
@@ -201,13 +283,13 @@ gestured = |model, gesture, shown, order| {
 		Everything => {
 			chosen = shown.keys.drop_if(|key| shown.headings.contains(key))
 			same = chosen.len() == model.chosen.len() and chosen.all(|key| model.chosen.contains(key))
-			{ model: { ..model, stands: model.stands and same, chosen }, place: NoPlace }
+			{ model: { ..model, stands: model.stands and same, chosen, focus: model.focus.map_ok(|focus| { ..focus, was: Beside(Last) }) }, place: NoPlace }
 		}
 		Activate(Focus) => still
 		Only(place) | Activate(At(place)) => if (can(place)) only_at(model, shown, order, place) else still
 		ToggleFocus => {
 			at_focus = match model.focus {
-				Ok({ key, picked, .. }) if (!picked or model.chosen.contains(key)) => place_in(shown.keys, key).map_err(|_| None)
+				Ok({ key, was, .. }) if (was != At or model.chosen.contains(key)) => place_in(shown.keys, key).map_err(|_| None)
 				_ => Err(None)
 			}
 			place = match at_focus {
@@ -215,7 +297,11 @@ gestured = |model, gesture, shown, order| {
 				Err(_) => last_block(shown, model.chosen).map_ok(|{ last, .. }| last)
 			}
 			match place {
-				Ok(at) => gestured(model, Toggle(at), shown, order)
+				Ok(at) => {
+					done = gestured(model, Toggle(at), shown, order)
+					left = !done.model.chosen.contains(key_at(shown, at))
+					{ ..done, model: { ..done.model, focus: focus_at(shown, at, if (left) Out else At) } }
+				}
 				Err(_) => still
 			}
 		}
@@ -224,26 +310,19 @@ gestured = |model, gesture, shown, order| {
 		Toggle(place) => if (!can(place)) still else {
 			key = key_at(shown, place)
 			held = model.chosen.contains(key)
-			chosen = if (held) model.chosen.drop_if(|other| other == key) else model.chosen.append(key)
-			{ model: { chosen, anchor: if (held) Err(None) else Ok(key), focus: focus_at(shown, place, !held), order, stands: True }, place: At(place) }
-		}
-		Step({ by, extend }) => match walk_to(shown, step_from(model, shown, order, extend), by) {
-			Err(None) => still
-			Ok(place) => {
-				# A row that the user took out and is still at stays out.
-				apart = match model.focus {
-					Ok({ key, picked, .. }) => !picked and model.order == order and shown.keys.contains(key) and !shown.headings.contains(key) and !model.chosen.contains(key)
-					Err(None) => False
-				}
-				key = key_at(shown, place)
-				if !extend {
-					only_at(model, shown, order, place)
-				} else if apart {
-					{ model: { chosen: if (model.chosen.contains(key)) model.chosen else model.chosen.append(key), anchor: Ok(key), focus: focus_at(shown, place, True), order, stands: True }, place: At(place) }
-				} else {
-					extend_to(model, shown, order, place)
-				}
+			side = match (model.anchor, model.focus) {
+				(_, Ok({ was: Beside(which), .. })) if model.order == order => which
+				(Ok(anchor), Ok(focus)) if model.order == order and focus.key != key and focus.place < (place_in(shown.keys, anchor) ?? 0) => First
+				_ => Last
 			}
+			chosen = if (held) model.chosen.drop_if(|other| other == key) else model.chosen.append(key)
+			{ model: { chosen, anchor: if (held) Err(None) else Ok(key), focus: focus_at(shown, place, if (held) Beside(side) else At), order, stands: True }, place: At(place) }
+		}
+		Step({ by: 0, .. }) => still
+		Step({ by, extend: True }) => stretched(model, shown, order, by)
+		Step({ by, extend: False }) => match walk_to(shown, step_from(model, shown, order), by) {
+			Err(None) => still
+			Ok(place) => only_at(model, shown, order, place)
 		}
 	}
 }
@@ -846,7 +925,16 @@ sessions = {
 		{ name: "a row taken out is no anchor when the app chooses it again", rows: short, acts: [Send(Only(3)), Send(Toggle(3)), Ask(Select([3, 8])), Send(Extend(5))], chosen: [3, 5, 6, 7, 8] },
 		{ name: "the keyboard selects rows that are apart", rows: short, acts: [Send(Only(1)), stretch(1), Send(ToggleFocus), stretch(1)], chosen: [1, 3] },
 		{ name: "the keyboard goes on with a range that is apart", rows: short, acts: [Send(Only(1)), stretch(1), Send(ToggleFocus), stretch(1), stretch(2)], chosen: [1, 3, 4, 5] },
-		{ name: "the keyboard goes on from a selected row beside one taken out", rows: short, acts: [Send(Only(1)), Send(Extend(3)), Send(Toggle(2)), stretch(1), stretch(1)], chosen: [1, 3, 4] },
+		{ name: "a row taken out at the end stays out", rows: short, acts: [Send(Only(10)), stretch(1), Send(ToggleFocus), stretch(1)], chosen: [10] },
+		{ name: "a row taken out at the top stays out", rows: short, acts: [Send(Only(1)), stretch(-1), Send(ToggleFocus), stretch(-1)], chosen: [1] },
+		{ name: "a long step beside a row taken out", rows: short, acts: [Send(Only(1)), stretch(1), Send(ToggleFocus), stretch(4)], chosen: [1, 3, 4, 5, 6] },
+		{ name: "a step to the end beside a row taken out", rows: short, acts: [Send(Only(1)), stretch(1), Send(ToggleFocus), stretch(I64.highest)], chosen: [1].concat(from_to(3, 11)) },
+		{ name: "a step from a row taken out goes on above its block", rows: short, acts: [Send(Only(1)), Send(Extend(5)), Send(ToggleFocus), stretch(-1)], chosen: from_to(0, 4) },
+		{ name: "a step from a row taken out goes on below its block", rows: short, acts: [Send(Only(6)), Send(Extend(8)), Send(Toggle(5)), Send(ToggleFocus), stretch(1)], chosen: from_to(6, 9) },
+		{ name: "a range where a search hides every selected row", rows: short, acts: [Send(Only(4)), Query(1), Send(Extend(1))], chosen: [1, 3, 4] },
+		{ name: "a step of no rows after a row was taken out", rows: short, acts: [Send(Only(1)), Send(Extend(3)), Send(ToggleFocus), stretch(0)], chosen: [1, 2] },
+		{ name: "a step after the app took everything out", rows: short, acts: [Send(Only(3)), Ask(Remove([3])), stretch(1)], chosen: [0] },
+		{ name: "everything in a search without a match", rows: numbered(1, no_headings), acts: [Send(Only(0)), Query(1), Send(Everything)], chosen: [] },
 		{ name: "everything in a search leaves out what it hides", rows: short, acts: [Send(Only(4)), Query(1), Send(Everything)], chosen: [1, 3, 5, 7, 9, 11] },
 		{ name: "a range over the rows that are chosen already", rows: short, acts: [Send(Only(3)), Send(Extend(5)), Ask(Add([5])), Send(Extend(5))], chosen: from_to(3, 5) },
 	]
@@ -905,6 +993,73 @@ old_order = |kind| {
 	}
 }
 
+## What AppKit's own table selects after each click and key press, from
+## `AppKitSelection.swift`. Each line of the file is a name, how many rows there
+## are, and each act with the rows selected after it.
+as_appkit : Kind(tb, vw) -> {}
+as_appkit = |kind| for line in appkit.split_on("\n").keep_if(|text| !text.is_empty()) {
+	match line.split_on("\t") {
+		[name, count, .. as rest] => {
+			{ table, view } = (kind.start)(numbered(number(count), no_headings))
+			blank = { chosen: [], anchor: Err(None), focus: Err(None), order: 1, stands: True }
+			var $list = { table, view, order: 1, query: 0, picks: SelectionCore.Picks.none((kind.rows_of)(table)), model: blank }
+			var $left = rest
+			var $past = ""
+			while !$left.is_empty() {
+				match $left {
+					[does_, shows, .. as more] => {
+						$past = "${$past} ${does_}"
+						$list = step(kind, $list, appkit_act(does_)).list
+						wanted = match ours.find_first(|other| other.name == name and other.after == $past.trim()) {
+							Ok({ selects, .. }) => selects
+							Err(_) => if (shows.is_empty()) [] else numbers_of(shows)
+						}
+						if in_order($list.model.chosen) != in_order(wanted) {
+							crash "selection-gestures: ${name}: after${$past} the rows are ${Str.inspect(in_order($list.model.chosen))} and not ${Str.inspect(wanted)}"
+						}
+						$left = more
+					}
+					_ => crash "selection-gestures: ${line} has an act without rows"
+				}
+			}
+		}
+		_ => crash "selection-gestures: ${line} is no session"
+	}
+}
+
+## Where a list differs from AppKit's table on purpose. When a click joins two
+## blocks, AppKit lets the next key press change nothing. Here every press moves
+## the edge.
+ours : List({ name : Str, after : Str, selects : List(U64) })
+ours = [
+	{ name: "shift-click into a block then up", after: "click 6 shift-click 8 command-click 3 shift-click 5 shift-up", selects: from_to(3, 7) },
+	{ name: "shift-click 5 beside block then down", after: "click 6 shift-click 8 command-click 3 shift-click 5 shift-down", selects: from_to(3, 9) },
+	{ name: "fills a gap, up", after: "click 3 command-click 5 command-click 4 shift-up", selects: from_to(2, 5) },
+	{ name: "fills a gap, down", after: "click 3 command-click 5 command-click 4 shift-down", selects: from_to(3, 6) },
+]
+
+in_order : List(U64) -> List(U64)
+in_order = |keys| keys.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
+
+number : Str -> U64
+number = |text| U64.from_str(text) ?? crash "selection-gestures: ${text} is no number"
+
+appkit_act : Str -> Act
+appkit_act = |text| match text.split_on(" ") {
+	["click", row] => Send(Only(number(row)))
+	["command-click", row] => Send(Toggle(number(row)))
+	["shift-click", row] => Send(Extend(number(row)))
+	["down"] => go(1)
+	["up"] => go(-1)
+	["shift-down"] => stretch(1)
+	["shift-up"] => stretch(-1)
+	["shift-option-down"] => stretch(I64.highest)
+	["shift-option-up"] => stretch(-I64.highest)
+	["select-all"] => Send(Everything)
+	["app", .. as rows] => Ask(Select(rows.map(number)))
+	_ => crash "selection-gestures: no act is called ${text}"
+}
+
 ## An app that allows three rows. A range of five leaves three, the page never
 ## draws a fourth, and the next range starts at a selected row.
 limited : [OfSorted, OfOrdered] -> {}
@@ -952,6 +1107,8 @@ test! : Input => Fuzz.Outcome
 test! = |{ events, seed, length }| {
 	# A session with no event is the one that tries what each rule is for.
 	if events.is_empty() and length == 0 {
+		as_appkit(sorted)
+		as_appkit(ordered)
 		directed(sorted, OfSorted)
 		directed(ordered, OfOrdered)
 		two_lists(sorted)

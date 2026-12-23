@@ -42,14 +42,16 @@ SelectionCore := [].{
 	## selected is.
 	##
 	## Both rows are known by their keys: a row that an app sets again with
-	## the same key is the same row. `picked` is whether the gesture left the
-	## row at the focus selected.
+	## the same key is the same row. `was` says what the gesture did with the row
+	## at the focus: `At` selected it, `Out` took it out from the keyboard, and
+	## after `Beside` a step goes on from the first or the last block of selected
+	## rows, not from the focus.
 	##
 	## `clear` says how far around the range the gesture found or left no other
 	## selected row: from the place `from` up to `to`, while the table is at
 	## `table`. The rows at its ends can be selected and aren't, or the list
 	## ends there. An end that the range itself has reached says nothing.
-	Ends(k) : [NoEnds, Ends({ list : List(U32), order : U64, version : U64, clear : { from : U64, to : U64, table : U64 }, anchor : [NoAnchor, Anchor({ key : k, place : U64 })], focus : { key : k, place : U64, picked : Bool } })]
+	Ends(k) : [NoEnds, Ends({ list : List(U32), order : U64, version : U64, clear : { from : U64, to : U64, table : U64 }, anchor : [NoAnchor, Anchor({ key : k, place : U64 })], focus : { key : k, place : U64, was : [At, Out, Beside([First, Last])] } })]
 
 	## What the cell of a selection holds: the selected rows, what was asked
 	## and waits for the end of the turn, newest first, and what the turn

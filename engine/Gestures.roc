@@ -57,21 +57,30 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 		after = done(picks.ask(Select(keys)), list_, selectable)
 		# The same rows are selected if there are as many, and none is new.
 		same = after.selected().len() == before and done(picks.ask(Add(keys)), list_, selectable).selected().len() == before
-		{ picks: if (same) picks else after, place: NoPlace, opens: NoRow }
+		kept = if (same) picks else after
+		# A Shift-click still starts where it did, and a step moves the end.
+		ends = match picks.ends_of() {
+			Ends({ list: of, order: seen, version, clear, anchor, focus }) if of == where_.list => Ends({ list: of, order: seen, version, clear, anchor, focus: { ..focus, was: Beside(Last) } })
+			_ => NoEnds
+		}
+		{ picks: kept.with_ends(ends), place: NoPlace, opens: NoRow }
 	}
 	Only(place) => only(picks, place, where_, list_, selectable)
 	Toggle(place) => toggled(picks, place, where_, list_, selectable)
 	ToggleFocus => match focus_place(picks, where_, list_, selectable) {
-		Ok(place) => toggled(picks, place, where_, list_, selectable)
+		Ok(place) => match row_at(place, picks, list_, selectable) {
+			Ok({ key, state: Selected }) => taken_out(picks, { key, place }, Out, where_, list_, selectable)
+			_ => begun(picks, place, where_, list_, selectable)
+		}
 		Err(_) => { picks, place: NoPlace, opens: NoRow }
 	}
 	ToggleAlone(place) => match row_at(place, picks, list_, selectable) {
-		Ok({ key, state: Selected }) => taken_out(picks, { key, place }, where_, list_, selectable)
+		Ok({ state: Selected, .. }) => toggled(picks, place, where_, list_, selectable)
 		_ => only(picks, place, where_, list_, selectable)
 	}
 	Extend(place) => match row_at(place, picks, list_, selectable) {
 		Ok({ state: Heading, .. }) => { picks, place: NoPlace, opens: NoRow }
-		Ok(_) => extended(picks, place, where_, list_, selectable)
+		Ok(_) => clicked(picks, place, where_, list_, selectable)
 		Err(_) => { picks, place: NoPlace, opens: NoRow }
 	}
 	Activate(At(place)) => match row_at(place, picks, list_, selectable) {
@@ -82,7 +91,7 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 	Activate(Focus) => {
 		at_focus = match picks.ends_of() {
 			Ends({ list: of, focus, .. }) if of == where_.list and picks.holds(rows_of(list_), focus.key) and place_of(list_, focus.key).is_ok() => Row(focus.key)
-			_ => match last_block(picks, list_, selectable) {
+			_ => match block_at(Last, picks, list_, selectable) {
 				Ok({ last, .. }) => match row_at(last, picks, list_, selectable) {
 					Ok({ key, .. }) => Row(key)
 					Err(_) => NoRow
@@ -92,18 +101,11 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 		}
 		{ picks, place: NoPlace, opens: at_focus }
 	}
-	Step({ by, extend }) => {
-		from = started(picks, extend, where_, list_, selectable)
-		match stepped(from, by, picks, list_, selectable) {
-			Err(_) => { picks, place: NoPlace, opens: NoRow }
-			Ok(place) => if !extend {
-				only(picks, place, where_, list_, selectable)
-			} else if goes_apart(picks, where_, list_, selectable) {
-				begun(picks, place, where_, list_, selectable)
-			} else {
-				extended(picks, place, where_, list_, selectable)
-			}
-		}
+	Step({ by: 0, .. }) => { picks, place: NoPlace, opens: NoRow }
+	Step({ by, extend: True }) => grown(picks, by, where_, list_, selectable)
+	Step({ by, extend: False }) => match stepped(started(picks, where_, list_, selectable), by, picks, list_, selectable) {
+		Err(_) => { picks, place: NoPlace, opens: NoRow }
+		Ok(place) => only(picks, place, where_, list_, selectable)
 	}
 }
 
@@ -158,18 +160,17 @@ row_at = |place, picks, list_, selectable| match keys_at(list_, [{ start: place,
 toggled : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 toggled = |picks, place, where_, list_, selectable| match row_at(place, picks, list_, selectable) {
-	Ok({ key, state: Selected }) => taken_out(picks, { key, place }, where_, list_, selectable)
+	Ok({ key, state: Selected }) => {
+		# A range that went up goes on at the first block while it keeps the row
+		# at its top, and any other at the last.
+		block = match picks.ends_of() {
+			Ends({ list: of, order: seen, focus: { was: Beside(way), .. }, .. }) if of == where_.list and seen == where_.order => way
+			Ends({ list: of, order: seen, anchor: Anchor(anchor), focus, .. }) if of == where_.list and seen == where_.order and focus.place < anchor.place and focus.place != place => First
+			_ => Last
+		}
+		taken_out(picks, { key, place }, Beside(block), where_, list_, selectable)
+	}
 	_ => begun(picks, place, where_, list_, selectable)
-}
-
-## Whether the user took the row at the focus out and hasn't gone on since. A
-## step that extends then leaves it out and starts another range beside it, so
-## that the keyboard can select rows that are apart.
-goes_apart : SelectionCore.Picks(k), { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Bool
-	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
-goes_apart = |picks, { list, order }, list_, selectable| match picks.ends_of() {
-	Ends({ list: of, order: seen, focus, .. }) => !focus.picked and of == list and seen == order and place_of(list_, focus.key).is_ok() and state_of(picks, rows_of(list_), selectable, focus.key) == Free
-	NoEnds => False
 }
 
 ## A range starts at a row, beside the rows that are selected already.
@@ -180,7 +181,7 @@ begun = |picks, place, { list, order }, list_, selectable| match row_at(place, p
 		after = if (state == Selected) picks else done(picks.ask(Add([key])), list_, selectable)
 		# The rows beside it can be selected already.
 		clear = { from: place, to: place, table: TableCore.version(rows_of(list_)) }
-		{ picks: after.with_ends(Ends({ list, order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, picked: True } })), place: At(place), opens: NoRow }
+		{ picks: after.with_ends(Ends({ list, order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, was: At } })), place: At(place), opens: NoRow }
 	}
 	_ => { picks, place: NoPlace, opens: NoRow }
 }
@@ -192,23 +193,30 @@ focus_place : SelectionCore.Picks(k), { list : List(U32), order : U64 }, Gesture
 focus_place = |picks, where_, list_, selectable| {
 	at_focus = match picks.ends_of() {
 		Ends({ list: of, focus, .. }) if of == where_.list => match place_of(list_, focus.key) {
-			Ok(place) if !focus.picked or picks.holds(rows_of(list_), focus.key) => Ok(place)
+			Ok(place) if focus.was != At or picks.holds(rows_of(list_), focus.key) => Ok(place)
 			_ => Err(NoPlace)
 		}
 		_ => Err(NoPlace)
 	}
 	match at_focus {
 		Ok(place) => Ok(place)
-		Err(_) => last_block(picks, list_, selectable).map_ok(|{ last, .. }| last).map_err(|_| NoPlace)
+		Err(_) => block_at(Last, picks, list_, selectable).map_ok(|{ last, .. }| last).map_err(|_| NoPlace)
 	}
 }
 
-## A selected row leaves, and the next step starts at it.
-taken_out : SelectionCore.Picks(k), { key : k, place : U64 }, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+## A selected row leaves.
+taken_out : SelectionCore.Picks(k), { key : k, place : U64 }, [Out, Beside([First, Last])], { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
-taken_out = |picks, { key, place }, { list, order }, list_, selectable| {
+taken_out = |picks, { key, place }, was, { list, order }, list_, selectable| {
 	after = done(picks.ask(Remove([key])), list_, selectable)
-	focus = { key, place, picked: False }
+	focus = {
+		key,
+		place,
+		was: match was {
+			Out => Out
+			Beside(way) => Beside(way)
+		},
+	}
 	clear = { from: place, to: place, table: TableCore.version(rows_of(list_)) }
 	{ picks: after.with_ends(Ends({ list, order, version: after.version_of(), clear, anchor: NoAnchor, focus })), place: At(place), opens: NoRow }
 }
@@ -221,7 +229,7 @@ only = |picks, place, { list, order }, list_, selectable| match row_at(place, pi
 		alone = state == Selected and picks.selected().len() == 1
 		after = if (alone) picks else done(picks.ask(Select([key])), list_, selectable)
 		clear = { from: 0, to: length(list_), table: TableCore.version(rows_of(list_)) }
-		ends = Ends({ list, order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, picked: True } })
+		ends = Ends({ list, order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, was: At } })
 		{ picks: after.with_ends(ends), place: At(place), opens: NoRow }
 	}
 }
@@ -287,35 +295,61 @@ window_of = |at, way, look, total| match way {
 	}
 }
 
-## Where the block that is last in the list starts and ends.
-last_block : SelectionCore.Picks(k), Gestures.Listing(k, v, s), (k, v -> Bool) -> Try({ first : U64, last : U64 }, [NothingShown])
+## The places of the selected rows, while they are few.
+places_of : SelectionCore.Picks(k), Gestures.Listing(k, v, s) -> [Places(List(U64)), Lots]
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
-last_block = |picks, list_, selectable| {
-	last = match picks.few_of() {
-		Few(keys) => {
-			table = rows_of(list_)
-			var $most = Err(NothingShown)
-			for key in keys {
-				if picks.holds(table, key) {
-					match (place_of(list_, key), $most) {
-						(Ok(place), Ok(most)) if place <= most => {}
-						(Ok(place), _) => {
-							$most = Ok(place)
-						}
-						_ => {}
+places_of = |picks, list_| match picks.few_of() {
+	Few(keys) => {
+		table = rows_of(list_)
+		Places(
+			keys.fold(
+				[],
+				|out, key| if (picks.holds(table, key)) (
+					match place_of(list_, key) {
+						Ok(place) => out.append(place)
+						Err(_) => out
 					}
-				}
-			}
-			$most
-		}
+				) else out,
+			),
+		)
+	}
+	Lots => Lots
+}
+
+## Where the first or the last block of selected rows starts and ends.
+block_at : [First, Last], SelectionCore.Picks(k), Gestures.Listing(k, v, s), (k, v -> Bool) -> Try({ first : U64, last : U64 }, [NothingShown])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+block_at = |which, picks, list_, selectable| {
+	edge = match places_of(picks, list_) {
+		Places([]) => Err(NothingShown)
+		Places([one, .. as more]) => Ok(more.fold(one, if (which == First) U64.min else U64.max))
 		Lots => {
 			total = length(list_)
-			if (total == 0) Err(NothingShown) else next_of(total - 1, Up, 1, [Selected], picks, list_, selectable).map_ok(|{ place, .. }| place).map_err(|_| NothingShown)
+			(start, way) = if (which == First) (0, Down) else (total - U64.min(1, total), Up)
+			next_of(start, way, 1, [Selected], picks, list_, selectable).map_ok(|{ place, .. }| place).map_err(|_| NothingShown)
 		}
 	}
-	match last {
-		Err(_) => Err(NothingShown)
-		Ok(place) => Ok({ first: run_from(place, Up, picks, list_, selectable).last, last: place })
+	far = |place, way| run_from(place, way, picks, list_, selectable).last
+	edge.map_ok(|place| if (which == First) { first: place, last: far(place, Down) } else { first: far(place, Up), last: place })
+}
+
+## The selected row that is nearest below a place, or else nearest above it.
+nearest : U64, SelectionCore.Picks(k), Gestures.Listing(k, v, s), (k, v -> Bool) -> Try(U64, [NothingShown])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+nearest = |place, picks, list_, selectable| match places_of(picks, list_) {
+	Places(places) => match places.keep_if(|at| at > place) {
+		[one, .. as more] => Ok(more.fold(one, U64.min))
+		[] => match places {
+			[one, .. as more] => Ok(more.fold(one, U64.max))
+			[] => Err(NothingShown)
+		}
+	}
+	Lots => {
+		from = |at, way| next_of(at, way, 1, [Selected], picks, list_, selectable).map_ok(|found| found.place).map_err(|_| NothingShown)
+		match from(place + 1, Down) {
+			Ok(at) => Ok(at)
+			Err(_) => from(place, Up)
+		}
 	}
 }
 
@@ -358,27 +392,24 @@ next_of = |place, way, count, wanted, picks, list_, selectable| {
 ## gone, or at the end of the list that it goes away from.
 Start : [Row(U64), Gap(U64), Edge]
 
-started : SelectionCore.Picks(k), Bool, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Start
+started : SelectionCore.Picks(k), { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Start
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
-started = |picks, extend, { list, order }, list_, selectable| {
-	block = |otherwise| match last_block(picks, list_, selectable) {
-		Ok({ last, .. }) => Row(last)
-		Err(_) => otherwise
+started = |picks, { list, order }, list_, selectable| {
+	block = |which| match block_at(which, picks, list_, selectable) {
+		Ok({ first, last }) => Row(if (which == First) first else last)
+		Err(_) => Edge
 	}
 	match picks.ends_of() {
-		Ends({ list: of, order: seen, focus, .. }) if of == list => {
-			now = if (seen == order) Ok(focus.place) else place_of(list_, focus.key)
-			match now {
-				Ok(place) => match state_of(picks, rows_of(list_), selectable, focus.key) {
-					Heading => Gap(place)
-					_ if extend and seen != order => block(Row(place))
-					Free if focus.picked => block(Edge)
-					_ => Row(place)
-				}
-				Err(_) => if (extend) block(Gap(focus.place)) else Gap(focus.place)
+		Ends({ list: of, order: seen, focus: { was: Beside(which), .. }, .. }) if of == list => block(if (seen == order) which else Last)
+		Ends({ list: of, order: seen, focus, .. }) if of == list => match (if (seen == order) Ok(focus.place) else place_of(list_, focus.key)) {
+			Ok(place) => match state_of(picks, rows_of(list_), selectable, focus.key) {
+				Heading => Gap(place)
+				Free if focus.was == At => block(Last)
+				_ => Row(place)
 			}
+			Err(_) => Gap(focus.place)
 		}
-		_ => block(Edge)
+		_ => block(Last)
 	}
 }
 
@@ -410,67 +441,180 @@ stepped = |from, by, picks, list_, selectable| {
 	}
 }
 
-## The range from the anchor to `place`, in place of the blocks that hold
-## either. The rows of the last range that stay in this one are not touched,
-## if nothing else has changed the selection since.
-extended : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+## A range of selected rows, and how far around it no other row is selected.
+Span : { anchor : U64, focus : U64, clear : { from : U64, to : U64 } }
+
+alone : U64 -> Span
+alone = |place| { anchor: place, focus: place, clear: { from: place, to: place } }
+
+## A Shift-click makes a range from the anchor to `place`. Without one it starts
+## at the selected row nearest to the row just taken out, or at the last one, or
+## at the first row if none is selected.
+clicked : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
-extended = |picks, place, { list, order }, list_, selectable| {
-	table = rows_of(list_)
-	total = length(list_)
-	stamp = TableCore.version(table)
-	# The range to go on from, and how far around it no other row is selected.
-	(anchor_at, old, clear) = match picks.ends_of() {
-		Ends({ list: of, order: seen, version, clear: found, anchor: Anchor(anchor), focus }) if of == list and seen == order and picks.holds(table, anchor.key) => {
-			until = if (version == picks.version_of()) focus.place else anchor.place
-			range = { low: U64.min(anchor.place, until), high: U64.max(anchor.place, until) }
-			(anchor.place, Range(range), if (version == picks.version_of() and found.table == stamp) { from: found.from, to: found.to } else { from: range.low, to: range.high })
+clicked = |picks, place, where_, list_, selectable| {
+	last = || block_at(Last, picks, list_, selectable).map_ok(|block| alone(block.last))
+	range = match picks.ends_of() {
+		Ends({ list: of, order: seen, focus, anchor, .. }) if of == where_.list and seen == where_.order => match anchor {
+			Anchor(held) if picks.holds(rows_of(list_), held.key) => Ok(if (focus.was == At) (standing(picks, list_) ?? alone(held.place)) else alone(held.place))
+			Anchor(_) => last()
+			NoAnchor => nearest(focus.place, picks, list_, selectable).map_ok(alone)
 		}
-		_ => match last_block(picks, list_, selectable) {
-			Ok({ first, last }) => (first, Range({ low: first, high: last }), { from: first, to: last })
-			Err(_) => (place, NoRange, { from: 0, to: total })
+		_ => last()
+	}
+	match range {
+		Ok(from) => extended(picks, from, place, where_, list_, selectable)
+		Err(_) => match next_of(0, Down, 1, [Free], picks, list_, selectable) {
+			Ok({ place: first, .. }) => extended(begun(picks, first, where_, list_, selectable).picks, alone(first), place, where_, list_, selectable)
+			Err(_) => { picks, place: NoPlace, opens: NoRow }
 		}
 	}
+}
+
+## The range that the last gesture left, if nothing else has changed the
+## selection since.
+standing : SelectionCore.Picks(k), Gestures.Listing(k, v, s) -> Try(Span, [Changed])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+standing = |picks, list_| match picks.ends_of() {
+	Ends({ version, clear, anchor: Anchor(anchor), focus, .. }) if version == picks.version_of() => {
+		own = { from: U64.min(anchor.place, focus.place), to: U64.max(anchor.place, focus.place) }
+		Ok({ anchor: anchor.place, focus: focus.place, clear: if (clear.table == TableCore.version(rows_of(list_))) { from: clear.from, to: clear.to } else own })
+	}
+	_ => Err(Changed)
+}
+
+## A step that extends moves one edge of a block of selected rows. No other row
+## leaves the selection: a block that the range meets joins it.
+grown : SelectionCore.Picks(k), I64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+grown = |picks, by, where_, list_, selectable| {
+	still = { picks, place: NoPlace, opens: NoRow }
+	way = if (by < 0) Up else Down
+	onward = |from, steps| stepped(from, steps, picks, list_, selectable)
+	far = |place, to| run_from(place, to, picks, list_, selectable).last
+	at_block = |which, otherwise| match block_at(which, picks, list_, selectable) {
+		Ok({ first, last }) => {
+			range = if (which == First) { anchor: last, focus: first } else { anchor: first, focus: last }
+			moved({ anchor: range.anchor, focus: range.focus, clear: { from: first, to: last } }, range.focus, by, picks, where_, list_, selectable)
+		}
+		Err(_) => match onward(otherwise, by) {
+			Ok(place) => begun(picks, place, where_, list_, selectable)
+			Err(_) => still
+		}
+	}
+	match picks.ends_of() {
+		Ends({ list: of, order: seen, focus, .. }) if of == where_.list => {
+			now = if (seen == where_.order) Ok(focus.place) else place_of(list_, focus.key)
+			state = if (now.is_ok()) state_of(picks, rows_of(list_), selectable, focus.key) else Heading
+			match (focus.was, state) {
+				(Beside(which), _) => at_block(if (seen == where_.order) which else Last, Edge)
+				(At, Selected) if seen == where_.order => {
+					range = standing(picks, list_) ?? alone(focus.place)
+					low = U64.min(range.anchor, range.focus)
+					high = U64.max(range.anchor, range.focus)
+					first = if (low == 0 or range.clear.from < low) low else far(low, Up)
+					last = if (range.clear.to > high) high else far(high, Down)
+					# One row at an edge of its block moves that edge.
+					down = if low < high {
+						range.anchor < range.focus
+					} else match (first < low, last > high) {
+						(True, False) => Bool.True
+						(False, True) => Bool.False
+						_ => way == Down
+					}
+					clear = if (first == low and last == high) range.clear else { from: first, to: last }
+					moved(if (down) { anchor: first, focus: last, clear } else { anchor: last, focus: first, clear }, if (down) last else first, by, picks, where_, list_, selectable)
+				}
+				# The row that was taken out stays out, and the range starts beside it.
+				(Out, Free) if seen == where_.order => match onward(Row(focus.place), if (way == Up) -1 else 1) {
+					Ok(next) if next != focus.place => {
+						joined = begun(picks, next, where_, list_, selectable).picks
+						end = run_from(next, way, joined, list_, selectable).last
+						clear = { from: U64.min(next, end), to: U64.max(next, end) }
+						range = { anchor: next, focus: end, clear }
+						# A row that was selected already isn't what the user asked for.
+						was_there = row_at(next, picks, list_, selectable).map_ok(|{ state: found, .. }| found) == Ok(Selected)
+						moved(range, if (was_there) end else focus.place, by, joined, where_, list_, selectable)
+					}
+					_ => still
+				}
+				(At, Free) => at_block(Last, Edge)
+				_ => at_block(
+					Last,
+					match now {
+						Ok(place) => if (state == Heading) Gap(place) else Row(place)
+						Err(_) => Gap(focus.place)
+					},
+				)
+			}
+		}
+		_ => at_block(Last, Edge)
+	}
+}
+
+## Move the focus of a range `by` rows, counted from `start`. A step past the
+## anchor keeps the rows it goes over, so the other end becomes the anchor.
+moved : Span, U64, I64, SelectionCore.Picks(k), { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+moved = |{ anchor, focus, clear }, start, by, picks, where_, list_, selectable| match stepped(Row(start), by, picks, list_, selectable) {
+	Err(_) => { picks, place: NoPlace, opens: NoRow }
+	Ok(reached) => {
+		# The range can hold more than the step asks for.
+		place = if (start == focus) reached else if (by < 0) U64.min(reached, focus) else U64.max(reached, focus)
+		# At the end of the list a step can come out at the anchor and ask for more.
+		one_less = if (by < 0) by + 1 else by - 1
+		more = place == anchor and focus != anchor and one_less != 0 and stepped(Row(start), one_less, picks, list_, selectable) == Ok(anchor)
+		passes = more or (focus > anchor and place < anchor) or (focus < anchor and place > anchor)
+		range = if (passes) { anchor: focus, focus: anchor, clear } else { anchor, focus, clear }
+		outside = place < U64.min(anchor, focus) or place > U64.max(anchor, focus)
+		joins = outside and row_at(place, picks, list_, selectable).map_ok(|{ state, .. }| state) == Ok(Selected)
+		end = if (joins) run_from(place, if (by < 0) Up else Down, picks, list_, selectable).last else place
+		extended(picks, range, end, where_, list_, selectable)
+	}
+}
+
+## A range from its anchor to `place`, in place of the blocks that hold
+## either. The rows of the last range that stay in this one are not touched.
+extended : SelectionCore.Picks(k), Span, U64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, order }, list_, selectable| {
+	table = rows_of(list_)
+	stamp = TableCore.version(table)
 	low = U64.min(anchor_at, place)
 	high = U64.max(anchor_at, place)
 	outward = |at, way| run_from(at, way, picks, list_, selectable)
 	# What to take out: the rest of the blocks that hold an end of the old
 	# range or the new end, and the part of the old range that the new one
 	# leaves.
-	(taken, new, around) = match old {
-		NoRange => ([], [{ start: low, count: high - low + 1 }], clear)
-		Range({ low: old_low, high: old_high }) => {
-			below = if (clear.from < old_low or old_low == 0) { keys: [], end: clear.from } else {
-				{ keys, end, .. } = outward(old_low - 1, Up)
-				{ keys, end }
-			}
-			above = if (clear.to > old_high) { keys: [], end: clear.to } else {
-				{ keys, end, .. } = outward(old_high + 1, Down)
-				{ keys, end }
-			}
-			# Rows of that block towards the old range are in the new one.
-			picked = (place < old_low or place > old_high) and row_at(place, picks, list_, selectable).map_ok(|{ state, .. }| state) == Ok(Selected)
-			beyond = if picked {
-				{ keys, end, .. } = outward(place, if (place > old_high) Down else Up)
-				{ keys, end }
-			} else { keys: [], end: place }
-			left = keys_at(
-				list_,
-				[
-					{ start: old_low, count: U64.min(low, old_high + 1) - U64.min(old_low, U64.min(low, old_high + 1)) },
-					{ start: U64.max(high + 1, old_low), count: old_high + 1 - U64.min(U64.max(high + 1, old_low), old_high + 1) },
-				],
-			).join()
-			(
-				below.keys.concat(above.keys).concat(beyond.keys).concat(left),
-				[
-					{ start: low, count: U64.min(old_low, high + 1) - U64.min(low, U64.min(old_low, high + 1)) },
-					{ start: U64.max(old_high + 1, low), count: high + 1 - U64.min(U64.max(old_high + 1, low), high + 1) },
-				],
-				{ from: U64.min(below.end, beyond.end), to: U64.max(above.end, beyond.end) },
-			)
-		}
+	old_low = U64.min(anchor_at, was_at)
+	old_high = U64.max(anchor_at, was_at)
+	below = if (clear.from < old_low or old_low == 0) { keys: [], end: clear.from } else {
+		{ keys, end, .. } = outward(old_low - 1, Up)
+		{ keys, end }
 	}
+	above = if (clear.to > old_high) { keys: [], end: clear.to } else {
+		{ keys, end, .. } = outward(old_high + 1, Down)
+		{ keys, end }
+	}
+	# Rows of that block towards the old range are in the new one.
+	picked = (place < old_low or place > old_high) and row_at(place, picks, list_, selectable).map_ok(|{ state, .. }| state) == Ok(Selected)
+	beyond = if picked {
+		{ keys, end, .. } = outward(place, if (place > old_high) Down else Up)
+		{ keys, end }
+	} else { keys: [], end: place }
+	left = keys_at(
+		list_,
+		[
+			{ start: old_low, count: U64.min(low, old_high + 1) - U64.min(old_low, U64.min(low, old_high + 1)) },
+			{ start: U64.max(high + 1, old_low), count: old_high + 1 - U64.min(U64.max(high + 1, old_low), old_high + 1) },
+		],
+	).join()
+	taken = below.keys.concat(above.keys).concat(beyond.keys).concat(left)
+	new = [
+		{ start: low, count: U64.min(old_low, high + 1) - U64.min(low, U64.min(old_low, high + 1)) },
+		{ start: U64.max(old_high + 1, low), count: high + 1 - U64.min(U64.max(old_high + 1, low), high + 1) },
+	]
+	around = { from: U64.min(below.end, beyond.end), to: U64.max(above.end, beyond.end) }
 	added = keys_at(list_, new).join()
 	asked = if (taken.is_empty()) picks else picks.ask(Remove(taken))
 	named = taken.concat(added)
@@ -481,7 +625,7 @@ extended = |picks, place, { list, order }, list_, selectable| {
 		Ok({ key, .. }) => key
 		Err(_) => crash "internal: Gestures.extended: an end of the range has no row"
 	}
-	ends = Ends({ list, order, version: next.version_of(), clear: { from: around.from, to: around.to, table: stamp }, anchor: Anchor({ key: key_at(anchor_at), place: anchor_at }), focus: { key: key_at(place), place, picked: True } })
+	ends = Ends({ list, order, version: next.version_of(), clear: { from: around.from, to: around.to, table: stamp }, anchor: Anchor({ key: key_at(anchor_at), place: anchor_at }), focus: { key: key_at(place), place, was: At } })
 	{ picks: next.with_ends(ends), place: At(place), opens: NoRow }
 }
 
