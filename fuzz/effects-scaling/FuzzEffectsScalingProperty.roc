@@ -204,13 +204,7 @@ mounted = |op, axis| |size| {
 	page = program(shape_of(op, axis, size))
 	match op {
 		Admit | Refuse => EngineTurn.mount(page, { before: ["admit"], aimed: "admit" })
-		Cancel => {
-			# Warm up the command buffer from mount with one no-op stale result
-			# so the measured turn starts at steady-state buffer length.
-			at = EngineTurn.mount(page, { before: [], aimed: "cancel" })
-			warm = EngineTurn.turn(EngineTurn.result(at, never_issued, answer(Bool.True)))
-			{ ..at, page: warm.page, buf: warm.buf, wbuf: warm.wbuf }
-		}
+		Cancel => EngineTurn.mount(page, { before: ["admit"], aimed: "cancel" })
 		Dispose => EngineTurn.mount(page, { before: [], aimed: "dispose" })
 		Focus => EngineTurn.mount(page, { before: ["focus"], aimed: "focus" })
 		Key => EngineTurn.mount_on(page, { before: ["admit"], aimed: "keys", event: "keydown", payload: key_record })
