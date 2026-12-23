@@ -171,7 +171,7 @@ FxApp := [].{
 	## X's layer as text: each job (`w`, `a:answer`, `f:error`), then the
 	## whole answer, `P` or `I` for pending or idle.
 	show_x : Engine.Gathered(Str, Str) -> Str
-	show_x = |{ jobs, all }| {
+	show_x = |{ jobs, all, .. }| {
 		job_text = |job| match job {
 			Working => "w"
 			Answered(a) => "a:${a}"
