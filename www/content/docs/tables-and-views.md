@@ -297,7 +297,7 @@ directly in the row, and pass what it gives to the parts that need it.
 A set of keys suits a few picks. For a list in which the user selects rows
 and then acts on them, describe the table with its selection:
 
-{{ sample(file="selection.roc", region="store") }}
+{{ sample(file="selection/main.roc", region="store") }}
 
 `cells.contacts` is then a record of two cells. `contacts.rows` is an
 ordinary table cell, for writes and for a table view. `contacts.selection`
@@ -315,13 +315,7 @@ is the selection:
 user sees, name the view: give `Engine.selected_in` the `query` and `plan`
 that you give the table view.
 
-```roc
-Engine.selected_in(
-	cells.contacts,
-	{ query, plan },
-	|{ count, .. }| Engine.element("p", [], [Engine.text_s(count.map(|n| "${n.to_str()} selected"))]),
-)
-```
+{{ sample(file="selection/main.roc", region="count") }}
 
 The body also gets `only`, which is `One(key)` while exactly one selected row
 is shown and `NotOne` otherwise. Use it for a pane that shows the details of
@@ -335,13 +329,7 @@ passes over the table once while more than a few rows are selected.
 A command such as Delete must act on the same rows. `Engine.handle_shown`
 makes its handler and gives it their keys, in the view's order:
 
-```roc
-delete = Engine.handle_shown(
-	cells.contacts,
-	{ query, plan },
-	|keys, _| [cells.contacts.rows.update(|table| keys.fold(table, |held, key| held.remove(key)))],
-)
-```
+{{ sample(file="selection/main.roc", region="delete") }}
 
 The keys are found when the handler runs, in one pass over the table at
 most. Don't keep a list of them in a cell for this. For an ordered table,
@@ -354,24 +342,14 @@ Let the view turn clicks and keys into a selection. It knows the order and
 every row, drawn or not, so a range can end far outside the window. Give it
 `ranges: Selecting(…)`:
 
-```roc
-gestures = Engine.row_gestures(
-	cells.contacts,
-	{
-		event: "gesture",
-		order: "data-order",
-		answer: "data-answer",
-		read: Gesture.parse,
-		on_activate: Runs(Engine.handle(|key| [cells.open.set(Open(key))])),
-	},
-)
+{{ sample(file="selection/main.roc", region="gestures") }}
 
-Engine.table_view(cells.contacts.rows, { query, plan, window, ranges: Selecting(gestures) }, row)
-```
+`row` is the template of a row, and `at_most_nine` is explained below.
 
 - `event` is an event of the parent element, sent once for each click and key
   press. `read` turns its text into the number of the event, the order that
-  the page saw, and the gesture. Don't join several key presses into one.
+  the page saw, and the gesture, as `asked` does below. Don't join several
+  key presses into one.
 - `order` is the attribute that names the view's order, as for
   [`view_ranges`](#ranges).
 - `answer` is an attribute that the view sets after each gesture: the
@@ -379,6 +357,8 @@ Engine.table_view(cells.contacts.rows, { query, plan, window, ranges: Selecting(
   page scrolls there. When the gesture went to no row, or to one that `on_change` refused,
   there is only the number, and nothing but a gesture changes the attribute, so a sort or a
   search never scrolls the list.
+
+{{ sample(file="selection/main.roc", region="read") }}
 
 | Gesture | Usual key | What it does |
 | --- | --- | --- |
@@ -409,9 +389,7 @@ number of selected rows, and their keys if it asks, and its writes are part of
 the same turn. So an app that allows at most nine rows can select nine of
 them, and the page never shows ten:
 
-```roc
-on_change: Runs(Engine.handle(|chosen| if (chosen.len_with_hidden() > 9) [cells.contacts.selection.select(chosen.keys_with_hidden().take_first(9))] else [])),
-```
+{{ sample(file="selection/main.roc", region="nine") }}
 
 A click or key press costs the same in a long list as in a short one. A range
 costs the rows it adds or takes out. The first Shift key press after the order
