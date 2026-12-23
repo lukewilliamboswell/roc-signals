@@ -26,15 +26,19 @@ import harness.EngineTurn
 ## - `dispose`: the scope owning k requests kept on disposal
 ##   (`dispose: Keep`) disposed, each request reparented to the nearest
 ##   surviving ancestor;
-## - `oldest`, `newest`: the answer of the first or the last of the k
-##   requests that one site owns (`watch` and `watch_latest`), or that one
+## - `remove`: the same scope disposed with requests that are cancelled then;
+## - `supersede`: a new value of the site that owns k requests of the latest
+##   value, which cancels them all;
+## - `oldest`, `newest`, `between`: the answer of the first, the last or one
+##   in the middle of the k requests that one site owns, or that one
 ##   ancestor adopted from a scope disposed before the turn;
 ## - `focus`: a `Focus` command naming one reference among n;
 ## - `key`: a document key delivered with n rows mounted.
 ##
-## Along `Flight` each holder is a site with one request. Along `Watched`,
-## `Latest` and `Adopted` one owner holds all k, so the turn also has to find
-## and take the request among those its owner still waits for.
+## Along `Flight` each holder is a site with one request. Along `Watched`
+## (`watch`), `Latest` (`watch_latest`), `Kept` (`keep_current`), `Resource`
+## and `Adopted` one owner holds all k, so the turn also has to find and take
+## the request among those its owner still waits for.
 ##
 ## The other axes are two. Along `Flight`, k grows (n is 8), with the
 ## program's in-flight cap raised above it (`max_inflight`, a per-program
@@ -52,31 +56,36 @@ import harness.EngineTurn
 ## The property measures each turn at a size and four times it: the same
 ## commands (where k grows, `admit` and `cancel` name a request id that
 ## follows k, and are not compared), no more retained and at most a fixed
-## 64 more bytes requested; `dispose` requests and retains less than five
-## times as many bytes at 4k (its orphans are carried to the ancestor). At
-## both sizes the effect counters move by exactly what the turn did
+## 64 more bytes requested (216 where one owner holds all k: see `slack`).
+## `dispose`, `remove` and `supersede` handle k requests, and stay linear in
+## them (`linear!`). What the readers of answered and cancelled requests held
+## is released in the same turn (`releases!`). At both sizes the effect counters move by exactly what the turn did
 ## (`dispose` reparents exactly k). The workloads fit retired instructions
 ## over five sizes against the budget's class.
-Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Focus, Key, Oldest, Newest]
+Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Remove, Supersede, Focus, Key, Oldest, Newest, Between]
 
-Axis : [Flight, Sites, Watched, Latest, Adopted]
+Axis : [Flight, Sites, Watched, Latest, Kept, Resource, Adopted]
 
 Input : { op : Op, axis : Axis, size : U64 }
 
 EffectsRoom := [EffectsRoom]
 
-store = Engine.store(EffectsRoom.EffectsRoom, { asked: Engine.cell(0.U64), stop: Engine.cell(Bool.False), show: Engine.cell(Bool.True), got: Engine.cell(0.U64), focus: Engine.cell(0.U64) }.Engine.Cells)
+store = Engine.store(EffectsRoom.EffectsRoom, { asked: Engine.cell(0.U64), stop: Engine.cell(Bool.False), show: Engine.cell(Bool.True), got: Engine.cell(0.U64), asks: Engine.cell(Bool.True), focus: Engine.cell(0.U64) }.Engine.Cells)
 
 cells = store.cells()
 
 ## The page's shape: `holders` requests in flight from mount, subscriptions
-## or one-shots kept on disposal, `rows` unrelated rows, and the cap.
-Shape : { holders : U64, owner : [Each, Watch, WatchLatest], rows : U64, sub : Bool, keep : Bool, cap : U64 }
+## or one-shots kept on disposal, `rows` unrelated rows, the cap, and the
+## bytes that the reader of each holder's request keeps, as it would a file.
+Shape : { holders : U64, owner : [Each, Watch, WatchLatest, KeepCurrent, InResource], rows : U64, sub : Bool, keep : Bool, cap : U64, weight : U64 }
 
 ## A request of the test platform's service 1000, which this harness
 ## answers itself: an answer with tag 1 and no payload.
 ask : Bool, Bool -> Engine.Ask(U64, [Refused])
-ask = |sub, keep| EngineHost.service_ask(
+ask = |sub, keep| weighed(sub, keep, [])
+
+weighed : Bool, Bool, List(U8) -> Engine.Ask(U64, [Refused])
+weighed = |sub, keep, kept_bytes| EngineHost.service_ask(
 	{
 		kind: 1000,
 		payload: [],
@@ -85,7 +94,7 @@ ask = |sub, keep| EngineHost.service_ask(
 		local_refusal: None,
 	},
 	|outcome| match outcome {
-		Answered({ tag: 1, payload: [], handles: [] }) => Ok(1)
+		Answered({ tag: 1, payload: [], handles: [] }) => Ok(if (kept_bytes.first() == Ok(9)) 2 else 1)
 		Refused => Err(Refused)
 		_ => crash "effects-scaling: the test service answered with an unexpected outcome"
 	},
@@ -101,15 +110,20 @@ counted = |_| Engine.react(|_, _| [cells.got.update(|g| g + 1)])
 
 button = |id, writes| Engine.element("button", [Engine.test_id(id), Engine.on("click", Engine.does(writes))], [])
 
-holder = |shape, index| Engine.watch(Engine.const(index), |_| [ask(shape.sub, shape.keep)], counted({}))
+holding : Shape -> Engine.Ask(U64, [Refused])
+holding = |shape| weighed(shape.sub, shape.keep, List.repeat(1.U8, shape.weight))
+
+holder = |shape, index| Engine.watch(Engine.const(index), |_| [holding(shape)], counted({}))
 
 ## The holders' requests: a site for each, or all of them at one site.
 held_by = |shape| {
-	asks = |_| (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, _| acc.append(ask(shape.sub, shape.keep)))
+	asks = |on| if (!on) [] else (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, _| acc.append(holding(shape)))
 	match shape.owner {
 		Each => (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, i| acc.append(holder(shape, i)))
-		Watch => [Engine.watch(Engine.const(0.U64), asks, counted({}))]
-		WatchLatest => [Engine.watch_latest(Engine.const(0.U64), asks, counted({}))]
+		Watch => [Engine.watch(cells.asks.signal(), asks, counted({}))]
+		WatchLatest => [Engine.watch_latest(cells.asks.signal(), asks, counted({}))]
+		KeepCurrent => [Engine.keep_current(cells.asks.signal(), asks, counted({}))]
+		InResource => [Engine.resource(cells.asks.signal(), { init: 0.U64, pending: |held, _| held, plan: asks, resolve: |held, _, _| held + 1 }, |held| Engine.text_s(held.map(U64.to_str)))]
 	}
 }
 
@@ -127,6 +141,7 @@ program = |shape| Engine.program_store(
 			button("admit", [cells.asked.update(|a| a + 1)]),
 			button("cancel", [cells.stop.set(Bool.True)]),
 			button("dispose", [cells.show.set(Bool.False)]),
+			button("supersede", [cells.asks.set(Bool.False)]),
 			button("focus", [cells.focus.update(|f| f + 1)]),
 			Engine.element("p", [Engine.test_id("keys"), Engine.on_document_key({ keymap: Engine.const(Engine.Keymap.keep([Engine.Chord.plain("k")])) }, Engine.does([cells.got.update(|g| g + 1)]))], [Engine.text_s(cells.got.signal().map(U64.to_str))]),
 			Engine.watch_changes(cells.asked.signal(), |a| if (a == 0) [] else [ask(Bool.False, Bool.False)], counted({})),
@@ -146,20 +161,22 @@ program = |shape| Engine.program_store(
 shape_of : Op, Axis, U64 -> Shape
 shape_of = |op, axis, size| {
 	(holders, rows) = match axis {
-		Flight | Watched | Latest | Adopted => (size, 8)
+		Flight | Watched | Latest | Kept | Resource | Adopted => (size, 8)
 		Sites => (16, size)
 	}
 	sub = op == Tick
-	keep = op == Dispose or axis == Adopted
+	keep = op == Dispose or (axis == Adopted and op != Remove)
 	owner = match axis {
 		Watched => Watch
 		Latest => WatchLatest
+		Kept => KeepCurrent
+		Resource => InResource
 		Flight | Sites | Adopted => Each
 	}
 	# The holders and the cancelling site are live after mount; a refusal
 	# needs the table exactly full, every other op room for two admissions.
 	cap = if (op == Refuse) holders + 1 else if (axis == Sites) 32 else holders + 8
-	{ holders, owner, rows, sub, keep, cap }
+	{ holders, owner, rows, sub, keep, cap, weight: 0 }
 }
 
 ## The key the document handler hears: `k`, no modifiers.
@@ -200,22 +217,31 @@ newest = |at| {
 ## would have (an earlier turn of the same kind), and aim at the measured
 ## turn.
 mounted : Op, Axis -> (U64 -> EngineTurn.Mounted(_))
-mounted = |op, axis| |size| {
-	page = program(shape_of(op, axis, size))
+mounted = |op, axis| weighing(op, axis, 0)
+
+weighing : Op, Axis, U64 -> (U64 -> EngineTurn.Mounted(_))
+weighing = |op, axis, weight| |size| {
+	page = program({ ..shape_of(op, axis, size), weight })
 	match op {
 		Admit | Refuse => EngineTurn.mount(page, { before: ["admit"], aimed: "admit" })
 		Cancel => EngineTurn.mount(page, { before: ["admit"], aimed: "cancel" })
-		Dispose => EngineTurn.mount(page, { before: [], aimed: "dispose" })
+		Dispose | Remove => EngineTurn.mount(page, { before: [], aimed: "dispose" })
+		Supersede => EngineTurn.mount(page, { before: [], aimed: "supersede" })
 		Focus => EngineTurn.mount(page, { before: ["focus"], aimed: "focus" })
 		Key => EngineTurn.mount_on(page, { before: ["admit"], aimed: "keys", event: "keydown", payload: key_record })
 		Stale => {
 			at = EngineTurn.result(EngineTurn.mount(page, { before: [], aimed: "admit" }), never_issued, answer(Bool.True))
 			EngineTurn.turn(at)
 		}
-		Oldest | Newest => {
+		Oldest | Newest | Between => {
 			at = EngineTurn.mount(page, { before: if (axis == Adopted) ["dispose"] else [], aimed: "admit" })
 			warm = EngineTurn.turn(EngineTurn.result(at, middle(at), answer(Bool.True)))
-			EngineTurn.result(warm, if (op == Oldest) first(warm) else newest(warm), answer(Bool.True))
+			id = match op {
+				Oldest => first(warm)
+				Newest => newest(warm)
+				_ => middle(warm)
+			}
+			EngineTurn.result(warm, id, answer(Bool.True))
 		}
 		Deliver | Tick => {
 			final = op == Deliver
@@ -232,12 +258,13 @@ Counts : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled 
 expected : Op, Shape, Counts -> Counts
 expected = |op, shape, c| match op {
 	Admit => { ..c, issued: c.issued + 1, live: c.live + 1 }
-	Deliver | Oldest | Newest => { ..c, delivered: c.delivered + 1, live: c.live - 1 }
+	Deliver | Oldest | Newest | Between => { ..c, delivered: c.delivered + 1, live: c.live - 1 }
 	Cancel => { ..c, cancelled: c.cancelled + 1, live: c.live - 1 }
 	Stale => { ..c, stale: c.stale + 1 }
 	Tick => { ..c, delivered: c.delivered + 1 }
 	Refuse => { ..c, refused: c.refused + 1, delivered: c.delivered + 1 }
 	Dispose => { ..c, reparented: c.reparented + shape.holders }
+	Remove | Supersede => { ..c, cancelled: c.cancelled + shape.holders, live: c.live - shape.holders }
 	Focus | Key => c
 }
 
@@ -263,10 +290,13 @@ op_name = |op| match op {
 	Tick => "tick"
 	Refuse => "refuse"
 	Dispose => "dispose"
+	Remove => "remove"
+	Supersede => "supersede"
 	Focus => "focus"
 	Key => "key"
 	Oldest => "oldest"
 	Newest => "newest"
+	Between => "between"
 }
 
 axis_name : Axis -> Str
@@ -275,6 +305,8 @@ axis_name = |axis| match axis {
 	Sites => "sites"
 	Watched => "watched"
 	Latest => "latest"
+	Kept => "kept"
+	Resource => "resource"
 	Adopted => "adopted"
 }
 
@@ -282,19 +314,59 @@ label : Op, Axis -> Str
 label = |op, axis| "effects-scaling ${op_name(op)}-${axis_name(axis)}"
 
 test! : Input => Fuzz.Outcome
-test! = |{ op, axis, size }| {
+test! = |{ op, axis: drawn, size }| {
+	# Only `watch_latest` and `resource` give up what they wait for when their
+	# value changes, and `keep_current` takes no subscription.
+	axis = match (op, drawn) {
+		(Supersede, Resource) => Resource
+		(Supersede, _) => Latest
+		(Tick, Kept) => Watched
+		_ => drawn
+	}
 	counts_hold(op, axis, size)
 	counts_hold(op, axis, 4 * size)
-	if op == Dispose {
+	if op == Oldest or op == Newest or op == Between {
+		releases!(op, axis, { size: size.min(64), requests: 1 })
+	} else if (op == Remove or op == Supersede) and axis != Sites {
+		releases!(op, axis, { size: size.min(64), requests: size.min(64) })
+	}
+	if op == Dispose or op == Remove or op == Supersede {
 		linear!(label(op, axis), size, mounted(op, axis))
 	} else {
 		commands = if (axis != Sites and (op == Admit or op == Cancel)) Any else Same
-		EngineTurn.gate!({ name: label(op, axis), n: size, setup: mounted(op, axis), bytes: Flat(64), commands })
+		EngineTurn.gate!({ name: label(op, axis), n: size, setup: mounted(op, axis), bytes: Flat(slack(axis)), commands })
 	}
 }
 
+## The bytes that a turn may request beyond those at a quarter of the size.
+## An owner finds and takes a request through the forks above it in an index
+## (`IdIndex`), of 72 bytes each. Four times the requests put two more forks
+## on that path, or three: an id whose neighbours are not in the tree has a
+## shorter path than most, and just below a power of two that can be the
+## smaller page's alone.
+slack : Axis -> U64
+slack = |axis| match axis {
+	Watched | Latest | Kept | Resource | Adopted => 216
+	Flight | Sites => 64
+}
+
+## Crash unless the turn releases what the readers of the requests that it
+## answers or cancels held, whatever else their owner still waits for. An
+## app's reader can hold a file or a database.
+releases! : Op, Axis, { size : U64, requests : U64 } => {}
+releases! = |op, axis, { size, requests }| {
+	weight = 16384.U64
+	stats = measured!(weighing(op, axis, weight)(size))
+	if stats.exit_live_bytes + requests * weight - weight // 2 > stats.entry_live_bytes {
+		crash "${label(op, axis)}: retained a request that it ended at ${size.to_str()}: ${stats.entry_live_bytes.to_str()} bytes live before the turn and ${stats.exit_live_bytes.to_str()} after"
+	}
+	{}
+}
+
 ## A turn whose budget is linear in the size: at 4n it must request, and
-## leave retained, less than six times the bytes it did at n (list growth
+## leave retained, less than six times the bytes it did at n, beside 256 bytes
+## a request (the scope that a turn removes gives back a fixed amount, which
+## at a small n hides what its orphans keep; list growth
 ## steps in `dispose_block`'s orphan list put linear work in 4–6×, as in
 ## `row-mount-scaling` and `table-write-scaling`, while a quadratic turn
 ## requests about sixteen times; the `bench` workload holds instructions to
@@ -304,7 +376,7 @@ linear! : Str, U64, (U64 -> EngineTurn.Mounted(st)) => Fuzz.Outcome
 linear! = |name, n, setup| {
 	small = measured!(setup(n))
 	large = measured!(setup(4 * n))
-	if kept(large) >= 6 * kept(small) + 64 {
+	if kept(large) >= 6 * kept(small) + 256 * 4 * n {
 		crash "${name}: retained ${kept(large).to_str()} bytes after a turn at ${(4 * n).to_str()} against ${kept(small).to_str()} at ${n.to_str()}, beyond Below(6)"
 	}
 	if large.requested_bytes >= 6 * small.requested_bytes {
@@ -329,24 +401,29 @@ kept = |stats| if (stats.exit_live_bytes > stats.entry_live_bytes) stats.exit_li
 
 ## The ops measured along each axis: k requests in flight, n unrelated sites.
 cases : List((Op, Axis))
-cases = [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose].map(|op| (op, Flight)).concat([Admit, Deliver, Cancel, Stale, Tick, Refuse, Focus, Key].map(|op| (op, Sites))).concat(owned_cases)
+cases = [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose].map(|op| (op, Flight)).concat([Admit, Deliver, Cancel, Stale, Tick, Refuse, Focus, Key].map(|op| (op, Sites))).concat(owned_cases).concat(ended_cases)
 
-## One owner of k requests: its oldest and its newest are answered.
+## One owner of k requests: its oldest, its newest and one between them are
+## answered. With several workers most answers are between: they overtake others.
 owned_cases : List((Op, Axis))
-owned_cases = [(Oldest, Watched), (Newest, Watched), (Oldest, Latest), (Newest, Latest), (Oldest, Adopted), (Newest, Adopted)]
+owned_cases = [(Oldest, Watched), (Newest, Watched), (Between, Watched), (Oldest, Latest), (Newest, Latest), (Between, Latest), (Oldest, Kept), (Newest, Kept), (Between, Kept), (Oldest, Resource), (Newest, Resource), (Between, Resource), (Oldest, Adopted), (Newest, Adopted), (Between, Adopted)]
+
+## One owner of k requests is disposed or gets a new value.
+ended_cases : List((Op, Axis))
+ended_cases = [Watched, Latest, Kept, Resource].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Supersede, Latest), (Supersede, Resource)])
 
 ## Example sizes: small along `Flight`, where every holder is a site that
 ## mounts and a request in flight, and larger along `Sites`.
 example_size : Axis -> U64
 example_size = |axis| match axis {
-	Flight | Watched | Latest | Adopted => 64
+	Flight | Watched | Latest | Kept | Resource | Adopted => 64
 	Sites => 256
 }
 
-## The turns of one owner also at the ends of the range: 16 and 64, and
-## 1,024 and 4,096 requests.
+## The turns of one owner also at the ends of the range, 16 and 64, and 1,024
+## and 4,096 requests, and where four times as many add most forks (`slack`).
 ends : List({ op : Op, axis : Axis, size : U64 })
-ends = [16, 1024].fold([], |all, size| all.concat(owned_cases.map(|(op, axis)| { op, axis, size })))
+ends = [16, 62, 1024].fold([], |all, size| all.concat(owned_cases.map(|(op, axis)| { op, axis, size })))
 
 fuzz_target = Fuzz.target_with!({
 	name: "effects-scaling",
@@ -354,7 +431,7 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 9 {
+			|byte| match byte % 12 {
 				0 => Admit
 				1 => Deliver
 				2 => Cancel
@@ -363,16 +440,21 @@ fuzz_target = Fuzz.target_with!({
 				5 => Refuse
 				6 => Oldest
 				7 => Newest
+				8 => Between
+				9 => Remove
+				10 => Supersede
 				_ => Dispose
 			},
 		),
 		axis: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 5 {
+			|byte| match byte % 7 {
 				0 => Flight
 				1 => Sites
 				2 => Watched
 				3 => Latest
+				4 => Kept
+				5 => Resource
 				_ => Adopted
 			},
 		),
@@ -385,19 +467,20 @@ fuzz_target = Fuzz.target_with!({
 ## The sizes a workload sweeps.
 sizes : Axis -> List(U64)
 sizes = |axis| match axis {
-	Flight | Watched | Latest | Adopted => [128, 256, 512, 1024, 2048]
+	Flight | Watched | Latest | Kept | Resource | Adopted => [128, 256, 512, 1024, 2048]
 	Sites => EngineTurn.sizes
 }
 
 ## The ceiling of each turn's retired instructions, from the budget.
-growth : Op, Axis -> Target.Growth
-growth = |op, axis| match (axis, op) {
-	(Flight, Dispose) => Linear
+growth : Op -> Target.Growth
+growth = |op| match op {
+	Dispose | Remove | Supersede => Linear
+	Oldest | Newest | Between => Logarithmic
 	_ => Constant
 }
 
 bench_workloads : List(Target)
-bench_workloads = cases.map(|(op, axis)| EngineTurn.workload({ name: "effects ${op_name(op)}-${axis_name(axis)}", cases: sizes(axis), setup: mounted(op, axis), max_growth: growth(op, axis) }))
+bench_workloads = cases.map(|(op, axis)| EngineTurn.workload({ name: "effects ${op_name(op)}-${axis_name(axis)}", cases: sizes(axis), setup: mounted(op, axis), max_growth: growth(op) }))
 
 ## The same property, model and saved inputs used by the standalone app and
 ## suite, and the workloads `fuzz/suites/EngineBench.roc` runs.

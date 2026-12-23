@@ -1,7 +1,7 @@
 import Web
 import EntryRoutes
 import Readers
-import ReadyIndex
+import IdIndex
 import Spelling
 import Layout
 import TableCore exposing [Table]
@@ -1324,7 +1324,7 @@ Core := [].{
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: Each, depth, reads: Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), static: Sig.mask_or(eff_mask(rows), Sig.mask_and(elem_reads(template(RowRef.{ depth }), depth), Sig.above_bits(depth))) })) else tx4
-				(each_inst(cfg, rows, [], cols), reads, if (plan.mounts.is_empty()) mounted else acts_on(mounted, Sig.mask_or(cfg.over, cfg.source)))
+				(each_inst(cfg, rows, no_orphans(), cols), reads, if (plan.mounts.is_empty()) mounted else acts_on(mounted, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
 		|d| {
@@ -1571,7 +1571,7 @@ Core := [].{
 				w = { cond, yes, no, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: When, depth: args.depth, reads: Sig.mask_or(eff_mask(cond), block.reads), static: Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), args.depth)), elem_reads(no(), args.depth)) })) else tx3
-				(when_inst(w, c, [], True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(cond))))
+				(when_inst(w, c, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(cond))))
 			},
 		),
 		|d| Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), d)), elem_reads(no(), d)),
@@ -1626,7 +1626,7 @@ Core := [].{
 				w = { sel, cases, body, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Switch, depth: args.depth, reads: Sig.mask_or(eff_mask(sel), block.reads), static: switch_reads(sel, cases, body, args.depth) })) else tx3
-				(switch_inst(w, k, [], True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(sel))))
+				(switch_inst(w, k, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(sel))))
 			},
 		),
 		|d| switch_reads(sel, cases, body, d),
@@ -1661,7 +1661,7 @@ Core := [].{
 				w = { key, body, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Remount, depth: args.depth, reads: Sig.mask_or(eff_mask(key), block.reads), static: Sig.mask_or(eff_mask(key), elem_reads(body(), args.depth)) })) else tx3
-				(remount_inst(w, k, [], True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(key))))
+				(remount_inst(w, k, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(key))))
 			},
 		),
 		|d| Sig.mask_or(eff_mask(key), elem_reads(body(), d)),
@@ -1951,7 +1951,7 @@ Core := [].{
 			|env, args, tx| {
 				a = (v.read)(env)
 				cfg = { v, plan: |_, value| hold_asks(value, plan(value)), step: |_, old, value, path| hold_asks(value, replanned(plan)(old, value, path)), react: held_reaction(react), path: args.path, only: Every }
-				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan((cfg.plan)(env, a), { site: Latest, path: args.path }), [], progress_interval(cfg.react))
+				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan((cfg.plan)(env, a), { site: Latest, path: args.path }), no_waits(), progress_interval(cfg.react))
 				(latest_inst(cfg, a, owned), eff_mask(v), acts_on(t1, Sig.mask_or(args.over, eff_mask(v))))
 			},
 		),
@@ -4186,6 +4186,21 @@ Out(ctx) := [Done, Pending(ctx, Sig.Wrote), Orphaned(List(Orphan(ctx)))]
 ## the write set names only surviving layers.
 Orphan(ctx) : { id : U32, run : (ctx, EffectInput -> (ctx, Sig.Wrote, U64)) }
 
+## The orphans that one site has adopted, by id. An orphan is two words, so
+## each is in a box (see `IdIndex`).
+Adopted(ctx) : IdIndex.IdIndex(Box(Orphan(ctx)))
+
+no_orphans : () -> Adopted(ctx)
+no_orphans = || IdIndex.IdIndex.empty()
+
+## Take over the requests of a scope that the site disposed.
+adopts : Adopted(ctx), List(Orphan(ctx)) -> Adopted(ctx)
+adopts = |adopted, orphans| adopted.add_all(orphans.map(|orphan| { key: orphan.id.to_u64(), value: Box.box(orphan) }))
+
+## The orphans of a site that is itself disposed, by id.
+orphans_in : Adopted(ctx) -> List(Orphan(ctx))
+orphans_in = |adopted| adopted.values().map(Box.unbox)
+
 orphans_of : Out(ctx) -> List(Orphan(ctx))
 orphans_of = |out| match out {
 	Orphaned(l) => l
@@ -6000,7 +6015,7 @@ active_placeholder_inst = |anchor0, block0| {
 
 ## FIFO links address live ready lifetimes through a compressed U64 radix index.
 ## Each index operation traverses at most two paths of 64 forks; no operation
-## scans pending owners or retains a disposed owner. See ReadyIndex for storage costs.
+## scans pending owners or retains a disposed owner. See IdIndex for storage costs.
 ready_append : Tx, U64, List(U32) -> Tx
 ready_append = |tx, id, path| with_fx(
 	tx,
@@ -6099,7 +6114,7 @@ When(ctx) : { cond : Signal(ctx, Bool), yes : (() -> Elem(ctx)), no : (() -> Ele
 ## `adopted`: orphans reparented to this site when a branch it disposed
 ## left admitted requests behind. `fresh`: the branch was built since the
 ## last event came down through this site (see [walk_stops]).
-when_inst : When(ctx), Bool, List(Orphan(ctx)), Bool, Block(ctx) -> Inst(ctx)
+when_inst : When(ctx), Bool, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
 when_inst = |w0, cur0, adopted0, fresh0, block0| {
 	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
 	Inst(
@@ -6117,7 +6132,7 @@ when_inst = |w0, cur0, adopted0, fresh0, block0| {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
 							elem = if (c) (w.yes)() else (w.no)()
 							(b3, t3) = mount_block(env, elem, w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(when_inst(w, c, adopted.concat(orph), True, b3), Done, t3)
+							(when_inst(w, c, adopts(adopted, orph), True, b3), Done, t3)
 						}
 					} else {
 						(b2, t2) = refresh(block, env, pass, tx)
@@ -6154,11 +6169,11 @@ when_inst = |w0, cur0, adopted0, fresh0, block0| {
 					(b2, t2) = ask_kids(block, env, hit, tx)
 					(when_inst(w, cur, adopted, fresh, b2), Done, t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: When, depth: w.depth, waiting: False, own: eff_mask(w.cond), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: When, depth: w.depth, waiting: False, own: eff_mask(w.cond), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
 					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_id(t2, w.anchor))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_id(t2, w.anchor))
 				}
 			}
 		},
@@ -7959,7 +7974,7 @@ each_find : Cols(Row(ctx, item), item), Row(ctx, item) -> Try(U32, [Missing])
 each_find = |cols, row| index_find(cols.index, cols.keys, row.key, hash_str(row.key))
 
 ## `adopted`: orphans reparented here from removed rows.
-each_inst : EachCfg(Row(ctx, item), {}), Signal(ctx, Core.Rows(item)), List(Orphan(ctx)), Cols(Row(ctx, item), item) -> Inst(ctx)
+each_inst : EachCfg(Row(ctx, item), {}), Signal(ctx, Core.Rows(item)), Adopted(ctx), Cols(Row(ctx, item), item) -> Inst(ctx)
 	where [item.is_eq : item, item -> Bool]
 each_inst = |cfg0, rows0, adopted0, cols0| {
 	held = { cfg: cfg0, rows: rows0, adopted: adopted0, cols: cols0 }
@@ -7993,7 +8008,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					}
 					(c4, t4) = settle(cfg, c3, mk, pass, t1)
 					(c5, orph) = take_dropped(c4, cfg.depth)
-					(each_inst(cfg, rows, adopted.concat(orph), c5), Done, fx_adopt(t4, cfg.path, orph))
+					(each_inst(cfg, rows, adopts(adopted, orph), c5), Done, fx_adopt(t4, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
 					slot = path.get(pos) ?? 0
@@ -8043,7 +8058,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					acts = !cfg.plan.mounts.is_empty() and Sig.intersects(hit, Sig.mask_or(cfg.source, cols.kid_mask))
 					(each_inst(cfg, rows, adopted, cols), Done, if (acts) answers_due(tx) else tx)
 				}
-				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: Each, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(rows), cfg.sel_mask), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
+				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: Each, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(rows), cfg.sel_mask), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					# Row node ids come from the shared pool: release them even when
 					# nothing else needs doing for a static row set.
@@ -8052,7 +8067,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_site(t2, cfg.site))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(t2, cfg.site))
 				}
 			}
 		},
@@ -8166,7 +8181,7 @@ view_site = |source, parts, template| reporting(
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
 				told = view_listen(shows, cfg.parent, args.path, view_order(shows, cfg.parent, view_count(shows, cfg.parent, (parts.kept)(view), mounted)))
-				(view_inst(cfg, shows, q, view, [], cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
+				(view_inst(cfg, shows, q, view, no_orphans(), cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
 		|d| {
@@ -8490,7 +8505,7 @@ view_check = |cfg, shows, q, view, cols, table, env| {
 ## key: how the site finds the row a change of its window names. A view's
 ## row has no text key, so its context's `key` is empty. `adopted`: orphans
 ## reparented here from removed rows.
-view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), q, vw, List(Orphan(ctx)), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
+view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), q, vw, Adopted(ctx), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 	held = { cfg: cfg0, shows: shows0, q: q0, view: view0, adopted: adopted0, cols: cols0, slots: slots0 }
@@ -8572,7 +8587,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					}
 					(c5, t5) = settle(cfg, c4, mk, pass, t4o)
 					(c6, orph) = take_dropped_view(c5, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
-					(view_inst(cfg, shows2, q2, v2, adopted.concat(orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
+					(view_inst(cfg, shows2, q2, v2, adopts(adopted, orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
 					slot = path.get(pos) ?? 0
@@ -8634,14 +8649,14 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					acts = !cfg.plan.mounts.is_empty() and Sig.intersects(hit, Sig.mask_or(cfg.source, cols.kid_mask))
 					(view_inst(cfg, shows, q, view, adopted, cols, slots), Done, if (acts) answers_due(tx) else tx)
 				}
-				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(shows.parts.query), eff_mask(shows.parts.window)), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
+				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(shows.parts.query), eff_mask(shows.parts.window)), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(c1, t1) = if (remove or cfg.dynamic) clear_rows(cfg, cols, mk, remove, tx) else (cols, free_rows(cols, tx))
 					(_, orph) = take_dropped_view(c1, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_site(t2, cfg.site))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(t2, cfg.site))
 				}
 			}
 		},
@@ -8714,7 +8729,7 @@ switch_value = |sel, cases, env, path| {
 
 ## A `switch` site holding the body built for case `cur`. `adopted` and
 ## `fresh` are as for a `when` site ([when_inst]).
-switch_inst : Switch(ctx, k), k, List(Orphan(ctx)), Bool, Block(ctx) -> Inst(ctx)
+switch_inst : Switch(ctx, k), k, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool]
 switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
@@ -8732,7 +8747,7 @@ switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
 							(b3, t3) = mount_block(env, (w.body)(k), w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(switch_inst(w, k, adopted.concat(orph), True, b3), Done, t3)
+							(switch_inst(w, k, adopts(adopted, orph), True, b3), Done, t3)
 						}
 					} else {
 						(b2, t2) = refresh(block, env, pass, tx)
@@ -8769,11 +8784,11 @@ switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 					(b2, t2) = ask_kids(block, env, hit, tx)
 					(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Switch, depth: w.depth, waiting: False, own: eff_mask(w.sel), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Switch, depth: w.depth, waiting: False, own: eff_mask(w.sel), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
 					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_id(t2, w.anchor))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_id(t2, w.anchor))
 				}
 			}
 		},
@@ -8789,7 +8804,7 @@ Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32
 ## admitted requests behind; `fresh` is as for a `when` site
 ## ([when_inst]). Like `switch_inst`, every case returns a rebuilt site
 ## directly (roc-lang/roc#12846).
-remount_inst : Remount(ctx, k), k, List(Orphan(ctx)), Bool, Block(ctx) -> Inst(ctx)
+remount_inst : Remount(ctx, k), k, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool]
 remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
@@ -8807,7 +8822,7 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
 							(b3, t3) = mount_block(env, (w.body)(), w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(remount_inst(w, k, adopted.concat(orph), True, b3), Done, t3)
+							(remount_inst(w, k, adopts(adopted, orph), True, b3), Done, t3)
 						}
 					} else {
 						(b2, t2) = refresh(block, env, pass, tx)
@@ -8844,11 +8859,11 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 					(b2, t2) = ask_kids(block, env, hit, tx)
 					(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Remount, depth: w.depth, waiting: False, own: eff_mask(w.key), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Remount, depth: w.depth, waiting: False, own: eff_mask(w.key), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
 					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_id(t2, w.anchor))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_id(t2, w.anchor))
 				}
 			}
 		},
@@ -9051,10 +9066,10 @@ LiveObservations : { owners : Dict(U32, U64), live : U64 }
 
 ReadyEntry : { path : List(U32), previous : U64, next : U64 }
 
-StartupState : { pending : Bool, adopting : Bool, next : U64, head : U64, tail : U64, ready : ReadyIndex.ReadyIndex(ReadyEntry), armed : [None, Some(U64)], generation : U64 }
+StartupState : { pending : Bool, adopting : Bool, next : U64, head : U64, tail : U64, ready : IdIndex.IdIndex(ReadyEntry), armed : [None, Some(U64)], generation : U64 }
 
 startup_empty : StartupState
-startup_empty = { pending: False, adopting: False, next: 1, head: 0, tail: 0, ready: ReadyIndex.ReadyIndex.empty(), armed: None, generation: 0 }
+startup_empty = { pending: False, adopting: False, next: 1, head: 0, tail: 0, ready: IdIndex.IdIndex.empty(), armed: None, generation: 0 }
 
 Fx : {
 	## Request ids, the in-flight table, the follow-up queue and the effect
@@ -9211,9 +9226,34 @@ fx_node : U32
 fx_node = 4294967295
 
 ## A request the site owns: its id, whether it is a subscription, whether
-## it is kept on disposal, its held snapshot and position in the plan. Typed
+## it is kept on disposal, its held snapshot, its position in the plan and the
+## step that issued it (counted for `keep_current` only). Typed
 ## asks keep the issued-for value and reader together in that snapshot.
-Owned(a) : { id : U32, sub : Bool, keep : Bool, a : a, at : U64 }
+Owned(a) : { id : U32, sub : Bool, keep : Bool, a : a, at : U64, step : U64 }
+
+## The requests that one site waits for, by id. An answer takes its own out and
+## with it the value it was asked for, so a handle in it is released then.
+## Each is in a box of its own, so that a step in the index stays small.
+Waits(a) : IdIndex.IdIndex(Box(Owned(a)))
+
+no_waits : () -> Waits(a)
+no_waits = || IdIndex.IdIndex.empty()
+
+## A request as the index takes it.
+by_id : Owned(a) -> { key : U64, value : Box(Owned(a)) }
+by_id = |entry| { key: entry.id.to_u64(), value: Box.box(entry) }
+
+## Take the request that `id` answers: what it is, and the requests that
+## still wait after its answer.
+take_answered : Waits(a), U32, EffectInput -> Try((Owned(a), Waits(a)), [Missing])
+take_answered = |waits, id, input| {
+	key = id.to_u64()
+	entry = waits.get(key)?
+	Ok((Box.unbox(entry), if (keeps_owned(input)) waits else waits.remove(key)))
+}
+
+wait_ids : Waits(a) -> List(U32)
+wait_ids = |waits| waits.values().map(|entry| Box.unbox(entry).id)
 
 ## Every issued request keeps the value and reader chosen by its plan.
 ## The reader is consumed only by a final result, never a progress report.
@@ -9485,30 +9525,25 @@ combine_updates = |first, second| match (first, second) {
 ## which checks the change).
 EffectCfg(ctx, a, h) : { v : Signal(ctx, a), plan : (ctx, a -> List(Planned(h))), step : (ctx, a, a, List(U32) -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32), only : Delivery(ctx, h) }
 
-## Current-step ids are metadata only. The question reads the environment
+## `step` is the last step, which each request carries. The question reads the environment
 ## supplied to an orphan's eventual turn, never a captured store or context.
-Delivery(ctx, h) : [Every, Current({ ids : Dict(U32, {}), question : (ctx, h -> Bool) })]
+Delivery(ctx, h) : [Every, Current({ step : U64, question : (ctx, h -> Bool) })]
 
-accepts_result : Delivery(ctx, h), U32 -> Bool
-accepts_result = |only, id| match only {
+accepts_result : Delivery(ctx, h), Owned(h) -> Bool
+accepts_result = |only, entry| match only {
 	Every => True
-	Current({ ids, .. }) => ids.contains(id)
+	Current({ step, .. }) => entry.step == step
 }
 
-## Build a fresh index from just this issuing step. Reading the old length
-## happens before append, so indexing cannot keep an old Owned list aliased.
-issue_effect : EffectCfg(ctx, a, h), { tx : Tx, planned : List(Planned(h)), owned : List(Owned(h)) } -> (EffectCfg(ctx, a, h), Tx, List(Owned(h)))
+## Issue the requests of one step. Only a site that keeps the current step
+## counts them.
+issue_effect : EffectCfg(ctx, a, h), { tx : Tx, planned : List(Planned(h)), owned : Waits(h) } -> (EffectCfg(ctx, a, h), Tx, Waits(h))
 issue_effect = |cfg, { tx, planned, owned }| {
-	previous = owned.len()
-	approved = match cfg.only {
-		Every => planned
-		Current(_) => check_site_plan(planned, { site: Current, path: cfg.path })
+	(only, approved, now) = match cfg.only {
+		Every => (Every, planned, 0)
+		Current({ step, question }) => (Current({ step: step + 1, question }), check_site_plan(planned, { site: Current, path: cfg.path }), step + 1)
 	}
-	(next, issued) = issue_progress(tx, cfg.path, approved, owned, progress_interval(cfg.react))
-	only = match cfg.only {
-		Every => Every
-		Current({ question, .. }) => Current({ ids: issued.drop_first(previous).fold(Dict.empty(), |ids, entry| ids.insert(entry.id, {})), question })
-	}
+	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now })
 	({ ..cfg, only }, next, issued)
 }
 
@@ -9529,52 +9564,6 @@ check_site_plan = |planned, { site, path }| {
 		}
 	}
 	planned
-}
-
-## Where the request `id` lies among those one owner waits for. Ids are given
-## out in ascending order, so the lists of a site are sorted unless it mixes
-## requests with follow-ups, and those of an ancestor unless it adopts an
-## older scope after a newer one. A binary search finds an entry of a sorted
-## list. Any other is walked.
-waiting_at : List({ id : U32, .. }), U32 -> Try(U64, [NotFound])
-waiting_at = |entries, id| {
-	var $from = 0.U64
-	var $to = entries.len()
-	while $from < $to {
-		middle = ($from + $to) // 2
-		at_middle = entries.get(middle).map_ok(|entry| entry.id) ?? crash "internal: Core.waiting_at: entry"
-		if at_middle == id {
-			return Ok(middle)
-		}
-		if at_middle < id {
-			$from = middle + 1
-		} else {
-			$to = middle
-		}
-	}
-	entries.find_first_index(|entry| entry.id == id)
-}
-
-## Every entry is found in a sorted list and in any other, and no other id is.
-expect {
-	orders = [[], [4.U32], [1, 2, 5, 6, 9], [5, 6, 1, 2, 9], [9, 6, 5, 2, 1]]
-	orders.all(
-		|ids| {
-			entries = ids.map(|id| { id, held: id * 10 })
-			ids.map_with_index(|id, at| waiting_at(entries, id) == Ok(at)).all(|found| found) and waiting_at(entries, 3).is_err() and waiting_at(entries, 10).is_err()
-		},
-	)
-}
-
-## Move the policy out before mutating its index. Keeping the old cfg beside
-## a Dict.remove would make every final result copy the current-id set.
-retire_current : EffectCfg(ctx, a, h), { id : U32, input : EffectInput } -> EffectCfg(ctx, a, h)
-retire_current = |{ v, plan, step, react, path, only }, { id, input }| {
-	only2 = match only {
-		Every => Every
-		Current({ ids, question }) => Current({ ids: if (keeps_owned(input)) ids else ids.remove(id), question })
-	}
-	{ v, plan, step, react, path, only: only2 }
 }
 
 ## The `step` of a site that issues `plan` of each new value.
@@ -9732,13 +9721,16 @@ fx_follow : Tx, List(U32), Result -> (U32, Tx)
 fx_follow = |tx, path, res| life_step(tx, |life| FxCore.follow(life, path, res))
 
 ## Issue a site's requests for value `a`.
-issue : Tx, List(U32), List(Planned(h)), List(Owned(h)) -> (Tx, List(Owned(h)))
+issue : Tx, List(U32), List(Planned(h)), Waits(h) -> (Tx, Waits(h))
 issue = |tx, path, reqs, owned| issue_progress(tx, path, reqs, owned, 0)
 
-issue_progress : Tx, List(U32), List(Planned(h)), List(Owned(h)), U32 -> (Tx, List(Owned(h)))
-issue_progress = |tx, path, reqs, owned, progress_ms| {
+issue_progress : Tx, List(U32), List(Planned(h)), Waits(h), U32 -> (Tx, Waits(h))
+issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0 })
+
+issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64 } -> (Tx, Waits(h))
+issue_step = |tx, path, reqs, owned, { progress_ms, step }| {
 	var $tx = tx
-	var $owned = owned
+	var $issued = []
 	var $at = 0
 	for planned in reqs {
 		req = planned.request
@@ -9756,7 +9748,7 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 			Self => {
 				(id, t1) = fx_follow($tx, path, Now)
 				$tx = t1
-				$owned = $owned.append({ id, sub: False, keep: False, a, at })
+				$issued = $issued.append(by_id({ id, sub: False, keep: False, a, at, step }))
 			}
 			ServiceCommand(sent) => {
 				{ kind, payload, handles } = Services.command_data(sent)
@@ -9777,18 +9769,18 @@ issue_progress = |tx, path, reqs, owned, progress_ms| {
 			_ => {
 				(id, t1) = fx_admit_progress($tx, path, req, progress_ms)
 				$tx = t1
-				$owned = $owned.append({ id, sub: is_sub(req), keep: is_kept(req), a, at })
+				$issued = $issued.append(by_id({ id, sub: is_sub(req), keep: is_kept(req), a, at, step }))
 			}
 		}
 	}
-	($tx, $owned)
+	($tx, owned.add_all($issued))
 }
 
 ## A disposed site's requests (design.md, "Disposal and reparenting"):
 ## admitted requests with a keep policy reparent to a surviving ancestor;
 ## subscriptions and scoped requests are stopped (CANCEL) and forgotten;
 ## queued follow-ups it would have received are dropped and counted stale.
-fx_dispose : Tx, Reaction(ctx, a, Result), List(Owned(a)), List(U32) -> (List(Orphan(ctx)), Tx)
+fx_dispose : Tx, Reaction(ctx, a, Result), Waits(a), List(U32) -> (List(Orphan(ctx)), Tx)
 fx_dispose = |tx, react, owned, site| {
 	run = |env, a, input, path| run_reaction(react, env, a, input, path)
 	fx_dispose_by(
@@ -9811,11 +9803,12 @@ fx_dispose = |tx, react, owned, site| {
 
 ## Only orphan construction varies by delivery policy; cancellation, queued
 ## refusal cleanup and reparenting remain the one per-kind disposal law.
-fx_dispose_by : Tx, { owned : List(Owned(a)), orphan : (Owned(a) -> Orphan(ctx)) } -> (List(Orphan(ctx)), Tx)
+fx_dispose_by : Tx, { owned : Waits(a), orphan : (Owned(a) -> Orphan(ctx)) } -> (List(Orphan(ctx)), Tx)
 fx_dispose_by = |tx, { owned, orphan }| {
 	var $tx = tx
 	var $orph = []
-	for o in owned {
+	for boxed in owned.values() {
+		o = Box.unbox(boxed)
 		id = o.id
 		if o.keep and FxCore.in_flight($tx.fx.life, id) {
 			$orph = $orph.append(orphan(o))
@@ -9829,17 +9822,17 @@ fx_dispose_by = |tx, { owned, orphan }| {
 
 ## Current orphans retain only their reader, issued-for value and declared
 ## question code. Older orphans need neither snapshot nor reader.
-effect_dispose : EffectCfg(ctx, a, h), { tx : Tx, owned : List(Owned(h)) } -> (List(Orphan(ctx)), Tx)
+effect_dispose : EffectCfg(ctx, a, h), { tx : Tx, owned : Waits(h) } -> (List(Orphan(ctx)), Tx)
 effect_dispose = |cfg, { tx, owned }| match cfg.only {
 	Every => fx_dispose(tx, cfg.react, owned, cfg.path)
-	Current({ ids, question }) => {
+	Current({ step, question }) => {
 		react = cfg.react
 		path = cfg.path
 		fx_dispose_by(
 			tx,
 			{
 				owned,
-				orphan: |entry| if ids.contains(entry.id) {
+				orphan: |entry| if entry.step == step {
 					asked = entry.a
 					{
 						id: entry.id,
@@ -9881,13 +9874,12 @@ leaf_fx = |path, pos, payload| {
 ## Deliver a result to an adopted orphan: its reaction runs in this
 ## site's current environment; writes to retired states are counted as
 ## skipped. An id this site does not hold is dropped and counted stale.
-adopt_deliver : List(Orphan(ctx)), ctx, U32, EffectInput, Tx -> (List(Orphan(ctx)), Out(ctx), Tx)
+adopt_deliver : Adopted(ctx), ctx, U32, EffectInput, Tx -> (Adopted(ctx), Out(ctx), Tx)
 adopt_deliver = |adopted, env, id, res, tx| {
-	match waiting_at(adopted, id) {
-		Ok(i) => {
-			o = adopted.get(i) ?? crash "internal: Core.adopt_deliver: adopted"
-			run = o.run
-			kept = if (keeps_owned(res)) adopted else adopted.drop_at(i)
+	match adopted.get(id.to_u64()) {
+		Ok(boxed) => {
+			run = Box.unbox(boxed).run
+			kept = if (keeps_owned(res)) adopted else adopted.remove(id.to_u64())
 			(e2, m, sk) = run(env, res)
 			(kept, Pending(e2, m), with_life(count_delivery(tx, res), |life| FxCore.count(life, Skipped(sk))))
 		}
@@ -10028,15 +10020,15 @@ effect_reading = |v, initial, plan, step, react, delivery| Site(
 				path: args.path,
 				only: match delivery {
 					Every => Every
-					Current => Current({ ids: Dict.empty(), question: |current, held| question(current) == held.value })
+					Current => Current({ step: 0, question: |current, held| question(current) == held.value })
 				},
 			}
 			t1 = acts_on(count_evals(tx, 1), Sig.mask_or(args.over, eff_mask(v)))
 			if initial {
-				(cfg2, t2, owned) = issue_effect(cfg, { tx: t1, planned: (cfg.plan)(env, a), owned: [] })
+				(cfg2, t2, owned) = issue_effect(cfg, { tx: t1, planned: (cfg.plan)(env, a), owned: no_waits() })
 				(effect_inst(cfg2, a, owned), eff_mask(v), t2)
 			} else {
-				(effect_inst(cfg, a, []), eff_mask(v), t1)
+				(effect_inst(cfg, a, no_waits()), eff_mask(v), t1)
 			}
 		},
 	),
@@ -10055,7 +10047,7 @@ cleanup_inst = |name, v, plan| Inst(
 			Describe => (noop({}), Done, probe_note(tx, AtSite({ kind: Cleanup, depth: 0, waiting: False, own: eff_mask(v), cap: Sig.empty })))
 			Dispose(_) => {
 				commands = plan((v.read)(env))
-				(t1, _) = issue(bump(count_evals(tx, 1), w_cleanups, 1), [], commands.map(|command| { request: command_request(command), held: {} }), [])
+				(t1, _) = issue(bump(count_evals(tx, 1), w_cleanups, 1), [], commands.map(|command| { request: command_request(command), held: {} }), no_waits())
 				(noop({}), Orphaned([]), with_fx(t1, |fx| { ..fx, cleanups: count_name(fx.cleanups, name) }))
 			}
 		}
@@ -10086,7 +10078,7 @@ count_name = |runs, name| match runs.find_first_index(|(n, _)| n == name) {
 	Err(_) => runs.append((name, 1))
 }
 
-effect_inst : EffectCfg(ctx, a, h), a, List(Owned(h)) -> Inst(ctx)
+effect_inst : EffectCfg(ctx, a, h), a, Waits(h) -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
 effect_inst = |cfg0, last0, owned0| {
 	held = { cfg: cfg0, last: last0, owned: owned0 }
@@ -10122,7 +10114,7 @@ effect_inst = |cfg0, last0, owned0| {
 					acts = Sig.intersects(hit, eff_mask(cfg.v)) and (cfg.v.read)(env) != last
 					(effect_inst(cfg, last, owned), Done, if (acts) answers_due(tx) else tx)
 				}
-				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(owned.map(|o| o.id))))
+				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(wait_ids(owned))))
 				Dispose(_) => {
 					(orph, t2) = effect_dispose(cfg, { tx, owned })
 					(noop({}), Orphaned(orph), t2)
@@ -10132,17 +10124,15 @@ effect_inst = |cfg0, last0, owned0| {
 	)
 }
 
-effect_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+effect_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
 effect_deliver = |cfg, last, owned, env, id, res, tx| {
-	match waiting_at(owned, id) {
-		Ok(i) => {
-			entry = owned.get(i) ?? crash "internal: Core.effect_deliver: owned"
-			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
-			accepted = accepts_result(cfg.only, id)
+	match take_answered(owned, id, res) {
+		Ok((entry, kept)) => {
+			accepted = accepts_result(cfg.only, entry)
 			react = cfg.react
 			path = cfg.path
-			next = effect_inst(retire_current(cfg, { id, input: res }), last, kept)
+			next = effect_inst(cfg, last, kept)
 			(env2, wrote) = if (accepted) run_reaction(react, env, entry.a, res, path) else (env, Sig.none)
 			(next, Pending(env2, wrote), count_delivery(tx, res))
 		}
@@ -10158,25 +10148,24 @@ effect_deliver = |cfg, last, owned, env, id, res, tx| {
 # any kind, is stopped (CANCEL id), leaves the in-flight table and counts
 # `cancelled`, so its late result is stale like any other; a follow-up still
 # queued for it (a `Self` or a refusal) is dropped and counts `stale`
-# (`FxCore.give_up` decides which). Owned entries already answered are not
-# in either table and cost nothing. Supersession never reaches past the
+# (`FxCore.give_up` decides which). Supersession never reaches past the
 # site's own lifetime: disposal applies the per-kind rules instead, so a
 # kept request of a disposed site is an orphan of the nearest surviving
 # ancestor, and a site mounted again in its place is a new scope that
 # neither owns nor gives it up, though its answer may arrive after the new
 # site has issued for a newer value. The effect-channel target's nested
 # model holds both rules (`supersededNeverRuns`, `latestOwnsOnlyCurrent`)
-# against the owned lists the probe reads (`Owns`). The work is
+# against the owned ids the probe reads (`Owns`). The work is
 # O(owned x in-flight) in the in-flight table, bounded by the in-flight
 # cap, and an expected O(1) lookup per owned id in the follow-ups waiting
 # (`FollowUps`), whose number follows the app's data instead.
 
-## Give up every request a superseding site owns (the list is then empty).
-fx_supersede : Tx, List(Owned(a)) -> Tx
+## Give up every request a superseding site owns (it then owns none).
+fx_supersede : Tx, Waits(a) -> Tx
 fx_supersede = |tx, owned| {
 	var $tx = tx
-	for o in owned {
-		id = o.id
+	for boxed in owned.values() {
+		id = Box.unbox(boxed).id
 		(gave, t1) = life_step($tx, |life| FxCore.give_up(life, id))
 		$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u32(c, id)) else t1
 	}
@@ -10185,7 +10174,7 @@ fx_supersede = |tx, owned| {
 
 ## A `watch_latest` site: an effect site that supersedes its requests whenever
 ## its watched value changes. Results and disposal are an effect site's.
-latest_inst : EffectCfg(ctx, a, h), a, List(Owned(h)) -> Inst(ctx)
+latest_inst : EffectCfg(ctx, a, h), a, Waits(h) -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
 latest_inst = |cfg0, last0, owned0| {
 	held = { cfg: cfg0, last: last0, owned: owned0 }
@@ -10203,7 +10192,7 @@ latest_inst = |cfg0, last0, owned0| {
 							(latest_inst(cfg, last, owned), Done, t1)
 						} else {
 							next_plan = check_site_plan((cfg.plan)(env, a), { site: Latest, path: cfg.path })
-							(t2, owned2) = issue_progress(fx_supersede(t1, owned), cfg.path, next_plan, [], progress_interval(cfg.react))
+							(t2, owned2) = issue_progress(fx_supersede(t1, owned), cfg.path, next_plan, no_waits(), progress_interval(cfg.react))
 							(latest_inst(cfg, a, owned2), Done, t2)
 						}
 					}
@@ -10218,7 +10207,7 @@ latest_inst = |cfg0, last0, owned0| {
 					acts = Sig.intersects(hit, eff_mask(cfg.v)) and (cfg.v.read)(env) != last
 					(latest_inst(cfg, last, owned), Done, if (acts) answers_due(tx) else tx)
 				}
-				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Latest, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(owned.map(|o| o.id))))
+				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Latest, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(wait_ids(owned))))
 				Dispose(_) => {
 					(orph, t2) = fx_dispose(tx, cfg.react, owned, cfg.path)
 					(noop({}), Orphaned(orph), t2)
@@ -10228,13 +10217,11 @@ latest_inst = |cfg0, last0, owned0| {
 	)
 }
 
-latest_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+latest_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
 latest_deliver = |cfg, last, owned, env, id, res, tx| {
-	match waiting_at(owned, id) {
-		Ok(i) => {
-			entry = owned.get(i) ?? crash "internal: Core.latest_deliver: owned"
-			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
+	match take_answered(owned, id, res) {
+		Ok((entry, kept)) => {
 			react = cfg.react
 			next = latest_inst(cfg, last, kept)
 			(env2, wrote) = run_reaction(react, env, entry.a, res, cfg.path)
@@ -10346,7 +10333,7 @@ resource_site = |input, cfg, body| {
 				depth = Sig.layer(args.depth)
 				a = (input.read)(env)
 				s = (cfg.pending)(cfg.init, a)
-				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), [], every_ms)
+				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), no_waits(), every_ms)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
 				(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, t1)
 				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), eff_mask(input))
@@ -10377,7 +10364,7 @@ ResourceCfg(ctx, a, s, h) : {
 ## previous value only while its replacement is compared with it, so
 ## `pending`, `update` and `resolve` receive it shared: they should build a
 ## fresh value rather than update a large one in place.
-resource_inst : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), [Settled, Waiting] -> Inst(ctx)
+resource_inst : ResourceCfg(ctx, a, s, h), a, s, Waits(h), Block(In(ctx, s)), [Settled, Waiting] -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
 resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 	held = { rc: rc0, last: last0, s: s0, owned: owned0, block: block0, waits: waits0 }
@@ -10408,7 +10395,7 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 							# all before the block below reads the layer.
 							s2 = (rc.pending)(s, a)
 							next_plan = check_site_plan((rc.plan)(a), { site: Latest, path: rc.path })
-							(t2, owned2) = issue_progress(fx_supersede(t1, owned), rc.path, next_plan, [], resource_update_ms(rc.update))
+							(t2, owned2) = issue_progress(fx_supersede(t1, owned), rc.path, next_plan, no_waits(), resource_update_ms(rc.update))
 							if s2 == s {
 								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, pass, t2)
 								(resource_inst(rc, a, s2, owned2, b3, Settled), Done, t3)
@@ -10448,7 +10435,7 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 					(b2, t2) = ask_kids(block, In.{ outer: env, value: s }, hit, tx)
 					(resource_inst(rc, last, s, owned, b2, waits), Done, t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: is_waiting(waits), own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect(s))), Owns(owned.map(|o| o.id)))))
+				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: is_waiting(waits), own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect(s))), Owns(wait_ids(owned)))))
 				Dispose(remove) => {
 					# The site's own requests follow the per-kind rules; an admitted
 					# one becomes an orphan whose resolve or update writes the
@@ -10472,7 +10459,23 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 						},
 						progress,
 					}
-					(mine, t1) = fx_dispose(tx, react, owned.map(|o| { id: o.id, sub: o.sub, keep: o.keep, a: (o.a, o.at), at: o.at }), rc.path)
+					path = rc.path
+					(mine, t1) = fx_dispose_by(
+						tx,
+						{
+							owned,
+							orphan: |entry| {
+								asked = (entry.a, entry.at)
+								{
+									id: entry.id,
+									run: |current, input| {
+										(next, wrote) = run_reaction(react, current, asked, input, path)
+										(next, wrote, 0)
+									},
+								}
+							},
+						},
+					)
 					(orph, t2) = dispose_block(block, In.{ outer: env, value: s }, remove, t1)
 					(noop({}), Orphaned(lower_in(mine.concat(orph), s, rc.depth)), t2)
 				}
@@ -10485,13 +10488,11 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 ## An equal value changes nothing. Otherwise the site refreshes its own subtree
 ## now: the answer writes nothing else, so nothing above has a pass to
 ## run first.
-resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), [Settled, Waiting], ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+resource_deliver : ResourceCfg(ctx, a, s, h), a, s, Waits(h), Block(In(ctx, s)), [Settled, Waiting], ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
 resource_deliver = |rc, last, s, owned, block, waits, env, id, fx_input, tx| {
-	match waiting_at(owned, id) {
-		Ok(i) => {
-			entry = owned.get(i) ?? crash "internal: Core.resource_deliver: owned"
-			kept = if (keeps_owned(fx_input)) owned else owned.drop_at(i)
+	match take_answered(owned, id, fx_input) {
+		Ok((entry, kept)) => {
 			s2 = match fx_input {
 				Final(res, _) => (rc.resolve)(s, entry.a, entry.at, res)
 				ServiceUpdate(frame) => match rc.update {
@@ -10516,7 +10517,7 @@ resource_deliver = |rc, last, s, owned, block, waits, env, id, fx_input, tx| {
 
 ## An asynchronous layer has no write handle, so an event below it can only
 ## have changed an outer layer (which will refresh this site) or nothing.
-resource_settle : ResourceCfg(ctx, a, s, h), a, List(Owned(h)), Block(In(ctx, s)), [Settled, Waiting], Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
+resource_settle : ResourceCfg(ctx, a, s, h), a, Waits(h), Block(In(ctx, s)), [Settled, Waiting], Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
 resource_settle = |rc, last, owned, block, waits, out, tx| {
 	match out {
