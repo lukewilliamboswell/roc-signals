@@ -947,7 +947,8 @@ makes, with one, five and ten fields and up to 512 rows. Under Boxy a
 derived encode of refcounted items copies the list that it appends to
 (design.md's compiler limitations). The state of `WireCodec` is a list, which
 is not copied. The gate also holds what a read refuses, because the compiler
-generates that code in two ways. Port JSON still copies its whole output:
+generates that code. It generates it in another way for a specialized build, which
+the gate doesn't make. Port JSON still copies its whole output:
 `Scaling.known_defects` lists the compilers, lowerings and subjects
 (`port-json-scaling <shape> encode`) where it shows, the replay prints
 `XFAIL` there, and an `XPASS` flags the fix.
@@ -995,7 +996,7 @@ one suite at a time; the six shards distribute those builds across runners.
 Reports keep compiler and replay batch durations separately. Do not compare
 those batch durations as individual member timings.
 
-The requested native fuzz profile is `--opt=speed`, with `--fuzz` added for
+The requested native fuzz profile is `--opt=speed --specialize=no`, with `--fuzz` added for
 instrumented builds. A `native-fuzz` row of `cli/compiler-profiles.tsv` can
 select another optimizer for one exact compiler: the build prints the
 unavailable and actual profiles, retains every member and replay, and records
@@ -1037,7 +1038,7 @@ For a fixed-example editing loop, run `blueprint run fuzz-smoke`, or select
 whole applicable targets with `blueprint run fuzz-smoke -- controls fx-channel`.
 It defaults to all entries in `Targets.fuzz_targets`, including the test-app
 targets, and is what `check` and CI run. It builds the same roc-star apps
-at `--opt=speed` without coverage instrumentation, then runs their actual
+at `--opt=speed --specialize=no` without coverage instrumentation, then runs their actual
 `check` commands with the usual
 30-minute per-invocation deadline, allocator observations, trace rules and
 leak checks. Compiler, linker, replay and report failures fail the task.
