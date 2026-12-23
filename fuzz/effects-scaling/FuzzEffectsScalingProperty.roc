@@ -77,7 +77,7 @@ Input : { op : Op, axis : Axis, size : U64 }
 
 EffectsRoom := [EffectsRoom]
 
-store = Engine.store(EffectsRoom.EffectsRoom, { asked: Engine.cell(0.U64), stop: Engine.cell(Bool.False), show: Engine.cell(Bool.True), got: Engine.cell(0.U64), asks: Engine.cell(Bool.True), focus: Engine.cell(0.U64) }.Engine.Cells)
+store = Engine.store(EffectsRoom.EffectsRoom, { asked: Engine.cell(0.U64), stop: Engine.cell(Bool.False), show: Engine.cell(Bool.True), got: Engine.cell(0.U64), asks: Engine.cell(Bool.True), focus: Engine.cell(0.U64), drawn: Engine.cell(Bool.False) }.Engine.Cells)
 
 cells = store.cells()
 
@@ -345,7 +345,7 @@ label = |op, axis| "effects-scaling ${op_name(op)}-${axis_name(axis)}"
 
 ## A page whose requests each write a cell that an effect site watches through a
 ## `map` whose value has the size of the page, as an app that maps a table does.
-## The site plans nothing.
+## The site plans nothing. A click on `draw` writes a text of 32 bytes for each of `size`.
 watching : U64 -> Engine.Program(_)
 watching = |size| Engine.program_store(
 	{ max_inflight: 8 },
@@ -355,8 +355,10 @@ watching = |size| Engine.program_store(
 		[],
 		[
 			button("admit", [cells.asked.update(|a| a + 1)]),
+			button("draw", [cells.drawn.update(|on| !on)]),
+			Engine.text_s(cells.drawn.signal().map(|on| Str.repeat(if (on) "x" else "y", 32 * size))),
 			Engine.text_s(cells.got.signal().map(U64.to_str)),
-			Engine.watch(Engine.const(0.U64), |_| [ask(Bool.False, Bool.False)], counted({})),
+			Engine.watch(Engine.const(0.U64), |_| List.repeat(ask(Bool.False, Bool.False), 4), counted({})),
 			Engine.watch_changes(cells.got.signal().map(|got| names(size).append(got.to_str())), |_| [], Engine.ignore({})),
 		],
 	),
@@ -389,6 +391,35 @@ alone! = |size| {
 	{}
 }
 
+## A turn that draws a long text requests no more after answers that were collected.
+## They write their commands into a buffer of the page's own, and the settle hands
+## that to the host for the one that the host held. A page that let one of the two
+## go would grow it again in each such turn.
+draws! : U64 => {}
+draws! = |size| {
+	after = |answered| {
+		at = EngineTurn.mount(watching(size), { before: ["draw", "draw"], aimed: "draw" })
+		click = at.event
+		settled = |was| { ..EngineTurn.turn(EngineTurn.answers(was, [first(was)], answer(Bool.True))), event: click }
+		var $page = at
+		if answered {
+			# The buffers of the mount can still be held here, so these rounds replace them,
+			# and each of the two that are left has held such a text.
+			for _ in 0.U64..<3 {
+				$page = EngineTurn.turn(settled($page))
+			}
+			$page = settled($page)
+		}
+		$page
+	}
+	own = measured!(after(Bool.False)).requested_bytes
+	mixed = measured!(after(Bool.True)).requested_bytes
+	if mixed > own {
+		crash "effects-scaling draws: bytes grew: a turn at ${size.to_str()} requested ${mixed.to_str()} bytes after a collected answer, ${own.to_str()} after none"
+	}
+	{}
+}
+
 test! : Input => Fuzz.Outcome
 test! = |{ op, axis: drawn, size }| {
 	# Only `watch_latest`, `resource` and `gather` give up what they wait for when
@@ -415,6 +446,8 @@ test! = |{ op, axis: drawn, size }| {
 	if op == Together and axis == Flight {
 		alone!(size)
 		alone!(4 * size)
+		draws!(size)
+		draws!(4 * size)
 	}
 	if op == Oldest or op == Newest or op == Between or op == NextToLast or op == Last {
 		releases!(op, axis, { size: size.min(64), requests: 1 })

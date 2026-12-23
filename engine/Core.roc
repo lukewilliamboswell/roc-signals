@@ -3147,7 +3147,7 @@ Core := [].{
 	settle_collected = |instance, buf, wbuf| {
 		App.(AppBody.({ store, root, tx, programs })) = settle_answers(instance)
 		if tx.cmds.is_empty() {
-			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs }), [], wbuf)
+			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs }), tx.cmds, wbuf)
 		} else {
 			finish(App.(AppBody.{ store, root, tx, programs }), buf, wbuf)
 		}
@@ -3493,7 +3493,7 @@ Core := [].{
 		if node == fx_node {
 			crash "contract: the effect node takes no event with handles"
 		}
-		finish(deliver(fresh, node, handler, HandleEvent(record, handles)), [], wbuf)
+		finish(deliver(fresh, node, handler, HandleEvent(record, handles)), tx.cmds, wbuf)
 	}
 
 	## Deliver the result of request `id`, or a report of its transfer, with its
@@ -3509,9 +3509,9 @@ Core := [].{
 			if !boxes.is_empty() {
 				crash "contract: transfer progress takes no handles"
 			}
-			finish(Core.progress(fresh, id, decode_progress(record)), [], wbuf)
+			finish(Core.progress(fresh, id, decode_progress(record)), tx.cmds, wbuf)
 		} else {
-			finish(deliver_service(fresh, Alone, { id, record, handles: boxes.map(Services.from_box) }), [], wbuf)
+			finish(deliver_service(fresh, Alone, { id, record, handles: boxes.map(Services.from_box) }), tx.cmds, wbuf)
 		}
 	}
 
@@ -3527,7 +3527,7 @@ Core := [].{
 		}
 		check_no_answers(tx)
 		fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }), programs })
-		finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
+		finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), tx.cmds, wbuf)
 	}
 
 	## The platform's turn entry points, plus settle and liveness checks for harnesses.
@@ -3658,25 +3658,25 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 	match Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement }) {
 		Commit => {
 			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
-			return finish(complete_startup(pending), [], wbuf)
+			return finish(complete_startup(pending), tx.cmds, wbuf)
 		}
 		DuplicateAcknowledgement => crash "contract: bootstrap acknowledgement is not pending"
 		NeedAcknowledgement => crash "contract: bootstrap acknowledgement required before ordinary ingress"
 		Proceed => {}
 	}
 	check_no_answers(tx)
-	{ cmds: _, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
+	{ cmds: spare, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
 	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: emptied(tx.fx.batch.buffer, buf), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
 	if node == fx_node and handler == 0 and payload.first() == Ok(255) {
 		if payload.len() != 9 {
 			crash "contract: placeholder opportunity needs exactly one generation"
 		}
-		return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), [], wbuf)
+		return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), spare, wbuf)
 	}
 	if node == fx_node {
 		crash "contract: the effect node takes startup records only, and an answer has an entry of its own"
 	}
-	finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
+	finish(Core.deliver(fresh, node, handler, Ev(payload)), spare, wbuf)
 }
 
 # ------------------------------------------------------------------
@@ -11282,8 +11282,10 @@ unbox_root = |env| match env {
 emptied : LentBuffer, List(U8) -> List(U8)
 emptied = |lent, buf| if (lent == Mounted) [] else buf.clear()
 
-## Hand over the command batch (taking `buf` in its place) and write the
-## work record into `wbuf`.
+## Hand over the command batch and write the work record into `wbuf`. `buf`
+## takes the batch's place. It is empty, and an entry that wrote its batch into the
+## host's buffer gives the page's own: answers collected before the next settle
+## have no other to write to.
 finish : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
 finish = |inst, buf, wbuf| {
 	(a2, cmds) = Core.take_cmds(inst, buf)
