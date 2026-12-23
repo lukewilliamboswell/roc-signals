@@ -69,6 +69,14 @@ EngineTurn := [].{
 	result : Mounted(st), U32, List(U8) -> Mounted(st)
 	result = |mounted, id, record| with_payload({ ..mounted, node: effect_node, handler: id }, record)
 
+	## Aim a mounted page at answers that arrive together: each turn collects
+	## `record` for every request of `ids`, in their order, and settles once.
+	answers : Mounted(st), List(U32), List(U8) -> Mounted(st)
+	answers = |mounted, ids, record| {
+		..mounted,
+		event: |page, buf, wbuf, _, _, _| EngineHost.settle_answers(ids.fold(page, |held, id| EngineHost.collect_answer(held, id, record, [])), buf, wbuf),
+	}
+
 	## One click of the aimed control: one whole turn (route, fire, settle,
 	## the `Changed` pass, end of turn). The commands are left in `buf`.
 	turn : Mounted(st) -> Mounted(st)

@@ -1719,7 +1719,7 @@ keys a turn wrote in a table.
 | Build a pointer's zone payload | One browser hit test, then O(ancestor depth) to the nearest zone | scanning every zone or keeping a registry of zone values |
 | Write a local state | O(R) evaluations, plus the blocks and rows on the path to them, all inside that state's subtree. A block or a row template of more than 32 readers visits only the readers of the write; a smaller one tests each | visiting the readers of a sibling state; work that follows the width of a block or a row; writing an index in a turn |
 | Write a store cell | O(R) evaluations, plus the blocks and rows on the path to them, visited as for a local state, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
-| Collect an answer that shares a turn | Its handler, plus a question to the sites that notice what the answer before it wrote. A refresh only where one of them finds a difference | evaluating a hole; visiting a site that notices nothing; a question that no answer follows |
+| Collect an answer that shares a turn | Its handler, plus a question to the sites that notice what the answer before it wrote. A refresh only where one of them finds a difference | evaluating a hole; visiting a site that notices nothing; a question that no answer follows; a copy of what the earlier answers of the turn recorded |
 | Settle collected answers | One evaluation of each reader of any of their writes, plus a walk of the path of each answer that wrote layers | work for each answer at the readers of a cell |
 | Write several things in one event (`also`) | One evaluation of each reader of any of them, O(R) over them all, plus a walk of the event's path, O(path depth), for a written layer the pass did not reach | evaluating a reader of two of them twice; visiting the readers of a sibling layer at a written layer's depth |
 | Apply a decision's list | O(writes), plus a check of each replacing write against the writes before it | declaring the write set apart from the list |
@@ -1890,7 +1890,7 @@ never compares two layers of a `gather`, because one can hold the answers of
 thousands of jobs. A new question compares, since it writes every job anyway.
 
 `fuzz/effects-scaling` holds the cost of one answer, also when all but two jobs
-are done, and of the last one. `fuzz/gathered-answers` measures no cost. It
+are done, of the last one, and of all of them in one turn. `fuzz/gathered-answers` measures no cost. It
 compares the layer with a plain model that looks at every job each time.
 
 ### Boot, declarations and untargeted input

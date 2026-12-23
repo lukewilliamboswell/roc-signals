@@ -4754,7 +4754,7 @@ know nothing of the platform.
   changes over every row drawn, and delayed table-change reclamation to
   their budgets and exact work counts. `fuzz/effects-scaling` holds
   in-flight effect turns (admit, deliver, cancel, stale, tick, refuse,
-  reparenting disposal) and unrelated-site effect turns (including focus
+  answers that share a turn, reparenting disposal) and unrelated-site effect turns (including focus
   and document keys) to their budgets and exact effect counters;
   `fuzz/boot-scaling` holds boot row decoding, declaration encoding and
   saved storage decoding linear; `fuzz/port-json-scaling` and

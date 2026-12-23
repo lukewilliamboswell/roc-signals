@@ -36,10 +36,13 @@ import harness.EngineTurn
 ##   before it have answered. It costs what any answer does, so none may read
 ##   or collect the jobs that are done;
 ## - `last`: the answer after which none of the k jobs of one `gather` works;
+## - `together`: all k answers, collected into one turn, whatever each of them
+##   writes: a cell, a layer of its own site or the layer that all share;
 ## - `focus`: a `Focus` command naming one reference among n;
 ## - `key`: a document key delivered with n rows mounted.
 ##
-## Along `Flight` each holder is a site with one request. Along `Watched`
+## Along `Flight` each holder is a site with one request, and along `Layers` a
+## `resource`, so each answer writes a layer of its own. Along `Watched`
 ## (`watch`), `Latest` (`watch_latest`), `Kept` (`keep_current`), `Resource`,
 ## `Gathered` (`gather`) and `Adopted` one owner holds all k, so the turn also has to find and take
 ## the request among those its owner still waits for.
@@ -62,13 +65,13 @@ import harness.EngineTurn
 ## follows k, and are not compared), no more retained and at most a fixed
 ## 64 more bytes requested (216 where one owner holds all k: see `slack`).
 ## `dispose`, `remove` and `supersede` handle k requests, `last` gives k
-## outputs, and they stay linear in them (`linear!`). What the readers of answered and cancelled requests held
+## outputs, `together` takes k answers, and they stay linear in them (`linear!`). What the readers of answered and cancelled requests held
 ## is released in the same turn (`releases!`). At both sizes the effect counters move by exactly what the turn did
 ## (`dispose` reparents exactly k). The workloads fit retired instructions
 ## over five sizes against the budget's class.
-Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Remove, Supersede, Focus, Key, Oldest, Newest, Between, NextToLast, Last]
+Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Remove, Supersede, Focus, Key, Oldest, Newest, Between, NextToLast, Last, Together]
 
-Axis : [Flight, Sites, Watched, Latest, Kept, Resource, Gathered, Adopted]
+Axis : [Flight, Layers, Sites, Watched, Latest, Kept, Resource, Gathered, Adopted]
 
 Input : { op : Op, axis : Axis, size : U64 }
 
@@ -81,7 +84,7 @@ cells = store.cells()
 ## The page's shape: `holders` requests in flight from mount, subscriptions
 ## or one-shots kept on disposal, `rows` unrelated rows, the cap, and the
 ## bytes that the reader of each holder's request keeps, as it would a file.
-Shape : { holders : U64, owner : [Each, Watch, WatchLatest, KeepCurrent, InResource, InGather], rows : U64, sub : Bool, keep : Bool, cap : U64, weight : U64 }
+Shape : { holders : U64, owner : [Each, EachResource, Watch, WatchLatest, KeepCurrent, InResource, InGather], rows : U64, sub : Bool, keep : Bool, cap : U64, weight : U64 }
 
 ## A request of the test platform's service 1000, which this harness
 ## answers itself: an answer with tag 1 and no payload.
@@ -124,6 +127,7 @@ held_by = |shape| {
 	asks = |on| if (!on) [] else (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, _| acc.append(holding(shape)))
 	match shape.owner {
 		Each => (0.U64).until(shape.holders).fold(List.with_capacity(shape.holders), |acc, i| acc.append(holder(shape, i)))
+		EachResource => (0.U64).until(shape.holders).map(|index| Engine.resource(Engine.const(index), { init: 0.U64, pending: |held, _| held, plan: |_| [holding(shape)], resolve: |held, _, _| held + 1 }, |held| Engine.text_s(held.map(U64.to_str)))).collect()
 		Watch => [Engine.watch(cells.asks.signal(), asks, counted({}))]
 		WatchLatest => [Engine.watch_latest(cells.asks.signal(), asks, counted({}))]
 		KeepCurrent => [Engine.keep_current(cells.asks.signal(), asks, counted({}))]
@@ -169,7 +173,7 @@ program = |shape| Engine.program_store(
 shape_of : Op, Axis, U64 -> Shape
 shape_of = |op, axis, size| {
 	(holders, rows) = match axis {
-		Flight | Watched | Latest | Kept | Resource | Gathered | Adopted => (size, 8)
+		Flight | Layers | Watched | Latest | Kept | Resource | Gathered | Adopted => (size, 8)
 		Sites => (16, size)
 	}
 	sub = op == Tick
@@ -180,6 +184,7 @@ shape_of = |op, axis, size| {
 		Kept => KeepCurrent
 		Resource => InResource
 		Gathered => InGather
+		Layers => EachResource
 		Flight | Sites | Adopted => Each
 	}
 	# The holders and the cancelling site are live after mount; a refusal
@@ -258,6 +263,10 @@ weighing = |op, axis, weight| |size| {
 			warm = jobs.drop_last(1).fold(at, |held, id| EngineTurn.turn(EngineTurn.result(held, id, answer(Bool.True))))
 			EngineTurn.result(warm, jobs.last() ?? crash "effects-scaling: no request in flight", answer(Bool.True))
 		}
+		Together => {
+			at = EngineTurn.mount(page, { before: [], aimed: "admit" })
+			EngineTurn.answers(at, Core.fx_live(at.page).take_first(size), answer(Bool.True))
+		}
 		Deliver | Tick => {
 			final = op == Deliver
 			at = EngineTurn.mount(page, { before: [], aimed: "admit" })
@@ -274,6 +283,7 @@ expected : Op, Shape, Counts -> Counts
 expected = |op, shape, c| match op {
 	Admit => { ..c, issued: c.issued + 1, live: c.live + 1 }
 	Deliver | Oldest | Newest | Between | NextToLast | Last => { ..c, delivered: c.delivered + 1, live: c.live - 1 }
+	Together => { ..c, delivered: c.delivered + shape.holders, live: c.live - shape.holders }
 	Cancel => { ..c, cancelled: c.cancelled + 1, live: c.live - 1 }
 	Stale => { ..c, stale: c.stale + 1 }
 	Tick => { ..c, delivered: c.delivered + 1 }
@@ -314,11 +324,13 @@ op_name = |op| match op {
 	Between => "between"
 	NextToLast => "next-to-last"
 	Last => "last"
+	Together => "together"
 }
 
 axis_name : Axis -> Str
 axis_name = |axis| match axis {
 	Flight => "in-flight"
+	Layers => "layers"
 	Sites => "sites"
 	Watched => "watched"
 	Latest => "latest"
@@ -339,6 +351,12 @@ test! = |{ op, axis: drawn, size }| {
 	axis = match (op, drawn) {
 		(NextToLast, _) => Gathered
 		(Last, _) => Gathered
+		(Together, Flight) => Flight
+		(Together, Layers) => Layers
+		(Together, Watched) => Watched
+		(Together, Resource) => Resource
+		(Together, _) => Gathered
+		(_, Layers) => Resource
 		(Supersede, Resource) => Resource
 		(Supersede, Gathered) => Gathered
 		(Supersede, _) => Latest
@@ -350,10 +368,10 @@ test! = |{ op, axis: drawn, size }| {
 	counts_hold(op, axis, 4 * size)
 	if op == Oldest or op == Newest or op == Between or op == NextToLast or op == Last {
 		releases!(op, axis, { size: size.min(64), requests: 1 })
-	} else if (op == Remove or op == Supersede) and axis != Sites {
+	} else if (op == Remove or op == Supersede) and axis != Sites or op == Together {
 		releases!(op, axis, { size: size.min(64), requests: size.min(64) })
 	}
-	if op == Dispose or op == Remove or op == Supersede or op == Last {
+	if op == Dispose or op == Remove or op == Supersede or op == Last or op == Together {
 		linear!(label(op, axis), size, mounted(op, axis))
 	} else {
 		# A `gather` shows how many jobs work.
@@ -371,7 +389,7 @@ test! = |{ op, axis: drawn, size }| {
 slack : Axis -> U64
 slack = |axis| match axis {
 	Watched | Latest | Kept | Resource | Gathered | Adopted => 216
-	Flight | Sites => 64
+	Flight | Layers | Sites => 64
 }
 
 ## Crash unless the turn releases what the readers of the requests that it
@@ -434,13 +452,13 @@ owned_cases = [(Oldest, Watched), (Newest, Watched), (Between, Watched), (Oldest
 
 ## One owner of k requests is disposed or gets a new value.
 ended_cases : List((Op, Axis))
-ended_cases = [Watched, Latest, Kept, Resource, Gathered].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Supersede, Latest), (Supersede, Resource), (Supersede, Gathered), (NextToLast, Gathered), (Last, Gathered)])
+ended_cases = [Watched, Latest, Kept, Resource, Gathered].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Supersede, Latest), (Supersede, Resource), (Supersede, Gathered), (NextToLast, Gathered), (Last, Gathered)]).concat([Flight, Layers, Watched, Resource, Gathered].map(|axis| (Together, axis)))
 
 ## Example sizes: small along `Flight`, where every holder is a site that
 ## mounts and a request in flight, and larger along `Sites`.
 example_size : Axis -> U64
 example_size = |axis| match axis {
-	Flight | Watched | Latest | Kept | Resource | Gathered | Adopted => 64
+	Flight | Layers | Watched | Latest | Kept | Resource | Gathered | Adopted => 64
 	Sites => 256
 }
 
@@ -455,7 +473,7 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 14 {
+			|byte| match byte % 15 {
 				0 => Admit
 				1 => Deliver
 				2 => Cancel
@@ -469,12 +487,13 @@ fuzz_target = Fuzz.target_with!({
 				10 => Supersede
 				11 => Last
 				12 => NextToLast
+				13 => Together
 				_ => Dispose
 			},
 		),
 		axis: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 8 {
+			|byte| match byte % 9 {
 				0 => Flight
 				1 => Sites
 				2 => Watched
@@ -482,6 +501,7 @@ fuzz_target = Fuzz.target_with!({
 				4 => Kept
 				5 => Resource
 				6 => Gathered
+				7 => Layers
 				_ => Adopted
 			},
 		),
@@ -494,14 +514,14 @@ fuzz_target = Fuzz.target_with!({
 ## The sizes a workload sweeps.
 sizes : Axis -> List(U64)
 sizes = |axis| match axis {
-	Flight | Watched | Latest | Kept | Resource | Gathered | Adopted => [128, 256, 512, 1024, 2048]
+	Flight | Layers | Watched | Latest | Kept | Resource | Gathered | Adopted => [128, 256, 512, 1024, 2048]
 	Sites => EngineTurn.sizes
 }
 
 ## The ceiling of each turn's retired instructions, from the budget.
 growth : Op -> Target.Growth
 growth = |op| match op {
-	Dispose | Remove | Supersede | Last => Linear
+	Dispose | Remove | Supersede | Last | Together => Linear
 	Oldest | Newest | Between | NextToLast => Logarithmic
 	_ => Constant
 }

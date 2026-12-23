@@ -9385,7 +9385,9 @@ Fx : {
 ##   about them when another answer comes.
 ## - `cells`: the store cells they wrote.
 ## - `walks`: the path of each answer that wrote a layer, with those layers.
-Answers : { acts : Sig.Mask, open : Bool, begun : Bool, due : Bool, asks : Sig.Mask, cells : Sig.Wrote, walks : List({ path : List(U32), waiting : Sig.Wrote }) }
+Answers : { acts : Sig.Mask, open : Bool, begun : Bool, due : Bool, asks : Sig.Mask, cells : Sig.Wrote, walks : List(Walk) }
+
+Walk : { path : List(U32), waiting : Sig.Wrote }
 
 answers_none : Answers
 answers_none = { acts: Sig.empty, open: False, begun: False, due: False, asks: Sig.empty, cells: Sig.none, walks: [] }
@@ -9592,12 +9594,11 @@ enter_answer = |instance, sharing, { path, id, input }| match sharing {
 	Alone => drain(turn(instance, path, id, Fx(input)))
 	Shared => {
 		Core.App.(AppBody.({ store, root, tx, programs })) = instance
-		answers = answers_of(tx)
-		tx1 = if (answers.begun) tx else probe_note(bump(tx, w_turns, 1), TurnBegan)
-		match call(root, store, Fire(path, 0, id, Fx(input)), with_answers(tx1, { ..answers, open: True, begun: True })) {
+		(walks, tx1) = answer_begins(tx)
+		match call(root, store, Fire(path, 0, id, Fx(input)), tx1) {
 			(root2, out, tx2) => {
 				(env, wrote) = root_env_answer(out)
-				Core.App.(AppBody.{ store: env, root: root2, tx: answer_wrote(tx2, path, wrote), programs })
+				Core.App.(AppBody.{ store: env, root: root2, tx: answer_wrote(tx2, walks, path, wrote), programs })
 			}
 		}
 	}
@@ -9622,10 +9623,21 @@ noticed = |Core.App.(AppBody.({ store, root, tx, programs }))| {
 	}
 }
 
-## Add what an answer wrote to what the shared turn will refresh.
-answer_wrote : Tx, List(U32), Sig.Wrote -> Tx
-answer_wrote = |tx, path, wrote| {
-	{ acts, open: _, begun, due, asks: _, cells, walks } = answers_of(tx)
+## Open the shared turn for an answer, and take the walks out of it. The turn
+## would hold the list a second time while the answer runs, and a list held
+## twice is copied when `answer_wrote` adds to it.
+answer_begins : Tx -> (List(Walk), Tx)
+answer_begins = |tx| {
+	{ acts, open: _, begun, due, asks, cells, walks } = answers_of(tx)
+	tx1 = if (begun) tx else probe_note(bump(tx, w_turns, 1), TurnBegan)
+	(walks, with_answers(tx1, { acts, open: True, begun: True, due, asks, cells, walks: [] }))
+}
+
+## Add what an answer wrote to what the shared turn will refresh, and put its
+## walks back.
+answer_wrote : Tx, List(Walk), List(U32), Sig.Wrote -> Tx
+answer_wrote = |tx, walks, path, wrote| {
+	{ acts, open: _, begun, due, asks: _, cells, walks: _ } = answers_of(tx)
 	waiting = Sig.from(wrote, 0)
 	written = Sig.cells_of(wrote)
 	with_answers(
