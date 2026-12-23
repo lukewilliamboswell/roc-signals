@@ -194,6 +194,9 @@ async function open(options = {}) {
   const { page, ctx } = await open();
   const r = await page.evaluate(() => {
     const x = window.__rt.x;
+    // The first turn after the mount lets go of the mount's command buffer,
+    // so let one pass before counting what is live.
+    window.__click("Clear");
     // Live bytes and allocations before: the host lays out the handle list
     // as Roc lays out a list of refcounted values, so Roc frees exactly what
     // the host allocated.

@@ -297,20 +297,7 @@ directly in the row, and pass what it gives to the parts that need it.
 A set of keys suits a few picks. For a list in which the user selects rows
 and then acts on them, describe the table with its selection:
 
-```roc
-store = Engine.store(
-	Tag.App,
-	{
-		contacts: Engine.selectable_table({
-			rows: Table.empty({}),
-			selectable: |_, contact| !contact.is_heading,
-		}),
-	}.Engine.Cells,
-)
-
-cells : { contacts : Engine.Selectable(_, Table(U64, Contact), U64) }
-cells = store.cells()
-```
+{{ sample(file="selection.roc", region="store") }}
 
 `cells.contacts` is then a record of two cells. `contacts.rows` is an
 ordinary table cell, for writes and for a table view. `contacts.selection`

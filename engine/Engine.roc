@@ -643,7 +643,13 @@ Engine := [].{
 	## can be selected; a heading among the rows can't.
 	##
 	## ```
-	## store = Engine.store(Tag.App, { contacts: Engine.selectable_table({ rows: Table.empty({}), selectable: |_, row| !row.heading }) }.Engine.Cells)
+	## store = Engine.store(
+	##     Tag.App,
+	##     {
+	##         contacts: Engine.selectable_table({ rows: Table.empty({}), selectable: |_, row| !row.heading }),
+	##         search: Engine.cell(""),
+	##     }.Engine.Cells,
+	## )
 	## contacts = store.cells().contacts
 	## Engine.does([contacts.rows.update(|t| t.insert(7, ada)), contacts.selection.select([7])])
 	## ```
