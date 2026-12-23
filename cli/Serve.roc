@@ -122,6 +122,7 @@ Serve :: [].{
 							$failure = report!(outcome, { version, started: build_started, reason })?
 							$clients = match $failure {
 								Clean if $waiting.is_empty() => {
+									Stdout.line!(if (swap) "Updating the open pages." else "Reloading the open pages.")?
 									event = if (swap) "store" else "reload"
 									broadcast!($clients, Http.event(event, reason))
 								}
