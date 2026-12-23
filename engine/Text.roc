@@ -4,6 +4,8 @@ Text := [].{
 	## Add the bytes of a text to a buffer, with no list or iterator of its own.
 	## A long text shares its bytes with the list that `to_utf8` gives. A short
 	## one lies in the string itself, and `to_utf8` would copy it into a new list.
+	## Write the length first, as each caller does: a long text added to an empty
+	## buffer gives a list without room for more.
 	append : List(U8), Str -> List(U8)
 	append = |bytes, text|
 		if text.count_utf8_bytes() > longest_inline {

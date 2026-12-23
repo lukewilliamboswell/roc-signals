@@ -79,13 +79,18 @@ paged! = |{ part, count, evals }, aimed, begin, view| {
 	EngineTurn.readers($page)
 }
 
-## A turn that changes one attribute in each of `count` elements.
-changed! = |count| paged!(
-	{ part: "turn-changed", count, evals: count },
-	"turn",
-	|| store.with_initial(cells.count, 0),
-	|| pressed(List.repeat(Engine.element("p", [Engine.attr_s("title", shown())], []), count)),
-)
+## A turn that changes two attributes in each of `count` elements: one to a text
+## that lies in the string itself, and one to a text that doesn't.
+changed! = |count| {
+	long = "a text of more than twenty-three bytes"
+	longer = "another text of more than twenty-three bytes"
+	paged!(
+		{ part: "turn-changed", count, evals: 2 * count },
+		"turn",
+		|| store.with_initial(cells.count, 0),
+		|| pressed(List.repeat(Engine.element("p", [Engine.attr_s("title", shown()), Engine.attr_s("lang", shown().map(|text| if (text == "0") long else longer))], []), count)),
+	)
+}
 
 ## The same in elements that take seven attributes from one reading, of which
 ## the turn changes one.
