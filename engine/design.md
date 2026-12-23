@@ -128,6 +128,11 @@ its Dyn route; controlled shown properties and other signal-consuming sites
 retain their required machinery. Constant recognition invents no reference or
 absence representation and changes no wire counter's meaning.
 
+A platform's own builder asks the same question with
+`EngineHost.constant_value`, which gives a constant's value or `Varies`. It
+looks only at the representation and reads nothing, so a signal that has not
+changed yet, and one with a zero mask, is never taken for a constant.
+
 **Write sets.** What an event wrote is kept exactly wherever exactness
 decides something. A write set names both the layers written by index and the
 store cells written by position, without wrapping. Which site settles a

@@ -330,6 +330,8 @@ Release := [].{
 		\\
 		\\The pure Roc engine ships as a separate package. Web apps continue to import `pf.Engine` and the other Web modules from the platform bundle. The Web bundle resolves its engine from this same release. Other platforms can depend on the engine package directly.
 		\\
+		\\A platform's own builder can ask whether a signal is a constant: `EngineHost.constant_value(signal)` gives its value, or `Err(Varies)` for any signal that can change. The builder can then leave out an attribute that has the host's default.
+		\\
 		\\## Keyed selections and ordered tables
 		\\
 		\\Use `Engine.keyed`, `Engine.keyed_maybe` and `Engine.keyed_table` to read selections by row key. A table view's row callbacks use `Engine.ViewRow` for their context.

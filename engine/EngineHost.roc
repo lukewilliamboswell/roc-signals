@@ -147,6 +147,27 @@ EngineHost := [].{
 	service_command : Services.CommandData -> [ServiceCommand(Engine.ServiceCommand)]
 	service_command = |data| ServiceCommand(Services.command(data))
 
+	## The value of a signal that can never change: [Engine.const], a text
+	## literal, or a reading made of nothing else. A platform's builder can then
+	## treat a prop that is a signal as one that is fixed, and leave out an
+	## attribute whose value is the host's default:
+	##
+	## ```
+	## match EngineHost.constant_value(props.enabled) {
+	##     Ok(True) => []
+	##     _ => [Engine.attr_s("enabled", props.enabled.map(word))]
+	## }
+	## ```
+	##
+	## `Err(Varies)` is the answer for every other signal, also for one that has
+	## not changed yet and for a row's key. Nothing is read to find out, so the
+	## answer does not depend on the state of the page.
+	constant_value : Engine.Signal(ctx, a) -> Try(a, [Varies])
+	constant_value = |signal| match SignalCore.representation(signal) {
+		Constant(value) => Ok(value)
+		Reading(_) => Err(Varies)
+	}
+
 	## Install a platform-declared listener kind with a typed payload decoder.
 	on_handles : { event : Engine.EventType, kind : U8, policy : Engine.Policy, decode : (List(U8), List(HostHandle) -> Try(p, Str)) }, Engine.HandlerOf(ctx, p) -> Engine.Attr(ctx)
 	on_handles = |{ event, kind, policy, decode }, handler| Core.on_handles({ event: event.text(), kind, policy, decode }, HandlerCore.unwrap(handler))
@@ -496,4 +517,78 @@ expect {
 		live_done: [],
 		settled: True,
 	}
+}
+
+## EngineHost.constant_value answers for a constant and for what is made of constants alone.
+expect {
+	on = Engine.const(Bool.True)
+	name : Engine.Signal(Engine.Root, Str)
+	name = "Save"
+	(
+		EngineHost.constant_value(on),
+		EngineHost.constant_value(on.map(|is_on| if (is_on) "true" else "false")),
+		EngineHost.constant_value(on.map2(name, |is_on, text| (is_on, text))),
+		EngineHost.constant_value(name),
+		EngineHost.constant_value(on.lift()),
+	) == (Ok(Bool.True), Ok("true"), Ok((Bool.True, "Save")), Ok("Save"), Ok(Bool.True))
+}
+
+## A state that still has its first value varies, and so does all that reads it.
+## A builder that leaves out a default attribute therefore sends that one, and
+## its change arrives.
+expect {
+	enabled = |signal| match EngineHost.constant_value(signal) {
+		Ok(True) => []
+		_ => [Engine.attr_s("enabled", signal.map(|is_on| if (is_on) "true" else "false"))]
+	}
+	kinds = |signal| [
+		EngineHost.constant_value(signal).is_ok(),
+		EngineHost.constant_value(signal.map(|_| Bool.True)).is_ok(),
+		EngineHost.constant_value(signal.map2(Engine.const(Bool.True), |_, fixed| fixed)).is_ok(),
+		EngineHost.constant_value(Engine.const(Bool.True).map2(signal, |fixed, _| fixed)).is_ok(),
+		EngineHost.constant_value(signal.lift()).is_ok(),
+	]
+	view = |_| Engine.state(
+		Bool.True,
+		|is_on| {
+			if kinds(is_on.signal()).any(|constant| constant) {
+				crash "internal: a state was read as a constant"
+			}
+			Engine.element(
+				"main",
+				[],
+				[
+					Engine.element("button", [Engine.on("click", is_on.update(|value| !value))], []),
+					Engine.element("native-fixed", enabled(Engine.const(Bool.True)), []),
+					Engine.element("native-state", enabled(is_on.signal()), []),
+				],
+			)
+		},
+	)
+	driver = EngineHost.driver(EngineHost.program_raw({}, view))
+	(page, mounted, _) = (driver.init)([])
+	(_, changed, _) = (driver.event)(page, [], [], 2, 0, [])
+	sent = Str.from_utf8_lossy(mounted)
+	sent.split_on("enabled").len() == 2 and sent.contains("true") and Str.from_utf8_lossy(changed).contains("false")
+}
+
+## A row's key varies between rows although no turn changes it.
+expect {
+	view = |_| Engine.element(
+		"main",
+		[],
+		[
+			Engine.each(
+				Engine.const(Engine.Rows.distinct(["a", "b"], |item| item)),
+				|row| {
+					if EngineHost.constant_value(row.key()).is_ok() {
+						crash "internal: a row's key was read as a constant"
+					}
+					Engine.element("li", [], [Engine.text_s(row.key())])
+				},
+			),
+		],
+	)
+	(_, commands, _) = (EngineHost.driver(EngineHost.program_raw({}, view)).init)([])
+	!commands.is_empty()
 }
