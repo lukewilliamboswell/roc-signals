@@ -6482,7 +6482,7 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 						Check => unrearmed(tables, Box.unbox(env.store), t2)
 						Turn(_) => t2
 					}
-					ended = if !Sig.intersects(Sig.mask_of(wrote), tables.written) {
+					ended = if !Sig.reaches(wrote, tables.written) {
 						env
 					} else match env {
 						Root.({ store: boxed }) => Root.{ store: Box.box(end_tables(Box.unbox(boxed), tables, wrote)) }
@@ -6605,7 +6605,7 @@ index_tables = |cells| {
 ## lookup has its ordinary expected constant cost. No rows are inspected.
 end_tables : st, Tables(st), Sig.Wrote -> st
 end_tables = |st, tables, wrote| {
-	if !Sig.intersects(Sig.mask_of(wrote), tables.written) {
+	if !Sig.reaches(wrote, tables.written) {
 		st
 	} else {
 		# A word has at most 64 positions and a zero word needs no lookup. A
@@ -6628,7 +6628,7 @@ end_tables = |st, tables, wrote| {
 ## their readers refresh in the same pass. Costs what `end_tables` does.
 follow_tables : st, Tables(st), Sig.Wrote -> { st : st, wrote : Sig.Wrote }
 follow_tables = |st, tables, wrote|
-	if !Sig.intersects(Sig.mask_of(wrote), tables.following) {
+	if !Sig.reaches(wrote, tables.following) {
 		{ st, wrote }
 	} else {
 		Sig.fold_cells(
@@ -6669,7 +6669,7 @@ store_settle = |block, tables, before, out, tx, ingress| match out {
 	# Answers that share a turn end their tables together.
 	Pending(env, named) => {
 		open = answers_of(tx).open
-		due = Sig.any_bit(tables.following) and Sig.intersects(Sig.mask_of(named), tables.following) and (
+		due = Sig.reaches(named, tables.following) and (
 			match env {
 				Root.({ store }) => any_due(Box.unbox(store), tables, named)
 			}

@@ -2,9 +2,11 @@ import star.Fuzz
 import star.Star
 import engine.Engine
 import engine.EngineHost
+import harness.EngineTurn
 
 ## What one more part of a view costs to mount: an element, an attribute, a
-## fixed text, a text that reads a value and a handler.
+## fixed text, a text that reads a value and a handler. And what one more
+## turn costs that writes a plain cell which one text reads.
 ##
 ## A scaling gate asks how a cost grows, and passes a view that asks for
 ## 200 KB as long as each one does. This one holds the cost itself. Each
@@ -17,7 +19,13 @@ import engine.EngineHost
 ## lowered, so `Scaling.mount_limits` keeps them and judges them from the
 ## report. The commands do not, so the example checks here that each part
 ## adds the same command bytes as the first one did.
+##
+## The turn is the plainest one an app can take: its store has no table and no
+## selection. A step that every turn takes for a feature which the app does not
+## use shows here, where a gate that compares two sizes has it on both sides.
 Part : [Element, Attribute, FixedText, ReadText, Handler]
+
+Example : [Mounts(Part), Turns]
 
 ## Two pages with `few` and `many` of a part, which differ in nothing else.
 Pages(ctx) : { fewer : (() -> Engine.Elem(ctx)), more : (() -> Engine.Elem(ctx)), few : U64, many : U64 }
@@ -84,8 +92,40 @@ mounted! = |region, view| {
 	commands.len()
 }
 
-test! : Part => Fuzz.Outcome
-test! = |part| {
+## Take `count` turns, after one that leaves the page as any later turn finds
+## it, in a region of their own.
+turned! : U64 => {}
+turned! = |count| {
+	program = Engine.program_store(
+		{},
+		|| store.with_initial(cells.count, 0),
+		|| Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does([cells.count.update(|value| value.bitwise_xor(1))]))], [Engine.text_s(cells.count.signal().map(U64.to_str))]),
+	)
+	var $page = EngineTurn.mount(program, { before: ["turn"], aimed: "turn" })
+	var $left = count
+	measurement = Star.start_measure!("mount turn ${count.to_str()}")
+	while $left > 0 {
+		$page = EngineTurn.turn($page)
+		$left = $left - 1
+	}
+	_stats = measurement.finish!()
+	if EngineTurn.work($page).evals != 1 {
+		crash "mount-cost turn: a turn did not evaluate its one reader"
+	}
+}
+
+test! : Example => Fuzz.Outcome
+test! = |example| match example {
+	Mounts(part) => mounts!(part)
+	Turns => {
+		turned!(8)
+		turned!(24)
+		Fuzz.keep
+	}
+}
+
+mounts! : Part => Fuzz.Outcome
+mounts! = |part| {
 	name = name_of(part)
 	{ fewer, more, few, many } = pages(part)
 	added = many - few
@@ -102,8 +142,14 @@ parts = [Element, Attribute, FixedText, ReadText, Handler]
 
 fuzz_target = Fuzz.target_with!({
 	name: "mount-cost",
-	examples: parts.map(|part| Fuzz.example({ name: name_of(part), revision: "1", make: || part })),
-	generator: Fuzz.map(Fuzz.u8, |byte| parts.get(byte.to_u64() % parts.len()) ?? Element),
+	examples: parts.map(|part| Fuzz.example({ name: name_of(part), revision: "1", make: || Mounts(part) })).append(Fuzz.example({ name: "turn", revision: "1", make: || Turns })),
+	generator: Fuzz.map(
+		Fuzz.u8,
+		|byte| match parts.get(byte.to_u64() % (parts.len() + 1)) {
+			Ok(part) => Mounts(part)
+			Err(_) => Turns
+		},
+	),
 	test!,
 	show: Str.inspect,
 })

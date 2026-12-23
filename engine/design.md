@@ -1710,7 +1710,9 @@ much each one asks for. These rules keep the cost of one view small.
 holds the allocations and requested bytes of each part added to a limit. A
 build of general functions (`--specialize=no`, the default of `dev` and
 `size`) boxes values that a specialized one passes directly, so each has
-limits of its own, in `Scaling.mount_limits`. A limit is not a known defect: a
+limits of its own, in `Scaling.mount_limits`. The same gate holds one turn that
+writes a plain cell, in a store without a table or a selection, so that no
+turn pays for a feature that its app does not use. A limit is not a known defect: a
 change that lands below one lowers it. The gate prints each cost beside its
 limit.
 

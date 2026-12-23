@@ -277,6 +277,13 @@ Sig :: [].{
 		}
 	}
 
+	## Whether a write set names a cell of `cells`, the signature of the cells
+	## of one kind in a store. A store with none of that kind answers without
+	## the write set's own signature, which costs an allocation in a build of
+	## general functions.
+	reaches : Wrote, Mask -> Bool
+	reaches = |wrote, cells| Sig.any_bit(cells) and Sig.intersects(Sig.mask_of(wrote), cells)
+
 	## The read signature of a write set: what a refresh pass for it tests
 	## holes and children against. Its cells fold across the four cell words
 	## (exact up to 256 cells, modulo 256 beyond).

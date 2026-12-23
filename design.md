@@ -4720,8 +4720,9 @@ know nothing of the platform.
   so `fuzz-smoke` replays them on development, shipping and both speed
   lowerings (`Targets.lowered_suites`). `fuzz/mount-cost` holds the cost
   itself rather than its growth: the allocations and requested bytes of one
-  more element, attribute, fixed text, text that reads a value and handler
-  stay within `Scaling.mount_limits` in each build. `fuzz/keyed-turn-scaling` holds a
+  more element, attribute, fixed text, text that reads a value and handler, and
+  of one more turn that writes a plain cell, stay within
+  `Scaling.mount_limits` in each build. `fuzz/keyed-turn-scaling` holds a
   turn of an app-like program (a store, a table of T rows drawn through a
   table view's fixed window, a decision that writes one key) to the
   complexity budget of a keyed write: at T and 4T, the same commands, no
