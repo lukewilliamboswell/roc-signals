@@ -4789,8 +4789,8 @@ know nothing of the platform.
   hold this in every build. Its rows of text show the copies of a known defect in two
   builds (`Scaling.known_defects`). An ownership loss
   that makes one quadratic has shown under one lowering and not another,
-  so `fuzz-smoke` replays them on development, shipping and both speed
-  lowerings (`Targets.lowered_suites`). `fuzz/mount-cost` holds the cost
+  so `fuzz-smoke` replays them on development, size and speed builds
+  (`Targets.lowered_suites`). `fuzz/mount-cost` holds the cost
   itself rather than its growth: the allocations and requested bytes of one
   more element, attribute, fixed text, text that reads a value, handler, state
   and outbox, and

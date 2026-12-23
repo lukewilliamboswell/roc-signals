@@ -1,5 +1,4 @@
 import Proc
-import Scaling
 import Targets
 
 ## Which registered fuzz targets a run builds and runs, and the account it
@@ -137,7 +136,7 @@ FuzzPlan := [].{
 		}
 		failed = outcomes.keep_if(|outcome| !outcome.problems.is_empty()).len()
 		passed = outcomes.len() - failed
-		lines = skip.map(|s| "SKIP ${s.name}: ${FuzzPlan.reason_text(s.reason)}").append("fuzz: ${registry.len().to_str()} targets: ${ran.to_str()} ran (${passed.to_str()} passed, ${failed.to_str()} failed), ${skipped.to_str()} skipped").concat(Scaling.not_measured(run.map(|target| target.name), Scaling.mount_limits))
+		lines = skip.map(|s| "SKIP ${s.name}: ${FuzzPlan.reason_text(s.reason)}").append("fuzz: ${registry.len().to_str()} targets: ${ran.to_str()} ran (${passed.to_str()} passed, ${failed.to_str()} failed), ${skipped.to_str()} skipped")
 		{ lines, problems: outcomes.map(|outcome| outcome.problems).join().concat($problems) }
 	}
 

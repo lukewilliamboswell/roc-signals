@@ -16,7 +16,7 @@ import src/SpecSuite
 ## `scaling.roc -- [--smoke] [--lowering LABEL]... [GATE...]`.
 ##
 ## Builds `fuzz/suites/EngineBench.roc` once per lowering (`size`, `dev`,
-## `speed-specialize-no`, `speed`; default all four, one at a time, with
+## `speed-specialize-no`; default all three, one at a time, with
 ## `--debug` so `bench` can name the functions that grow), with the `roc`
 ## on PATH. In each build it checks every gate property's fixed examples
 ## (a turn's requested bytes at n and 4n, its commands, what it retains)

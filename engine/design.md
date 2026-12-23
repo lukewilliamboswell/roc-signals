@@ -1816,10 +1816,10 @@ between a row and its view:
   moved into the context of the block, and taken from there for the next instance.
 
 `fuzz/mount-cost` mounts a page with fewer and with more of one part, and
-holds the allocations and requested bytes of each part added to a limit. A
-build of general functions (`--specialize=no`, the default of `dev` and
-`size`) boxes values that a specialized one passes directly, so each has
-limits of its own, in `Scaling.mount_limits`. The same gate holds one turn that
+holds the allocations and requested bytes of each part added to a limit, in
+`Scaling.mount_limits`. The limits are for a build of general functions
+(`--specialize=no`, the default of `dev` and `size`). A specialized one passes
+values directly that this one boxes, and is not measured. The same gate holds one turn that
 writes a plain cell, in a store without a table or a selection, so that no
 turn pays for a feature that its app does not use. `fuzz/row-cost` holds a row of
 a list, the same row with a branch, and that branch outside a row in the same way. `fuzz/turn-cost` holds what

@@ -26,8 +26,8 @@ import pf.Dom
 ## emits the same bytes. A turn, and a row with branches, must also make the same
 ## number of allocations for a row at each size ([list_growths]).
 ##
-## The repository builds this target in the development, shipping and
-## both speed lowerings (`Targets.lowered_suites`), since a lost hold on a
+## The repository builds this target in the development, size and speed
+## lowerings (`Targets.lowered_suites`), since a lost hold on a
 ## column or the route list has shown in some of them only.
 Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, ReadingTexts, ReadingSites, OneBranch, TwoBranches, FourBranches, RewriteTurn, RemoveTurn, SwapTurn]
 

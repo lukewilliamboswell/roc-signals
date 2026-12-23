@@ -139,7 +139,7 @@ These are the development environment's Blueprint tasks, not an app's
 | `blueprint run startup-browsers -- [--with-deps]` | The small startup boundary corpus in Chromium, Firefox and WebKit: independent malformed-wire/native-state controls plus native prerendered HTML adopted by the same typed app compiled to Wasm. Builds only that app; the full SCM suite keeps its native/Chrome validation |
 | `blueprint run fuzz-smoke -- [TARGET...]` | Every registered fuzz target's fixed examples on plain optimized native builds, or the named targets; `-- --shard K/N` runs shard K of N, as CI does; `-- --dev` first replays on development builds instead; never explores |
 | `blueprint run sizes -- [--runtime-only]` | Check shipped JavaScript Brotli sizes (gzip is reported); without the flag, also build and report each example's shipping module and development-only scripts |
-| `blueprint run scaling -- [--smoke] [--lowering LABEL]... [GATE...]` | The engine's scaling gates (`fuzz/suites/EngineBench.roc`), local only: builds the suite in each lowering (`size`, `dev`, `speed-specialize-no`, `speed`) with the `roc` on PATH, checks each gate's fixed examples and runs every `bench` workload against its `max_growth`, then prints a growth table; `--smoke` runs the fixed examples only (see [Scaling gates](#scaling-gates)) |
+| `blueprint run scaling -- [--smoke] [--lowering LABEL]... [GATE...]` | The engine's scaling gates (`fuzz/suites/EngineBench.roc`), local only: builds the suite in each lowering (`size`, `dev`, `speed-specialize-no`) with the `roc` on PATH, checks each gate's fixed examples and runs every `bench` workload against its `max_growth`, then prints a growth table; `--smoke` runs the fixed examples only (see [Scaling gates](#scaling-gates)) |
 | `blueprint run runtime-scaling` | The browser runtime's and the Wasm host's work for a batch, counted at large sizes, and the js-framework-benchmark's per-operation counts on its `--opt=size` build, local only (see [The runtime's scaling guards](#the-runtimes-scaling-guards)) |
 | `blueprint run fuzz -- [--time S] [TARGET...]` | A fuzz campaign (600 s of exploration per target by default), local only: CI never runs one |
 | `blueprint run api` | Build and audit the API reference alone, including methods inherited through public aliases, without rebuilding the site examples |
@@ -888,20 +888,18 @@ one more compile of the engine package in every `check`, `fuzz-smoke` and CI
 shard. Pick a light suite; `fuzz/suites/FuzzRendering.roc` and `fuzz/suites/FuzzLifecycle.roc` carry
 engine-driving targets and are among the slowest to build.
 
-`structure` is a suite by itself, built at speed with `--specialize=no`
-(`Targets.chosen_lowerings`). A specialized build makes a copy of the engine's mount and
-refresh code for each of the ten contexts its pages nest in. With `dom` and
-`markup` beside it that build took 14 to 15 GB, and later ones ended with CI's
-runner shut down, probably for want of memory. Its report carries the profile
-`fixed-examples-plain-speed-specialize-no`, so it never stands for a specialized
-build. Generated pages are therefore not covered in a specialized build. Apps on
-Roc 0.1.0 ship with `--specialize=no`, because a specialized build can write
-the wrong cell (`specialized-wrong-write` in roc-native-macos's
-`UPSTREAM_COMPILER_BUGS.md`).
+Every suite is built at speed with `--specialize=no`, and so are the covered
+builds of a campaign. A specialized build (`--specialize=yes`) is checked by none
+of them, neither its results nor its costs. Apps on Roc 0.1.0 ship with
+`--specialize=no`, because a specialized build can write the wrong cell
+(`specialized-wrong-write` in roc-native-macos's `UPSTREAM_COMPILER_BUGS.md`).
+The specialized builds of the largest suites also needed more than 11 GB, and
+later ones ended with CI's runner shut down, probably for want of memory. A
+report names its build in its profile, `fixed-examples-plain-speed-specialize-no`.
 
 The three `FuzzScaling` suites are roots of their own because they are built
-more than once, and three because a specialized build holds the programs of all
-its members at the same time. A new gate joins the one that drives what it
+more than once, and three because a build holds the programs of all its members
+at the same time. A new gate joins the one that drives what it
 drives: `FuzzScalingData.roc` values and codecs, `FuzzScalingTurns.roc` turns of
 a page, `FuzzScalingViews.roc` views that mount, move and go. Their members are
 allocation-scaling gates: mounting n and 4n rows
@@ -933,10 +931,9 @@ others (`document-key-scaling`); and a boot of n and 4n initial rows, declaratio
 saved storage entries (`boot-scaling`), below five times the bytes at 4n.
 These are the property halves of scaling gates whose `bench` workloads run only
 locally ([Scaling gates](#scaling-gates)). An ownership loss that makes one of these quadratic has
-shown under Boxy (`--specialize=no`) and not in a specialized build, so
+shown in one build and not in another, so
 `fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
-`--opt=size`, `--opt=dev`, `--opt=speed --specialize=no` and
-`--opt=speed --specialize=yes`, and replays each selected member's fixed
+`--opt=size`, `--opt=dev` and `--opt=speed --specialize=no`, and replays each selected member's fixed
 examples on every one of those builds. The profile's own build is one of them,
 and is not built again.
 
@@ -1223,7 +1220,7 @@ regressions:
   fixed slack (`Flat`) or below a ratio (`Below`). It catches a copy,
   which costs bytes in proportion to what it copies. It is a member of
   a suite in `Scaling.gates`, so `fuzz-smoke` replays it in CI in the
-  four lowerings of `Targets.lowered_suites`.
+  lowerings of `Targets.lowered_suites`.
 - **`bench` workloads** (`EngineTurn.workload`, roc-star's `Bench.in_place`),
   which sweep the turn over sizes a factor of 4 apart
   (`EngineTurn.sizes`), three runs a size, and fit its retired instructions against the

@@ -23,7 +23,7 @@ import engine.Engine
 ## the lost hold on the rows that made them quadratic showed only for a
 ## call into the engine's generic table code under Boxy. Each kind of row has a
 ## fold of its own, because a fold with an open type is another program. The repository
-## builds this target in the development, shipping and both speed
+## builds this target in the development, size and speed
 ## lowerings (`Targets.lowered_suites`).
 Op : [Insert, Put, Replace, Update, Remove, Apply]
 
