@@ -1752,6 +1752,15 @@ buffers into Roc. A normal return gives those values and the complete batch
 back to the host. A trap abandons the instance and publishes no commands. The
 host may report diagnostics and bounded debug text separately.
 
+The first call after the mount lets the mount's command buffer go and allocates
+a new one, so a page doesn't keep the memory of its mount. Every later buffer is
+kept and used again, whatever its size, so a turn never allocates more because
+the batch before it was long. The cost is that a page that writes one very large
+batch after its mount keeps that buffer until it closes. That is also so when it
+mounts a loading screen first and then draws its data, and when a cold start
+runs its first reactions in the acknowledgement. The `long-batch` case of
+`cell-turn-scaling` holds this.
+
 A platform names a resource with an opaque refcounted `HostHandle`. The host
 mints its box in the platform’s bounded typed heap. Roc drops the box when its
 last reference goes away. The host then retires the slot and the platform

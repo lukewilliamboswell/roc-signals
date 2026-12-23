@@ -90,7 +90,13 @@ import harness.EngineTurn
 ##   state read beside the cell and a `derive` of the cell read beside the
 ##   state each evaluate once, after every write (design.md, "Glitch
 ##   freedom and ordering").
-Case : [Cell, CellWord1, CellFlat, Overlap, Several, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
+##
+## The command buffer:
+##
+## - `LongBatch`: the turn follows one that drew a text of 32n bytes, and
+##   requests no more after a long one than after a short one. An engine that
+##   let a buffer go for its length would allocate again after the long one.
+Case : [Cell, CellWord1, CellFlat, Overlap, Several, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell, LongBatch]
 
 Input : { case : Case, n : U64 }
 
@@ -305,6 +311,16 @@ view = |case, n| match case {
 			drawn(|_| [reader(cells.count.signal())].concat(repeat(40, |_| reader(cells.other.signal())))),
 		],
 	)
+	LongBatch => Engine.element(
+		"div",
+		[],
+		[
+			button(Engine.does([cells.count.update(inc)])),
+			Engine.element("button", [Engine.test_id("fill"), Engine.on("click", Engine.does([cells.other.update(|_| n)]))], []),
+			reader(cells.count.signal()),
+			Engine.element("p", [], [Engine.text_s(cells.other.signal().map(|length| "x".repeat(length * 32)))]),
+		],
+	)
 }
 
 ## The table drawn whole, each row holding `body` of its row.
@@ -327,9 +343,10 @@ program = |{ case, n }| Engine.program_store(
 	|| view(case, n),
 )
 
-## A page of size `n` after one warm-up click, aimed at the same button.
+## A page of size `n` after one warm-up click, aimed at the same button. For
+## `LongBatch` the long batch comes last.
 mounted : Case -> (U64 -> EngineTurn.Mounted(_))
-mounted = |case| |n| EngineTurn.mount(program({ case, n }), { before: ["turn"], aimed: "turn" })
+mounted = |case| |n| EngineTurn.mount(program({ case, n }), { before: if (case == LongBatch) ["turn", "fill"] else ["turn"], aimed: "turn" })
 
 name_of : Case -> Str
 name_of = |case| match case {
@@ -349,6 +366,7 @@ name_of = |case| match case {
 	Also => "also"
 	RowItem => "row-item"
 	RowCell => "row-cell"
+	LongBatch => "long-batch"
 }
 
 ## What each case's gate holds: its bytes between n and 4n, its commands,
@@ -381,6 +399,7 @@ rule = |case| {
 		# A row's template holds at most 255 holes.
 		RowItem => { ..flat, evals: |_| 3, tested: |n| if (n + 1 <= 32) n + 2 else 2, cases: [15, 30, 60, 120, 240], examples: [7, 60] }
 		RowCell => { ..flat, bytes: Below(5), commands: Any, evals: |n| n, tested: |n| n + 1, growth: Linear, cases: [64, 128, 256, 512, 1024], examples: [64, 256] }
+		LongBatch => { ..flat, bytes: Flat(0), tested: |_| 2, examples: [64] }
 	}
 }
 
@@ -394,7 +413,7 @@ test! = |{ case, n }| {
 }
 
 all : List(Case)
-all = [Cell, CellWord1, CellFlat, Overlap, Several, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell]
+all = [Cell, CellWord1, CellFlat, Overlap, Several, State, NestedState, ListCell, Depth, Width, FanOut, Decision, TwoCells, Also, RowItem, RowCell, LongBatch]
 
 fuzz_target = Fuzz.target_with!({
 	name: "cell-turn-scaling",

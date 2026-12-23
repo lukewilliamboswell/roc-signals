@@ -2970,7 +2970,7 @@ Core := [].{
 	settle_collected = |instance, buf, wbuf| {
 		App.(AppBody.({ store, root, tx, programs })) = settle_answers(instance)
 		if tx.cmds.is_empty() {
-			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(buf) }, programs }), [], wbuf)
+			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs }), [], wbuf)
 		} else {
 			finish(App.(AppBody.{ store, root, tx, programs }), buf, wbuf)
 		}
@@ -2983,7 +2983,7 @@ Core := [].{
 	take_cmds = |App.(AppBody.({ store, root, tx, programs })), buf| {
 		{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
 		{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
-		{ mounting, asked, types, seen: _ } = batch
+		{ mounting, buffer, asked, types, seen: _ } = batch
 		var $cmds = cmds
 		if asked {
 			$cmds = $cmds.set(0, 1) ?? crash "internal: missing batch header"
@@ -2994,8 +2994,8 @@ Core := [].{
 		} else if $cmds.len() == 1 {
 			$cmds = $cmds.clear()
 		}
-		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: False, types: [], seen: Dict.empty() }, answers }
-		(App.(AppBody.{ store, root, tx: { cmds: emptied(buf), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
+		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer: if (buffer == Mounting) Mounted else Recycled, asked: False, types: [], seen: Dict.empty() }, answers }
+		(App.(AppBody.{ store, root, tx: { cmds: emptied(buffer, buf), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
 	}
 
 	## For test platforms and harnesses: how many app closures (holes, values,
@@ -3057,7 +3057,7 @@ Core := [].{
 	settled : App(st) -> Try({}, { cmds : List(U8), note : Str })
 	settled = |App.(AppBody.({ store, root, tx, programs: _ }))| {
 		before = tx.fx
-		scratch = with_fx(tx, |effects| { ..effects, batch: { mounting: False, asked: False, types: [], seen: Dict.empty() } })
+		scratch = with_fx(tx, |effects| { ..effects, batch: { ..effects.batch, mounting: False, asked: False, types: [], seen: Dict.empty() } })
 		(_, _, after) = call(root, store, Changed(Check), { ..scratch, cmds: [], probe: Quiet })
 		note = settle_note(before, after.fx)
 		if (after.cmds.is_empty() and note.is_empty()) Ok({}) else Err({ cmds: after.cmds, note })
@@ -3313,7 +3313,7 @@ Core := [].{
 			crash "contract: bootstrap acknowledgement required before platform event ingress"
 		}
 		check_no_answers(tx)
-		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(buf) }, programs })
+		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
 		handles = boxes.map(Services.from_box)
 		if node == fx_node {
 			finish(deliver_service(fresh, Alone, { id: handler, record, handles }), [], wbuf)
@@ -3339,7 +3339,7 @@ Core := [].{
 					crash "contract: bootstrap acknowledgement required before program root ingress"
 				}
 				check_no_answers(tx)
-				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: emptied(buf) }), programs })
+				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }), programs })
 				finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
 			},
 			handles: Core.handle_ingress,
@@ -3456,7 +3456,7 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 	acknowledgement = node == fx_node and handler == 0 and payload == [254]
 	match Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement }) {
 		Commit => {
-			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(buf) }, programs })
+			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
 			return finish(complete_startup(pending), [], wbuf)
 		}
 		DuplicateAcknowledgement => crash "contract: bootstrap acknowledgement is not pending"
@@ -3465,7 +3465,7 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 	}
 	check_no_answers(tx)
 	{ cmds: _, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
-	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: emptied(buf), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
+	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: emptied(tx.fx.batch.buffer, buf), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
 	if node == fx_node and handler == 0 and payload.first() == Ok(255) {
 		if payload.len() != 9 {
 			crash "contract: placeholder opportunity needs exactly one generation"
@@ -9176,19 +9176,23 @@ ask_kids = |{ holes, handlers, children, child_facts, nodes, tops, reads, reader
 ## is discarded.
 TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckService(U16, List(U8), List(U32)), Drift(Str)]
 
-TransitionBatch : { mounting : Bool, asked : Bool, types : List(Str), seen : Dict(Str, {}) }
+## Whose command buffer the host lends the engine: none while the page mounts,
+## the mount's in the first call after it, and then that of an earlier turn.
+LentBuffer : [Mounting, Mounted, Recycled]
+
+TransitionBatch : { mounting : Bool, buffer : LentBuffer, asked : Bool, types : List(Str), seen : Dict(Str, {}) }
 
 unlimited_services : Services.Budget
 unlimited_services = |_| None
 
 fx_empty : Fx
-fx_empty = { life: FxCore.empty({}), budget: unlimited_services, document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, asked: False, types: [], seen: Dict.empty() }, answers: Box.box(answers_none) }
+fx_empty = { life: FxCore.empty({}), budget: unlimited_services, document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, buffer: Mounting, asked: False, types: [], seen: Dict.empty() }, answers: Box.box(answers_none) }
 
 ## Collect a request without allocating an awaited id. Removing the batch from
 ## its holder before updating keeps its hash set and ordered list unique.
 collect_transition : Fx, List(Str) -> Fx
 collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, names| {
-	{ mounting, asked, types, seen } = batch
+	{ mounting, buffer, asked, types, seen } = batch
 	var $types = types
 	var $seen = seen
 	if !mounting {
@@ -9199,7 +9203,7 @@ collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref
 			}
 		}
 	}
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: asked or !mounting, types: $types, seen: $seen }, answers }
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer, asked: asked or !mounting, types: $types, seen: $seen }, answers }
 }
 
 ## The host node id that marks an event as an effect result.
@@ -10813,10 +10817,11 @@ unbox_root = |env| match env {
 	Root.({ store }) => Box.unbox(store)
 }
 
-## The last call's command buffer, cleared for the next batch. One that held a
-## long batch is let go, so that a page doesn't keep the memory of its mount.
-emptied : List(U8) -> List(U8)
-emptied = |buf| if (buf.len() > 4096) [] else buf.clear()
+## The last call's command buffer, cleared for the next batch. The mount's is
+## let go, whatever its size, and every later one is kept (engine/design.md,
+## "Platform boundary").
+emptied : LentBuffer, List(U8) -> List(U8)
+emptied = |lent, buf| if (lent == Mounted) [] else buf.clear()
 
 ## Hand over the command batch (taking `buf` in its place) and write the
 ## work record into `wbuf`.

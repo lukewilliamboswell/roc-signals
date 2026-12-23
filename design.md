@@ -5844,9 +5844,9 @@ whole set; the page's instance and the inline instance supply stubs that
 throw. The result record's three fields are
 pointer-aligned, so Roc lays them out alphabetically: `cmds`, `state`,
 `work`. The host owns both lists between calls and lends them back, so after
-warm-up neither allocates. A command buffer whose batch was longer than 4,096
-bytes is let go in the next call instead, so a page doesn't keep the memory of
-its mount.
+warm-up neither allocates. The first call after the mount lets the mount's
+command buffer go, and every later one is kept (engine/design.md, "Platform
+boundary").
 
 ### Host exports to JavaScript
 
