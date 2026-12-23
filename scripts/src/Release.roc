@@ -332,6 +332,10 @@ Release := [].{
 		\\
 		\\A platform's own builder can ask whether a signal is a constant: `EngineHost.constant_value(signal)` gives its value, or `Err(Varies)` for any signal that can change. The builder can then leave out an attribute that has the host's default. A builder that takes its props as one signal declares its attributes with `EngineHost.attrs_s(signal, names, values)`: a write works the signal out once for all of them, and sends those that changed.
 		\\
+		\\## A part of a keyed list
+		\\
+		\\`Engine.Rows.slice(rows, { start, count })` is a part of rows whose keys were already checked. It copies no row and compares no key, so a list can draw a part of a large page at the cost of that part.
+		\\
 		\\## Keyed selections and ordered tables
 		\\
 		\\Use `Engine.keyed`, `Engine.keyed_maybe` and `Engine.keyed_table` to read selections by row key. A table view's row callbacks use `Engine.ViewRow` for their context.

@@ -50,15 +50,16 @@ shows it.
 
 ## Keyed lists
 
-`Engine.each(items, key, template)` shows one row per item of a list that is
-a plain value:
+`Engine.each(rows, template)` shows one row per item of a list that is a plain
+value. `Engine.Rows` holds the items with their keys:
 
 {{ sample(file="structure.roc", region="each") }}
 
 The key function gives each row its identity. Keys are compared as exact
-strings, and two items with the same key in one list are a contract error
-naming the key, never a silent merge. Choose a key from the domain (an id),
-not from the position.
+strings, and no two rows have the same one. `Rows.distinct` keeps the first
+item of each key, and `Rows.from_list` answers `Err(DuplicateKey(key))`
+instead. Choose a key from the domain (an id). `Rows.by_position` is for items
+that have none.
 
 The template runs once per list and receives a `RowRef` rather than an item:
 
@@ -80,7 +81,9 @@ The template runs once per list and receives a `RowRef` rather than an item:
 When the list changes, `each` compares the new list with the rows it drew:
 surviving rows keep their nodes and move if they must, and only added,
 removed or changed rows cost work on the page. The comparison itself is
-linear in the list. That suits a list that is small or computed, such as the
+linear in the list. To draw a part of a longer list, give `each`
+`rows.slice({ start, count })`: the rows keep their keys, and only those in the
+part are compared. That suits a list that is small or computed, such as the
 options of a select, the items of an answer, or a few rows in local state as
 here. Rows the user edits by key, and anything sorted, filtered or long,
 belong in a table drawn through a table view, where a write names its row and

@@ -334,8 +334,8 @@ reads. Their number is bounded by the template and does not follow the rows.
 
 ### Keyed lists: templates and typed columns
 
-`each(rows, key, template)` draws a list that is a plain value, and it has
-its own representation:
+`each(rows, template)` draws a list that is a plain value, held as `Rows` (its
+items with their keys), and it has its own representation:
 
 - The row template runs **once per site**, against a `RowRef` accessor rather
   than a row value. It compiles to a DOM template (sent once as `TEMPLATE`)
@@ -402,6 +402,9 @@ insertion and a table view.
 That comparison is linear in the list and needs the list from before, which
 is right for a list that is small or computed: the options of a select, the
 items of an answer, a list a `derive` produced, a few rows in local state.
+A site compares only the rows it is given. To draw a part of a page that is
+in memory, give it `Rows.slice` of the page: the part shares the page's items
+and its checked keys, so the turn costs the rows of the part.
 Rows the user edits by key, and anything sorted, filtered or long, are a
 table drawn through a view.
 

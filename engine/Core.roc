@@ -1289,6 +1289,17 @@ Core := [].{
 			{ items, keys: $keys }
 		}
 
+		## The rows from 0-based position `start`, at most `count` of them, each
+		## with the key it has: a part of a page whose keys were checked once.
+		## Only the rows that exist are given, so a part past the end is empty.
+		## No key is computed or compared, and no row is copied: the part shares
+		## the lists of `rows`, which stay in memory as long as it does.
+		slice : Rows(item), { start : U64, count : U64 } -> Rows(item)
+		slice = |{ items, keys }, { start, count }| {
+			items: items.sublist({ start, len: count }),
+			keys: keys.sublist({ start, len: count }),
+		}
+
 		## The items in order, without their keys.
 		to_list : Rows(item) -> List(item)
 		to_list = |{ items, keys: _ }| items
@@ -15150,6 +15161,53 @@ expect {
 		same_items_diff_keys: False,
 		self_eq: True,
 	}
+}
+
+## A part of keyed rows holds the items at its positions with the keys they
+## had, and is as long as the rows allow for any start and count.
+expect {
+	page = Core.Rows.from_list(["one", "two", "three", "four"], |word| "key-${word}")?
+	part = |words| Core.Rows.distinct(words, |word| "key-${word}")
+	most = 18446744073709551615.U64
+	[
+		page.slice({ start: 0, count: 4 }) == page,
+		page.slice({ start: 0, count: most }) == page,
+		page.slice({ start: 1, count: 2 }) == part(["two", "three"]),
+		page.slice({ start: 3, count: 2 }) == part(["four"]),
+		page.slice({ start: 3, count: most }) == part(["four"]),
+		page.slice({ start: 1, count: 3 }).slice({ start: 1, count: 1 }) == part(["three"]),
+		page.slice({ start: 1, count: 0 }) == part([]),
+		page.slice({ start: 4, count: 1 }) == part([]),
+		page.slice({ start: most, count: most }) == part([]),
+		part([]).slice({ start: 0, count: 1 }) == part([]),
+		Core.Rows.by_position(["x", "x"]).slice({ start: 1, count: 1 }) == Core.Rows.from_list(["x"], |_| "1")?,
+	].all(|held| held)
+}
+
+## A list that grows from a part of a page to the whole page keeps the rows
+## it drew and creates only the others, on both sides of them.
+expect {
+	page = Core.Rows.distinct(["a", "b", "c", "d", "e"], |key| key)
+	view = Core.state(
+		{ start: 1.U64, count: 2.U64 },
+		|drawn| Core.element(
+			"ul",
+			[Core.on("click", drawn.update(|_| { start: 0, count: 5 }))],
+			[Core.each(drawn.signal().map(|part| page.slice(part)), |row| Core.element("li", [], [Core.text_s(row.key())]))],
+		),
+	)
+	mounted = Core.mount(view)
+	grown = Core.event(mounted, 1, 0, "")
+	count = |instance, index| Core.work_counters(instance).get(index) ?? 0
+	turned = |index| count(grown, index) - count(mounted, index)
+	{
+		mounted: count(mounted, 1),
+		created: turned(1),
+		moved: turned(4),
+		removed: turned(w_rows_removed),
+		reused: turned(w_rows_reused),
+		settled: Core.settled(grown).is_ok(),
+	} == { mounted: 2, created: 3, moved: 0, removed: 0, reused: 2, settled: True }
 }
 
 ## Core.each reconciles keyed Rows by key, including equal items whose keys change.

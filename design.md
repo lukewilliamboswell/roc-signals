@@ -4783,7 +4783,8 @@ know nothing of the platform.
   and 8n items across every lowering, and the second holds the allocations
   of a plain row of one, five and ten fields to a limit; and `fuzz/each-turn-scaling`,
   `fuzz/dispose-scaling` and `fuzz/row-width-scaling` hold `each` list
-  changes (append, change one value, swap, remove, reverse), scope and
+  changes (append, change one value, swap, remove, reverse, draw another
+  part of a page), scope and
   row disposal (including exact zero-leak mount/dispose cycles), and wide
   static row templates to their budgets and exact work counts.
   `tests/runtime/runtime-scaling.mjs` holds the browser runtime and Wasm
@@ -5412,7 +5413,14 @@ gather : asker, Signal(ctx, List(input)),                                  # one
          (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(...)) -> Elem(ctx)
 Gathered(output, error) : { all : Remote(List(output), error), jobs : List(JobState(output, error)), working : U64 }
 JobState(output, error) : [Working, Answered(output), Failed(error)]
-each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
+Rows(item)                                    # opaque: items in order, each with a text key of its own
+Rows.from_list : List(item), (item -> Str) -> Try(Rows(item), [DuplicateKey(Str)])     # the first key two items share
+Rows.distinct : List(item), (item -> Str) -> Rows(item)                 # the first item of each key
+Rows.by_position : List(item) -> Rows(item)                             # keys "0", "1", ...
+Rows.slice : Rows(item), { start : U64, count : U64 } -> Rows(item)     # the rows there are, with their keys; copies none
+Rows.to_list : Rows(item) -> List(item)
+Rows.len : Rows(item) -> U64
+each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 RowRef.key : RowRef(o, item) -> Signal(Row(o, item), Str)
 RowRef.field : RowRef(o, item), (item -> a) -> Signal(Row(o, item), a)
 RowRef.item : RowRef(o, item) -> Signal(Row(o, item), item)         # the whole item
