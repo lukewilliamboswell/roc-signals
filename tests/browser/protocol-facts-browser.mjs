@@ -19,7 +19,7 @@ const cases = [
   ["unsupported property implementation refuses before init", changed(facts => facts.properties[0].name = "unknown")],
   ["unknown opcode name refuses before init", changed(facts => facts.ops.at(-1).name = "BOGUS"), 'unknown opcode name "BOGUS"'],
   ["a leading BOM cannot disguise an unknown opcode name", changed(facts => facts.ops[0].name = "\uFEFFINST")],
-  ["missing opcode name refuses before init", changed(facts => facts.ops.pop()), 'missing opcode name "SERVICE_CMD"'],
+  ["missing opcode name refuses before init", changed(facts => facts.ops.pop()), 'missing opcode name "NOTICE"'],
   ["unknown policy name refuses before init", changed(facts => facts.policies.at(-1).name = "BOGUS"), 'unknown policy name "BOGUS"'],
   ["missing policy name refuses before init", changed(facts => facts.policies.pop()), 'missing policy name "AHEAD"'],
   ["unknown namespace refuses before init", changed(facts => facts.namespaces.at(-1).name = "BOGUS"), 'unknown namespace name "BOGUS"'],
@@ -90,7 +90,7 @@ try {
       check(name, refused && fixture.initCalls === 0); fixture.root.remove();
     };
     for (const [name, item, detail] of cases) reject(name, item, detail ?? null);
-    const oldModule = make(Uint8Array.from([...prefix, ...fixture]), 26);
+    const oldModule = make(Uint8Array.from([...prefix, ...fixture]), 27);
     let oldRefused = false;
     try { oldModule.runtime.mount(); } catch (error) { oldRefused = error.message.includes("protocol 27 is not the protocol 28"); }
     check("the previous transport version refuses before init", oldRefused && oldModule.initCalls === 0);
@@ -100,7 +100,7 @@ try {
       const timer = setTimeout(() => { worker.terminate(); reject(new Error("worker version guard timed out")); }, 5000);
       worker.onmessage = event => { clearTimeout(timer); worker.terminate(); resolve(event.data); };
       worker.onerror = event => { clearTimeout(timer); worker.terminate(); reject(new Error(event.message)); };
-      worker.postMessage({ type: "init", module: null, version: 26 });
+      worker.postMessage({ type: "init", module: null, version: 27 });
       // Init intentionally has no failure reply until a job awaits its promise.
       worker.postMessage({ type: "job", mode: "work", payload: new ArrayBuffer(0) });
     });

@@ -117,11 +117,12 @@ const injectHttpAnswer = (page, id, body) => page.evaluate((request, text) => {
   check("svg class updated", (await svg())[2], "busy");
   await page.evaluate(() => window.__rt.tick(3));
   check("interval tick through the subscription", await log(page), "0:2:201:second:|1:0:other");
-  await click(page, "issue 1");
-  await click(page, "issue 1");
-  check("bound 8 reached: G and H refused in follow-up turns", [await log(page), await hits(1)], ["0:2:201:second:|1:0:other|1:2:refused", "1"]);
+  // Two of the requests of site 0 are still pending, so three more pairs fill
+  // the 8 slots. The interval and popstate have slots of their own.
+  for (let i = 0; i < 4; i += 1) await click(page, "issue 1");
+  check("bound 8 reached: G and H refused in follow-up turns", [await log(page), await hits(1)], ["0:2:201:second:|1:0:other|1:3:self|1:4:refused", "1"]);
   await click(page, "toggle 0");
-  check("dispose stops the interval, keeps admitted requests", [(await stats(page)).live.includes(2), await pending(page)], [false, ["5 GET /s0/1", "8 GET /h0/2", "9 GET /s1/1", "10 GET /h1/1"]]);
+  check("dispose stops the interval, keeps admitted requests", [(await stats(page)).live.includes(2), await pending(page)], [false, ["5 GET /s0/1", "8 GET /h0/2", "9 GET /s1/1", "10 GET /h1/1", "11 GET /s1/2", "12 GET /h1/2", "13 GET /s1/3", "14 GET /h1/3"]]);
   await page.evaluate(() => window.__rt.runEffect(5, { status: 200, body: "after" }));
   check("reparented G result still applies to the surviving log", (await log(page)).endsWith("|0:1:200:after:"), true);
   const before = await log(page);
@@ -170,9 +171,9 @@ const injectHttpAnswer = (page, id, body) => page.evaluate((request, text) => {
   await click(page, "flood");
   const flood = (await log(page)).split("|");
   check(
-    "flood: 70 timers at once, 4 admitted and 66 refused in one call, without a fault",
+    "flood: 70 timers at once, 8 admitted and 62 refused in one call, without a fault",
     [flood.filter((x) => x === "6:1:refused").length, (await pending(page)).length, await page.evaluate(() => window.__rt.poisoned)],
-    [66, 4, null],
+    [62, 8, null],
   );
   await click(page, "loop");
   check(
