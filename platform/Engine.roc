@@ -1357,7 +1357,8 @@ Engine := [].{
 	## [Remote]: `Pending` while any job works, `Answered(outputs)` in input
 	## order once every job has answered, `Failed(error)` (the first in
 	## input order) once none works and one failed, and the previous
-	## question's answer meanwhile.
+	## question's answer meanwhile. `working` counts the jobs that have yet
+	## to answer.
 	Gathered(output, error) : SharedEngine.Gathered(output, error)
 
 	## `gather(ask, inputs, body)` asks `ask(input)` for each input, all at

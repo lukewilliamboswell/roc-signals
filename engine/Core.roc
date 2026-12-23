@@ -2137,7 +2137,22 @@ Core := [].{
 	## layer knows which job answered.
 	resource_at : Signal(ctx, a), { init : s, pending : (s, a -> s), plan : (a -> List(Ask(output, error))), resolve : (s, a, U64, Try(output, error) -> s) }, (Signal(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-	resource_at = |input, cfg, body| resource_site(input, { init: cfg.init, pending: cfg.pending, plan: cfg.plan, resolve: cfg.resolve, update: NoResourceUpdate }, body)
+	resource_at = |input, cfg, body| {
+		pending = cfg.pending
+		resolve = cfg.resolve
+		resource_site(
+			input,
+			{
+				init: cfg.init,
+				pending: |s, a| compared(s, pending(s, a)),
+				plan: cfg.plan,
+				resolve: |s, a, at, res| compared(s, resolve(s, a, at, res)),
+				update: NoResourceUpdate,
+				value: |s| s,
+			},
+			body,
+		)
+	}
 
 	## Configuration for a resource whose layer is chosen by the platform and
 	## folds non-final service frames. `every_ms` defaults to 100 ms and is
@@ -2190,14 +2205,17 @@ Core := [].{
 		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
 	resource_at_with_updates = |input, cfg, body| {
 		fold = cfg.update
+		pending = cfg.pending
+		resolve = cfg.resolve
 		resource_site(
 			input,
 			{
 				init: cfg.init,
-				pending: cfg.pending,
+				pending: |s, a| compared(s, pending(s, a)),
 				plan: cfg.plan,
-				resolve: cfg.resolve,
-				update: FoldUpdate({ every_ms: clamp_interval(cfg.every_ms), fold }),
+				resolve: |s, a, at, res| compared(s, resolve(s, a, at, res)),
+				update: FoldUpdate({ every_ms: clamp_interval(cfg.every_ms), fold: |s, a, at, frame| compared(s, fold(s, a, at, frame)) }),
+				value: |s| s,
 			},
 			body,
 		)
@@ -2226,12 +2244,14 @@ Core := [].{
 	## What a layer gathering the answers of several jobs holds: the
 	## current question's jobs in input order, and `all`, a [Remote] of the
 	## whole list, answered once every job has answered and kept while the
-	## next question is pending.
-	Gathered(output, error) : { all : Remote(List(output), error), jobs : List(JobState(output, error)) }
+	## next question is pending. `working` counts the jobs that have yet to
+	## answer.
+	Gathered(output, error) : GatheredOf(JobState(output, error), output, error)
 
 	## What a platform-typed `gather` holds: `jobs` in input order in the
-	## platform's chosen per-job state, and `all`, a [Remote] of the whole list.
-	GatheredOf(job, output, error) : { all : Remote(List(output), error), jobs : List(job) }
+	## platform's chosen per-job state, `all`, a [Remote] of the whole list, and
+	## `working`, how many jobs have yet to settle.
+	GatheredOf(job, output, error) : { all : Remote(List(output), error), jobs : List(job), working : U64 }
 
 	## Platform-defined per-job folding for `gather_with`.
 	GatherWith(input, job, output, error) := {
@@ -2242,75 +2262,64 @@ Core := [].{
 		settled : (job -> JobState(output, error)),
 	}
 
-	## The `resource_at` configuration of a layer that asks one request per
-	## input and gathers the answers (`Engine.gather`). A new list marks
-	## every job `Working` and `all` `Pending`, keeping its answer; each
-	## result settles the job at its position, and once none is working
-	## `all` settles too. An empty list is answered at once with `[]`.
-	gather : (input -> Ask(output, error)) -> { init : Gathered(output, error), pending : (Gathered(output, error), List(input) -> Gathered(output, error)), plan : (List(input) -> List(Ask(output, error))), resolve : (Gathered(output, error), List(input), U64, Try(output, error) -> Gathered(output, error)) }
-	gather = |ask| {
-		init: { all: { request: Idle, answer: Unanswered }, jobs: [] },
-		pending: |gathered, inputs|
-			if inputs.is_empty() {
-				{ all: { request: Idle, answer: Answered([]) }, jobs: [] }
-			} else {
-				{ all: { ..gathered.all, request: Pending }, jobs: inputs.map(|_| Working) }
+	## One request per input, and a layer that gathers the answers
+	## (`Engine.gather`). A new list marks every job `Working` and `all`
+	## `Pending`, keeping its answer; each result settles the job at its
+	## position, and the last one settles `all`. An empty list is answered at
+	## once with `[]`. An answer costs its own job, and the last one also the
+	## list of outputs.
+	gather : (input -> Ask(output, error)), Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
+		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather = |ask, inputs, body| resource_site(
+		inputs,
+		{
+			init: ungathered({}),
+			pending: |gathered, asked| gathering(gathered, asked.map(|_| Working), |job| job),
+			plan: |asked| asked.map(ask),
+			resolve: |gathered, _, at, res| {
+				job = match res {
+					Ok(output) => Answered(output)
+					Err(error) => Failed(error)
+				}
+				gathered_answer(gathered, at, gathered_job(gathered, at), job, |job_state| job_state)
 			},
-		plan: |inputs| inputs.map(ask),
-		resolve: |gathered, _inputs, at, res| {
-			job = match res {
-				Ok(output) => Answered(output)
-				Err(error) => Failed(error)
-			}
-			jobs = match gathered.jobs.set(at, job) {
-				Ok(updated) => updated
-				Err(_) => crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-			}
-			{ all: gathered_all(gathered.all, jobs), jobs }
+			update: NoResourceUpdate,
+			value: gathered_value,
 		},
-	}
+		body,
+	)
 
 	## Like `gather`, where each job's state is a platform-chosen type that
 	## folds non-final service frames per job in input order. While a newer
 	## input list has working jobs, `all` retains the previous question's answer.
-	gather_with : asker, GatherWith(input, job, output, error) -> ResourceAtUpdates(List(input), GatheredOf(job, output, error), output, error)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
-	gather_with = |asker, cfg| {
+	gather_with : asker, GatherWith(input, job, output, error), Signal(ctx, List(input)), (Signal(In(ctx, GatheredOf(job, output, error)), GatheredOf(job, output, error)) -> Elem(In(ctx, GatheredOf(job, output, error)))) -> Elem(ctx)
+		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error), input.is_eq : input, input -> Bool, job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather_with = |asker, cfg, inputs, body| {
 		pending_job = cfg.pending
 		update_job = cfg.update
 		resolve_job = cfg.resolve
 		job_state = cfg.settled
-		{
-			init: { all: { request: Idle, answer: Unanswered }, jobs: [] },
-			pending: |gathered, inputs|
-				if inputs.is_empty() {
-					{ all: { request: Idle, answer: Answered([]) }, jobs: [] }
-				} else {
-					{ all: { ..gathered.all, request: Pending }, jobs: inputs.map(pending_job) }
+		resource_site(
+			inputs,
+			{
+				init: ungathered({}),
+				pending: |gathered, asked| gathering(gathered, asked.map(pending_job), job_state),
+				plan: |asked| asked.map(|input| Core.ask_of(asker, input)),
+				resolve: |gathered, asked, at, res| {
+					was = gathered_job(gathered, at)
+					gathered_answer(gathered, at, was, resolve_job(was, gathered_input(asked, at), res), job_state)
 				},
-			plan: |inputs| inputs.map(|input| Core.ask_of(asker, input)),
-			update: |gathered, inputs, at, frame| {
-				current = gathered.jobs.get(at) ?? crash "internal: a gathered update for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				item = inputs.get(at) ?? crash "internal: a gathered update for input ${at.to_str()} of ${inputs.len().to_str()}"
-				next_job = update_job(current, item, frame)
-				jobs = match gathered.jobs.set(at, next_job) {
-					Ok(updated) => updated
-					Err(_) => crash "internal: a gathered update for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				}
-				{ all: gathered.all, jobs }
+				update: FoldUpdate({
+					every_ms: clamp_interval(cfg.every_ms),
+					fold: |gathered, asked, at, frame| {
+						was = gathered_job(gathered, at)
+						gathered_write(gathered, at, was, update_job(was, gathered_input(asked, at), frame), job_state)
+					},
+				}),
+				value: gathered_value,
 			},
-			every_ms: cfg.every_ms,
-			resolve: |gathered, inputs, at, res| {
-				current = gathered.jobs.get(at) ?? crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				item = inputs.get(at) ?? crash "internal: a gathered answer for input ${at.to_str()} of ${inputs.len().to_str()}"
-				next_job = resolve_job(current, item, res)
-				jobs = match gathered.jobs.set(at, next_job) {
-					Ok(updated) => updated
-					Err(_) => crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				}
-				{ all: gathered_all_by(gathered.all, jobs, job_state), jobs }
-			},
-		}
+			body,
+		)
 	}
 
 	## An outbox: the latest thing a handler posted, numbered, for
@@ -10486,33 +10495,105 @@ latest_deliver = |cfg, last, owned, env, id, res, tx| {
 	}
 }
 
-## The whole answer of a gathered question once no job is working: every
-## output in input order, or the first failure in input order. While any
-## job works, `all` stays as it is (`Pending`, with the previous answer).
-gathered_all : Core.Remote(List(output), error), List(Core.JobState(output, error)) -> Core.Remote(List(output), error)
-gathered_all = |all, jobs| gathered_all_by(all, jobs, |job| job)
+## What a `gather` site holds. The page sees it as a [Core.GatheredOf].
+## TODO compiler: `all` is in a box, or a Boxy build copies `jobs` on each
+## write, because the type of `all` is open here (design.md, compiler
+## limitations: a record with an open type, Roc 0.1.0 only).
+Gathering(job, output, error) : { all : Box(Core.Remote(List(output), error)), jobs : List(job), working : U64 }
 
-gathered_all_by : Core.Remote(List(output), error), List(job), (job -> Core.JobState(output, error)) -> Core.Remote(List(output), error)
-gathered_all_by = |all, jobs, settled| {
-	var $outputs = []
-	var $failed = []
+gathered_value : Gathering(job, output, error) -> Core.GatheredOf(job, output, error)
+gathered_value = |{ all, jobs, working }| { all: Box.unbox(all), jobs, working }
+
+## The layer before its first question.
+ungathered : {} -> Gathering(job, output, error)
+ungathered = |_| { all: Box.box({ request: Idle, answer: Unanswered }), jobs: [], working: 0 }
+
+## The layer for a new question. It keeps the last whole answer until this one
+## has its own, and an empty question has it at once.
+gathering : Gathering(job, output, error), List(job), (job -> Core.JobState(output, error)) -> Written(Gathering(job, output, error))
+	where [job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+gathering = |gathered, jobs, job_state| {
+	before = Box.unbox(gathered.all)
+	all = if (jobs.is_empty()) { request: Idle, answer: Answered([]) } else { ..before, request: Pending }
+	working = jobs.count_if(|job| works(job_state(job)))
+	changed = working != gathered.working or all != before or jobs != gathered.jobs
+	{ layer: { all: Box.box(all), jobs, working }, changed }
+}
+
+works : Core.JobState(output, error) -> Bool
+works = |state| match state {
+	Working => True
+	_ => False
+}
+
+gathered_job : Gathering(job, output, error), U64 -> job
+gathered_job = |{ jobs, .. }, at| jobs.get(at) ?? crash "internal: a gathered answer for job ${at.to_str()} of ${jobs.len().to_str()}"
+
+gathered_input : List(input), U64 -> input
+gathered_input = |inputs, at| inputs.get(at) ?? crash "internal: a gathered answer for input ${at.to_str()} of ${inputs.len().to_str()}"
+
+## Change job `at` from `was` to `job`, in place, and count whether it still
+## works. The count follows `job_state` alone, whatever a platform's `is_eq`
+## says of the two.
+gathered_write : Gathering(job, output, error), U64, job, job, (job -> Core.JobState(output, error)) -> Written(Gathering(job, output, error))
+	where [job.is_eq : job, job -> Bool]
+gathered_write = |gathered, at, was, job, job_state| {
+	{ all, jobs, working } = gathered
+	same = job == was
+	before = if (works(job_state(was))) working - 1 else working
+	after = if (works(job_state(job))) before + 1 else before
+	written = jobs.set(at, job) ?? crash "internal: a gathered answer for job ${at.to_str()}"
+	{ layer: { all, jobs: written, working: after }, changed: !same or after != working }
+}
+
+## Settle job `at`. The answer after which none works settles the whole
+## question, and no other looks at the jobs beside its own.
+gathered_answer : Gathering(job, output, error), U64, job, job, (job -> Core.JobState(output, error)) -> Written(Gathering(job, output, error))
+	where [job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+gathered_answer = |gathered, at, was, job, job_state| {
+	{ layer, changed } = gathered_write(gathered, at, was, job, job_state)
+	if layer.working > 0 {
+		return { layer, changed }
+	}
+	{ all: before, jobs, working } = layer
+	all = collected(jobs, job_state)
+	{ layer: { all: Box.box(all), jobs, working }, changed: changed or all != Box.unbox(before) }
+}
+
+## Two states of a job that a platform calls equal, whether they work or not.
+TestBlindJob := { done : Bool }.{
+	is_eq : TestBlindJob, TestBlindJob -> Bool
+	is_eq = |_, _| True
+}
+
+# A question ends also when the platform calls a job's last state equal to the
+# one before it.
+expect {
+	job_state = |{ done }| if (done) Answered(7.U64) else Working
+	works_on = TestBlindJob.{ done: False }
+	asked : Gathering(TestBlindJob, U64, Str)
+	asked = gathering(ungathered({}), [works_on], job_state).layer
+	{ layer, changed } = gathered_answer(asked, 0, works_on, TestBlindJob.{ done: True }, job_state)
+	changed and layer.working == 0 and Box.unbox(layer.all) == { request: Idle, answer: Answered([7]) }
+}
+
+## The answer of a question whose jobs have all settled: every output in input
+## order, or the first failure in input order.
+collected : List(job), (job -> Core.JobState(output, error)) -> Core.Remote(List(output), error)
+collected = |jobs, job_state| {
+	var $outputs = List.with_capacity(jobs.len())
 	for job in jobs {
-		match settled(job) {
-			Working => {
-				return all
-			}
+		match job_state(job) {
 			Answered(output) => {
 				$outputs = $outputs.append(output)
 			}
 			Failed(error) => {
-				$failed = $failed.append(error)
+				return { request: Idle, answer: Failed(error) }
 			}
+			Working => crash "internal: a gathered question ended while a job works"
 		}
 	}
-	match $failed {
-		[error, ..] => { request: Idle, answer: Failed(error) }
-		[] => { request: Idle, answer: Answered($outputs) }
-	}
+	{ request: Idle, answer: Answered($outputs) }
 }
 
 ## What `on_post` issues when its outbox changes from `last` to `box`: the
@@ -10561,8 +10642,17 @@ settled_remote = |outcome| match outcome {
 	Err(error) => { request: Idle, answer: Failed(error) }
 }
 
+## What an answer or a frame made of a resource's layer, and whether that
+## differs from what the layer was. The site never compares two layers itself,
+## because one may hold the answers of thousands of jobs.
+Written(s) : { layer : s, changed : Bool }
+
+compared : s, s -> Written(s)
+	where [s.is_eq : s, s -> Bool]
+compared = |was, layer| { layer, changed: layer != was }
+
 ## How a resource site folds non-final service frames, if it opted in.
-ResourceUpdate(s, h) : [NoResourceUpdate, FoldUpdate({ every_ms : U32, fold : (s, h, U64, Services.Update -> s) })]
+ResourceUpdate(s, h) : [NoResourceUpdate, FoldUpdate({ every_ms : U32, fold : (s, h, U64, Services.Update -> Written(s)) })]
 
 resource_update_ms : ResourceUpdate(s, h) -> U32
 resource_update_ms = |update| match update {
@@ -10570,9 +10660,10 @@ resource_update_ms = |update| match update {
 	FoldUpdate({ every_ms, .. }) => every_ms
 }
 
-## Shared implementation for `resource_at` and `resource_at_with_updates`.
-resource_site : Core.Signal(ctx, a), { init : s, pending : (s, a -> s), plan : (a -> List(Core.Ask(output, error))), resolve : (s, a, U64, Try(output, error) -> s), update : ResourceUpdate(s, a) }, (Core.Signal(Core.In(ctx, s), s) -> Core.Elem(Core.In(ctx, s))) -> Core.Elem(ctx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
+## Shared implementation for the resources and for `gather`. The site holds a
+## layer `l`, and `value` is what the page sees of it.
+resource_site : Core.Signal(ctx, a), { init : l, pending : (l, a -> Written(l)), plan : (a -> List(Core.Ask(output, error))), resolve : (l, a, U64, Try(output, error) -> Written(l)), update : ResourceUpdate(l, a), value : (l -> s) }, (Core.Signal(Core.In(ctx, s), s) -> Core.Elem(Core.In(ctx, s))) -> Core.Elem(ctx)
+	where [a.is_eq : a, a -> Bool]
 resource_site = |input, cfg, body| {
 	plan = cfg.plan
 	resolve = cfg.resolve
@@ -10587,13 +10678,13 @@ resource_site = |input, cfg, body| {
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
 				a = (input.read)(env)
-				s = (cfg.pending)(cfg.init, a)
+				l = (cfg.pending)(cfg.init, a).layer
 				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), no_waits(), every_ms)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
-				(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, t1)
+				(block, t2) = mount_block(In.{ outer: env, value: (cfg.value)(l) }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, t1)
 				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), eff_mask(input))
-				rc = { input, pending: cfg.pending, plan: planned, resolve: |value, held, at, raw_result| resolve(value, held.value, at, (held.read)(raw_result)), update: held_update, path: args.path, depth }
-				(resource_inst(rc, a, s, owned, block, Settled), reads, acts_on(t2, Sig.mask_or(args.over, eff_mask(input))))
+				rc = { input, pending: cfg.pending, plan: planned, resolve: |value, held, at, raw_result| resolve(value, held.value, at, (held.read)(raw_result)), update: held_update, value: cfg.value, path: args.path, depth }
+				(resource_inst(rc, Box.box(a), Box.box(l), owned, block, Settled), reads, acts_on(t2, Sig.mask_or(args.over, eff_mask(input))))
 			},
 		),
 		|d| {
@@ -10604,28 +10695,33 @@ resource_site = |input, cfg, body| {
 }
 
 ## Fixed per `resource` site.
-ResourceCfg(ctx, a, s, h) : {
+ResourceCfg(ctx, a, s, l, h) : {
 	input : Signal(ctx, a),
-	pending : (s, a -> s),
+	pending : (l, a -> Written(l)),
 	plan : (a -> List(Planned(h))),
-	resolve : (s, h, U64, Result -> s),
-	update : ResourceUpdate(s, h),
+	resolve : (l, h, U64, Result -> Written(l)),
+	update : ResourceUpdate(l, h),
+	value : (l -> s),
 	path : List(U32),
 	depth : U64,
 }
 
-## A `resource` site: `last` is the input its requests were issued for, `s`
-## the layer's value at absolute depth `rc.depth`. The layer keeps its
-## previous value only while its replacement is compared with it, so
-## `pending`, `update` and `resolve` receive it shared: they should build a
-## fresh value rather than update a large one in place.
-resource_inst : ResourceCfg(ctx, a, s, h), a, s, Waits(h), Block(In(ctx, s)), [Settled, Waiting] -> Inst(ctx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
-	held = { rc: rc0, last: last0, s: s0, owned: owned0, block: block0, waits: waits0 }
+## A `resource` site: `last` is the input its requests were issued for, `l`
+## the layer. `update` and `resolve` receive the layer as its only holder, so
+## `gather` writes its list in place. An app's own `resolve` doesn't: `compared`
+## keeps the layer that it was given to compare it with the new one, so a write
+## of a list in it is a copy.
+## TODO compiler: a Boxy build copies a list of the layer on each write unless
+## both are in boxes, because their types are open here (design.md, compiler
+## limitations: a record with an open type, Roc 0.1.0 only).
+resource_inst : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting] -> Inst(ctx)
+	where [a.is_eq : a, a -> Bool]
+resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
+	held = { rc: rc0, last: last0, l: l0, owned: owned0, block: block0, waits: waits0 }
 	Inst(
 		|env, msg, tx| {
-			{ rc, last, s, owned, block, waits } = held
+			{ rc, last, l, owned, block, waits } = held
+			inner = |layer| In.{ outer: env, value: (rc.value)(Box.unbox(layer)) }
 			match msg {
 				Changed(incoming) => {
 					# An answer of this turn changed the layer: it joins the pass
@@ -10633,87 +10729,72 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 					pass = if (is_waiting(waits)) Sig.joined(incoming, Sig.bit(rc.depth)) else incoming
 					if !Sig.meets(pass, eff_mask(rc.input)) {
 						match pass {
-							Turn(mask) if !is_waiting(waits) and !Sig.intersects(mask, block.reads) => (resource_inst(rc, last, s, owned, block, Settled), Done, tx)
+							Turn(mask) if !is_waiting(waits) and !Sig.intersects(mask, block.reads) => (resource_inst(rc, last, l, owned, block, Settled), Done, tx)
 							_ => {
-								(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, tx)
-								(resource_inst(rc, last, s, owned, b2, Settled), Done, t2)
+								(b2, t2) = refresh(block, inner(l), pass, tx)
+								(resource_inst(rc, last, l, owned, b2, Settled), Done, t2)
 							}
 						}
 					} else {
 						a = (rc.input.read)(env)
 						t1 = count_evals(tx, 1)
-						if a == last {
-							(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, t1)
-							(resource_inst(rc, last, s, owned, b2, Settled), Done, t2)
+						if a == Box.unbox(last) {
+							(b2, t2) = refresh(block, inner(l), pass, t1)
+							(resource_inst(rc, last, l, owned, b2, Settled), Done, t2)
 						} else {
 							# Supersede, start the layer for the new input and issue,
 							# all before the block below reads the layer.
-							s2 = (rc.pending)(s, a)
+							{ layer, changed } = (rc.pending)(Box.unbox(l), a)
+							l2 = Box.box(layer)
 							next_plan = check_site_plan((rc.plan)(a), { site: Latest, path: rc.path })
 							(t2, owned2) = issue_progress(fx_supersede(t1, owned), rc.path, next_plan, no_waits(), resource_update_ms(rc.update))
-							if s2 == s {
-								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, pass, t2)
-								(resource_inst(rc, a, s2, owned2, b3, Settled), Done, t3)
-							} else {
-								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, Sig.joined(pass, Sig.bit(rc.depth)), t2)
-								(resource_inst(rc, a, s2, owned2, b3, Settled), Done, t3)
-							}
+							seen = if (changed) Sig.joined(pass, Sig.bit(rc.depth)) else pass
+							(b3, t3) = refresh(block, inner(l2), seen, t2)
+							(resource_inst(rc, Box.box(a), l2, owned2, b3, Settled), Done, t3)
 						}
 					}
 				}
 				Fire(path, pos, h, payload) => {
 					if is_waiting(waits) and !fires(payload) {
 						# The pass before this walk did not reach the layer.
-						(b2, t2) = refresh(block, In.{ outer: env, value: s }, Turn(Sig.bit(rc.depth)), probe_note(bump(tx, w_dirty_roots, 1), Walked(rc.depth)))
-						return call(resource_inst(rc, last, s, owned, b2, Settled), env, Fire(path, pos, h, payload), t2)
+						(b2, t2) = refresh(block, inner(l), Turn(Sig.bit(rc.depth)), probe_note(bump(tx, w_dirty_roots, 1), Walked(rc.depth)))
+						return call(resource_inst(rc, last, l, owned, b2, Settled), env, Fire(path, pos, h, payload), t2)
 					}
 					match leaf_fx(path, pos, payload) {
-						Ok(fx_input) => resource_deliver(rc, last, s, owned, block, waits, env, h, fx_input, tx)
+						Ok(fx_input) => resource_deliver(rc, last, l, owned, block, waits, env, h, fx_input, tx)
 						Err(_) => {
 							match fire_target(block, path, pos) {
 								Leaf => {
-									(b2, out, t2) = fire_leaf(block, In.{ outer: env, value: s }, h, payload, path, tx)
-									resource_settle(rc, last, owned, b2, waits, out, t2)
+									(b2, out, t2) = fire_leaf(block, inner(l), h, payload, path, tx)
+									resource_settle(rc, last, l, owned, b2, waits, out, t2)
 								}
 								Kid => {
-									(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
-									resource_settle(rc, last, owned, b2, waits, out, t2)
+									(b2, out, t2) = fire_kid(block, inner(l), path, pos, h, payload, tx)
+									resource_settle(rc, last, l, owned, b2, waits, out, t2)
 								}
-								Miss => (resource_inst(rc, last, s, owned, block, waits), Pending(env, Sig.none), tx)
+								Miss => (resource_inst(rc, last, l, owned, block, waits), Pending(env, Sig.none), tx)
 							}
 						}
 					}
 				}
-				Asks(hit) => if Sig.intersects(hit, eff_mask(rc.input)) and (rc.input.read)(env) != last {
-					(resource_inst(rc, last, s, owned, block, waits), Done, answers_due(tx))
+				Asks(hit) => if Sig.intersects(hit, eff_mask(rc.input)) and (rc.input.read)(env) != Box.unbox(last) {
+					(resource_inst(rc, last, l, owned, block, waits), Done, answers_due(tx))
 				} else {
-					(b2, t2) = ask_kids(block, In.{ outer: env, value: s }, hit, tx)
-					(resource_inst(rc, last, s, owned, b2, waits), Done, t2)
+					(b2, t2) = ask_kids(block, inner(l), hit, tx)
+					(resource_inst(rc, last, l, owned, b2, waits), Done, t2)
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: is_waiting(waits), own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect(s))), Owns(wait_ids(owned)))))
+				Describe => (noop({}), Done, describe_block(block, inner(l), probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: is_waiting(waits), own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect((rc.value)(Box.unbox(l))))), Owns(wait_ids(owned)))))
 				Dispose(remove) => {
 					# The site's own requests follow the per-kind rules; an admitted
-					# one becomes an orphan whose resolve or update writes the
-					# retired layer, a snapshot whose write `lower_in` skips and counts.
-					resolve = rc.resolve
+					# one becomes an orphan. What it would write is the retired
+					# layer, so it only says so, and `lower_in` skips and counts it.
 					depth = rc.depth
+					retired = |e| (e, Sig.one_layer(depth))
 					progress = match rc.update {
 						NoResourceUpdate => NoUpdates
-						FoldUpdate({ every_ms, fold }) => Reporting({
-							every_ms,
-							run: |e, (a, at), frame, _| {
-								{ outer, value } = e
-								(In.{ outer, value: fold(value, a, at, frame) }, Sig.one_layer(depth))
-							},
-						})
+						FoldUpdate({ every_ms, .. }) => Reporting({ every_ms, run: |e, _, _, _| retired(e) })
 					}
-					react = {
-						run: |e, (a, at), r, _| {
-							{ outer, value } = e
-							(In.{ outer, value: resolve(value, a, at, r) }, Sig.one_layer(depth))
-						},
-						progress,
-					}
+					react = { run: |e, _, _, _| retired(e), progress }
 					path = rc.path
 					(mine, t1) = fx_dispose_by(
 						tx,
@@ -10731,8 +10812,8 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 							},
 						},
 					)
-					(orph, t2) = dispose_block(block, In.{ outer: env, value: s }, remove, t1)
-					(noop({}), Orphaned(lower_in(mine.concat(orph), s, rc.depth)), t2)
+					(orph, t2) = dispose_block(block, inner(l), remove, t1)
+					(noop({}), Orphaned(lower_in(mine.concat(orph), (rc.value)(Box.unbox(l)), depth)), t2)
 				}
 			}
 		},
@@ -10743,44 +10824,45 @@ resource_inst = |rc0, last0, s0, owned0, block0, waits0| {
 ## An equal value changes nothing. Otherwise the site refreshes its own subtree
 ## now: the answer writes nothing else, so nothing above has a pass to
 ## run first.
-resource_deliver : ResourceCfg(ctx, a, s, h), a, s, Waits(h), Block(In(ctx, s)), [Settled, Waiting], ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_deliver = |rc, last, s, owned, block, waits, env, id, fx_input, tx| {
+resource_deliver : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting], ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+	where [a.is_eq : a, a -> Bool]
+resource_deliver = |rc, last, l, owned, block, waits, env, id, fx_input, tx| {
 	match take_answered(owned, id, fx_input) {
 		Ok((entry, kept)) => {
-			s2 = match fx_input {
-				Final(res, _) => (rc.resolve)(s, entry.a, entry.at, res)
+			{ layer, changed } = match fx_input {
+				Final(res, _) => (rc.resolve)(Box.unbox(l), entry.a, entry.at, res)
 				ServiceUpdate(frame) => match rc.update {
-					FoldUpdate({ fold, .. }) => fold(s, entry.a, entry.at, frame)
+					FoldUpdate({ fold, .. }) => fold(Box.unbox(l), entry.a, entry.at, frame)
 					NoResourceUpdate => crash "contract: service update delivered to a resource without an update handler at site ${show_path(rc.path)}"
 				}
 			}
+			l2 = Box.box(layer)
 			t1 = count_delivery(tx, fx_input)
-			if s2 == s {
-				(resource_inst(rc, last, s2, kept, block, waits), Pending(env, Sig.none), t1)
+			if !changed {
+				(resource_inst(rc, last, l2, kept, block, waits), Pending(env, Sig.none), t1)
 			} else if answers_of(t1).open {
 				# The answers of this turn refresh what they changed together.
-				(resource_inst(rc, last, s2, kept, block, Waiting), Pending(env, Sig.one_layer(rc.depth)), t1)
+				(resource_inst(rc, last, l2, kept, block, Waiting), Pending(env, Sig.one_layer(rc.depth)), t1)
 			} else {
-				(b2, t2) = refresh(block, In.{ outer: env, value: s2 }, Turn(Sig.bit(rc.depth)), probe_note(bump(t1, w_dirty_roots, 1), PassFrom(rc.depth)))
-				(resource_inst(rc, last, s2, kept, b2, Settled), Pending(env, Sig.none), t2)
+				(b2, t2) = refresh(block, In.{ outer: env, value: (rc.value)(Box.unbox(l2)) }, Turn(Sig.bit(rc.depth)), probe_note(bump(t1, w_dirty_roots, 1), PassFrom(rc.depth)))
+				(resource_inst(rc, last, l2, kept, b2, Settled), Pending(env, Sig.none), t2)
 			}
 		}
-		Err(_) => (resource_inst(rc, last, s, owned, block, waits), Pending(env, Sig.none), fx_count(tx, Stale))
+		Err(_) => (resource_inst(rc, last, l, owned, block, waits), Pending(env, Sig.none), fx_count(tx, Stale))
 	}
 }
 
 ## An asynchronous layer has no write handle, so an event below it can only
 ## have changed an outer layer (which will refresh this site) or nothing.
-resource_settle : ResourceCfg(ctx, a, s, h), a, Waits(h), Block(In(ctx, s)), [Settled, Waiting], Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_settle = |rc, last, owned, block, waits, out, tx| {
+resource_settle : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting], Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
+	where [a.is_eq : a, a -> Bool]
+resource_settle = |rc, last, l, owned, block, waits, out, tx| {
 	match out {
 		Done => crash "internal: fire must hand the environment back"
 		Orphaned(_) => crash "internal: fire must hand the environment back"
 		Pending(next_inner, mask) => {
-			{ outer, value } = next_inner
-			(resource_inst(rc, last, value, owned, block, waits), Pending(outer, mask), tx)
+			{ outer, value: _ } = next_inner
+			(resource_inst(rc, last, l, owned, block, waits), Pending(outer, mask), tx)
 		}
 	}
 }
@@ -13824,8 +13906,7 @@ expect {
 		}
 		"${req}|${ans}|${jobs}"
 	}
-	cfg = Core.gather_with(
-		TestFrameAsker.Live,
+	cfg = Core.GatherWith.(
 		{
 			pending: |_| Waiting(0.U8),
 			update: |job, _, frame| match frame {
@@ -13851,7 +13932,7 @@ expect {
 			[],
 			[
 				Core.element("button", [Core.on("click", inputs.update(|_| ["x", "y"]))], []),
-				Core.resource_at_with_updates(inputs.signal(), cfg, |g| Core.text_s(g.map(show_gathered))),
+				Core.gather_with(TestFrameAsker.Live, cfg, inputs.signal(), |g| Core.text_s(g.map(show_gathered))),
 			],
 		),
 	)

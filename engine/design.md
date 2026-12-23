@@ -1518,7 +1518,7 @@ Pruning happens at observation points:
 - `each` compares a kept row's new item to its old item;
 - `derive` compares its recomputation to its last value;
 - `resource` compares its layer after each `pending`, `update` and `resolve` to its
-  previous value;
+  previous value, and `gather` the job that was written;
 - `when`/`switch` compare the selected branch, and `remount_on` its key;
 - a table view site and an ordered view site compare their query and their
   window with the ones they hold;
@@ -1864,9 +1864,9 @@ host bounds reporting rate. `EngineHost.resource_with_updates`,
 per-job state type while leaving `Engine.Remote`, `Engine.JobState`,
 `Engine.resource` and `Engine.gather` unchanged for callers that do not opt in;
 `EngineHost.with_updates` attaches a frame reaction to `watch`, `watch_latest`,
-`keep_current` or `on_post`. A kept request on an updating resource reparents
-both its update fold and its final resolve on disposal, skipping writes to the
-retired layer. A subscription retains its route through nonterminal results.
+`keep_current` or `on_post`. A kept request on an updating resource is
+reparented on disposal with its updates. What they would write is the retired
+layer, so each is only counted as skipped. A subscription retains its route through nonterminal results.
 Cancelling a route releases the engine’s ownership immediately.
 
 The engine checks site restrictions before admission, including the ban on
@@ -1876,6 +1876,21 @@ takes a request id and queues its answer as an ordinary follow-up without
 publishing the request. Exclusivity checks the bounded in-flight table.
 Admission, retained result readers, pruning and disposal use the ordinary
 effect machinery for every platform.
+
+### A gathered question
+
+`gather` and `gather_with` ask one request per input at one `resource` site.
+Their layer counts the jobs that have yet to settle. An answer finds its job by
+its position, writes that job in place and lowers the count. The answer that
+brings the count to zero collects the outputs, or the first failure in input
+order. So an answer costs the same for any number of jobs, and a question costs
+in proportion to them. A `resource` site asks its layer whether it changed, and
+never compares two layers of a `gather`, because one can hold the answers of
+thousands of jobs. A new question compares, since it writes every job anyway.
+
+`fuzz/effects-scaling` holds the cost of one answer, also when all but two jobs
+are done, and of the last one. `fuzz/gathered-answers` measures no cost. It
+compares the layer with a plain model that looks at every job each time.
 
 ### Boot, declarations and untargeted input
 

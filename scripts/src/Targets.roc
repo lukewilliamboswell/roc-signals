@@ -28,6 +28,7 @@ Targets := [].{
 		{ name: "protocol-facts", main: "fuzz/protocol-facts/main.roc", property: "fuzz/protocol-facts/FuzzProtocolFactsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "service-effects", main: "fuzz/service-effects/main.roc", property: "fuzz/service-effects/FuzzServiceEffectsProperty.roc", suite: "fuzz/service-effects/main.roc" },
 		{ name: "shared-answers", main: "fuzz/shared-answers/main.roc", property: "fuzz/shared-answers/FuzzSharedAnswersProperty.roc", suite: "fuzz/shared-answers/main.roc" },
+		{ name: "gathered-answers", main: "fuzz/gathered-answers/main.roc", property: "fuzz/gathered-answers/FuzzGatheredAnswersProperty.roc", suite: "fuzz/gathered-answers/main.roc" },
 		{ name: "service-wire", main: "fuzz/service-wire/main.roc", property: "fuzz/service-wire/FuzzServiceWireProperty.roc", suite: "fuzz/service-wire/main.roc" },
 		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },

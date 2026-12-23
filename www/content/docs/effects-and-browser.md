@@ -134,7 +134,8 @@ superseding site instead of filtering answers in the reaction:
   once, and keeps the answers in an `Engine.Gathered` signal: `jobs`, each
   input's job as `Working`, `Answered(output)` or `Failed(error)`, and
   `all`, an `Engine.Remote` of the whole list in input order once no job is
-  working (or the first failure). `Worker.gather` is this for a task's jobs;
+  working (or the first failure). `working` counts the jobs still to answer.
+  `Worker.gather` is this for a task's jobs;
   see [Workers](@/docs/workers.md#one-question-several-jobs).
 
 Both cancel only on a new value. Disposing them follows the same rules as any

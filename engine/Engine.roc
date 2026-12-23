@@ -1631,7 +1631,8 @@ Engine := [].{
 	## [Remote]: `Pending` while any job works, `Answered(outputs)` in input
 	## order once every job has answered, `Failed(error)` (the first in
 	## input order) once none works and one failed, and the previous
-	## question's answer meanwhile.
+	## question's answer meanwhile. `working` counts the jobs that have yet
+	## to answer.
 	Gathered(output, error) : Core.Gathered(output, error)
 
 	## `gather(ask, inputs, body)` asks `ask(input)` for each input, all at
@@ -1647,7 +1648,7 @@ Engine := [].{
 	## allows (32 by default). Disposal follows `resource`.
 	gather : (input -> Ask(output, error)), Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
 		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
-	gather = |ask, inputs, body| Core.resource_at(core_signal(inputs), Core.gather(ask), |v| body(SignalCore.varying(v)))
+	gather = |ask, inputs, body| Core.gather(ask, core_signal(inputs), |v| body(SignalCore.varying(v)))
 
 	## An outbox in the app's state: the latest thing a handler posted for
 	## an `on_post` site to send. A handler posts with `box.post(item)`,

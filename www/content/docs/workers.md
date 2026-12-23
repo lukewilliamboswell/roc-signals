@@ -198,6 +198,8 @@ input and gives `body` an `Engine.Gathered(output, Worker.Error(error))`:
   the first failure in input order once none works. It keeps the previous
   question's answer while a new one works, so `all.answered()` still gives
   the last total.
+- `working` counts the jobs that have yet to answer. Read it to show progress:
+  a view that goes through `jobs` does so at each answer.
 - A new, unequal list of inputs stops every job of the old question and
   asks again, as `resource` does; an equal list asks nothing. With
   `on_cancel: Finish` a stopped job runs to its end, so a worker keeps its

@@ -128,7 +128,7 @@ EngineHost := [].{
 	## that folds non-final service frames per job in input order.
 	gather_with : asker, GatherWith(input, job, output, error), Engine.Signal(ctx, List(input)), (Engine.Signal(Engine.In(ctx, GatheredOf(job, output, error)), GatheredOf(job, output, error)) -> Engine.Elem(Engine.In(ctx, GatheredOf(job, output, error)))) -> Engine.Elem(ctx)
 		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error), input.is_eq : input, input -> Bool, job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
-	gather_with = |asker, config, inputs, body| Core.resource_at_with_updates(SignalCore.to_core(inputs), Core.gather_with(asker, config), |v| body(SignalCore.varying(v)))
+	gather_with = |asker, config, inputs, body| Core.gather_with(asker, config, SignalCore.to_core(inputs), |v| body(SignalCore.varying(v)))
 
 	## Construct a typed request. Its data crosses the host boundary only
 	## after admission, and its reader stays with the request's owning scope.
