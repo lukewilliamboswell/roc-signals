@@ -129,7 +129,8 @@ retain their required machinery. Constant recognition invents no reference or
 absence representation and changes no wire counter's meaning.
 
 A platform's own builder asks the same question with
-`EngineHost.constant_value`, which gives a constant's value or `Varies`. It
+`EngineHost.constant_value`, which gives a constant's value or `Varies`.
+`EngineHost.attrs_s` makes fixed attributes of a constant. `constant_value`
 looks only at the representation and reads nothing, so a signal that has not
 changed yet, and one with a zero mask, is never taken for a constant.
 
@@ -245,6 +246,13 @@ its own layer's bit below depth 64 from the reads it reports above it, because
 no pass from above carries that layer's bit; below depth 64 a local-only state
 reports an empty signature upward, and layer sites skip reconstructing `In` on
 turn passes that do not intersect their block's reads.
+
+A platform's builder that takes its props as one signal declares its
+attributes with `EngineHost.attrs_s(signal, names, values)`. They are ordinary holes,
+next to each other and with one signature, and each keeps the value it last
+sent. A pass, a mount and the settle check work the reading out at the first of
+them, and the rest take their value from its list. A write then costs one
+evaluation however many attributes the builder has, and one comparison for each.
 
 An element takes one handler per event type, whatever its policies or payload
 kind. Two handlers for one event type on one
@@ -1697,8 +1705,8 @@ much each one asks for. These rules keep the cost of one view small.
   control hold more than the others is, so a handler is no wider than a
   fixed attribute.
 - **An element keeps the list its author gave it.** Only an element with a
-  paired attribute gets a new list, where the pair is its value and its
-  handler.
+  paired attribute or with `EngineHost.attrs_s` gets a new list, where the pair
+  is its value and its handler, and `attrs_s` is its attributes.
 - **A check says what is wrong, and not where.** Only a refused element is
   given a place, by whoever mounts it. A function that describes the place
   would hold the whole description of every element that passes.

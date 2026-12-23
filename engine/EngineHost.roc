@@ -168,6 +168,27 @@ EngineHost := [].{
 		Reading(_) => Err(Varies)
 	}
 
+	## Several attributes that follow one reading: their names, and the function
+	## that gives a value for each from it, in the same order. A platform's
+	## builder uses it for props that come as one signal. A write works the
+	## reading out once, and sends only the attributes that changed:
+	##
+	## ```
+	## EngineHost.attrs_s(
+	##     look,
+	##     ["fill", "border"],
+	##     |l| [Present(l.fill), if (l.selected) Present("accent") else Absent],
+	## )
+	## ```
+	##
+	## The function of a constant runs once, and it needs no reader. A list of
+	## values that is not as long as the names is a contract error.
+	attrs_s : Engine.Signal(ctx, a), List(Engine.AttrName), (a -> List([Absent, Present(Str)])) -> Engine.Attr(ctx)
+	attrs_s = |signal, names, values| match SignalCore.representation(signal) {
+		Constant(value) => Core.attrs_named(names, values(value))
+		Reading(reading) => Core.attrs_named_s(names, reading.map(values))
+	}
+
 	## Install a platform-declared listener kind with a typed payload decoder.
 	on_handles : { event : Engine.EventType, kind : U8, policy : Engine.Policy, decode : (List(U8), List(HostHandle) -> Try(p, Str)) }, Engine.HandlerOf(ctx, p) -> Engine.Attr(ctx)
 	on_handles = |{ event, kind, policy, decode }, handler| Core.on_handles({ event: event.text(), kind, policy, decode }, HandlerCore.unwrap(handler))
@@ -517,6 +538,82 @@ expect {
 		live_done: [],
 		settled: True,
 	}
+}
+
+## Attributes that follow one reading send what the same ones send when each
+## reads it by itself, in a block and in a row: at the mount, when one changes,
+## when all do, when one goes away, and nothing when none does. They work the
+## reading out once each time, and the others once each. A page with rows also
+## works out its list, and only the row that changed.
+expect {
+	word = |digit| if (digit == 0) Absent else Present(digit.to_str())
+	names = ["data-a", "data-b", "data-c"]
+	words = |n| [word(n % 10), word(n // 10 % 10), word(n // 100 % 10)]
+	apart = |signal| [Engine.attr_presence("data-a", signal.map(|n| word(n % 10))), Engine.attr_presence("data-b", signal.map(|n| word(n // 10 % 10))), Engine.attr_presence("data-c", signal.map(|n| word(n // 100 % 10)))]
+	block = |attrs| Engine.element("main", [], [Engine.state(121.U64, |look| Engine.element("p", [Engine.attr("id", "x"), Engine.on("next", look.update(following))].concat(attrs(look.signal())), []))])
+	rows = |attrs| Engine.element(
+		"main",
+		[],
+		[Engine.state(121.U64, |look| Engine.element("p", [Engine.on("next", look.update(following))], [Engine.each(look.signal().map(|n| Engine.Rows.distinct([{ key: "a", n }, { key: "b", n: 121 }], |row| row.key)), |row| Engine.element("i", attrs(row.field(|item| item.n)), []))]))],
+	)
+	# The row a selection names has another look, and "a" and "b" take turns.
+	picks = |attrs| Engine.element(
+		"main",
+		[],
+		[
+			Engine.state(
+				121.U64,
+				|look| {
+					picked = Engine.keyed(look.signal().map(|n| if (n % 2 == 0) "b" else "a"), 121.U64, 340)
+					Engine.element("p", [Engine.on("next", look.update(following))], [Engine.each(Engine.const(Engine.Rows.distinct(["a", "b", "c"], |key| key)), |row| Engine.element("i", attrs(row.select(picked)), []))])
+				},
+			),
+		],
+	)
+	run = |page| {
+		(first, mounted) = Core.take_cmds(Core.mount(page), [])
+		var $app = first
+		var $sent = [mounted]
+		var $evals = [Core.evals(first)]
+		while $sent.len() < 6 {
+			before = Core.evals($app)
+			(next, commands) = Core.take_cmds(Core.event($app, 2, 0, ""), [])
+			$app = next
+			$sent = $sent.append(commands)
+			$evals = $evals.append(Core.evals(next) - before)
+		}
+		{ sent: $sent, evals: $evals, settled: Core.settled($app).is_ok() }
+	}
+	one = run(block(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	three = run(block(apart))
+	row_one = run(rows(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	row_three = run(rows(apart))
+	pick_one = run(picks(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	pick_three = run(picks(apart))
+	one.settled and row_one.settled and pick_one.settled
+		and one.sent == three.sent and row_one.sent == row_three.sent and pick_one.sent == pick_three.sent
+		and one.evals == [1, 1, 1, 1, 1, 1] and three.evals == [3, 3, 3, 3, 3, 3]
+		and row_one.evals == [3, 2, 2, 2, 2, 1] and row_three.evals == [7, 4, 4, 4, 4, 1]
+		and pick_one.evals == [4, 2, 2, 2, 0, 0] and pick_three.evals == [10, 6, 6, 6, 0, 0]
+}
+
+## What the page of the test above shows next: one attribute, all of them, one
+## that goes away, a look with the same words, and the same look again.
+following : U64 -> U64
+following = |n| match n {
+	121 => 122
+	122 => 343
+	343 => 340
+	340 => 1340
+	_ => 1340
+}
+
+## A constant is mounted as fixed attributes, without a reader, and an absent
+## one is left out.
+expect {
+	(joined, sent) = Core.take_cmds(Core.mount(Engine.element("p", [EngineHost.attrs_s(Engine.const(1.U64), ["data-a", "data-b"], |n| [Present(n.to_str()), Absent])], [])), [])
+	(_, fixed) = Core.take_cmds(Core.mount(Engine.element("p", [Engine.attr("data-a", "1")], [])), [])
+	sent == fixed and Core.evals(joined) == 0
 }
 
 ## EngineHost.constant_value answers for a constant and for what is made of constants alone.

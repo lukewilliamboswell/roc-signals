@@ -193,7 +193,7 @@ Scaling := [].{
 		{ part: "fixed-text", general: { allocs: 1, bytes: 457 }, specialized: { allocs: 0, bytes: 185 } },
 		{ part: "read-text", general: { allocs: 7, bytes: 1451 }, specialized: { allocs: 2, bytes: 907 } },
 		{ part: "handler", general: { allocs: 8, bytes: 788 }, specialized: { allocs: 3, bytes: 444 } },
-		{ part: "turn", general: { allocs: 11, bytes: 1752 }, specialized: { allocs: 1, bytes: 24 } },
+		{ part: "turn", general: { allocs: 10, bytes: 1696 }, specialized: { allocs: 1, bytes: 24 } },
 	]
 
 	## Judge what each part of a view costs to mount in the build `lowering`,

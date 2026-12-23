@@ -330,7 +330,7 @@ Release := [].{
 		\\
 		\\The pure Roc engine ships as a separate package. Web apps continue to import `pf.Engine` and the other Web modules from the platform bundle. The Web bundle resolves its engine from this same release. Other platforms can depend on the engine package directly.
 		\\
-		\\A platform's own builder can ask whether a signal is a constant: `EngineHost.constant_value(signal)` gives its value, or `Err(Varies)` for any signal that can change. The builder can then leave out an attribute that has the host's default.
+		\\A platform's own builder can ask whether a signal is a constant: `EngineHost.constant_value(signal)` gives its value, or `Err(Varies)` for any signal that can change. The builder can then leave out an attribute that has the host's default. A builder that takes its props as one signal declares its attributes with `EngineHost.attrs_s(signal, names, values)`: a write works the signal out once for all of them, and sends those that changed.
 		\\
 		\\## Keyed selections and ordered tables
 		\\

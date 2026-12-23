@@ -1182,7 +1182,7 @@ Core := [].{
 	##
 	## What is wider than a fixed attribute is boxed: engine/design.md, "Cost
 	## of a mounted view".
-	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Box(Signal(ctx, [Absent, Present(Str)]))), On(EventDecl, RoutedHandler(ctx)), KeyOn(Box({ event : EventDecl, handler : RoutedHandler(ctx), keymap : Signal(ctx, Str) })), ShownOn(Box({ property : U8, value : Signal(ctx, Str), handler : HandlerOf(ctx, Bool), showing : Str })), EditedOn(Box({ name : Web.AttrName, value : Signal(ctx, Str), event : Str, shown : (Str -> Str), handler : HandlerOf(ctx, Str) })), Property(U8, Str), PropertyV(U8, Box(Signal(ctx, Str))), Ref(Box(Signal(ctx, Str)))]
+	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Box(Signal(ctx, Reading))), On(EventDecl, RoutedHandler(ctx)), KeyOn(Box({ event : EventDecl, handler : RoutedHandler(ctx), keymap : Signal(ctx, Str) })), ShownOn(Box({ property : U8, value : Signal(ctx, Str), handler : HandlerOf(ctx, Bool), showing : Str })), EditedOn(Box({ name : Web.AttrName, value : Signal(ctx, Str), event : Str, shown : (Str -> Str), handler : HandlerOf(ctx, Str) })), Several(List(Attr(ctx))), Part(Web.AttrName, { nth : U64, all : Box(Signal(ctx, Reading)) }), Property(U8, Str), PropertyV(U8, Box(Signal(ctx, Str))), Ref(Box(Signal(ctx, Str)))]
 
 	## A piece of UI in context `ctx`: an element, a text node or a dynamic site
 	## (`state`, `derive`, `resource`, `when`, `switch`, `remount_on`, `each`,
@@ -2559,7 +2559,7 @@ Core := [].{
 	element_named : Web.Tag, List(Attr(ctx)), List(Elem(ctx)) -> Elem(ctx)
 	element_named = |tag, attrs, kids| Element(
 		{ name: tag, container: Children },
-		if (attrs.any(is_pair)) attrs.fold(List.with_capacity(attrs.len() + 1), unpaired) else attrs,
+		held_attributes(attrs),
 		kids,
 	)
 
@@ -2577,7 +2577,7 @@ Core := [].{
 					8,
 					Box.box(
 						Box.unbox(value).map(
-							|presence| match presence {
+							|presence| match one_value(presence) {
 								Present(html) => html
 								Absent => crash "internal: Html.unsafe_html requires present content"
 							},
@@ -2594,11 +2594,8 @@ Core := [].{
 	## names are known at construction even when their values are signals.
 	checked_link : Str, Web.Link, List(Attr(ctx)) -> Elem(ctx)
 	checked_link = |label, destination, attrs| {
-		for attribute in attrs {
-			match attribute {
-				Static(name, _) | Dyn(name, _) if (name.namespace() == None and (if (name.is_qualified()) name.local() else Spelling.ascii_lower(name.local())) == "href") => crash "contract: Html.link destination cannot be overridden by an extra href attribute (Html.link ${Str.inspect(label)})"
-				_ => {}
-			}
+		if attrs.any(sets_destination) {
+			crash "contract: Html.link destination cannot be overridden by an extra href attribute (Html.link ${Str.inspect(label)})"
 		}
 		Core.element("a", [Core.attr("href", destination.text())].concat(attrs), [Core.text(label)])
 	}
@@ -2699,7 +2696,7 @@ Core := [].{
 
 	## One ordinary attribute reader with an explicitly checked name.
 	attr_named_s : Web.AttrName, Signal(ctx, Str) -> Attr(ctx)
-	attr_named_s = |name, value| Core.attr_named_presence(name, value.map(|encoded| Present(encoded)))
+	attr_named_s = |name, value| dynamic_attribute(name, value.map(|encoded| Present(encoded)))
 
 	## Follow explicit attribute presence. `Present("")` keeps an empty
 	## attribute; `Absent` alone removes it. Names claimed by control properties
@@ -2711,11 +2708,56 @@ Core := [].{
 	## Explicit presence shares the ordinary reader and equality cutoff while
 	## retaining the complete name through static and template construction.
 	attr_named_presence : Web.AttrName, Signal(ctx, [Absent, Present(Str)]) -> Attr(ctx)
-	attr_named_presence = |name, value| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+	attr_named_presence = |name, value| dynamic_attribute(
+		name,
+		value.map(
+			|presence| match presence {
+				Absent => Absent
+				Present(encoded) => Present(encoded)
+			},
+		),
+	)
+
+	## Several attributes of one element that follow one reading, which gives a
+	## value for each name, in their order. A write that the reading reads
+	## works it out once for all of them, and sends those that changed.
+	attrs_named_s : List(Web.AttrName), Signal(ctx, List([Absent, Present(Str)])) -> Attr(ctx)
+	attrs_named_s = |names, reading| {
+		count = names.len()
+		all = Box.box(
+			reading.map(
+				|values| match one_for_each(values, count) {
+					Ok(even) => Each(even)
+					Err(Uneven(why)) => crash why
+				},
+			),
+		)
+		var $parts = List.with_capacity(names.len())
+		while $parts.len() < names.len() {
+			nth = $parts.len()
+			$parts = $parts.append(Part(names.get(nth) ?? crash "internal: Core.attrs_named_s: name", { nth, all }))
 		}
-		Dyn(name, Box.box(value))
+		Several($parts)
+	}
+
+	## The same attributes with values that never change, as fixed ones and
+	## without those that are absent.
+	attrs_named : List(Web.AttrName), List([Absent, Present(Str)]) -> Attr(ctx)
+	attrs_named = |names, given| {
+		values = match one_for_each(given, names.len()) {
+			Ok(even) => even
+			Err(Uneven(why)) => crash why
+		}
+		var $fixed = List.with_capacity(names.len())
+		var $nth = 0.U64
+		while $nth < names.len() {
+			$fixed = match part_value(values, $nth) {
+				Absent => $fixed
+				Present(value) => $fixed.append(Static(names.get($nth) ?? crash "internal: Core.attrs_named: name", value))
+			}
+			$nth = $nth + 1
+		}
+		Several($fixed)
 	}
 
 	## A static `class` attribute.
@@ -4077,17 +4119,91 @@ attach_open = |property, showing, { run }| On(
 	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site), Site(site)), echo: Echo(Box.box({ property, hole: 0, showing })) },
 )
 
-## Whether an attribute is a value paired with a handler, which an element
-## holds as two attributes.
-is_pair : Core.Attr(ctx) -> Bool
-is_pair = |attribute| match attribute {
-	KeyOn(_) | ShownOn(_) | EditedOn(_) => True
+## Whether an attribute, or one of several that follow one reading, is an `href`.
+sets_destination : Core.Attr(ctx) -> Bool
+sets_destination = |attribute| match attribute {
+	Static(name, _) | Dyn(name, _) | Part(name, _) => names_destination(name)
+	EditedOn(pair) => names_destination(Box.unbox(pair).name)
+	Several(parts) => parts.any(sets_destination)
 	_ => False
 }
 
-## `attribute` at the end of `out`, a pair as its value and its handler.
-unpaired : List(Core.Attr(ctx)), Core.Attr(ctx) -> List(Core.Attr(ctx))
-unpaired = |out, attribute| match attribute {
+names_destination : Web.AttrName -> Bool
+names_destination = |name| name.namespace() == None and (if (name.is_qualified()) name.local() else Spelling.ascii_lower(name.local())) == "href"
+
+## A link refuses an `href` in each of the ways to give one: fixed, with a value
+## that varies, that an edit sets, and among attributes that follow one reading
+## or a constant.
+expect {
+	edited = |name| Core.attr_edited({ name, value: Core.const("/y"), event: "edit", shown: |sent| sent, on_edit: { run: |env, _, _| (env, Sig.none) } })
+	given = |names, values| [Core.attrs_named(names, values), Core.attrs_named_s(names, Core.const(values))]
+	[Core.attr("href", "/y"), Core.attr_s("Href", Core.const("/y")), edited("HREF")].concat(given(["title", "HREF"], [Present("Go"), Present("/y")])).all(sets_destination)
+		and ![edited("value")].concat(given(["title"], [Present("Go")])).any(sets_destination)
+}
+
+## The values of attributes that follow one reading, one for each name.
+one_for_each : List([Absent, Present(Str)]), U64 -> Try(List([Absent, Present(Str)]), [Uneven(Str)])
+one_for_each = |values, names| if values.len() == names {
+	Ok(values)
+} else {
+	Err(Uneven("contract: attributes that follow one reading get one value for each name (${names.to_str()} names, ${values.len().to_str()} values)"))
+}
+
+expect one_for_each([Absent, Present("a")], 2) == Ok([Absent, Present("a")])
+	and [[], [Absent], [Absent, Absent, Absent]].all(|values| one_for_each(values, 2).is_err())
+
+## An attribute with a hole of its own.
+dynamic_attribute : Web.AttrName, Core.Signal(ctx, Reading) -> Core.Attr(ctx)
+dynamic_attribute = |name, value| {
+	if Core.attribute_reserved(name) {
+		crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+	}
+	Dyn(name, Box.box(value))
+}
+
+## Whether an attribute is one that an element holds as several: a value paired
+## with a handler, or attributes that follow one reading.
+is_joined : Core.Attr(ctx) -> Bool
+is_joined = |attribute| match attribute {
+	KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => True
+	_ => False
+}
+
+## How many attributes an element holds for `attribute`.
+parts_of : Core.Attr(ctx) -> U64
+parts_of = |attribute| match attribute {
+	KeyOn(_) | ShownOn(_) | EditedOn(_) => 2
+	Several(parts) => parts.len()
+	_ => 1
+}
+
+## The attributes an element holds for those its author gave it: the same list
+## when each is held as one, and the list that a builder made when that is all.
+held_attributes : List(Core.Attr(ctx)) -> List(Core.Attr(ctx))
+held_attributes = |attrs| {
+	if !attrs.any(is_joined) {
+		return attrs
+	}
+	match attrs {
+		[Several(parts)] => parts
+		_ => {
+			var $count = 0.U64
+			var $at = 0.U64
+			while $at < attrs.len() {
+				$count = $count + parts_of(attrs.get($at) ?? crash "internal: Core.held_attributes")
+				$at = $at + 1
+			}
+			attrs.fold(List.with_capacity($count), taken_apart)
+		}
+	}
+}
+
+## `attribute` at the end of `out`: a pair as its value and its handler, and
+## attributes that follow one reading as its parts, one after the other. The
+## loops that evaluate them rely on that order to work the reading out once.
+taken_apart : List(Core.Attr(ctx)), Core.Attr(ctx) -> List(Core.Attr(ctx))
+taken_apart = |out, attribute| match attribute {
+	Several(parts) => out.concat(parts)
 	KeyOn(pair) => {
 		{ event, handler, keymap } = Box.unbox(pair)
 		out.append(PropertyV(if (event.event == "keydown") 4 else 5, Box.box(keymap))).append(On(event, handler))
@@ -4790,7 +4906,10 @@ work_get = |w, i| match i {
 	_ => 0
 }
 
-Hole(ctx) : { node : U32, mask : Sig.Mask, attr : [NoAttribute, Attribute(Web.AttrName)], reference : [NotReference, Reference(List(U32), Bool)], property : U8, read : (ctx -> [Absent, Present(Str)]), last : [Absent, Present(Str)], dirty : Bool }
+## A `Part` is one of several attributes that follow one reading, and takes the
+## value at its place in what `read` gives. The parts of one reading are next to
+## each other.
+Hole(ctx) : { node : U32, mask : Sig.Mask, attr : [NoAttribute, Attribute(Web.AttrName)], reference : [NotReference, Reference(List(U32), Bool)], property : U8, part : [Whole, Part(U8)], read : (ctx -> Reading), last : [Absent, Present(Str)], dirty : Bool }
 
 Block(ctx) : {
 	holes : List(Hole(ctx)),
@@ -5103,7 +5222,7 @@ initial_attribute_problem = |tag, attrs| {
 	var $seen = Dict.empty()
 	for attribute in attrs {
 		match attribute {
-			Static(name, _) | Dyn(name, _) => {
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
 				effective = resolve_attribute(name, tag)
 				key = (namespace_uri(effective.namespace()), effective.local())
 				if $seen.contains(key) {
@@ -5140,7 +5259,7 @@ cold_element_problem = |tag, attrs| {
 	}
 	for attribute in attrs {
 		match attribute {
-			Static(name, _) | Dyn(name, _) => {
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
 				effective = resolve_attribute(name, tag)
 				if effective.namespace() == None and effective.prefix() == Unprefixed {
 					if Spelling.ascii_lower(effective.local()).starts_with("on") {
@@ -5346,8 +5465,8 @@ check_element_attrs = |attrs, resolved| {
 		for attribute in attrs {
 			match attribute {
 				On(event, _) if event.event == "beforetoggle" => return Err({ fault: Contract, what: "beforetoggle is not supported on a controlled shown element", then: "" })
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => return Err({ fault: Contract, what: "popover and closedby are not supported on a controlled dialog", then: "" })
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => return Err({ fault: Contract, what: "attribute open is owned by the controlled dialog", then: "" })
+				Static(name, _) | Dyn(name, _) | Part(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => return Err({ fault: Contract, what: "popover and closedby are not supported on a controlled dialog", then: "" })
+				Static(name, _) | Dyn(name, _) | Part(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => return Err({ fault: Contract, what: "attribute open is owned by the controlled dialog", then: "" })
 				_ => {}
 			}
 		}
@@ -5366,7 +5485,7 @@ check_element_attrs = |attrs, resolved| {
 		).len()
 		if static_popovers != 1 or attrs.any(
 			|attribute| match attribute {
-				Dyn(name, _) if ordinary_attribute_is(resolve_attribute(name, resolved), "popover") => True
+				Dyn(name, _) | Part(name, _) if ordinary_attribute_is(resolve_attribute(name, resolved), "popover") => True
 				_ => False
 			},
 		) {
@@ -5400,7 +5519,7 @@ check_element_attrs = |attrs, resolved| {
 				}
 				$properties = $properties.append(index)
 			}
-			Static(name, _) | Dyn(name, _) => {
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
 				effective = resolve_attribute(name, resolved)
 				if Core.attribute_reserved(effective) {
 					return Err({ fault: Contract, what: "attribute ${Str.inspect(name.text())} is reserved for startup transport", then: "" })
@@ -5457,7 +5576,7 @@ check_reports = |attrs, kids, tag| {
 			On(declaration, _) => {
 				$heard = $heard.append(declaration.event)
 			}
-			Static(name, _) | Dyn(name, _) => {
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
 				$others = $others.append(resolve_attribute(name, tag))
 			}
 			_ => {}
@@ -5579,9 +5698,21 @@ mount_element = |block, env, root_elem, elem, authored, attrs, kids, depth, path
 	var $t = tx2
 	value_control = declares_value(attrs)
 	var $at = 0.U64
+	# What the reading of the parts at hand gave.
+	var $values = []
 	while $at < attrs.len() {
 		attr = attrs.get($at) ?? crash "internal: mount_element: attribute"
-		(b2, t2) = mount_attr($b, env, attr, id, path, value_control, tag, $t)
+		match attr {
+			Part(_, { nth, all }) if nth == 0 => {
+				$values = every_value((Box.unbox(all).read)(env))
+				$t = count_evals($t, 1)
+			}
+			_ => {}
+		}
+		(b2, t2) = match attr {
+			Part(name, { nth, all }) => mount_part($b, { id, name: resolve_attribute(name, tag), nth, all, value: part_value($values, nth) }, $t)
+			_ => mount_attr($b, env, attr, id, path, value_control, tag, $t)
+		}
 		$b = b2
 		$t = t2
 		$at = $at + 1
@@ -5629,13 +5760,14 @@ mount_text_v = |block, env, v, path, parent, at, top, scope, tx| {
 	}
 	tx2 = emit_text(count_evals(tx1, 1), { id, parent, at }, s)
 	b1 = add_node(block, id, top)
-	(add_hole(b1, { node: id, mask, attr: NoAttribute, reference: NotReference, property: 0, read: |context| Present(read(context)), last: Present(s), dirty: False }), tx2)
+	(add_hole(b1, { node: id, mask, attr: NoAttribute, reference: NotReference, property: 0, part: Whole, read: |context| Present(read(context)), last: Present(s), dirty: False }), tx2)
 }
 
 mount_attr : Block(ctx), ctx, Attr(ctx), U32, List(U32), Bool, Web.Tag, Tx -> (Block(ctx), Tx)
 mount_attr = |block, env, attr, id, path, value_control, element_name, tx| {
 	match attr {
-		KeyOn(_) | ShownOn(_) | EditedOn(_) => crash "internal: paired declaration was not lowered by element"
+		KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => crash "internal: a joined declaration was not taken apart by element"
+		Part(_, _) => crash "internal: a part is mounted by its element"
 		Static(authored, value) => {
 			name = resolve_attribute(authored, element_name)
 			(block, emit_attribute(tx, id, name, Present(value)))
@@ -5644,25 +5776,65 @@ mount_attr = |block, env, attr, id, path, value_control, element_name, tx| {
 			v = Box.unbox(held)
 			name = resolve_attribute(authored, element_name)
 			read = v.read
-			value = read(env)
+			value = one_value(read(env))
 			tx1 = emit_attribute(count_evals(tx, 1), id, name, value)
-			(add_hole(block, { node: id, mask: eff_mask(v), attr: Attribute(name), reference: NotReference, property: 0, read, last: value, dirty: False }), tx1)
+			(add_hole(block, { node: id, mask: eff_mask(v), attr: Attribute(name), reference: NotReference, property: 0, part: Whole, read, last: value, dirty: False }), tx1)
 		}
 		Property(index, value) => (block, emit_op(count_property(tx, index), 21, |commands| put_str(put_u32(commands, id).append(index), value)))
 		PropertyV(index, held) => {
 			value = Box.unbox(held)
 			encoded = (value.read)(env)
 			next = shown_fact(emit_op(count_property(count_evals(tx, 1), index), 21, |commands| put_str(put_u32(commands, id).append(index), encoded)), id, 256, index, encoded)
-			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: NotReference, property: index, read: |context| Present((value.read)(context)), last: Present(encoded), dirty: False }), next)
+			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: NotReference, property: index, part: Whole, read: |context| Present((value.read)(context)), last: Present(encoded), dirty: False }), next)
 		}
 		On(ev, handler) => mount_handler(block, ev, handler, id, path, tx)
 		Ref(held) => {
 			value = Box.unbox(held)
 			ref_path = path.append(block.holes.len().to_u32_wrap())
 			name = (value.read)(env)
-			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: Reference(ref_path, value_control), property: 0, read: |context| Present((value.read)(context)), last: Present(name), dirty: False }), with_fx(count_evals(tx, 1), |fx| add_ref(fx, { name, node: id, path: ref_path, value_control })))
+			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: Reference(ref_path, value_control), property: 0, part: Whole, read: |context| Present((value.read)(context)), last: Present(name), dirty: False }), with_fx(count_evals(tx, 1), |fx| add_ref(fx, { name, node: id, path: ref_path, value_control })))
 		}
 	}
+}
+
+## What a hole reads: its own value, or one for each of the attributes that
+## follow one reading. The two are one type so that a hole holds one function,
+## which a build of general functions allocates.
+Reading : [Absent, Present(Str), Each(List([Absent, Present(Str)]))]
+
+one_value : Reading -> [Absent, Present(Str)]
+one_value = |reading| match reading {
+	Absent => Absent
+	Present(text) => Present(text)
+	Each(_) => crash "internal: a hole of one attribute read several"
+}
+
+every_value : Reading -> List([Absent, Present(Str)])
+every_value = |reading| match reading {
+	Each(values) => values
+	_ => crash "internal: a part of several attributes read one"
+}
+
+## One of the attributes that follow a reading, with its value from there.
+mount_part : Block(ctx), { id : U32, name : Web.AttrName, nth : U64, all : Box(Signal(ctx, Reading)), value : [Absent, Present(Str)] }, Tx -> (Block(ctx), Tx)
+mount_part = |block, { id, name, nth, all, value }, tx| {
+	whole = Box.unbox(all)
+	tx1 = emit_attribute(tx, id, name, value)
+	(add_hole(block, { node: id, mask: eff_mask(whole), attr: Attribute(name), reference: NotReference, property: 0, part: Part(narrow(nth, "attributes of one reading")), read: whole.read, last: value, dirty: False }), tx1)
+}
+
+## The value for the name at `nth`, of those a reading gives several
+## attributes.
+part_value : List([Absent, Present(Str)]), U64 -> [Absent, Present(Str)]
+part_value = |values, nth| values.get(nth) ?? crash "internal: Core.part_value"
+
+## Whether a hole of a row marks the rows that a change of its selection
+## concerns. Of attributes that follow one reading the first does, and the
+## rest are evaluated with it.
+leads : RHole(ctx) -> Bool
+leads = |hole| match hole.part {
+	Part(nth) => nth == 0
+	Whole => True
 }
 
 ## An event listener: its command, its route and the block's handler.
@@ -5782,17 +5954,36 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 	var $holes = holes
 	var $tx = tx
 	var $tested = steps
+	# What the reading of several attributes gave, and the first of their
+	# holes. They are next to each other and read the same layers.
+	var $values = []
+	var $values_of = Readers.beyond
 	var $here = Readers.first(selection, owed)
 	while $here.at < $holes.len() {
 		at = $here.at
 		hm = $holes.get(at).map_ok(|h| h.mask) ?? Sig.empty
 		if all or Sig.intersects(hm, mask) or at == owed {
-			{ list, prev } = $holes.replace(at, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: Core.refresh: hole"
-			{ node, mask: m, attr, reference, property, read, last, dirty: _ } = prev
-			v = read(env)
-			t1 = probe_note(count_evals($tx, 1), Evaluated({ node, hole: at, carried: mask, kept: v == last }))
+			hole = $holes.get(at) ?? crash "internal: Core.refresh: hole"
+			{ node, mask: _, attr, reference, property, part, read, last, dirty } = hole
+			again = match part {
+				Whole => Bool.True
+				Part(nth) => $values_of != at - nth.to_u64()
+			}
+			v = match part {
+				Whole => one_value(read(env))
+				Part(nth) => {
+					if again {
+						$values = every_value(read(env))
+						$values_of = at - nth.to_u64()
+					}
+					part_value($values, nth.to_u64())
+				}
+			}
+			t1 = probe_note(count_evals($tx, if (again) 1 else 0), Evaluated({ node, hole: at, carried: mask, kept: v == last }))
 			if v == last {
-				$holes = list.set(at, { node, mask: m, attr, reference, property, read, last, dirty: False }) ?? crash "internal: Core.refresh: hole"
+				if dirty {
+					$holes = $holes.set(at, { ..hole, dirty: False }) ?? crash "internal: Core.refresh: hole"
+				}
 				$tx = t1
 			} else {
 				$tx = if property != 0 {
@@ -5804,7 +5995,7 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 						Attribute(name) => emit_attribute(t1, node, name, v)
 					}
 				}
-				$holes = list.set(at, { node, mask: m, attr, reference, property, read, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
+				$holes = $holes.set(at, { ..hole, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
 			}
 		}
 		$tested = $tested + 1
@@ -5862,7 +6053,7 @@ fire_leaf = |block, env, h, payload, site, tx| {
 				Unpaired => (block, payload, tx)
 				Shows({ hole, property, value, reported }) => {
 					{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
-					{ list, prev } = holes.replace(hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
+					{ list, prev } = holes.replace(hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, part: Whole, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
 					next = { ..prev, last: Present(value), dirty: True }
 					fact = shown_fact(tx, prev.node, 256, property, value)
 					({ holes: list.set(hole, next) ?? crash "internal: paired shown hole", handlers, children, child_facts, nodes, tops, reads, readers }, reported, { ..fact, observations: { ..fact.observations, echo: InBlock(hole) } })
@@ -6905,7 +7096,7 @@ index_remove = |{ hs, vals, count, bits, by_slot }, slot| {
 ## `ctl`: the work counter a property hole's updates also count in
 ## (`w_set_value`, `w_set_checked`), or 0; for a reference, its index
 ## among reference holes, after the nested-site ids in the row's bindings.
-RHole(ctx) : { is_observation : Bool, evaluated : Bool, kind : U8, mask : Sig.Mask, smask : Sig.Mask, selector : Selector(ctx), read : (ctx -> [Absent, Present(Str)]), col : U64, live : Bool, ctl : U64, value_control : Bool, property : U8 }
+RHole(ctx) : { is_observation : Bool, evaluated : Bool, kind : U8, mask : Sig.Mask, smask : Sig.Mask, selector : Selector(ctx), part : [Whole, Part(U8)], read : (ctx -> Reading), col : U64, live : Bool, ctl : U64, value_control : Bool, property : U8 }
 
 Plan(ctx) : {
 	tree : List(U8),
@@ -6930,8 +7121,8 @@ put_path = |buf, kind, path| path.fold(buf.append(kind).append(narrow(path.len()
 narrow : U64, Str -> U8
 narrow = |n, what| if (n > 255) crash "resource_limit: a row template's ${what} is ${n.to_str()}; the template encoding allows at most 255" else n.to_u8_wrap()
 
-val_hole : Plan(ctx), { kind : U8, value : Signal(ctx, [Absent, Present(Str)]), extra : List(U8), counter : U64, evaluated : Bool } -> Plan(ctx)
-val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, extra, counter, evaluated }| {
+val_hole : Plan(ctx), { kind : U8, value : Signal(ctx, Reading), part : [Whole, Part(U8)], extra : List(U8), counter : U64, evaluated : Bool } -> Plan(ctx)
+val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, part, extra, counter, evaluated }| {
 	{ mask, read, sel } = v
 	(smask, selector) = match sel {
 		NoSel => (Sig.empty, no_selector({}))
@@ -6939,7 +7130,7 @@ val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_probl
 	}
 	property = if (kind == 6) extra.last() ?? crash "internal: property row has an index" else 0
 	live = Sig.any_bit(Sig.mask_or(mask, smask)) or property == 6 or property == 7
-	hole = { is_observation: False, evaluated, kind, mask, smask, selector, read, col: if (live) ncols else 0, live, ctl: if (kind == 5) holes.keep_if(|prior| prior.kind == 5).len() else counter, value_control: kind == 5 and counter == 1, property }
+	hole = { is_observation: False, evaluated, kind, mask, smask, selector, part, read, col: if (live) ncols else 0, live, ctl: if (kind == 5) holes.keep_if(|prior| prior.kind == 5).len() else counter, value_control: kind == 5 and counter == 1, property }
 	{ tree, htab: htab.concat(extra), holes: holes.append(hole), handlers, mounts, ncols: if (live) ncols + 1 else ncols, kreads, adoption_problem, initial_problem }
 }
 
@@ -6981,26 +7172,33 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			var $ncols = ncols
 			for a in attrs {
 				match a {
-					KeyOn(_) | ShownOn(_) | EditedOn(_) => crash "internal: paired declaration was not lowered by element"
+					KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => crash "internal: a joined declaration was not taken apart by element"
 					Static(name, value) => {
 						$tree = put_str(put_attribute_name($tree, resolve_attribute(name, tag)), value)
 					}
 					Dyn(name, held) => {
 						v = Box.unbox(held)
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Whole, extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
+						$htab = $htab.concat(r.htab)
+						$holes = r.holes
+						$ncols = r.ncols
+					}
+					Part(name, { nth, all }) => {
+						v = Box.unbox(all)
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Part(narrow(nth, "attributes of one reading")), extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
 					Property(index, encoded) => {
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: Core.const(Present(encoded)), extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: False })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: Core.const(Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: False })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
 					PropertyV(index, held) => {
 						value = Box.unbox(held)
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: value.map(|encoded| Present(encoded)), extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: True })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
@@ -7016,12 +7214,12 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 							}
 						}
 						$htab = put_u32(put_str(put_path($htab, 3, path).append(narrow($handlers.len(), "event handler count")), ev.event).append(ev.kind), ev.policies)
-						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
+						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), part: Whole, read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
 						$handlers = $handlers.append(bound)
 					}
 					Ref(held) => {
 						value = Box.unbox(held)
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 5, value: value.map(|encoded| Present(encoded)), extra: put_path([], 5, path), counter: if (value_control) 1 else 0, evaluated: True })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 5, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 5, path), counter: if (value_control) 1 else 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
@@ -7058,12 +7256,12 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			checked = checked_text_read(v.read, { context: enclosing.construction, site, placement: placed })
 			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
 			t2 = put_str(tree.append(2), "")
-			val_hole({ tree: t2, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind: 1, value: { ..v.map(|encoded| Present(encoded)), read: |context| Present(checked(context)) }, extra: put_path([], 1, path), counter: 0, evaluated: True })
+			val_hole({ tree: t2, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind: 1, value: { ..v.map(|encoded| Present(encoded)), read: |context| Present(checked(context)) }, part: Whole, extra: put_path([], 1, path), counter: 0, evaluated: True })
 		}
 		Site(m, rf) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (nested site anchor)" })
 			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
-			hole = { is_observation: False, evaluated: False, kind: 4, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), read: |_| Absent, col: mounts.len(), live: False, ctl: 0, value_control: False, property: 0 }
+			hole = { is_observation: False, evaluated: False, kind: 4, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), part: Whole, read: |_| Absent, col: mounts.len(), live: False, ctl: 0, value_control: False, property: 0 }
 			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(hole), handlers, mounts: mounts.append(mount_in_context(m, enclosing)), ncols, kreads: Sig.mask_or(kreads, rf(depth)), adoption_problem, initial_problem }
 		}
 	}
@@ -7455,11 +7653,25 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 	var $t = { cmds: [], next, free: idfree, routes, work, paths, site_free, observations, fx, probe }
 	var $bound = List.repeat(0.U32, cfg.plan.mounts.len())
 	var $hi = 0.U64
+	# What the reading of the parts at hand gave.
+	var $values = []
 	for hole in cfg.plan.holes {
 		if hole.kind == 1 or hole.kind == 2 or hole.kind == 6 {
-			v = (hole.read)(row_env)
+			worked = match hole.part {
+				Whole => hole.evaluated
+				Part(nth) => nth == 0
+			}
+			v = match hole.part {
+				Whole => one_value((hole.read)(row_env))
+				Part(nth) => {
+					if worked {
+						$values = every_value((hole.read)(row_env))
+					}
+					part_value($values, nth.to_u64())
+				}
+			}
 			$t = shown_observation($t, node, $hi.to_u16_wrap(), hole.property, v)
-			$ev = $ev + if (hole.evaluated) 1 else 0
+			$ev = $ev + if (worked) 1 else 0
 			if hole.ctl == w_set_value {
 				$set_value = $set_value + 1
 			} else if hole.ctl == w_set_checked {
@@ -7470,12 +7682,12 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.place_row: lasts"
 				$lasts = list.set(hole.col, put_at(prev, si, v)) ?? crash "internal: Core.place_row: lasts"
 			}
-			if Sig.any_bit(hole.smask) and !known {
+			if leads(hole) and Sig.any_bit(hole.smask) and !known {
 				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
 			}
 		} else if hole.kind == 5 {
 			(bid, t2) = alloc_id($t)
-			name = observed_text((hole.read)(row_env))
+			name = observed_text(one_value((hole.read)(row_env)))
 			$t = with_fx(t2, |fx2| add_ref(fx2, { name, node: bid, path: cfg.path.concat([slot, $hi.to_u32_wrap()]), value_control: hole.value_control }))
 			$c = put_u32($c, bid)
 			$bound = $bound.append(bid)
@@ -7484,7 +7696,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.place_row: lasts"
 				$lasts = list.set(hole.col, put_at(prev, si, Present(name))) ?? crash "internal: Core.place_row: lasts"
 			}
-			if Sig.any_bit(hole.smask) and !known {
+			if leads(hole) and Sig.any_bit(hole.smask) and !known {
 				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
 			}
 		} else if hole.is_observation {
@@ -8017,15 +8229,31 @@ settle = |cfg, cols, env, pass, tx| {
 		}
 		{ selection, steps } = if (pass == Check) { selection: Everybody, steps: 0 } else Readers.select(cfg.readers, m)
 		$tested = $tested + steps
+		# As in `refresh`: what the reading of several attributes gave.
+		var $values = []
+		var $values_of = Readers.beyond
 		var $here = Readers.first(selection, owed)
 		while $here.at < cfg.plan.holes.len() {
 			hi = $here.at
 			hole = cfg.plan.holes.get(hi) ?? crash "internal: Core.settle: hole"
 			if hole.live and (hi == owed or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), m)) {
-				v = (hole.read)(row_env)
+				again = match hole.part {
+					Whole => Bool.True
+					Part(nth) => $values_of != hi - nth.to_u64()
+				}
+				v = match hole.part {
+					Whole => one_value((hole.read)(row_env))
+					Part(nth) => {
+						if again {
+							$values = every_value((hole.read)(row_env))
+							$values_of = hi - nth.to_u64()
+						}
+						part_value($values, nth.to_u64())
+					}
+				}
 				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.settle: lasts"
 				old = prev.get(si) ?? crash "internal: missing row hole observation"
-				$evals = $evals + 1
+				$evals = $evals + if (again) 1 else 0
 				$tx = probe_note($tx, Evaluated({ node, hole: hi, carried: m, kept: v == old }))
 				if v == old {
 					$lasts = list.set(hole.col, prev) ?? crash "internal: Core.settle: lasts"
@@ -8098,7 +8326,7 @@ select_changed = |cfg, cols, env, find, pass, tx| {
 			while $here.at < cfg.plan.holes.len() {
 				hi = $here.at
 				hole = cfg.plan.holes.get(hi) ?? crash "internal: Core.select_changed: hole"
-				if Sig.meets(pass, hole.smask) {
+				if leads(hole) and Sig.meets(pass, hole.smask) {
 					if known {
 						{ list, prev } = $sels.replace(hi, no_selector({})) ?? crash "internal: a selector hole without its selector"
 						Selector({ changed, .. }) = prev
@@ -8140,7 +8368,7 @@ select_drift = |cfg, cols, env| {
 				var $drift = ""
 				var $hi = 0.U64
 				for hole in cfg.plan.holes {
-					if Sig.any_bit(hole.smask) and $drift.is_empty() {
+					if leads(hole) and Sig.any_bit(hole.smask) and $drift.is_empty() {
 						Selector({ check, .. }) = cols.sels.get($hi) ?? crash "internal: a selector hole without its selector"
 						$drift = check(probe)
 					}
@@ -9000,6 +9228,9 @@ elem_reads = |elem, depth| match elem {
 				}
 				PropertyV(_, v) | Ref(v) => {
 					$m = Sig.mask_or($m, eff_mask(Box.unbox(v)))
+				}
+				Part(_, { nth, all }) if nth == 0 => {
+					$m = Sig.mask_or($m, eff_mask(Box.unbox(all)))
 				}
 				_ => {}
 			}
