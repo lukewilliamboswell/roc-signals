@@ -95,7 +95,7 @@ import Vectors
 ##   removal, or a reader that settled on one new value beside one old one
 ##   shows up as a different text, and a value put into the wrong element or
 ##   left old there as a different element. The series' shape shares are held to
-##   minimums (`valued_tally`);
+##   minimums (`shares_of`);
 ## - in mode 6 the tree and clicks of one entry of `trees.txt` run as a
 ##   valued session, so the engine meets every tree the value model is
 ##   held to against the turn kernel (`Vectors`);
@@ -1026,21 +1026,6 @@ valued_count = 400
 valued_series : U64, U64 -> Reference.Tally
 valued_series = |seed, count| valued_inputs(seed, count).fold(Reference.no_tally, |tally, input| Reference.add(tally, run_valued(input.tree, input.events).tally))
 
-## The same series in the model alone: what it exercises, with no engine.
-valued_tally : U64, U64 -> Reference.Tally
-valued_tally = |seed, count| valued_inputs(seed, count).fold(
-	Reference.no_tally,
-	|tally, input| {
-		var $clicks = []
-		var $i = 1.U64
-		while $i < input.events.len() {
-			$clicks = $clicks.append(input.events.get($i) ?? 0)
-			$i = $i + 2
-		}
-		Reference.add(tally, Reference.session(input.tree, $clicks))
-	},
-)
-
 ## The same arbitrary shape also builds a tree containing only fixed text
 ## and attributes. Its independent preorder model checks every title and text;
 ## zero sampled evaluations proves constants did not become dynamic holes.
@@ -1182,16 +1167,19 @@ series = |seed, count| {
 ## states one structural reader follows, of which some through a derived
 ## value; clicks disposing a state that was not at 0; rows drawn again after
 ## a removal; and kept rows whose item changed.
-expect {
-	t = valued_tally(valued_seed, valued_count)
-	{
-		both_read: t.both_read * 1000 >= t.clicks * 15,
-		through_derived: t.through_derived * 1000 >= t.clicks * 15,
-		disposed_live: t.disposed_live * 1000 >= t.clicks * 20,
-		reinserted: t.reinserted * 10 >= t.clicks * 10,
-		kept_changed: t.kept_changed * 10 >= t.clicks * 4,
-	} == { both_read: True, through_derived: True, disposed_live: True, reinserted: True, kept_changed: True }
+Shares : { both_read : Bool, through_derived : Bool, disposed_live : Bool, reinserted : Bool, kept_changed : Bool }
+
+shares_of : Reference.Tally -> Shares
+shares_of = |t| {
+	both_read: t.both_read * 1000 >= t.clicks * 15,
+	through_derived: t.through_derived * 1000 >= t.clicks * 15,
+	disposed_live: t.disposed_live * 1000 >= t.clicks * 20,
+	reinserted: t.reinserted * 10 >= t.clicks * 10,
+	kept_changed: t.kept_changed * 10 >= t.clicks * 4,
 }
+
+all_shares : Shares
+all_shares = { both_read: True, through_derived: True, disposed_live: True, reinserted: True, kept_changed: True }
 
 ## Mode 7: the tree in branches of rows. The first button writes the root
 ## state, which decides the rows. A state below it, with a button of its own,
@@ -1223,7 +1211,12 @@ run_input = |input| {
 	unsafe_html_history(events)
 	constant_tree_property(decode(tree))
 	if mode == 5 {
-		_tally = valued_series(valued_seed + tree.len().to_u64(), valued_count)
+		# The seed comes from the input, or the compiler runs the whole series itself.
+		# The shares are set for the declared example, whose tree is empty.
+		shares = shares_of(valued_series(valued_seed + tree.len().to_u64(), valued_count))
+		if tree.is_empty() and shares != all_shares {
+			crash "structure: the valued series misses its shares: ${Str.inspect(shares)}"
+		}
 		no_walk
 	} else if mode == 4 {
 		run_valued(decode(tree), events).did
@@ -1323,10 +1316,20 @@ fixed_cases = [
 	Vectors.good.map_with_index(|vector, at| ex("vector-${vector.name}", 6, [at.to_u8_wrap()], [])),
 )
 
-## Every declared fixed history runs in the ordinary preflight as well.
+## The modes that run a whole series. The compiled target runs them in full.
+series_modes : List(U8)
+series_modes = [2, 5]
+
+## Every other fixed history runs in the ordinary preflight as well.
 ## This catches an invalid generated event before an expensive LLVM build;
 ## the compiled fixed replay still checks the same history for leaks.
-expect fixed_cases.map(|case| run_input(case.input)).len() == fixed_cases.len()
+expect {
+	short = fixed_cases.keep_if(|case| !series_modes.contains(case.input.mode))
+	short.map(|case| run_input(case.input)).len() + series_modes.len() == fixed_cases.len()
+}
+
+## The start of each series runs in the preflight too.
+expect series(11, 8) == {} and valued_series(valued_seed, 8).clicks > 0
 
 fuzz_target = Fuzz.target_with!({
 	name: "structure",

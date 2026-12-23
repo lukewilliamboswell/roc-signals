@@ -258,18 +258,6 @@ Reference := [].{
 		kept_changed: a.kept_changed + b.kept_changed,
 	}
 
-	## A session of clicks over `tree` in the model alone: byte `b` clicks
-	## the button `b` modulo the page's button count, as the target's valued
-	## mode clicks the engine.
-	session : List(Node), List(U8) -> Tally
-	session = |tree, clicks| clicks.fold(
-		(start, no_tally),
-		|(seen, tally), b| {
-			r = click(tree, seen, b.to_u64() % buttons(page(tree, seen.held)).max(1))
-			(r.seen, add(tally, r.tally))
-		},
-	).1
-
 	## What a page holds of the leaves: its elements, texts and button labels.
 	## An empty text isn't there to be told from an anchor.
 	markup : List(Leaf) -> List(Leaf)
