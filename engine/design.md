@@ -1415,7 +1415,8 @@ site that is gone costs a question, not an error. A branch counts even if no
 request is in it now, because the branch that is not built is not known.
 
 When an answer writes something in the mask, the instance asks before the next
-answer fires. An `Asks` message goes to the sites that read what was written,
+answer fires. No question follows the last answer of a group, so an answer that
+comes alone costs what a turn of its own does. An `Asks` message goes to the sites that read what was written,
 and each compares its value with the one it last saw. Many answers write a
 value that is equal, as a handler that empties an outbox does, and those need
 no refresh. If a site finds a difference, the engine settles what it has
@@ -1718,7 +1719,7 @@ keys a turn wrote in a table.
 | Build a pointer's zone payload | One browser hit test, then O(ancestor depth) to the nearest zone | scanning every zone or keeping a registry of zone values |
 | Write a local state | O(R) evaluations, plus the blocks and rows on the path to them, all inside that state's subtree. A block or a row template of more than 32 readers visits only the readers of the write; a smaller one tests each | visiting the readers of a sibling state; work that follows the width of a block or a row; writing an index in a turn |
 | Write a store cell | O(R) evaluations, plus the blocks and rows on the path to them, visited as for a local state, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
-| Collect an answer that shares a turn | Its handler, plus a question to the sites that notice what it wrote. A refresh only where one of them finds a difference | evaluating a hole; visiting a site that notices nothing |
+| Collect an answer that shares a turn | Its handler, plus a question to the sites that notice what the answer before it wrote. A refresh only where one of them finds a difference | evaluating a hole; visiting a site that notices nothing; a question that no answer follows |
 | Settle collected answers | One evaluation of each reader of any of their writes, plus a walk of the path of each answer that wrote layers | work for each answer at the readers of a cell |
 | Write several things in one event (`also`) | One evaluation of each reader of any of them, O(R) over them all, plus a walk of the event's path, O(path depth), for a written layer the pass did not reach | evaluating a reader of two of them twice; visiting the readers of a sibling layer at a written layer's depth |
 | Apply a decision's list | O(writes), plus a check of each replacing write against the writes before it | declaring the write set apart from the list |

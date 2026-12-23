@@ -3125,9 +3125,8 @@ Core := [].{
 		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 			crash "contract: bootstrap acknowledgement required before platform event ingress"
 		}
-		due = answers_of(tx).due
-		waiting = App.(AppBody.{ store, root, tx, programs })
-		deliver_service(if (due) settle_answers(waiting) else waiting, Shared, { id, record, handles: boxes.map(Services.from_box) })
+		waiting = noticed(App.(AppBody.{ store, root, tx, programs }))
+		deliver_service(waiting, Shared, { id, record, handles: boxes.map(Services.from_box) })
 	}
 
 	## Refresh what the collected answers wrote, and hand over every command
@@ -4370,10 +4369,11 @@ attach_kind = |event, { code, decode }, policies, { run }| On(
 ## tree that is then dropped, so a site hands back `noop` and never rebuilds
 ## its closure for it.
 ##
-## `Asks(hit)` follows an answer that shares its turn and wrote `hit`, which
-## some site acts on. It refreshes nothing. Each site it reaches compares what
-## it acts on with what it last saw, and notes in the turn when they differ
-## ([Answers]): the answer then needs its refresh before the next one fires.
+## `Asks(hit)` goes before an answer that shares its turn, when the answer
+## before it wrote `hit`, which some site acts on. It refreshes nothing. Each
+## site it reaches compares what it acts on with what it last saw, and notes in
+## the turn when they differ ([Answers]): the refresh then comes before the
+## next answer fires.
 ## Many answers write a value that is already there, such as an outbox they
 ## empty, and those go on sharing.
 Msg := [Fire(List(U32), U64, U32, Payload), Changed(Sig.Pass), Asks(Sig.Mask), Dispose(Bool), Describe]
@@ -9381,12 +9381,14 @@ Fx : {
 ##   waits for the turn's end.
 ## - `begun`: whether an answer has fired since the last refresh.
 ## - `due`: whether a site has yet to see a change in what it acts on.
+## - `asks`: the cells in `acts` that the last answer wrote. The sites are asked
+##   about them when another answer comes.
 ## - `cells`: the store cells they wrote.
 ## - `walks`: the path of each answer that wrote a layer, with those layers.
-Answers : { acts : Sig.Mask, open : Bool, begun : Bool, due : Bool, cells : Sig.Wrote, walks : List({ path : List(U32), waiting : Sig.Wrote }) }
+Answers : { acts : Sig.Mask, open : Bool, begun : Bool, due : Bool, asks : Sig.Mask, cells : Sig.Wrote, walks : List({ path : List(U32), waiting : Sig.Wrote }) }
 
 answers_none : Answers
-answers_none = { acts: Sig.empty, open: False, begun: False, due: False, cells: Sig.none, walks: [] }
+answers_none = { acts: Sig.empty, open: False, begun: False, due: False, asks: Sig.empty, cells: Sig.none, walks: [] }
 
 answers_of : Tx -> Answers
 answers_of = |tx| Box.unbox(tx.fx.answers)
@@ -9595,30 +9597,37 @@ enter_answer = |instance, sharing, { path, id, input }| match sharing {
 		match call(root, store, Fire(path, 0, id, Fx(input)), with_answers(tx1, { ..answers, open: True, begun: True })) {
 			(root2, out, tx2) => {
 				(env, wrote) = root_env_answer(out)
-				asked_answer(root2, env, answer_wrote(tx2, path, wrote), Sig.mask_of(Sig.cells_of(wrote)), programs)
+				Core.App.(AppBody.{ store: env, root: root2, tx: answer_wrote(tx2, path, wrote), programs })
 			}
 		}
 	}
 }
 
-## Whether a cell that an answer wrote, and that some site acts on, now holds
-## what that site hasn't seen.
-asked_answer : Inst(Root(st)), Root(st), Tx, Sig.Mask, Catalogue -> App(st)
-asked_answer = |root, env, tx, wrote, programs| {
+## Settle the answers collected so far when a site has to see what the last of
+## them wrote before the next handler runs. The question waits until there is a
+## next answer: a settle reads the same values, and asking before it would read
+## them twice.
+noticed : App(st) -> App(st)
+noticed = |Core.App.(AppBody.({ store, root, tx, programs }))| {
 	answers = answers_of(tx)
-	hit = Sig.mask_and(answers.acts, wrote)
+	hit = answers.asks
 	if answers.due or !Sig.any_bit(hit) {
-		Core.App.(AppBody.{ store: env, root, tx, programs })
-	} else match call(root, env, Asks(hit), tx) {
-		(root2, out, tx2) => Core.App.(AppBody.{ store: root_env_answer(out).0, root: root2, tx: tx2, programs })
+		waiting = Core.App.(AppBody.{ store, root, tx, programs })
+		if (answers.due) settle_answers(waiting) else waiting
+	} else match call(root, store, Asks(hit), with_answers(tx, { ..answers, asks: Sig.empty })) {
+		(root2, out, tx2) => {
+			asked = Core.App.(AppBody.{ store: root_env_answer(out).0, root: root2, tx: tx2, programs })
+			if (answers_of(tx2).due) settle_answers(asked) else asked
+		}
 	}
 }
 
 ## Add what an answer wrote to what the shared turn will refresh.
 answer_wrote : Tx, List(U32), Sig.Wrote -> Tx
 answer_wrote = |tx, path, wrote| {
-	{ acts, open: _, begun, due, cells, walks } = answers_of(tx)
+	{ acts, open: _, begun, due, asks: _, cells, walks } = answers_of(tx)
 	waiting = Sig.from(wrote, 0)
+	written = Sig.cells_of(wrote)
 	with_answers(
 		tx,
 		{
@@ -9626,7 +9635,8 @@ answer_wrote = |tx, path, wrote| {
 			open: False,
 			begun,
 			due: due or Sig.intersects(acts, Sig.mask_of(waiting)),
-			cells: Sig.union(cells, Sig.cells_of(wrote)),
+			asks: Sig.mask_and(acts, Sig.mask_of(written)),
+			cells: Sig.union(cells, written),
 			walks: if (Sig.is_empty(waiting)) walks else walks.append({ path, waiting }),
 		},
 	)
