@@ -1191,14 +1191,16 @@ growth or scaling.
 (`--opt=size`) Wasm build of `tests/apps/write-scaling`. After setup and one
 warm-up, it compares the bytes requested by a keyed write of a table, a write
 of one element of a list in a store cell and of one in local state, and a
-small write, at two sizes. Allocation count alone misses a growing copy made
+small write, at two sizes. It also answers timers of a post that leaves 1,000
+or 10,000 of them waiting for a slot, through the entry of the platform that a
+page's answers take. Allocation count alone misses a growing copy made
 by one allocation. The script is told each build's lowering, `specialized`
 when the compiler profile builds the fixture with `--specialize=yes` and
 `boxy` otherwise (`SpecSuite.lowering_of`), because the cost follows it: a
-specialized build makes all four writes in place and asserts them, while
+specialized build makes all four writes in place, while
 Boxy (on Roc 0.1.0) copies the table's rows, the store cell's list and the
-local state's list, and asserts only the small write, printing the three
-copies beside their defect. When a fix lands, move the write into the
+local state's list. Under Boxy the script asserts the small write and the answer,
+and prints the three copies beside their defect. When a fix lands, move the write into the
 lowering's asserted list in the script. The guard checks teardown too.
 
 ### Scaling gates

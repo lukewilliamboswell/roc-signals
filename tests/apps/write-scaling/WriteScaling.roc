@@ -4,12 +4,17 @@ import pf.Html
 ## A bounded fixture whose sparse writes have no data-size-dependent work:
 ## a keyed write of a table, a write of one element of a list held in a
 ## store cell and of one held in local state, and a small write beside them.
+## A post of many timers has most of them wait for a slot, so that each answer
+## sends one of those that wait.
 WriteScaling := [Rows].{
 
 	## Heap strings make a copied table's per-row ownership cost observable.
 	Row : { name : Str, detail : Str }
-	store = Engine.store(WriteScaling.Rows, { rows: Engine.table(Engine.Table.empty({})), count: Engine.cell(0.U64), values: Engine.cell([]) }.Engine.Cells)
+	store = Engine.store(WriteScaling.Rows, { rows: Engine.table(Engine.Table.empty({})), count: Engine.cell(0.U64), values: Engine.cell([]), fired: Engine.cell(0.U64), timers: Engine.outbox_cell({}) }.Engine.Cells)
 	cells = store.cells()
+
+	## Each post asks for that many timers, and each answer counts one.
+	sending = store.sending([cells.timers.sent_by(Engine.on_post(|count| (0.U64).until(count).fold(List.with_capacity(count), |asks, _| asks.append(Engine.timer(1000))), Engine.react(|_, _| [cells.fired.update(|fired| fired + 1)])))])
 
 	## Construct a whole replacement only when the explicit fill button asks.
 	rows : U64 -> List({ key : U64, row : Row })
@@ -48,6 +53,9 @@ WriteScaling := [Rows].{
 			Html.button("Rename", [], Engine.does([cells.rows.update(|table| table.update(7, |row| { ..row, name: "${row.name}!" }))])),
 			Html.button("Count", [], Engine.does([cells.count.update(|count| count + 1)])),
 			Html.p_s(cells.count.signal().map(|count| "Count ${count.to_str()}"), []),
+			Html.button("Post 1000", [], Engine.does([cells.timers.post(1000)])),
+			Html.button("Post 10000", [], Engine.does([cells.timers.post(10000)])),
+			Html.p_s(cells.fired.signal().map(|fired| "Fired ${fired.to_str()}"), []),
 			Html.button("Values 1000", [], Engine.does([cells.values.set(List.repeat(0, 1000))])),
 			Html.button("Values 10000", [], Engine.does([cells.values.set(List.repeat(0, 10000))])),
 			Html.button("Bump value", [], Engine.does([cells.values.update(bump)])),
@@ -82,5 +90,5 @@ WriteScaling := [Rows].{
 
 	## The store starts empty; filling is an ordinary whole-table write.
 	program : Engine.Program
-	program = Engine.program_store({}, |_| store, |_| view({}))
+	program = Engine.program_store({}, |_| sending, |_| view({}))
 }

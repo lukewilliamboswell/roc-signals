@@ -32,6 +32,8 @@ EngineTurn := [].{
 		node : U32,
 		handler : U32,
 		event : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
+		answer : EngineHost.App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		request : [NoRequest, Request({ id : U64, record : List(U8) })],
 	}
 
 	## Mount `program`, click each control of `before` once in order (to
@@ -52,7 +54,7 @@ EngineTurn := [].{
 		driver = EngineHost.driver(program)
 		(page, cmds, wbuf) = (driver.init)([])
 		var $dom = Dom.apply(Dom.new({}), cmds)
-		var $mounted = { page, buf: cmds, wbuf, node: 0, handler: 0, event: driver.event }
+		var $mounted = { page, buf: cmds, wbuf, node: 0, handler: 0, event: driver.event, answer: driver.answer, request: NoRequest }
 		for id in before {
 			$mounted = aim($mounted, $dom, id, "click")
 			$mounted = EngineTurn.turn($mounted)
@@ -64,25 +66,30 @@ EngineTurn := [].{
 	## Aim a mounted page at a result for request `id` instead of a
 	## control: each turn delivers `record` (a service answer, in the
 	## envelope `Services.read_answer` reads) as the host delivers an
-	## effect result.
+	## effect result. The turn calls the driver's entry itself: a closure around it held
+	## the page through the call in a general build (design.md, compiler limitations).
 	## The request ids a page holds in flight are `Core.fx_live(page)`.
 	result : Mounted(st), U64, List(U8) -> Mounted(st)
-	result = |mounted, id, record| { ..mounted, event: |page, buf, wbuf, _, _, _| EngineHost.deliver_answer(page, buf, wbuf, id, record, []) }
+	result = |mounted, id, record| { ..mounted, request: Request({ id, record }) }
 
 	## Aim a mounted page at answers that arrive together: each turn collects
 	## `record` for every request of `ids`, in their order, and settles once.
 	answers : Mounted(st), List(U64), List(U8) -> Mounted(st)
 	answers = |mounted, ids, record| {
 		..mounted,
+		request: NoRequest,
 		event: |page, buf, wbuf, _, _, _| EngineHost.settle_answers(ids.fold(page, |held, id| EngineHost.collect_answer(held, id, record, [])), buf, wbuf),
 	}
 
 	## One click of the aimed control: one whole turn (route, fire, settle,
 	## the `Changed` pass, end of turn). The commands are left in `buf`.
 	turn : Mounted(st) -> Mounted(st)
-	turn = |{ page, buf, wbuf, node, handler, event }| {
-		(next, cmds, next_wbuf) = event(page, buf, wbuf, node, handler, [])
-		{ page: next, buf: cmds, wbuf: next_wbuf, node, handler, event }
+	turn = |{ page, buf, wbuf, node, handler, event, answer, request }| {
+		(next, cmds, next_wbuf) = match request {
+			Request({ id, record }) => answer(page, buf, wbuf, id, record, [])
+			NoRequest => event(page, buf, wbuf, node, handler, [])
+		}
+		{ page: next, buf: cmds, wbuf: next_wbuf, node, handler, event, answer, request }
 	}
 
 	## What a turn did that the engine counts (design.md, "Work

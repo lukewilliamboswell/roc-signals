@@ -262,6 +262,7 @@ weighing = |op, axis, weight| |size| {
 	match op {
 		Admit if axis == Waiting => EngineTurn.mount(page, { before: ["fill", "post"], aimed: "post" })
 		Dispose | Remove if axis == Waiting => EngineTurn.mount(page, { before: ["fill"], aimed: "dispose" })
+		Cancel if axis == Waiting => EngineTurn.mount(page, { before: ["fill"], aimed: "cancel" })
 		Deliver if axis == Waiting => {
 			at = EngineTurn.mount(page, { before: ["fill"], aimed: "post" })
 			warm = EngineTurn.turn(EngineTurn.result(at, newest(at), answer(Bool.True)))
@@ -318,6 +319,7 @@ expected : Op, Shape, Counts -> Counts
 expected = |op, shape, c| match op {
 	Admit if shape.owner == OnPost => { ..c, waited: c.waited + 1, waiting: c.waiting + 1 }
 	Deliver if shape.owner == OnPost => { ..c, delivered: c.delivered + 1, issued: c.issued + 1, waiting: c.waiting - 1 }
+	Cancel if shape.owner == OnPost => { ..c, cancelled: c.cancelled + 1, issued: c.issued + 1, waiting: c.waiting - 1 }
 	Remove if shape.owner == OnPost => { ..c, cancelled: c.cancelled + 7, live: c.live - 7, dropped: c.dropped + c.waiting, waiting: 0 }
 	# One of the 8 slots is the cancelling site's.
 	Mix => { ..c, issued: c.issued + 7, live: c.live + 7, waited: c.waited + shape.holders - 7, waiting: c.waiting + shape.holders - 7 }
@@ -485,6 +487,7 @@ test! = |{ op, axis: drawn, size }| {
 		(Tick, Gathered) => Watched
 		(Admit, Waiting) => Waiting
 		(Deliver, Waiting) => Waiting
+		(Cancel, Waiting) => Waiting
 		(Dispose, Waiting) => Waiting
 		(Remove, Waiting) => Waiting
 		(Mix, _) => Waiting
@@ -586,7 +589,7 @@ owned_cases = [(Oldest, Watched), (Newest, Watched), (Between, Watched), (Oldest
 
 ## One owner of k requests is disposed or gets a new value.
 ended_cases : List((Op, Axis))
-ended_cases = [Watched, Latest, Kept, Resource, Gathered].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Supersede, Latest), (Supersede, Resource), (Supersede, Gathered), (NextToLast, Gathered), (Last, Gathered)]).concat([Flight, Layers, Watched, Resource, Gathered].map(|axis| (Together, axis))).concat([Admit, Deliver, Dispose, Remove, Mix, Late].map(|op| (op, Waiting)))
+ended_cases = [Watched, Latest, Kept, Resource, Gathered].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Supersede, Latest), (Supersede, Resource), (Supersede, Gathered), (NextToLast, Gathered), (Last, Gathered)]).concat([Flight, Layers, Watched, Resource, Gathered].map(|axis| (Together, axis))).concat([Admit, Deliver, Cancel, Dispose, Remove, Mix, Late].map(|op| (op, Waiting)))
 
 ## Example sizes: small along `Flight`, where every holder is a site that
 ## mounts and a request in flight, and larger along `Sites`. `together` takes
@@ -661,7 +664,7 @@ sizes = |axis| match axis {
 ## The ceiling of each turn's retired instructions, from the budget.
 growth : Op, Axis -> Target.Growth
 growth = |op, axis| match op {
-	Admit | Deliver if axis == Waiting => Logarithmic
+	Admit | Deliver | Cancel if axis == Waiting => Logarithmic
 	Dispose | Remove | Supersede | Last | Together | Mix | Late => Linear
 	Oldest | Newest | Between | NextToLast => Logarithmic
 	_ => Constant

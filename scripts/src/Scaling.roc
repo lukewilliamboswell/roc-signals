@@ -138,14 +138,6 @@ Scaling := [].{
 			excuses: Rows("the kept table of 8 rows changed, now 8 with [{ key: 4, row: \"row number 4 after it was written\" }]"),
 			defect: "design.md compiler limitations, \"a call that gets one value twice (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): a function that gets a record and its table changes the one that it reads",
 		},
-		{
-			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScalingTurns.roc"],
-			lowerings: ["size", "speed-specialize-no"],
-			subjects: ["deliver-in-flight", "deliver-waiting", "tick-in-flight", "next-to-last-gathered"].concat(["watched", "latest", "kept", "resource", "gathered", "adopted"].map(|axis| ["oldest", "newest", "between"].map(|op| "${op}-${axis}")).join()).map(|case| "effects-scaling ${case}"),
-			excuses: Allocations,
-			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): an answer copies the table of the requests in flight, and that of the requests that wait when it sends one",
-		},
 	]
 
 	## The known defects of `subject` in one build.
