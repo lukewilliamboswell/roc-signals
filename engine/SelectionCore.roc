@@ -116,7 +116,10 @@ SelectionCore := [].{
 		## lets the table's record start again (`TableCore.followed`).
 		follow : Picks(k), Table(k, v), (k, v -> Bool) -> Picks(k)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		follow = |{ held, asks, version, from, wrote, few, ends }, table, selectable| {
+		follow = |{ held, asks, version, from, wrote, few, ends }, table, selectable| if SelectionCore.Selected.len(held) == 0 {
+			# No row of any table is selected, so there is none to look for.
+			{ held: SelectionCore.nothing(table), asks, version, from, wrote, few, ends }
+		} else {
 			{ past, left, edited } = TableCore.went_through(table)
 			now = SelectionCore.part(table, left)
 			var $held = held
@@ -135,6 +138,14 @@ SelectionCore := [].{
 				Keys(keys) => { held: after, asks, version: version + 1, from, wrote: also(wrote, keys), few, ends }
 				Many => { held: after, asks, version: version + 1, from, wrote: Many, few, ends }
 			}
+		}
+
+		## Whether `follow` and `answer` would leave this as it is, because
+		## nothing is selected, asked or changed.
+		is_idle : Picks(k), Table(k, v) -> Bool
+		is_idle = |{ held, asks, version, from, .. }, table| {
+			{ id, epoch, .. } = TableCore.mark(table)
+			SelectionCore.Selected.len(held) == 0 and asks.is_empty() and version == from and held.id == id and held.epoch == epoch and !TableCore.is_recorded(table)
 		}
 
 		## Do what was asked, in order, on the table the turn leaves. What
@@ -320,6 +331,7 @@ SelectionCore := [].{
 			count = TableCore.fold_entries(table, 0.U64, |n, key, { row, serial }| if (held.set.contains(serial) and selectable(key, row)) n + 1 else n)
 			match same_table({ id: held.id, epoch: held.epoch }, owner(table)) {
 				Err(why) => why
+				Ok({}) if held.set.len() > 0 and !TableCore.is_recorded(table) => "rows are selected, and the table doesn't record what the selection has to follow"
 				Ok({}) => if (count == held.set.len()) "" else "${held.set.len().to_str()} rows are selected, and the table holds ${count.to_str()} of them that can be"
 			}
 		}

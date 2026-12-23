@@ -469,11 +469,12 @@ Core := [].{
 	## The cell of a selection is among them, right after its table's, because
 	## it ends its turn as a table does (`selectable`). `follow` is what a cell
 	## that takes part in a selection does when the writes of an event are in
-	## place, before any reader sees them; it names the cell it changed.
+	## place, before any reader sees them; it names the cell it changed. It is
+	## left out while nothing is `due`.
 	TableCell(st) : { cell : U64, clear : (st -> st), stamp : (st -> st), live : (st -> st), finish : (st -> st), ready : (st -> Bool), follow : Follow(st) }
 
 	## Whether a cell takes part in a selection, and its step if it does.
-	Follow(st) : [Alone, Follow((st -> { st : st, wrote : Sig.Wrote }))]
+	Follow(st) : [Alone, Follow({ due : (st -> Bool), step : (st -> { st : st, wrote : Sig.Wrote }) })]
 
 	## A table cell whose rows can be selected, and the cell of its selection.
 	## `lets` says which rows can be selected, and `keys_of` finds
@@ -569,14 +570,17 @@ Core := [].{
 	## The cells of a table whose rows can be selected: `table`, which describes
 	## the table's own cell and starts from a watched table (`TableCore.watch`),
 	## and beside it the cell of the selection. `rows_of` gives the rows, and
-	## `next` the table once its selection has followed it.
+	## `next` the table once its selection has followed it, given whether that
+	## holds a row. A table with nothing selected records nothing for the
+	## selection, and no step runs for it, so a write costs what one of a plain
+	## table does.
 	##
 	## A row is selected while it is in the table and `selectable` lets it.
 	## What the writes of an event did to the table is followed when all of
 	## them are in place, and then what they asked of the selection is done,
 	## so the order of the two in a decision doesn't matter. A reset gives the
 	## table its first rows again and keeps the selected keys among them.
-	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped -> wrapped), (k, v -> Bool) -> Cells(whole, (wrapped, SelectionCore.Picks(k)), Selectable(whole, wrapped, k, v))
+	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped, Bool -> wrapped), (k, v -> Bool) -> Cells(whole, (wrapped, SelectionCore.Picks(k)), Selectable(whole, wrapped, k, v))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selectable = |table_cells, rows_of, next, lets| {
 		make_table = table_cells.make
@@ -584,8 +588,10 @@ Core := [].{
 		restart_table = table_cells.restart
 		first_of = |get| |w| pair_first(get(w))
 		change_first = |modify| |w, f| modify(w, |(a, b)| (f(a), b))
+		# The first row that is selected starts the table's record.
+		recording = |t, picks| if (picks.selected().len() > 0 and !TableCore.is_recorded(rows_of(t))) next(t, True) else t
 		{
-			init: (table_cells.init, SelectionCore.Picks.none(rows_of(table_cells.init))),
+			init: (next(table_cells.init, False), SelectionCore.Picks.none(rows_of(table_cells.init))),
 			count: 2,
 			make: |base, get, modify| {
 				rows: make_table(base, first_of(get), change_first(modify)),
@@ -593,7 +599,9 @@ Core := [].{
 					cell: base + 1,
 					get: |w| pair_second(get(w)),
 					modify: |w, f| modify(w, |(a, b)| (a, f(b))),
-					put: |w, value| modify(w, |(a, _)| (a, value)),
+					# A gesture has worked out its rows on the table as it is now,
+					# and what the app then writes must be followed.
+					put: |w, value| modify(w, |(a, _)| (recording(a, value), value)),
 				},
 				lets,
 				keys_of: |held, picks| picks.keys_in(rows_of(held)),
@@ -606,15 +614,19 @@ Core := [].{
 			},
 			restart: |(a, b)| (restart_table(a), b),
 			tables: |base, get, modify| {
-				stepped = |change| Follow(
-					|w| {
+				stepped = |change| Follow({
+					due: |w| {
+						(t, picks) = get(w)
+						!SelectionCore.Picks.is_idle(picks, rows_of(t))
+					},
+					step: |w| {
 						after = modify(w, change)
 						{ wrote: if (SelectionCore.Picks.is_changed(pair_second(get(after)))) Sig.one_cell(base + 1) else Sig.none, st: after }
 					},
-				)
+				})
 				follow_table = |(t, picks)| {
 					followed = SelectionCore.Picks.follow(picks, rows_of(t), lets)
-					(next(t), followed)
+					(next(t, followed.selected().len() > 0), followed)
 				}
 				owned = |change| |w| modify(
 					change(w),
@@ -650,7 +662,7 @@ Core := [].{
 					follow: stepped(
 						|(t, picks)| {
 							answered = SelectionCore.Picks.answer(picks, rows_of(t), lets)
-							(t, answered)
+							(recording(t, answered), answered)
 						},
 					),
 				})
@@ -6542,13 +6554,21 @@ expect {
 
 ## The store's table cells, as the root site holds them: what it needs of
 ## each, the signature bits of all of them, and those of the cells that take
-## part in a selection, so a store without one never looks for any.
-Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask, following : Sig.Mask }
+## part in a selection, so a store without one never looks for any. `followers`
+## are the same cells, to ask whether one has something to do.
+Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask, following : Sig.Mask, followers : List({ cell : U64, due : (st -> Bool) }) }
 
 index_tables : Dict(U64, Core.TableCell(st)) -> Tables(st)
 index_tables = |cells| {
 	cells,
 	written: cells.fold(Sig.empty, |bits, position, _| Sig.mask_or(bits, Sig.cell_bit(position))),
+	followers: cells.fold(
+		[],
+		|found, cell, { follow, .. }| match follow {
+			Follow({ due, .. }) => found.append({ cell, due })
+			Alone => found
+		},
+	),
 	following: cells.fold(
 		Sig.empty,
 		|bits, position, { follow, .. }| match follow {
@@ -6594,7 +6614,7 @@ follow_tables = |st, tables, wrote|
 			wrote,
 			{ st, wrote },
 			|{ st: state, wrote: so_far }, cell| match tables.cells.get(cell) {
-				Ok({ follow: Follow(step), .. }) => {
+				Ok({ follow: Follow({ step, .. }), .. }) => {
 					{ st: after, wrote: too } = step(state)
 					{ st: after, wrote: Sig.union(so_far, too) }
 				}
@@ -6602,6 +6622,23 @@ follow_tables = |st, tables, wrote|
 			},
 		)
 	}
+
+## Whether a selection has something to follow or to answer. A step answers a
+## record, which a build that is not specialized allocates, and this doesn't.
+any_due : st, Tables(st), Sig.Wrote -> Bool
+any_due = |st, tables, wrote| {
+	var $at = 0
+	while $at < tables.followers.len() {
+		match tables.followers.get($at) {
+			Ok({ cell, due }) if Sig.has_cell(wrote, cell) and due(st) => {
+				return True
+			}
+			_ => {}
+		}
+		$at = $at + 1
+	}
+	False
+}
 
 ## After an event, return its root environment intact to the instance and
 ## keep only the write set for end-of-turn table rearming. The turn moves that
@@ -6611,7 +6648,12 @@ store_settle = |block, tables, before, out, tx, ingress| match out {
 	# Answers that share a turn end their tables together.
 	Pending(env, named) => {
 		open = answers_of(tx).open
-		if !Sig.any_bit(tables.following) or !Sig.intersects(Sig.mask_of(named), tables.following) {
+		due = Sig.intersects(Sig.mask_of(named), tables.following) and (
+			match env {
+				Root.({ store }) => any_due(Box.unbox(store), tables, named)
+			}
+		)
+		if !due {
 			(store_inst(tables, if (open) Sig.union(before, named) else named, block, ingress), Pending(env, named), tx)
 		} else match env {
 			Root.({ store: boxed }) => {
@@ -11326,6 +11368,7 @@ expect {
 			.insert(262, { cell: 262, clear: |(a, b)| (a, TableCore.clear_changes(b)), stamp: |st| st, live: |st| st, finish: |(a, b)| (a, TableCore.finish_changes(b)), ready: |_| True, follow: Alone }),
 		written: Sig.cell_bit(6),
 		following: Sig.empty,
+		followers: [],
 	}
 	(first, second) = end_tables((edited, edited), tables, Sig.one_cell(262))
 	(untouched, _) = end_tables((edited, edited), tables, Sig.one_layer(6))
@@ -11340,7 +11383,7 @@ expect {
 		.insert(6.U64, { cell: 6, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a + 1, b), ready: |_| True, follow: Alone })
 		.insert(70, { cell: 70, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a, b + 1), ready: |_| True, follow: Alone })
 		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "internal: Core.expect: an unwritten table finalizer was invoked", ready: |_| True, follow: Alone })
-	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)), following: Sig.empty }
+	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)), following: Sig.empty, followers: [] }
 	wrote = Sig.union(Sig.one_cell(6), Sig.one_cell(70))
 	{
 		selected: end_tables((0.U64, 0.U64), tables, Sig.union(wrote, wrote)),

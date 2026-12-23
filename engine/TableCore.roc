@@ -35,10 +35,13 @@ TableCore := [].{
 	## time the selection has followed, so each of several answers in one turn
 	## costs what it wrote, and not what the turn wrote before it.
 	##
+	## `Unselected` stands alone: no row is selected, so nothing has to follow
+	## the table and no write adds to the record.
+	##
 	## The record of any other table is empty and stays so. It is one list, so
 	## it adds little to the copies that a build which is not specialized makes
 	## of every table value.
-	Step(k, v) : [Since(U64), Went(k, U64), Wrote(k), WroteAll, Replaced({ rows : Dict(k, { row : v, serial : U64 }), epoch : U64 })]
+	Step(k, v) : [Unselected, Since(U64), Went(k, U64), Wrote(k), WroteAll, Replaced({ rows : Dict(k, { row : v, serial : U64 }), epoch : U64 })]
 
 	## Unordered rows (each with its entry serial) and one earlier entry per
 	## distinct key of the last writing turn. The private phase rearms clearing
@@ -143,7 +146,7 @@ TableCore := [].{
 		update_all = |table, change| {
 			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } = table
 			next_whole = if (whole == Replaced) Replaced else UpdatedAll
-			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: next_whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone: if (gone.is_empty()) gone else gone.append(WroteAll) }
+			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: next_whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone: if (records(gone)) gone.append(WroteAll) else gone }
 		}
 
 		## Put the rows of `next` in place of all the table's rows. The keys of
@@ -154,7 +157,7 @@ TableCore := [].{
 		replace_all = |table, next| match table {
 			{ rows: old, version: now, start, id, phase, epoch, gone, .. } => {
 				{ rows, next_serial, .. } = next
-				replaced = if (gone.is_empty()) gone else gone.append(Replaced({ rows: old, epoch })).append(Since(next_serial))
+				replaced = if (records(gone)) gone.append(Replaced({ rows: old, epoch })).append(Since(next_serial)) else gone
 				{ rows, record: Dict.empty(), whole: Replaced, version: now + 1, start, id, phase, next_serial, start_serial: next_serial, epoch: epoch + 1, gone: replaced }
 			}
 		}
@@ -375,6 +378,7 @@ TableCore := [].{
 		var $every = False
 		for step in table.gone {
 			match step {
+				Unselected => {}
 				Since(floor) => {
 					$floor = floor
 				}
@@ -469,11 +473,20 @@ TableCore := [].{
 	kept = |table, before| TableCore.judge(table, before).table
 
 	## For the engine: the table once its selection has followed it: nothing
-	## left it since, and it replaced nothing.
-	followed : Table(k, v) -> Table(k, v)
-	followed = |table| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone: emptied(gone, next_serial) }
+	## left it since, and it replaced nothing. `selected` says whether the
+	## selection holds a row.
+	followed : Table(k, v), Bool -> Table(k, v)
+	followed = |table, selected| match table {
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => {
+			next = if (selected) (if (records(gone)) emptied(gone, next_serial) else [Since(next_serial)]) else [Unselected]
+			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone: next }
+		}
 	}
+
+	## For the engine: whether the table records what its selection has to
+	## follow. It doesn't while no row is selected.
+	is_recorded : Table(k, v) -> Bool
+	is_recorded = |table| records(table.gone)
 
 	## For the engine: `kept`, and whether it kept the changes (`Own`) or
 	## stored the table as a whole rewrite (`Rewritten`). An ordered table
@@ -570,7 +583,7 @@ keyed_write = |table, key, write, change| match table {
 
 ## The record of rows that left, once `key` does.
 leaves : List(TableCore.Step(k, v)), k, [Absent, Was(TableCore.Entry(v))] -> List(TableCore.Step(k, v))
-leaves = |gone, key, before| if gone.is_empty() {
+leaves = |gone, key, before| if !records(gone) {
 	gone
 } else match before {
 	Was({ serial, .. }) => gone.append(Went(key, serial))
@@ -581,18 +594,25 @@ leaves = |gone, key, before| if gone.is_empty() {
 ## selection last followed isn't named: if its key was there before, `leaves`
 ## named it, and otherwise nothing selected it yet.
 edits : List(TableCore.Step(k, v)), k, [Absent, Was(TableCore.Entry(v))] -> List(TableCore.Step(k, v))
-edits = |gone, key, before| if gone.is_empty() {
+edits = |gone, key, before| if !records(gone) {
 	gone
 } else match before {
 	Was(_) => gone.append(Wrote(key))
 	Absent => gone
 }
 
+## Whether a write adds to the record.
+records : List(TableCore.Step(k, v)) -> Bool
+records = |gone| match gone {
+	[] | [Unselected] => False
+	_ => True
+}
+
 ## The record with nothing in it, for a selection that can hold the rows with
 ## serials below `floor`.
 emptied : List(TableCore.Step(k, v)), U64 -> List(TableCore.Step(k, v))
 emptied = |gone, floor| match gone {
-	[] => gone
+	[] | [Unselected] => gone
 	[Since(same)] if same == floor => gone
 	_ => [Since(floor)]
 }
@@ -844,6 +864,21 @@ expect {
 	table = TableCore.begin_changes(TableCore.watch(Table.from_list([1.U64, 2, 3].map(|key| { key, row: "a" })) ?? Table.empty({})))
 	edited = |now| TableCore.went_through(now).edited
 	first = table.update(1, |_| "b").insert(4, "new").update_all(|_, row| row)
-	second = TableCore.followed(first).update(2, |_| "c").update(9, |_| "none")
-	[edited(table), edited(first), edited(second), edited(TableCore.followed(second)), edited(table.remove(1).insert(1, "heading"))] == [Rows([]), Every, Rows([2]), Rows([]), Rows([1])]
+	second = TableCore.followed(first, True).update(2, |_| "c").update(9, |_| "none")
+	[edited(table), edited(first), edited(second), edited(TableCore.followed(second, True)), edited(table.remove(1).insert(1, "heading"))] == [Rows([]), Every, Rows([2]), Rows([]), Rows([1])]
+}
+
+## While nothing is selected no write adds to the record, a replacement
+## included. It starts with the first selected row.
+expect {
+	rows = |text| Table.from_list([1.U64, 2].map(|key| { key, row: text })) ?? Table.empty({})
+	resting = TableCore.followed(TableCore.begin_changes(TableCore.watch(rows("a"))), False)
+	written = resting.update(1, |_| "b").remove(2).replace_all(rows("c")).update_all(|_, _| "d")
+	ended = TableCore.finish_changes(written)
+	record = |table| {
+		{ past, edited, .. } = TableCore.went_through(table)
+		(TableCore.is_recorded(table), past.len(), edited)
+	}
+	started = TableCore.followed(written, True).update(1, |_| "e")
+	[record(written), record(TableCore.begin_changes(ended)), record(started)] == [(False, 0, Rows([])), (False, 0, Rows([])), (True, 0, Rows([1]))]
 }

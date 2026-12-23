@@ -463,10 +463,18 @@ table. `selectable_ordered_table` is the same for an ordered table.
   what every write of a cell costs.
 - **The table records what happened to its rows.** Its changes can't serve: `update_all`
   drops them, an ordered table drops them after many moves, and they name
-  everything since the turn began. A table with a selection keeps a list of
-  the rows taken out or edited and of the tables that were replaced, until
-  the selection has followed (`TableCore.Step`). Any other
-  table keeps an empty list. That widens every table value by one list, which
+  everything since the turn began. While a row is selected, the table keeps a
+  list of the rows taken out or edited and of the tables that were replaced,
+  until the selection has followed (`TableCore.Step`). With nothing selected
+  the list is `[Unselected]`, no write adds to it, and the root runs no step,
+  so a write costs what the extra cell of the store costs and no more. The
+  record starts with the first selected row, in one of two places. A gesture
+  works out its rows before the app's writes of the same event, so the record
+  starts when its selection is put in the store, or those writes would be
+  missed. What a decision asks for is done on the table that all the writes
+  leave, so there the record starts with the answer. The settle check fails if
+  a row is selected and the table doesn't record. A table without a selection
+  keeps an empty list. That widens every table value by one list, which
   a build that isn't specialized copies with it.
 - **Replacing the rows.** `set`, a reset and `Table.replace_all` hand the old
   rows to that record, so nothing is copied, and the selected keys that the

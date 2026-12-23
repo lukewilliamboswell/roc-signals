@@ -121,12 +121,12 @@ measured! = |input| {
 		start = begin(TableCore.begin_changes(TableCore.watch(full(count))))
 		everything = SelectionCore.Picks.none(start).ask(Select(upto(count)))
 		var $table = start
-		var $picks = everything.answer(TableCore.followed(start), |_, _| True)
+		var $picks = everything.answer(TableCore.followed(start, True), |_, _| True)
 		m = Star.start_measure!("answers")
 		for key in keys {
 			$table = $table.update(key, |row| { ..row, heading: True })
 			$picks = $picks.follow($table, selectable)
-			$table = TableCore.followed($table)
+			$table = TableCore.followed($table, True)
 		}
 		stats = m.finish!()
 		{ found: $picks.selected().len(), wanted, stats }
@@ -137,9 +137,9 @@ measured! = |input| {
 		Counted => {
 			table = TableCore.begin_changes(TableCore.watch(full(count)))
 			keep = |key, _| key % 3 != 0
-			all_picked = SelectionCore.Picks.none(table).ask(Select(upto(count))).answer(TableCore.followed(table), |_, _| True).rest()
+			all_picked = SelectionCore.Picks.none(table).ask(Select(upto(count))).answer(TableCore.followed(table, True), |_, _| True).rest()
 			first = all_picked.tally(table, keep, First)
-			now = TableCore.followed(keys.fold(table, |out, key| out.update(key, |row| { ..row, name: "changed" })))
+			now = TableCore.followed(keys.fold(table, |out, key| out.update(key, |row| { ..row, name: "changed" })), True)
 			after = all_picked.ask(Remove(keys)).answer(now, |_, _| True)
 			m = Star.start_measure!("counted")
 			second = after.tally(now, keep, After(first))
@@ -192,7 +192,7 @@ measured! = |input| {
 		}
 		Listed => {
 			table = TableCore.begin_changes(TableCore.watch(full(count)))
-			picks = SelectionCore.Picks.none(table).ask(Select(keys)).answer(TableCore.followed(table), |_, _| True)
+			picks = SelectionCore.Picks.none(table).ask(Select(keys)).answer(TableCore.followed(table, True), |_, _| True)
 			m = Star.start_measure!("listed")
 			found = picks.listed(table, { keep: |_, _| True, sort: |key, _| count - key })
 			stats = m.finish!()

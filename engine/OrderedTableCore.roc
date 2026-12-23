@@ -397,9 +397,9 @@ OrderedTableCore := [].{
 	}
 
 	## For the engine: see `TableCore.followed`.
-	followed : OrderedTable(k, v) -> OrderedTable(k, v)
-	followed = |ordered| match ordered {
-		{ table, seq, log } => { table: TableCore.followed(table), seq, log }
+	followed : OrderedTable(k, v), Bool -> OrderedTable(k, v)
+	followed = |ordered, selected| match ordered {
+		{ table, seq, log } => { table: TableCore.followed(table, selected), seq, log }
 	}
 
 	## For the engine: the rows without their order, which a selection of them

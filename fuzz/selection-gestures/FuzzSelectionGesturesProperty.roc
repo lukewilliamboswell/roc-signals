@@ -432,7 +432,7 @@ sorted = {
 	list: |view, table| Sorted(view, table),
 	rows_of: |table| table,
 	begin: |table| TableCore.begin_changes(table),
-	close: |table| TableCore.finish_changes(TableCore.followed(table)),
+	close: |table| TableCore.finish_changes(TableCore.followed(table, True)),
 	write: |table, change| match change {
 		Insert(key) => table.insert(key, { name: key % 7, heading: False })
 		Delete(key) => table.remove(key)
@@ -465,7 +465,7 @@ ordered = {
 	list: |view, table| Placed(view, table),
 	rows_of: |table| OrderedTableCore.rows_of(table),
 	begin: |table| OrderedTableCore.begin_changes(table),
-	close: |table| OrderedTableCore.finish_changes(OrderedTableCore.followed(table)),
+	close: |table| OrderedTableCore.finish_changes(OrderedTableCore.followed(table, True)),
 	write: |table, change| match change {
 		Insert(key) => table.insert_at(key, { name: key % 7, heading: False }, if (key % 2 == 0) First else Last)
 		Delete(key) => table.remove(key)
@@ -816,8 +816,13 @@ text_of : Dom.Model, Str, Str -> Str
 text_of = |dom, id, name| Dom.attr_of(Dom.node(dom, node_of(dom, id)), name)
 
 open_page : [OfSorted, OfOrdered], List({ key : U64, row : Row }) -> Page(_)
-open_page = |which, rows| {
-	started = store.with_initial(cells.sorted.rows, Engine.Table.from_list(rows) ?? Engine.Table.empty({})).with_initial(cells.ordered.rows, Engine.OrderedTable.from_list(rows) ?? Engine.OrderedTable.empty({}))
+open_page = |which, rows| open_with(which, rows, [])
+
+## The page of a store that starts with the rows of `chosen` selected.
+open_with : [OfSorted, OfOrdered], List({ key : U64, row : Row }), List(U64) -> Page(_)
+open_with = |which, rows, chosen| {
+	filled = store.with_initial(cells.sorted.rows, Engine.Table.from_list(rows) ?? Engine.Table.empty({})).with_initial(cells.ordered.rows, Engine.OrderedTable.from_list(rows) ?? Engine.OrderedTable.empty({}))
+	started = if (chosen.is_empty()) filled else filled.after([cells.sorted.selection.select(chosen), cells.ordered.selection.select(chosen)])
 	program = Engine.program_store({ max_inflight: 8 }, || started, || page(which))
 	(eng, cmds, _) = (Core.driver(program).init)([])
 	{ eng, dom: Dom.apply(Dom.new({}), cmds), sent: 0 }
@@ -934,6 +939,7 @@ run_list = |kind, which, events, before| {
 		$session = does(kind, $session, act_of(event, (kind.keys)(view, table).len()))
 	}
 	limited(which)
+	starts_selected(which)
 	$session.tally
 }
 
@@ -1148,6 +1154,16 @@ appkit_act = |text| match text.split_on(" ") {
 	["select-all"] => Send(Everything)
 	["app", .. as rows] => Ask(Select(rows.map(number)))
 	_ => crash "selection-gestures: no act is called ${text}"
+}
+
+## The first turn of a store that starts with a selection takes a selected row
+## out, by a removal and by rows in place of the old ones.
+starts_selected : [OfSorted, OfOrdered] -> {}
+starts_selected = |which| for text in ["4 2 0", "12 2 0"] {
+	after = in_order(drawn(fire(open_with(which, start_rows, [1, 2, 3]), "control", "input", text).dom).chosen)
+	if after != [1, 3] {
+		crash "selection-gestures: a store that starts with 1, 2 and 3 selected has ${Str.inspect(after)} after ${text}"
+	}
 }
 
 ## An app that allows three rows. A range of five leaves three, the page never

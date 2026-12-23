@@ -674,7 +674,7 @@ Engine := [].{
 	selectable_table : { rows : Table(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (Table(k, v), RowPicks(k)), SelectableTable(whole, k, v))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selectable_table = |{ rows, selectable }| {
-		followed = |held| outer(TableCore.followed(inner(held)))
+		followed = |held, selected| outer(TableCore.followed(inner(held), selected))
 		{ d: Core.selectable(Core.table_of(TableCore.watch(rows.t), outer, inner), inner, followed, selectable).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(inner(held), key))) }
 	}
 
@@ -682,7 +682,7 @@ Engine := [].{
 	selectable_ordered_table : { rows : OrderedTable(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (OrderedTable(k, v), RowPicks(k)), SelectableOrderedTable(whole, k, v))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selectable_ordered_table = |{ rows, selectable }| {
-		followed = |held| ordered_outer(OrderedTableCore.followed(ordered_inner(held)))
+		followed = |held, selected| ordered_outer(OrderedTableCore.followed(ordered_inner(held), selected))
 		rows_of = |held| OrderedTableCore.rows_of(ordered_inner(held))
 		{ d: Core.selectable(Core.ordered_table_of(OrderedTableCore.watch(rows.t), ordered_outer, ordered_inner), rows_of, followed, selectable).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(rows_of(held), key))) }
 	}

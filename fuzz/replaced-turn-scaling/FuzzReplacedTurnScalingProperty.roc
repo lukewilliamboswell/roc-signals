@@ -16,6 +16,9 @@ import harness.EngineTurn
 ## - The first of them may copy the rows, once.
 ## - The table with a selection requests at most a fixed amount more than the
 ##   table without one, while nothing is selected.
+## - A turn that puts or removes one row makes at most `follows` allocations more with the
+##   selection than without it, while nothing is selected, and as few with many
+##   rows as with few.
 ## - A decision that selects rows by `add([key])`, one write for each, costs
 ##   the same for each write at 64 writes and at 256.
 Input : { rows : U64 }
@@ -47,41 +50,68 @@ rows_of = |n, value| Engine.Table.from_list(numbers(n).map(|key| { key, row: val
 
 Kind : [Plain, Selectable, Adds]
 
-## The bytes one turn requests that sets `n` new rows and writes `count`.
+## What one turn requests that sets `n` new rows and writes `count`.
 turn! : Kind, U64, U64 => U64
 turn! = |kind, n, count| {
 	adds = |_| numbers(count).map(|key| cells.list.selection.add([key]))
 	writes = |cell| if (count == 0) [cell.set(rows_of(n, 1))] else [cell.set(rows_of(n, 1)), cell.update(|table| numbers(count).fold(table, |held, key| held.put(key, 2)))]
+	stats = click!(
+		n,
+		[],
+		|_| match kind {
+			Plain => writes(cells.plain)
+			Selectable => writes(cells.list.rows)
+			Adds => adds({})
+		},
+	)
+	stats.requested_bytes
+}
+
+## The allocations of a turn that puts or removes one row, once a turn before
+## has.
+write! : [Plain, Selectable], [Put, Removal], U64 => U64
+write! = |kind, how, n| {
+	write_in = |cell| [
+		cell.update(
+			|table| match how {
+				Put => table.put(0, 2)
+				Removal => table.remove(if (table.contains(0)) 0 else 1)
+			},
+		),
+	]
+	stats = click!(
+		n,
+		["turn"],
+		|_| match kind {
+			Plain => write_in(cells.plain)
+			Selectable => write_in(cells.list.rows)
+		},
+	)
+	stats.allocs
+}
+
+click! : U64, List(Str), ({} -> List(Engine.Write(_))) => { allocs : U64, requested_bytes : U64 }
+click! = |n, before, decide| {
 	program = Engine.program_store(
 		{},
 		|| store.with_initial(cells.plain, rows_of(n, 0)).with_initial(cells.list.rows, rows_of(n, 0)),
-		|| Engine.element(
-			"button",
-			[
-				Engine.test_id("turn"),
-				Engine.on(
-					"click",
-					Engine.handle(
-						|_| match kind {
-							Plain => writes(cells.plain)
-							Selectable => writes(cells.list.rows)
-							Adds => adds({})
-						},
-					),
-				),
-			],
-			[],
-		),
+		|| Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.handle(|_| decide({})))], []),
 	)
-	mounted = EngineTurn.mount(program, { before: [], aimed: "turn" })
+	mounted = EngineTurn.mount(program, { before, aimed: "turn" })
 	m = Star.start_measure!("replaced")
 	after = EngineTurn.turn(mounted)
 	stats = m.finish!()
 	if EngineTurn.work(after).rows_created != 0 {
 		crash "replaced-turn-scaling: a turn made a row"
 	}
-	stats.requested_bytes
+	{ allocs: stats.allocs, requested_bytes: stats.requested_bytes }
 }
+
+## A selectable table is two cells of the store, and in a build that is not
+## specialized one more cell makes the path to its neighbour longer: by one
+## allocation for the write, and by one for the end of the turn.
+follows : U64
+follows = 2
 
 ## More than any table value, lens or log entry of a turn, and far less than
 ## one more copy of the rows.
@@ -89,10 +119,16 @@ fixed : U64
 fixed = 32_768
 
 expect_at_most : Str, U64, U64 -> {}
-expect_at_most = |name, got, most| if (got > most) crash "replaced-turn-scaling ${name}: requested ${got.to_str()} bytes, with ${most.to_str()} allowed" else {}
+expect_at_most = |name, got, most| if (got > most) crash "replaced-turn-scaling ${name}: requested ${got.to_str()}, with ${most.to_str()} allowed" else {}
 
 test! : Input => Fuzz.Outcome
 test! = |{ rows }| {
+	for how in [Put, Removal] {
+		quiet = write!(Plain, how, rows)
+		for n in [rows, 4 * rows] {
+			expect_at_most("allocations of one ${Str.inspect(how)} in ${n.to_str()} rows, nothing selected", write!(Selectable, how, n), quiet + follows)
+		}
+	}
 	for n in [rows, 4 * rows] {
 		var $none = []
 		for kind in [Plain, Selectable] {
