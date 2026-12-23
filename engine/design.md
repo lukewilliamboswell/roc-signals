@@ -346,7 +346,8 @@ its own representation:
   key bytes to a slot.
 - Creating a row costs one `INST` command and column appends. A row whose
   template contains nested sites (`state`, `when`, `each`) is *dynamic* and also
-  owns a small list of child instances.
+  owns a small list of child instances. A branch of a `when` or `switch` in
+  it has a template too (see [A branch in a row](#a-branch-in-a-row)).
 - Handlers in a row template receive the row's key and item through the
   context when they fire; they never capture a row.
 - Keyed selection (see [Keyed selection](#keyed-selection)) lets a row depend
@@ -403,6 +404,63 @@ is right for a list that is small or computed: the options of a select, the
 items of an answer, a list a `derive` produced, a few rows in local state.
 Rows the user edits by key, and anything sorted, filtered or long, are a
 table drawn through a view.
+
+### A branch in a row
+
+The function that describes a branch is fixed when the template of its row is
+made, so it gives every row the same description. The branch is therefore
+compiled once for each list, as the row is, and a row fills it in with one
+`INST` before the placeholder that its own template has for it. The branch
+needs no anchor of its own, and its element takes the events of its handlers.
+
+- **Its template is made when a row first shows it.** A branch that no row
+  has shown is never described, compiled or sent. A wrong element in it is
+  refused then, in the words and at the place that a page would give. A list
+  inside a row is a list of its own, so each outer row makes the templates of
+  its inner rows and their branches again.
+- **The list keeps it.** The rows' columns hold one entry for each branch
+  (`Made`), also for the branches inside a branch. They are shared by the rows
+  and go with the list, not with a row.
+- **A row keeps what differs.** That is the branch's node, the ids its template
+  binds, the last value of each hole and its own nested sites (`FilledBranch`).
+- **A change of the choice swaps the branch.** The old one is disposed with
+  what it owns and the new one filled in from its template. What becomes of its
+  requests is as on a page.
+
+A keyed selection read in a branch wakes the branch in every row, as it did
+before, because only a hole of the row itself has a selector.
+
+What a branch allocates doesn't depend on the number of rows:
+
+- a list for what its holes last showed, when one of them can change;
+- in a build of general functions, an iterator for each text it writes, as on a
+  page ([Cost of a mounted view](#cost-of-a-mounted-view));
+- in a row whose template has a nested site of any kind, one list for the anchors
+  and one for the sites, however many there are.
+
+`fuzz/row-mount-scaling` holds this at three numbers of rows, for one, two and
+four branches and for a change of the choice in every row.
+`fuzz/branch-templates` holds that a filled branch does what a mounted one does.
+
+The metric `branches_filled` counts the branches filled in, and `rows_created`
+counts only rows. The spec runner checks that the two add up to the `INST`
+commands.
+
+Some branches have no template, and each row mounts them as a page does
+(`template_holes`):
+
+- several nodes side by side, a comment, or nothing but another site;
+- a control that reports what a person did to it, whose answer must know what
+  the control already shows;
+- a dialog or popover that is shown, because a row keeps the order in which its
+  own were shown;
+- an observer of size or sight, and a document key handler;
+- a view that reports to its parent element;
+- more than 255 attributes, children or holes. A template counts in single
+  bytes, and a page has no such limit.
+
+A branch in a `state`, a `derive` or another layer inside the row isn't in the
+row's context, so it is mounted as on a page too.
 
 ### Keyed selection
 
@@ -997,7 +1055,7 @@ rows drawn, its count and its settle check are the same.
   input (see [Supersession and asynchronous layers](../design.md#supersession-and-asynchronous-layers)).
 - `when(cond, yes, no)` and `switch(sel, cases, body)` build only the selected
   branch, as a block anchored by an empty text node, and rebuild it when the
-  selected value changes. `switch` lists every case so its static reads are the
+  selected value changes. Both are one kind of site (`Branches`). `switch` lists every case so its static reads are the
   union over them; a value outside `cases` is a contract error. Because an
   unselected branch is never built, recursive UI is expressed directly.
 - `remount_on(key, body)` builds `body()` and, when `key` changes to an
@@ -1714,7 +1772,9 @@ much each one asks for. These rules keep the cost of one view small.
   given a place, by whoever mounts it. A function that describes the place
   would hold the whole description of every element that passes.
 - **An element's own lists are walked by position.** A `for` loop allocates
-  its iterator in a build of general functions, three for each element.
+  its iterator in a build of general functions, three for each element. The
+  holes and the nested sites of a row and of a branch in it are walked in the same way,
+  because a `for` allocates for an empty list too.
 - **A check walks a list only when it has to.** The handlers of an element
   are compared when it has two or more, and the reports of its children are
   collected when one of them has a range.
@@ -1738,8 +1798,9 @@ build of general functions (`--specialize=no`, the default of `dev` and
 `size`) boxes values that a specialized one passes directly, so each has
 limits of its own, in `Scaling.mount_limits`. The same gate holds one turn that
 writes a plain cell, in a store without a table or a selection, so that no
-turn pays for a feature that its app does not use. `fuzz/turn-cost` holds what a
-state on the way to the changed text adds to a turn, and what another text beside
+turn pays for a feature that its app does not use. `fuzz/row-cost` holds a row of
+a list and the same row with a branch in the same way. `fuzz/turn-cost` holds what
+a state on the way to the changed text adds to a turn, and what another text beside
 it adds, which is nothing. A limit is not a known defect: a
 change that lands below one lowers it. The gate prints each cost beside its
 limit.

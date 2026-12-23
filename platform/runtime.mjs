@@ -866,7 +866,7 @@ const COMMAND_APPLIERS = {
       this.templates[site] = tpl;
     }
     at += 16;
-    const retained = this.startup ? this.startup.bind(node, 1) : null;
+    const retained = this.startup ? this.startup.bind(node, tpl.root.nodeType === 1 ? 1 : 2) : null;
     const el = retained ? retained.node : tpl.root.cloneNode(true);
     for (const path of retained ? [] : tpl.contentOwners) {
       const owner = walk(el, path, this.protocol);

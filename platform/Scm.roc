@@ -2674,7 +2674,7 @@ Scm := [].{
 		{ name: "bind_event", counters: [11] },
 		{ name: "registrations_released", counters: [43] },
 		{ name: "set_metadata", counters: [17] },
-		{ name: "patches_emitted", counters: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 41, 42, 48] },
+		{ name: "patches_emitted", counters: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 41, 42, 48, 58] },
 		{ name: "derived_calls_into_roc", counters: [21] },
 		{ name: "scopes_created", counters: [25] },
 		{ name: "scopes_disposed", counters: [26] },
@@ -2699,6 +2699,7 @@ Scm := [].{
 		{ name: "opportunity_delivered", counters: [55] },
 		{ name: "opportunity_stale", counters: [56] },
 		{ name: "readers_tested", counters: [57] },
+		{ name: "branches_filled", counters: [58] },
 	]
 
 	## The counters a metric name sums.
@@ -3654,7 +3655,7 @@ expect {
 		\\${problem_of("(test \"t\" (steps (expect-metric-delta-at-most rows_painted 0)))")}
 		\\${JsonOut.render(Scm.spec_fields("m", spec))}
 	expected =
-		\\x.scm:1:47: unknown metric rows_painted; the metrics are rows_created, rows_removed, rows_reused, rows_updated, rows_moved, create_element, set_text, set_value, set_checked, bind_event, registrations_released, set_metadata, patches_emitted, derived_calls_into_roc, scopes_created, scopes_disposed, dirty_source_roots, each_key_hashes, each_key_compares, effects_issued, effects_delivered, effects_stale, effects_refused, effects_cancelled, effects_reparented, effects_skipped, effects_progress, view_transitions, startup, startup_ack, startup_complete, opportunity_commands, opportunity_requested, opportunity_cancelled, opportunity_delivered, opportunity_stale, readers_tested
+		\\x.scm:1:47: unknown metric rows_painted; the metrics are rows_created, rows_removed, rows_reused, rows_updated, rows_moved, create_element, set_text, set_value, set_checked, bind_event, registrations_released, set_metadata, patches_emitted, derived_calls_into_roc, scopes_created, scopes_disposed, dirty_source_roots, each_key_hashes, each_key_compares, effects_issued, effects_delivered, effects_stale, effects_refused, effects_cancelled, effects_reparented, effects_skipped, effects_progress, view_transitions, startup, startup_ack, startup_complete, opportunity_commands, opportunity_requested, opportunity_cancelled, opportunity_delivered, opportunity_stale, readers_tested, branches_filled
 		\\{"id":"m","name":"m","setup":[],"environment":{"url":"/","now_ms":"0","seed":"0","languages":["en-US"],"zone":{"name":"UTC","from_ms":"-9223372036854775808","until_ms":"9223372036854775807","offsets":[{"from_ms":"-9223372036854775808","minutes":0}]},"storage":[],"storage_available":true,"session":[],"session_available":true,"online":true,"visible":true,"media":[],"primary_modifier":"ctrl"},"mount_root":{"namespace":"http://www.w3.org/1999/xhtml","prefix":"","local":"div"},"steps":[{"op":"mark-metrics","line":1,"column":18},{"op":"expect-metric-delta","line":1,"column":33,"metric":"set_text","counters":[2,12],"delta":2}]}
 	actual == expected
 }

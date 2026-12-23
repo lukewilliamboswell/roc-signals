@@ -1204,6 +1204,9 @@ Core := [].{
 		## A dynamic site and its conservative read mask, given the depth the
 		## site is mounted at (computed without mounting it).
 		Site(Mount(ctx), (U64 -> Sig.Mask)),
+
+		## A site that shows one of several branches (`when`, `switch`).
+		Branching(Box(Branches(ctx))),
 	]
 
 	## `state(init, body)` adds a state layer, starting at `init`, for the elements
@@ -1340,9 +1343,8 @@ Core := [].{
 				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
 				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, source: eff_mask(rows), over: args.over, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
-				ncols = plan.ncols
 				list = (rows.read)(env)
-				(cols, tx4) = append_rows(cfg, cols_empty(ncols, plan_selectors(plan)), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
+				(cols, tx4) = append_rows(cfg, cols_empty(plan), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
 				# Nested sites in the template report their static reads (kreads),
 				# which also covers rows mounted later.
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
@@ -1644,32 +1646,10 @@ Core := [].{
 	## Because the unselected branch is never built, recursive UI can be expressed
 	## directly.
 	when : Signal(ctx, Bool), (() -> Elem(ctx)), (() -> Elem(ctx)) -> Elem(ctx)
-	when = |cond, yes, no| Site(
-		Mount(
-			|env, args, tx| {
-				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
-				(anchor, tx1) = alloc_id(tx)
-				before = args.before
-				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
-				c = (cond.read)(env)
-				elem = if (c) yes() else no()
-				(block, tx3) = mount_block(env, elem, args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
-				# Listen to the condition, this branch, and what the other branch
-				# would read once mounted (or the cap, when the parent knows it).
-				reads = if Sig.any_bit(args.cap) {
-					args.cap
-				} else {
-					other = if (c) no() else yes()
-					Sig.mask_or(Sig.mask_or(eff_mask(cond), block.reads), elem_reads(other, args.depth))
-				}
-				w = { cond, yes, no, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
-				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: When, depth: args.depth, reads: Sig.mask_or(eff_mask(cond), block.reads), static: Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), args.depth)), elem_reads(no(), args.depth)) })) else tx3
-				(when_inst(w, c, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(cond))))
-			},
-		),
-		|d| Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), d)), elem_reads(no(), d)),
-	)
+	when = |cond, yes, no| {
+		read = cond.read
+		branches_of(When, eff_mask(cond), 2, |env| Ok(if (read(env)) 0 else 1), |at| if (at == 0) yes() else no())
+	}
 
 	## An owning deferred body. Static content is an ordinary checked description;
 	## only the active block owns live state and effects. Readiness is sampled by
@@ -1707,24 +1687,19 @@ Core := [].{
 	## could read; a value outside `cases` is a contract error.
 	switch : Signal(ctx, k), List(k), (k -> Elem(ctx)) -> Elem(ctx)
 		where [k.is_eq : k, k -> Bool]
-	switch = |sel, cases, body| Site(
-		Mount(
-			|env, args, tx| {
-				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
-				(anchor, tx1) = alloc_id(tx)
-				before = args.before
-				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
-				k = switch_value(sel, cases, env, args.path)
-				(block, tx3) = mount_block(env, body(k), args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
-				reads = if (Sig.any_bit(args.cap)) args.cap else switch_reads(sel, cases, body, args.depth)
-				w = { sel, cases, body, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
-				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Switch, depth: args.depth, reads: Sig.mask_or(eff_mask(sel), block.reads), static: switch_reads(sel, cases, body, args.depth) })) else tx3
-				(switch_inst(w, k, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(sel))))
+	switch = |sel, cases, body| {
+		read = sel.read
+		branches_of(
+			Switch,
+			eff_mask(sel),
+			cases.len(),
+			|env| {
+				now = read(env)
+				cases.find_first_index(|case| case == now).map_err(|_| NotACase)
 			},
-		),
-		|d| switch_reads(sel, cases, body, d),
-	)
+			|at| body(cases.get(at) ?? crash "internal: Core.switch: case"),
+		)
+	}
 
 	## `remount_on(key, body)` builds `body()` and, whenever `key`
 	## changes to a value unequal to the one the body was built for,
@@ -3244,7 +3219,7 @@ Core := [].{
 			$out = $out.append(work_get(tx.work, $i))
 			$i = $i + 1
 		}
-		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.registered.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested)])
+		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.registered.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested), work_get(tx.work, w_branches_filled)])
 	}
 
 	# ------------------------------------------------------------------
@@ -4106,7 +4081,7 @@ expect {
 		),
 	)
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
-	clicked = Core.event(clean, 5, 0, "")
+	clicked = Core.event(clean, 4, 0, "")
 	(after, commands) = Core.take_cmds(clicked, [])
 	!commands.drop_first(1).is_empty() and Core.settled(after).is_ok()
 }
@@ -4726,8 +4701,8 @@ describe_block = |{ holes, handlers: _, children, child_facts, nodes, tops: _, r
 
 ## Work counters (design.md, "Work assertions"): one `Work` record in the
 ## turn accumulator, cumulative over the instance. Indices 1-18
-## count the commands emitted, by opcode (`INST` is a row created, `MOVE`
-## a row moved); the named indices below count engine work.
+## count the commands emitted, by opcode (`MOVE` is a row moved, and 1 is an
+## `INST` that creates a row); the named indices below count engine work.
 w_set_value : U64
 w_set_value = 19
 
@@ -4792,21 +4767,27 @@ w_service_commands = 40
 w_readers_tested : U64
 w_readers_tested = 57
 
+## Branches of a row filled in from their template. A row is an `INST` too, so
+## the two counters add up to the `INST` commands.
+w_branches_filled : U64
+w_branches_filled = 58
+
 ## The number of counters in the work record: the work counters, the eight
 ## effect counters, platform service commands (40), property commands (41–42), and
 ## released registrations (43), live observations (44), marked batches (45),
 ## guard commands (46), accepted transfer progress turns (47), comments (48),
-## startup and opportunity commands (49–56) and readers tested (57).
+## startup and opportunity commands (49–56), readers tested (57) and branches
+## filled in (58).
 w_record_count : U64
-w_record_count = w_count + 26
+w_record_count = w_count + 27
 
 ## The work counters as plain fields (`c01` is counter 1): bumping one
 ## updates a value in the accumulator and never allocates, so counting
 ## cannot cost an allocation or a copy on any path.
-Work : { c01 : U64, c02 : U64, c03 : U64, c04 : U64, c05 : U64, c06 : U64, c07 : U64, c08 : U64, c09 : U64, c10 : U64, c11 : U64, c12 : U64, c13 : U64, c14 : U64, c15 : U64, c16 : U64, c17 : U64, c18 : U64, c19 : U64, c20 : U64, c21 : U64, c22 : U64, c23 : U64, c24 : U64, c25 : U64, c26 : U64, c27 : U64, c28 : U64, c29 : U64, c30 : U64, c31 : U64, c40 : U64, c41 : U64, c42 : U64, c43 : U64, c45 : U64, c46 : U64, c47 : U64, c48 : U64, c49 : U64, c50 : U64, c51 : U64, c52 : U64, c53 : U64, c54 : U64, c55 : U64, c56 : U64, c57 : U64 }
+Work : { c01 : U64, c02 : U64, c03 : U64, c04 : U64, c05 : U64, c06 : U64, c07 : U64, c08 : U64, c09 : U64, c10 : U64, c11 : U64, c12 : U64, c13 : U64, c14 : U64, c15 : U64, c16 : U64, c17 : U64, c18 : U64, c19 : U64, c20 : U64, c21 : U64, c22 : U64, c23 : U64, c24 : U64, c25 : U64, c26 : U64, c27 : U64, c28 : U64, c29 : U64, c30 : U64, c31 : U64, c40 : U64, c41 : U64, c42 : U64, c43 : U64, c45 : U64, c46 : U64, c47 : U64, c48 : U64, c49 : U64, c50 : U64, c51 : U64, c52 : U64, c53 : U64, c54 : U64, c55 : U64, c56 : U64, c57 : U64, c58 : U64 }
 
 work_zero : Work
-work_zero = { c01: 0, c02: 0, c03: 0, c04: 0, c05: 0, c06: 0, c07: 0, c08: 0, c09: 0, c10: 0, c11: 0, c12: 0, c13: 0, c14: 0, c15: 0, c16: 0, c17: 0, c18: 0, c19: 0, c20: 0, c21: 0, c22: 0, c23: 0, c24: 0, c25: 0, c26: 0, c27: 0, c28: 0, c29: 0, c30: 0, c31: 0, c40: 0, c41: 0, c42: 0, c43: 0, c45: 0, c46: 0, c47: 0, c48: 0, c49: 0, c50: 0, c51: 0, c52: 0, c53: 0, c54: 0, c55: 0, c56: 0, c57: 0 }
+work_zero = { c01: 0, c02: 0, c03: 0, c04: 0, c05: 0, c06: 0, c07: 0, c08: 0, c09: 0, c10: 0, c11: 0, c12: 0, c13: 0, c14: 0, c15: 0, c16: 0, c17: 0, c18: 0, c19: 0, c20: 0, c21: 0, c22: 0, c23: 0, c24: 0, c25: 0, c26: 0, c27: 0, c28: 0, c29: 0, c30: 0, c31: 0, c40: 0, c41: 0, c42: 0, c43: 0, c45: 0, c46: 0, c47: 0, c48: 0, c49: 0, c50: 0, c51: 0, c52: 0, c53: 0, c54: 0, c55: 0, c56: 0, c57: 0, c58: 0 }
 
 ## Add `n` to counter `i`; counter 0 (and any index past the last) is the
 ## unused sink.
@@ -4860,6 +4841,7 @@ add_work = |w, i, n| match i {
 	55 => { ..w, c55: w.c55 + n }
 	56 => { ..w, c56: w.c56 + n }
 	57 => { ..w, c57: w.c57 + n }
+	58 => { ..w, c58: w.c58 + n }
 	_ => w
 }
 
@@ -4914,6 +4896,7 @@ work_get = |w, i| match i {
 	55 => w.c55
 	56 => w.c56
 	57 => w.c57
+	58 => w.c58
 	_ => 0
 }
 
@@ -5351,7 +5334,7 @@ first_static_text = |elem| match elem {
 		}
 		""
 	}
-	Comment(_) | TextV(_) | Site(_, _) => ""
+	Comment(_) | TextV(_) | Site(_, _) | Branching(_) => ""
 	Placed(_, child) | Reporting(_, child) => first_static_text(child)
 }
 
@@ -5380,7 +5363,7 @@ element_hint = |elem| {
 ## this tree; successful mounts carry just its root and an existing count.
 static_element_path : Elem(ctx), U64 -> [Found(List(U64)), Remaining(U64)]
 static_element_path = |elem, ordinal| match elem {
-	Site(_, _) => Remaining(ordinal)
+	Site(_, _) | Branching(_) => Remaining(ordinal)
 	Placed(_, child) | Reporting(_, child) => static_element_path(child, ordinal)
 	Fragment(kids) => static_child_path(kids, ordinal)
 	Element(_, _, kids) => if ordinal == 0 {
@@ -5679,6 +5662,11 @@ mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sol
 		Site(Mount(mount), _) => {
 			k = block.children.len().to_u32_wrap()
 			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
+			(add_child(block, inst, reads, top), tx1)
+		}
+		Branching(boxed) => {
+			k = block.children.len().to_u32_wrap()
+			(inst, reads, tx1) = mount_branches(Box.unbox(boxed), env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
 			(add_child(block, inst, reads, top), tx1)
 		}
 	}
@@ -6342,7 +6330,7 @@ Placeholder(ctx) : { ready : Signal(ctx, Bool), body : (() -> Elem(ctx)), anchor
 
 ## Rebuild each owned closure directly in its returning branch, preserving
 ## unique block ownership on the compiler's optimized paths (roc#12846).
-## `fresh` is as for a `when` site ([when_inst]): set at mount. Activation
+## `fresh` is as for a site of branches ([branches_inst]): set at mount. Activation
 ## builds the live block in a turn of its own that writes nothing, so no
 ## walk follows it.
 placeholder_inst : Placeholder(ctx), Bool, Block(ctx) -> Inst(ctx)
@@ -6554,71 +6542,142 @@ ready_arm = |tx| {
 	}
 }
 
-When(ctx) : { cond : Signal(ctx, Bool), yes : (() -> Elem(ctx)), no : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
+## Several branches of which a site shows one, as `when` and `switch` describe
+## them. `mask` is what the choice reads. `pick` says which branch the context
+## chooses. The rest mount one, make its template or say what it reads. They
+## describe the branch themselves, because a view that holds a function which
+## gives a view makes a specialized build put every reading of that program in
+## a block of its own.
+## `count` lists every branch, so that the site listens to everything that any
+## of them could read.
+Branches(ctx) : { kind : Core.SiteKind, mask : Sig.Mask, count : U64, pick : (ctx -> Try(U64, [NotACase])), mount : (U64, ctx, BranchPlace, Tx -> (Block(ctx), Tx)), template : (U64, BranchTemplate -> Try(Plan(ctx), [NoTemplate])), reads : (U64, U64 -> Sig.Mask) }
+
+## Where a site of branches mounts the one it shows.
+BranchPlace : { depth : U64, path : List(U32), before : U32, scope : Scope }
+
+## What the template of a branch is made with. `branches` is how many the
+## rows of its site have already.
+BranchTemplate : { branches : U64, depth : U64, site : List(U32), enclosing : Enclosing }
+
+branches_of : Core.SiteKind, Sig.Mask, U64, (ctx -> Try(U64, [NotACase])), (U64 -> Elem(ctx)) -> Elem(ctx)
+branches_of = |kind, mask, count, pick, build| Branching(
+	Box.box({
+		kind,
+		mask,
+		count,
+		pick,
+		mount: |at, env, { depth, path, before, scope }, tx| mount_block(env, build(at), depth, path, 0, before, scope, tx),
+		template: |at, { branches, depth, site, enclosing }| {
+			elem = build(at)
+			_ = template_holes(elem, 0)?
+			Ok(compile_elem({ ..plan_empty({}), branches }, elem, [], depth, site, "", enclosing))
+		},
+		reads: |at, depth| elem_reads(build(at), depth),
+	}),
+)
+
+## What a mounted site of branches keeps for as long as it lives.
+Branched(ctx) : { branches : Branches(ctx), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
+
+branch_at : Branches(ctx), ctx, List(U32) -> U64
+branch_at = |branches, env, path| match (branches.pick)(env) {
+	Ok(at) => at
+	Err(NotACase) => crash "contract: switch value is not one of its cases at site ${show_path(path)}"
+}
+
+## `known`, and what every branch but `except` reads when mounted at `depth`.
+branch_reads : Branches(ctx), Sig.Mask, U64, U64 -> Sig.Mask
+branch_reads = |branches, known, except, depth| {
+	var $reads = known
+	var $at = 0.U64
+	while $at < branches.count {
+		if $at != except {
+			$reads = Sig.mask_or($reads, (branches.reads)($at, depth))
+		}
+		$at = $at + 1
+	}
+	$reads
+}
+
+mount_branches : Branches(ctx), ctx, Args, Tx -> (Inst(ctx), Sig.Mask, Tx)
+mount_branches = |branches, env, args, tx| {
+	check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
+	(anchor, tx1) = alloc_id(tx)
+	tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: args.before }, "")
+	at = branch_at(branches, env, args.path)
+	(block, tx3) = (branches.mount)(at, env, { depth: args.depth, path: args.path, before: anchor, scope: { cap: args.cap, over: args.over, enclosing: args.enclosing } }, bump(count_evals(tx2, 1), w_scopes_created, 1))
+	# Listen to the choice, this branch, and what the others would read once
+	# mounted (or the cap, when the parent knows it).
+	own = Sig.mask_or(branches.mask, block.reads)
+	reads = if (Sig.any_bit(args.cap)) args.cap else branch_reads(branches, own, at, args.depth)
+	w = { branches, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
+	# The probe's `Mounted` fact, built only while a harness records.
+	mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: branches.kind, depth: args.depth, reads: own, static: branch_reads(branches, branches.mask, branches.count, args.depth) })) else tx3
+	(branches_inst(w, at, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, branches.mask)))
+}
 
 ## `adopted`: orphans reparented to this site when a branch it disposed
 ## left admitted requests behind. `fresh`: the branch was built since the
 ## last event came down through this site (see [walk_stops]).
-when_inst : When(ctx), Bool, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
-when_inst = |w0, cur0, adopted0, fresh0, block0| {
+branches_inst : Branched(ctx), U64, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
+branches_inst = |w0, cur0, adopted0, fresh0, block0| {
 	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
 	Inst(
 		|env, msg, tx| {
 			{ w, cur, adopted, fresh, block } = held
 			match msg {
 				Changed(pass) => {
-					if Sig.meets(pass, eff_mask(w.cond)) {
-						c = (w.cond.read)(env)
+					if Sig.meets(pass, w.branches.mask) {
+						c = branch_at(w.branches, env, w.path)
 						t1 = probe_note(count_evals(tx, 1), Chose({ kept: c == cur }))
 						if c == cur {
 							(b2, t2) = refresh(block, env, pass, t1)
-							(when_inst(w, cur, adopted, fresh, b2), Done, t2)
+							(branches_inst(w, cur, adopted, fresh, b2), Done, t2)
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
-							elem = if (c) (w.yes)() else (w.no)()
-							(b3, t3) = mount_block(env, elem, w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(when_inst(w, c, adopts(adopted, orph), True, b3), Done, t3)
+							(b3, t3) = (w.branches.mount)(c, env, { depth: w.depth, path: w.path, before: w.anchor, scope: { cap: w.cap, over: w.over, enclosing: w.enclosing } }, fx_adopt(t2, w.path, orph))
+							(branches_inst(w, c, adopts(adopted, orph), True, b3), Done, t3)
 						}
 					} else {
 						(b2, t2) = refresh(block, env, pass, tx)
-						(when_inst(w, cur, adopted, fresh, b2), Done, t2)
+						(branches_inst(w, cur, adopted, fresh, b2), Done, t2)
 					}
 				}
 				Fire(path, pos, h, payload) => {
 					if walk_stops(payload, fresh) {
-						return (when_inst(w, cur, adopted, fresh, block), Pending(env, Sig.none), tx)
+						return (branches_inst(w, cur, adopted, fresh, block), Pending(env, Sig.none), tx)
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
 							(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
-							(when_inst(w, cur, ad2, False, block), out, t2)
+							(branches_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
 							match fire_target(block, path, pos) {
 								Leaf => {
 									(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-									(when_inst(w, cur, adopted, False, b2), out, t2)
+									(branches_inst(w, cur, adopted, False, b2), out, t2)
 								}
 								Kid => {
 									(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-									(when_inst(w, cur, adopted, False, b2), out, t2)
+									(branches_inst(w, cur, adopted, False, b2), out, t2)
 								}
-								Miss => (when_inst(w, cur, adopted, False, block), Pending(env, Sig.none), tx)
+								Miss => (branches_inst(w, cur, adopted, False, block), Pending(env, Sig.none), tx)
 							}
 						}
 					}
 				}
 				Asks(hit) => {
-					reads = Sig.intersects(hit, eff_mask(w.cond))
+					reads = Sig.intersects(hit, w.branches.mask)
 					asked = count_asked(tx, reads)
-					if reads and (w.cond.read)(env) != cur {
-						(when_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
+					if reads and branch_at(w.branches, env, w.path) != cur {
+						(branches_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
 					} else {
 						(b2, t2) = ask_kids(block, env, hit, asked)
-						(when_inst(w, cur, adopted, fresh, b2), Done, t2)
+						(branches_inst(w, cur, adopted, fresh, b2), Done, t2)
 					}
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: When, depth: w.depth, waiting: False, own: eff_mask(w.cond), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: w.branches.kind, depth: w.depth, waiting: False, own: w.branches.mask, cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
 					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
@@ -7122,7 +7181,11 @@ Plan(ctx) : {
 	htab : List(U8),
 	holes : List(RHole(ctx)),
 	handlers : List(RoutedHandler(ctx)),
-	mounts : List(Mount(ctx)),
+	mounts : List(Nested(ctx)),
+
+	## How many branches the choices among `mounts` have, each with an entry
+	## in [Cols]' `made`.
+	branches : U64,
 	ncols : U64,
 	kreads : Sig.Mask,
 	adoption_problem : Str,
@@ -7130,7 +7193,7 @@ Plan(ctx) : {
 }
 
 plan_empty : {} -> Plan(ctx)
-plan_empty = |_| { tree: [], htab: [], holes: [], handlers: [], mounts: [], ncols: 0, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }
+plan_empty = |_| { tree: [], htab: [], holes: [], handlers: [], mounts: [], branches: 0, ncols: 0, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }
 
 put_path : List(U8), U8, List({ container : U8, index : U8 }) -> List(U8)
 put_path = |buf, kind, path| path.fold(buf.append(kind).append(narrow(path.len(), "nesting depth of a hole")), |out, step| out.append(step.container).append(step.index))
@@ -7141,7 +7204,7 @@ narrow : U64, Str -> U8
 narrow = |n, what| if (n > 255) crash "resource_limit: a row template's ${what} is ${n.to_str()}; the template encoding allows at most 255" else n.to_u8_wrap()
 
 val_hole : Plan(ctx), { kind : U8, value : Signal(ctx, Reading), part : [Whole, Part(U8)], extra : List(U8), counter : U64, evaluated : Bool } -> Plan(ctx)
-val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, part, extra, counter, evaluated }| {
+val_hole = |{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, part, extra, counter, evaluated }| {
 	{ mask, read, sel } = v
 	(smask, selector) = match sel {
 		NoSel => (Sig.empty, no_selector({}))
@@ -7150,7 +7213,7 @@ val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_probl
 	property = if (kind == 6) extra.last() ?? crash "internal: property row has an index" else 0
 	live = Sig.any_bit(Sig.mask_or(mask, smask)) or property == 6 or property == 7
 	hole = { is_observation: False, evaluated, kind, mask, smask, selector, part, read, col: if (live) ncols else 0, live, ctl: if (kind == 5) holes.keep_if(|prior| prior.kind == 5).len() else counter, value_control: kind == 5 and counter == 1, property }
-	{ tree, htab: htab.concat(extra), holes: holes.append(hole), handlers, mounts, ncols: if (live) ncols + 1 else ncols, kreads, adoption_problem, initial_problem }
+	{ tree, htab: htab.concat(extra), holes: holes.append(hole), handlers, mounts, branches, ncols: if (live) ncols + 1 else ncols, kreads, adoption_problem, initial_problem }
 }
 
 compile_elem : Plan(ctx), Elem(ctx), List({ container : U8, index : U8 }), U64, List(U32), Str, Enclosing -> Plan(ctx)
@@ -7183,7 +7246,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 					initial_attribute_problem(tag, attrs)
 				} else plan.initial_problem,
 			}
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = $p
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = $p
 			var $tree = put_element_name(tree.append(1), tag).append(container).append(narrow(nstatic, "static attributes on one element"))
 			var $htab = htab
 			var $holes = holes
@@ -7197,27 +7260,27 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 					}
 					Dyn(name, held) => {
 						v = Box.unbox(held)
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Whole, extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Whole, extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
 					Part(name, { nth, all }) => {
 						v = Box.unbox(all)
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Part(narrow(nth, "attributes of one reading")), extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Part(narrow(nth, "attributes of one reading")), extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
 					Property(index, encoded) => {
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: Core.const(Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: False })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: Core.const(Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: False })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
 					PropertyV(index, held) => {
 						value = Box.unbox(held)
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: True })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
@@ -7238,7 +7301,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 					}
 					Ref(held) => {
 						value = Box.unbox(held)
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 5, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 5, path), counter: if (value_control) 1 else 0, evaluated: True })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 5, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 5, path), counter: if (value_control) 1 else 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
@@ -7246,7 +7309,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 				}
 			}
 			$tree = $tree.append(narrow(kids.len(), "children of one element"))
-			$p = { tree: $tree, htab: $htab, holes: $holes, handlers: $handlers, mounts, ncols: $ncols, kreads, adoption_problem, initial_problem }
+			$p = { tree: $tree, htab: $htab, holes: $holes, handlers: $handlers, mounts, branches, ncols: $ncols, kreads, adoption_problem, initial_problem }
 			var $i = 0.U8
 			for kid in kids {
 				$p = compile_elem($p, kid, path.append({ container, index: $i }), depth, site, placed, children_context)
@@ -7266,25 +7329,34 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 		Fragment(_) => crash "internal: a fragment is only a dynamic branch, never a row template node"
 		Text(s) => {
 			check_construction_text(enclosing.construction, { value: s, site, placement: placed })
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
-			{ tree: put_str(tree.append(2), s), htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree: put_str(tree.append(2), s), htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem }
 		}
 		TextV(v) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: placed })
 			check_text_hole(enclosing.construction, { varies: Sig.any_bit(eff_mask(v)), site, placement: placed })
 			checked = checked_text_read(v.read, { context: enclosing.construction, site, placement: placed })
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
 			t2 = put_str(tree.append(2), "")
-			val_hole({ tree: t2, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind: 1, value: { ..v.map(|encoded| Present(encoded)), read: |context| Present(checked(context)) }, part: Whole, extra: put_path([], 1, path), counter: 0, evaluated: True })
+			val_hole({ tree: t2, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem }, { kind: 1, value: { ..v.map(|encoded| Present(encoded)), read: |context| Present(checked(context)) }, part: Whole, extra: put_path([], 1, path), counter: 0, evaluated: True })
 		}
 		Site(m, rf) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (nested site anchor)" })
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
-			hole = { is_observation: False, evaluated: False, kind: 4, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), part: Whole, read: |_| Absent, col: mounts.len(), live: False, ctl: 0, value_control: False, property: 0 }
-			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(hole), handlers, mounts: mounts.append(mount_in_context(m, enclosing)), ncols, kreads: Sig.mask_or(kreads, rf(depth)), adoption_problem, initial_problem }
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(bind_hole(mounts.len())), handlers, mounts: mounts.append(Whole(mount_in_context(m, enclosing))), branches, ncols, kreads: Sig.mask_or(kreads, rf(depth)), adoption_problem, initial_problem }
+		}
+		Branching(boxed) => {
+			choice = Box.unbox(boxed)
+			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (nested site anchor)" })
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(bind_hole(mounts.len())), handlers, mounts: mounts.append(Choice({ branches: boxed, enclosing, first: branches })), branches: branches + choice.count, ncols, kreads: Sig.mask_or(kreads, branch_reads(choice, choice.mask, choice.count, depth)), adoption_problem, initial_problem }
 		}
 	}
 }
+
+## The placeholder of the nested site at `at` among a template's `mounts`.
+bind_hole : U64 -> RHole(ctx)
+bind_hole = |at| { is_observation: False, evaluated: False, kind: 4, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), part: Whole, read: |_| Absent, col: at, live: False, ctl: 0, value_control: False, property: 0 }
 
 ## Compile an `each` row template for the each site at `site`.
 compile : Elem(ctx), U64, List(U32), Str, Enclosing -> Plan(ctx)
@@ -7301,6 +7373,537 @@ compile = |elem, depth, site, kind, enclosing| {
 
 template_bytes : Plan(ctx) -> List(U8)
 template_bytes = |plan| plan.tree.append(narrow(plan.holes.len(), "hole count")).concat(plan.htab)
+
+## ------------------------------------------------------------------
+## The branches in a row (design.md, "A branch in a row"). A branch of a
+## `when` or `switch` in a row's template has a template of its own, so that
+## a row fills it in with one INST where it would describe and mount it.
+
+## What stands at a nested site of a template. `first` is where the templates
+## of a choice's branches begin among those of its rows ([Cols]' `made`).
+Nested(ctx) := [Whole(Mount(ctx)), Choice({ branches : Box(Branches(ctx)), enclosing : Enclosing, first : U64 })]
+
+## The template of one branch. A branch that no row has shown is `Unmade`,
+## and `Outside` is one that no template can hold ([template_holes]), which
+## each row mounts as a page does.
+Made(r) := [Unmade, Outside, Made({ id : U32, plan : Plan(r), readers : Readers })]
+
+## The nested site of one row. `Gone` stands in its place while it is out.
+Kid(r) := [Gone, Plain(Inst(r)), Branch(ShownBranch(r))]
+
+## The branch a choice shows in one row. `adopted` and `fresh` are as for a
+## site of branches on a page ([branches_inst]).
+ShownBranch(r) : {
+	choice : { branches : Box(Branches(r)), enclosing : Enclosing, first : U64 },
+	at : U64,
+	adopted : Adopted(r),
+	fresh : Bool,
+	body : [Mounted(Block(r)), Filled(FilledBranch(r))],
+}
+
+## A branch filled in from its template: its element, the ids its template
+## binds (its nested sites' and then its references'), what each hole that can
+## change last showed, by column, and its own nested sites.
+FilledBranch(r) : { node : U32, binds : List(U32), lasts : List([Absent, Present(Str)]), kids : List(Kid(r)) }
+
+## What every site nested in the rows of one site mounts with.
+RowScope : { depth : U64, cap : Sig.Mask, over : Sig.Mask }
+
+## Where a nested site is: below `above`, in a row's slot or directly, and the
+## text node it stands before. Its path is made only when something needs it.
+Place : { above : List(U32), slot : [NoSlot, Slot(U32)], child : U32, anchor : U32 }
+
+path_of : Place -> List(U32)
+path_of = |{ above, slot, child, .. }| match slot {
+	Slot(row) => above.concat([row, child])
+	NoSlot => above.append(child)
+}
+
+row_scope : EachCfg(r, find) -> RowScope
+row_scope = |cfg| { depth: cfg.depth, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.every, Sig.upto(cfg.depth))), over: cfg.over }
+
+## The holes a template of `elem` would have, or why it can have none. A
+## template counts in single bytes, where a page has no such limit. It also
+## has no place for a control that reports what a person did to it, for what a
+## view reports on its parent, or for a dialog that is shown, whose order the
+## row keeps.
+template_holes : Elem(ctx), U64 -> Try(U64, [NoTemplate])
+template_holes = |elem, above| match elem {
+	Element(_, attrs, kids) => {
+		if kids.len() > 255 or attrs.len() > 255 or above >= 255 {
+			return Err(NoTemplate)
+		}
+		var $holes = 0.U64
+		for attr in attrs {
+			match attr {
+				Static(_, _) => {}
+				On(event, handler) => {
+					paired = match handler.echo {
+						NoEcho => False
+						_ => True
+					}
+					if paired or event.kind == 7 or event.kind == 8 or event.policies.bitwise_and(16) != 0 {
+						return Err(NoTemplate)
+					}
+					$holes = $holes + 1
+				}
+				Property(index, _) | PropertyV(index, _) => {
+					if index == 6 or index == 7 {
+						return Err(NoTemplate)
+					}
+					$holes = $holes + 1
+				}
+				Dyn(_, _) | Part(_, _) | Ref(_) => {
+					$holes = $holes + 1
+				}
+				KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => return Err(NoTemplate)
+			}
+		}
+		for kid in kids {
+			$holes = $holes + template_holes(kid, above + 1)?
+		}
+		if ($holes > 255) Err(NoTemplate) else Ok($holes)
+	}
+	Placed(_, child) => template_holes(child, above)
+	Text(_) => Ok(0)
+	TextV(_) => Ok(1)
+	Comment(_) | Site(_, _) | Branching(_) if above == 0 => Err(NoTemplate)
+	Comment(_) => Ok(0)
+	Site(_, _) | Branching(_) => Ok(1)
+	Reporting(_, _) | Fragment(_) => Err(NoTemplate)
+}
+
+## Make the template of the branch at `at` of a choice, and send it.
+make_branch : ShownChoice(r), U64, List(Made(r)), RowScope, Place, Tx -> (Made(r), List(Made(r)), Tx)
+make_branch = |choice, at, made, scope, place, tx| {
+	index = choice.first + at
+	site = path_of(place)
+	plan = match (Box.unbox(choice.branches).template)(at, { branches: made.len(), depth: scope.depth, site, enclosing: choice.enclosing }) {
+		Ok(made_now) => made_now
+		Err(NoTemplate) => return (Outside, made.set(index, Outside) ?? crash "internal: Core.make_branch: branch", tx)
+	}
+	if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
+		crash "contract: ${plan.initial_problem} at site ${show_path(site)}"
+	}
+	if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
+		crash "contract: ${plan.adoption_problem} at site ${show_path(site)}"
+	}
+	# No route goes through the id's path: a branch's element has its own.
+	(id, tx1) = alloc_site(tx, [])
+	bytes = template_bytes(plan)
+	tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, id), bytes.len().to_u32_wrap()).concat(bytes))
+	entry = Made({ id, plan, readers: template_readers(plan.holes, scope.depth) })
+	grown = made.concat(List.repeat(Unmade, plan.branches - made.len()))
+	(entry, grown.set(index, entry) ?? crash "internal: Core.make_branch: branch", tx2)
+}
+
+ShownChoice(r) : { branches : Box(Branches(r)), enclosing : Enclosing, first : U64 }
+
+## Release the ids of the templates with the site whose rows used them.
+free_made : List(Made(r)), Tx -> Tx
+free_made = |made, tx| made.fold(
+	tx,
+	|acc, entry| match entry {
+		Made({ id, .. }) => free_site(acc, id)
+		_ => acc
+	},
+)
+
+## Mount one nested site of a row, or of a branch in one, before its anchor.
+place_nested : Nested(r), List(Made(r)), r, RowScope, Place, Tx -> (Kid(r), Sig.Mask, List(Made(r)), Tx)
+place_nested = |nested, made, env, scope, place, tx| match nested {
+	Whole(Mount(mount)) => {
+		(inst, reads, tx1) = mount(env, { depth: scope.depth, path: path_of(place), parent: 0, before: place.anchor, sole: False, cap: scope.cap, over: scope.over, enclosing: root_enclosing }, tx)
+		(Plain(inst), reads, made, tx1)
+	}
+	Choice(choice) => {
+		branches = Box.unbox(choice.branches)
+		at = branch_in_row(branches, env, place)
+		(body, made2, tx1) = show_branch(choice, at, made, env, scope, place, bump(count_evals(tx, 1), w_scopes_created, 1))
+		(Branch({ choice, at, adopted: no_orphans(), fresh: True, body }), scope.cap, made2, acts_on(tx1, Sig.mask_or(scope.over, branches.mask)))
+	}
+}
+
+branch_in_row : Branches(r), r, Place -> U64
+branch_in_row = |branches, env, place| match (branches.pick)(env) {
+	Ok(at) => at
+	Err(NotACase) => branch_at(branches, env, path_of(place))
+}
+
+show_branch : ShownChoice(r), U64, List(Made(r)), r, RowScope, Place, Tx -> ([Mounted(Block(r)), Filled(FilledBranch(r))], List(Made(r)), Tx)
+show_branch = |choice, at, made, env, scope, place, tx| {
+	(entry, made1, tx1) = match made.get(choice.first + at) ?? crash "internal: Core.show_branch: branch" {
+		Unmade => make_branch(choice, at, made, scope, place, tx)
+		known => (known, made, tx)
+	}
+	match entry {
+		Made(_) => {
+			(filled, made2, tx2) = fill_branch(choice.first + at, made1, env, scope, place, tx1)
+			(Filled(filled), made2, tx2)
+		}
+		_ => {
+			(block, tx2) = (Box.unbox(choice.branches).mount)(at, env, { depth: scope.depth, path: path_of(place), before: place.anchor, scope: { cap: scope.cap, over: scope.over, enclosing: choice.enclosing } }, tx1)
+			(Mounted(block), made1, tx2)
+		}
+	}
+}
+
+## Fill in one branch from its template, the one at `index`: emit INST before
+## the anchor, and mount its nested sites. `place_row` does the same for a row.
+fill_branch : U64, List(Made(r)), r, RowScope, Place, Tx -> (FilledBranch(r), List(Made(r)), Tx)
+fill_branch = |index, made, env, scope, place, tx| {
+	{ id, plan, .. } = made_at(made, index)
+	(node, tx0) = alloc_id(tx)
+	path = if (plan.handlers.is_empty() and plan.mounts.is_empty() and !plan.holes.any(|hole| hole.kind == 5)) [] else path_of(place)
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = if (plan.handlers.is_empty()) tx0 else set_route(tx0, node, path, 0)
+	var $c = put_u32(put_u32(put_u32(put_u32(cmds.append(1), node), 0), place.anchor), id)
+	var $t = { cmds: [], next, free, routes, work, paths, site_free, observations, fx, probe }
+	var $lasts = if (plan.ncols == 0) [] else List.with_capacity(plan.ncols)
+	var $binds = []
+	var $evals = 0.U64
+	# What the reading of the parts at hand gave.
+	var $values = []
+	var $at = 0.U64
+	while $at < plan.holes.len() {
+		hole = plan.holes.get($at) ?? crash "internal: Core.fill_branch: hole"
+		if hole.kind == 4 {
+			(bid, t1) = alloc_id($t)
+			$t = t1
+			$c = put_u32($c, bid)
+			$binds = $binds.append(bid)
+		} else if hole.kind != 3 {
+			worked = match hole.part {
+				Whole => hole.evaluated
+				Part(nth) => nth == 0
+			}
+			v = match hole.part {
+				Whole => one_value((hole.read)(env))
+				Part(nth) => {
+					if worked {
+						$values = every_value((hole.read)(env))
+					}
+					part_value($values, nth.to_u64())
+				}
+			}
+			$evals = $evals + if (worked) 1 else 0
+			$c = if hole.kind == 5 {
+				(bid, t1) = alloc_id($t)
+				$t = with_fx(t1, |fx1| add_ref(fx1, { name: observed_text(v), node: bid, path: path.append($at.to_u32_wrap()), value_control: hole.value_control }))
+				$binds = $binds.append(bid)
+				put_u32($c, bid)
+			} else if hole.kind == 2 {
+				put_presence($c, v)
+			} else {
+				$t = bump($t, hole.ctl, if (hole.ctl == 0) 0 else 1)
+				put_str($c, observed_text(v))
+			}
+			if hole.live {
+				$lasts = $lasts.append(v)
+			}
+		}
+		$at = $at + 1
+	}
+	var $made = made
+	var $kids = if (plan.mounts.is_empty()) [] else List.with_capacity(plan.mounts.len())
+	var $tx = bump(count_evals({ ..$t, cmds: $c }, $evals), w_branches_filled, 1)
+	(sites, _) = bound_ids(plan, $binds)
+	var $j = 0.U64
+	while $j < plan.mounts.len() {
+		nested = plan.mounts.get($j) ?? crash "internal: Core.fill_branch: site"
+		(kid, _, made1, t1) = place_nested(nested, $made, env, scope, { above: path, slot: NoSlot, child: $j.to_u32_wrap(), anchor: sites.get($j) ?? crash "internal: Core.fill_branch: bind" }, $tx)
+		$kids = $kids.append(kid)
+		$made = made1
+		$tx = t1
+		$j = $j + 1
+	}
+	({ node, binds: $binds, lasts: $lasts, kids: $kids }, $made, $tx)
+}
+
+## Bring one nested site of a row up to date.
+change_kid : Kid(r), List(Made(r)), r, Sig.Pass, RowScope, Place, Tx -> (Kid(r), List(Made(r)), Tx)
+change_kid = |kid, made, env, pass, scope, place, tx| match kid {
+	Gone => crash "internal: Core.change_kid: site"
+	Plain(inst) => {
+		(next, _, tx1) = call(inst, env, Changed(pass), tx)
+		(Plain(next), made, tx1)
+	}
+	Branch({ choice, at, adopted, fresh, body }) => {
+		branches = Box.unbox(choice.branches)
+		if Sig.meets(pass, branches.mask) {
+			now = branch_in_row(branches, env, place)
+			tx1 = probe_note(count_evals(tx, 1), Chose({ kept: now == at }))
+			if now == at {
+				(body2, made2, tx2) = refresh_branch(body, choice.first + at, made, env, pass, scope, place, tx1)
+				(Branch({ choice, at, adopted, fresh, body: body2 }), made2, tx2)
+			} else {
+				(left, tx2) = dispose_branch(body, env, True, bump(bump(tx1, w_scopes_disposed, 1), w_scopes_created, 1))
+				kept = if (left.is_empty()) tx2 else fx_adopt(tx2, path_of(place), left)
+				(body2, made2, tx3) = show_branch(choice, now, made, env, scope, place, kept)
+				(Branch({ choice, at: now, adopted: if (left.is_empty()) adopted else adopts(adopted, left), fresh: True, body: body2 }), made2, tx3)
+			}
+		} else {
+			(body2, made2, tx2) = refresh_branch(body, choice.first + at, made, env, pass, scope, place, tx)
+			(Branch({ choice, at, adopted, fresh, body: body2 }), made2, tx2)
+		}
+	}
+}
+
+## Evaluate the holes of a branch that read what changed, then its nested
+## sites. `settle` does the same for a row's own holes.
+refresh_branch : [Mounted(Block(r)), Filled(FilledBranch(r))], U64, List(Made(r)), r, Sig.Pass, RowScope, Place, Tx -> ([Mounted(Block(r)), Filled(FilledBranch(r))], List(Made(r)), Tx)
+refresh_branch = |body, index, made, env, pass, scope, place, tx| match body {
+	Mounted(block) => {
+		(next, tx1) = refresh(block, env, pass, tx)
+		(Mounted(next), made, tx1)
+	}
+	Filled({ node, binds, lasts, kids }) => {
+		{ plan, readers, .. } = made_at(made, index)
+		(all, mask) = match pass {
+			Turn(m) => (Bool.False, m)
+			Check => (Bool.True, Sig.every)
+		}
+		{ selection, steps } = if (all) { selection: Everybody, steps: 0 } else Readers.select(readers, mask)
+		var $lasts = lasts
+		var $tx = tx
+		var $tested = steps
+		var $evals = 0.U64
+		# As in `settle`: what the reading of several attributes gave.
+		var $values = []
+		var $values_of = Readers.beyond
+		var $here = Readers.first(selection, Readers.beyond)
+		while $here.at < plan.holes.len() {
+			at = $here.at
+			hole = plan.holes.get(at) ?? crash "internal: Core.refresh_branch: hole"
+			if hole.live and (all or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), mask)) {
+				again = match hole.part {
+					Whole => Bool.True
+					Part(nth) => $values_of != at - nth.to_u64()
+				}
+				v = match hole.part {
+					Whole => one_value((hole.read)(env))
+					Part(nth) => {
+						if again {
+							$values = every_value((hole.read)(env))
+							$values_of = at - nth.to_u64()
+						}
+						part_value($values, nth.to_u64())
+					}
+				}
+				old = $lasts.get(hole.col) ?? crash "internal: Core.refresh_branch: last"
+				$evals = $evals + if (again) 1 else 0
+				$tx = probe_note($tx, Evaluated({ node, hole: at, carried: mask, kept: v == old }))
+				if v != old {
+					$tx = if hole.kind == 5 {
+						(_, refs) = bound_ids(plan, binds)
+						id = refs.get(hole.ctl) ?? crash "internal: Core.refresh_branch: reference"
+						path = path_of(place).append(at.to_u32_wrap())
+						with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path }), { name: observed_text(v), node: id, path, value_control: hole.value_control }))
+					} else {
+						op = if (hole.kind == 1) 2 else if (hole.kind == 6) 22 else 3
+						emit_op(bump($tx, hole.ctl, if (hole.ctl == 0) 0 else 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(at.to_u8_wrap()), v) else put_str(put_u32(c, node).append(at.to_u8_wrap()), observed_text(v)))
+					}
+					$lasts = $lasts.set(hole.col, v) ?? crash "internal: Core.refresh_branch: last"
+				}
+			}
+			$tested = $tested + 1
+			$here = Readers.next(selection, Readers.beyond, $here)
+		}
+		var $made = made
+		var $kids = kids
+		if !$kids.is_empty() {
+			(sites, _) = bound_ids(plan, binds)
+			above = path_of(place)
+			var $j = 0.U64
+			while $j < $kids.len() {
+				{ list, prev } = $kids.replace($j, Gone) ?? crash "internal: Core.refresh_branch: site"
+				(kid, made1, tx1) = change_kid(prev, $made, env, pass, scope, { above, slot: NoSlot, child: $j.to_u32_wrap(), anchor: sites.get($j) ?? crash "internal: Core.refresh_branch: bind" }, probe_note($tx, Entered($j)))
+				$kids = list.set($j, kid) ?? crash "internal: Core.refresh_branch: site"
+				$made = made1
+				$tx = probe_note(tx1, Left)
+				$j = $j + 1
+			}
+			$tested = $tested + $j
+		}
+		(Filled({ node, binds, lasts: $lasts, kids: $kids }), $made, bump(count_evals($tx, $evals), w_readers_tested, $tested))
+	}
+}
+
+made_at : List(Made(r)), U64 -> { id : U32, plan : Plan(r), readers : Readers }
+made_at = |made, index| match made.get(index) {
+	Ok(Made(entry)) => entry
+	_ => crash "internal: Core.made_at: a branch filled in without its template"
+}
+
+## The bound ids of a filled branch: those of its nested sites and those of
+## its references, each in the order of the template's holes.
+bound_ids : Plan(r), List(U32) -> (List(U32), List(U32))
+bound_ids = |plan, binds| {
+	if plan.mounts.is_empty() {
+		return ([], binds)
+	}
+	if plan.mounts.len() == binds.len() {
+		return (binds, [])
+	}
+	var $sites = []
+	var $refs = []
+	var $at = 0.U64
+	for hole in plan.holes {
+		if hole.kind == 4 or hole.kind == 5 {
+			id = binds.get($at) ?? crash "internal: Core.bound: id"
+			if hole.kind == 4 {
+				$sites = $sites.append(id)
+			} else {
+				$refs = $refs.append(id)
+			}
+			$at = $at + 1
+		}
+	}
+	($sites, $refs)
+}
+
+## Dispose the nested site of a row whose element goes with it.
+dispose_kid : Kid(r), r, Tx -> (List(Orphan(r)), Tx)
+dispose_kid = |kid, env, tx| match kid {
+	Gone => crash "internal: Core.dispose_kid: site"
+	Plain(inst) => {
+		(_, out, tx1) = call(inst, env, Dispose(False), tx)
+		(orphans_of(out), tx1)
+	}
+	Branch({ adopted, body, .. }) => {
+		(left, tx1) = dispose_branch(body, env, False, bump(tx, w_scopes_disposed, 1))
+		(orphans_in(adopted).concat(left), tx1)
+	}
+}
+
+dispose_branch : [Mounted(Block(r)), Filled(FilledBranch(r))], r, Bool, Tx -> (List(Orphan(r)), Tx)
+dispose_branch = |body, env, remove, tx| match body {
+	Mounted(block) => dispose_block(block, env, remove, tx)
+	Filled({ node, binds, kids, .. }) => {
+		var $tx = tx
+		var $left = []
+		var $kids = kids
+		var $j = 0.U64
+		while $j < $kids.len() {
+			{ list, prev } = $kids.replace($j, Gone) ?? crash "internal: Core.dispose_branch: site"
+			(orphans, tx1) = dispose_kid(prev, env, $tx)
+			if !orphans.is_empty() {
+				$left = $left.concat(orphans)
+			}
+			$kids = list
+			$tx = tx1
+			$j = $j + 1
+		}
+		var $at = 0.U64
+		while $at < binds.len() {
+			$tx = free_id($tx, binds.get($at) ?? crash "internal: Core.dispose_branch: id")
+			$at = $at + 1
+		}
+		released = release_node($tx, node)
+		removed = if (remove) emit_op(released, 5, |c| put_u32(c, node)) else released
+		($left, free_id(removed, node))
+	}
+}
+
+## What comes down a path to a nested site of a row.
+Arriving : { path : List(U32), pos : U64, handler : U32, payload : Payload }
+
+## Route an event into a nested site of a row, as [branches_inst] does for a
+## site of branches on a page.
+fire_nested : Kid(r), List(Made(r)), r, Arriving, Tx -> (Kid(r), Out(r), Tx)
+fire_nested = |kid, made, env, arriving, tx| match kid {
+	Gone => crash "internal: Core.fire_nested: site"
+	Plain(inst) => {
+		(next, out, tx1) = call(inst, env, Fire(arriving.path, arriving.pos, arriving.handler, arriving.payload), tx)
+		(Plain(next), out, tx1)
+	}
+	Branch({ choice, at, adopted, fresh, body }) => {
+		{ path, pos, handler, payload } = arriving
+		if walk_stops(payload, fresh) {
+			return (Branch({ choice, at, adopted, fresh, body }), Pending(env, Sig.none), tx)
+		}
+		match leaf_fx(path, pos, payload) {
+			Ok(arrived) => {
+				(adopted2, out, tx1) = adopt_deliver(adopted, env, arrived, tx)
+				(Branch({ choice, at, adopted: adopted2, fresh: False, body }), out, tx1)
+			}
+			Err(_) => {
+				(body2, out, tx1) = match body {
+					Mounted(block) => {
+						(block2, answered, t1) = match fire_target(block, path, pos) {
+							Leaf => fire_leaf(block, env, handler, payload, path, tx)
+							Kid => fire_kid(block, env, path, pos, handler, payload, tx)
+							Miss => (block, Pending(env, Sig.none), tx)
+						}
+						(Mounted(block2), answered, t1)
+					}
+					Filled(filled) => {
+						(filled2, answered, t1) = fire_filled(filled, choice.first + at, made, env, arriving, tx)
+						(Filled(filled2), answered, t1)
+					}
+				}
+				(Branch({ choice, at, adopted, fresh: False, body: body2 }), out, tx1)
+			}
+		}
+	}
+}
+
+fire_filled : FilledBranch(r), U64, List(Made(r)), r, Arriving, Tx -> (FilledBranch(r), Out(r), Tx)
+fire_filled = |{ node, binds, lasts, kids }, index, made, env, arriving, tx| {
+	{ path, pos, handler, payload } = arriving
+	if pos >= path.len() {
+		match made_at(made, index).plan.handlers.get(handler.to_u64()) {
+			Ok(found) if fires(payload) => {
+				(next, wrote) = (found.run)(env, payload, path)
+				({ node, binds, lasts, kids }, Pending(next, wrote), tx)
+			}
+			_ => ({ node, binds, lasts, kids }, Pending(env, Sig.none), tx)
+		}
+	} else {
+		j = (path.get(pos) ?? 0).to_u64()
+		match kids.replace(j, Gone) {
+			Ok({ list, prev }) => {
+				(kid, out, tx1) = fire_nested(prev, made, env, { path, pos: pos + 1, handler, payload }, probe_note(tx, Entered(j)))
+				({ node, binds, lasts, kids: list.set(j, kid) ?? crash "internal: Core.fire_filled: site" }, out, probe_note(tx1, Left))
+			}
+			Err(_) => ({ node, binds, lasts, kids }, Pending(env, Sig.none), tx)
+		}
+	}
+}
+
+## One nested site's answer to `Describe`.
+describe_kid : Kid(r), List(Made(r)), r, { depth : U64, cap : Sig.Mask }, Tx -> Tx
+describe_kid = |kid, made, env, scope, tx| match kid {
+	Gone => crash "internal: Core.describe_kid: site"
+	Plain(inst) => {
+		(_, _, tx1) = call(inst, env, Describe, tx)
+		tx1
+	}
+	Branch({ choice, at, adopted, body, .. }) => {
+		branches = Box.unbox(choice.branches)
+		opened = probe_note(probe_note(tx, AtSite({ kind: branches.kind, depth: scope.depth, waiting: False, own: branches.mask, cap: scope.cap })), Adopted(orphan_ids(orphans_in(adopted))))
+		match body {
+			Mounted(block) => describe_block(block, env, opened)
+			Filled({ node, binds, lasts, kids }) => {
+				{ plan, .. } = made_at(made, choice.first + at)
+				var $tx = probe_note(probe_note(opened, BlockReads(scope.cap)), NodesHeld([node].concat(binds)))
+				for hole in plan.holes {
+					if hole.live {
+						$tx = probe_note($tx, HoleHeld({ node, mask: Sig.mask_or(hole.mask, hole.smask), dirty: False, last: last_text(lasts.get(hole.col) ?? Absent) }))
+					}
+				}
+				var $kids = kids
+				var $j = 0.U64
+				while $j < $kids.len() {
+					{ list, prev } = $kids.replace($j, Gone) ?? crash "internal: Core.describe_kid: site"
+					$tx = probe_note(describe_kid(prev, made, env, scope, probe_note($tx, ChildAt({ index: $j, reads: scope.cap }))), Close)
+					$kids = list
+					$j = $j + 1
+				}
+				$tx
+			}
+		}
+	}
+}
 
 ## ------------------------------------------------------------------
 ## The each site, and the rows it shares with the view site.
@@ -7494,7 +8097,7 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match echo_of(handler,
 	Shows(echo) => {
 		hole = plan.holes.get(echo.hole) ?? crash "internal: Core.row_echo: paired row shown hole"
 		si = slot.to_u64()
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo: _, rnodes } = cols
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo: _, rnodes } = cols
 		{ list: columns, prev: column } = lasts.replace(hole.col, []) ?? crash "internal: Core.row_echo: paired row shown column"
 		lasts2 = columns.set(hole.col, column.set(si, Present(echo.value)) ?? crash "internal: Core.row_echo: paired row shown slot") ?? crash "internal: Core.row_echo: paired row shown column"
 		node = rnodes.get(si) ?? crash "internal: Core.row_echo: paired row node"
@@ -7506,7 +8109,7 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match echo_of(handler,
 		} else {
 			dirty
 		}
-		({ items, keys, order, free, index, lasts: lasts2, kids, binds, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, echo.reported, { ..t2, observations: { ..t2.observations, echo: InRow } })
+		({ items, keys, order, free, index, lasts: lasts2, kids, binds, made, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, echo.reported, { ..t2, observations: { ..t2.observations, echo: InRow } })
 	}
 }
 
@@ -7543,7 +8146,11 @@ Cols(r, item) : {
 	free : List(U32),
 	index : KeyIndex,
 	lasts : List(List([Absent, Present(Str)])),
-	kids : List(List(Inst(r))),
+	kids : List(List(Kid(r))),
+
+	## The templates of the branches in the rows, each made when a row first
+	## shows it ([Made]). The site's rows share them.
+	made : List(Made(r)),
 	binds : List(List(U32)),
 	pend : List(Sig.Mask),
 	dirty : List(U32),
@@ -7572,19 +8179,20 @@ Cols(r, item) : {
 	rnodes : List(U32),
 }
 
-cols_empty : U64, List(Selector(r)) -> Cols(r, item)
-cols_empty = |ncols, sels| {
+cols_empty : Plan(r) -> Cols(r, item)
+cols_empty = |plan| {
 	items: [],
 	keys: [],
 	order: [],
 	free: [],
 	index: index_empty,
-	lasts: List.repeat([], ncols),
+	lasts: List.repeat([], plan.ncols),
 	kids: [],
+	made: List.repeat(Unmade, plan.branches),
 	binds: [],
 	pend: [],
 	dirty: [],
-	sels,
+	sels: plan_selectors(plan),
 	known: False,
 	kid_mask: Sig.empty,
 	dropped: [],
@@ -7624,12 +8232,12 @@ create_row_h = |cfg, cols, env, item, key, before, known_hash, tx| {
 		Err(Unhashed) => (hash_str(key), 1)
 	}
 	slot = next_slot(cols)
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	# The index compares with the keys of the rows it holds, never with the
 	# slot this row is about to take, so the key column need not hold the
 	# new key yet.
 	(index2, compares) = index_insert(index, keys, key, h, slot, cfg.path)
-	indexed = { items, keys, order, free, index: index2, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+	indexed = { items, keys, order, free, index: index2, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 	place_row(cfg, indexed, env, item, key, before, { hashes, compares }, tx)
 }
 
@@ -7649,7 +8257,7 @@ next_slot = |cols| match cols.free.last() {
 place_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), item, Str, U32, { hashes : U64, compares : U64 }, Tx -> (Cols(r, item), U32, Tx)
 place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 	shown_start = tx.observations.shown.len()
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	(slot, free2) = match free.last() {
 		Ok(s) => (s, free.drop_last(1))
 		Err(_) => (items.len().to_u32_wrap(), free)
@@ -7674,7 +8282,8 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 	var $hi = 0.U64
 	# What the reading of the parts at hand gave.
 	var $values = []
-	for hole in cfg.plan.holes {
+	while $hi < cfg.plan.holes.len() {
+		hole = cfg.plan.holes.get($hi) ?? crash "internal: Core.place_row: hole"
 		if hole.kind == 1 or hole.kind == 2 or hole.kind == 6 {
 			worked = match hole.part {
 				Whole => hole.evaluated
@@ -7735,24 +8344,25 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 	w4 = add_work(add_work(add_work(add_work(add_work(add_work(add_work(w3, 1, 1), w_evals, $ev), w_scopes_created, 1), w_key_hashes, keyed.hashes), w_key_compares, keyed.compares), w_set_value, $set_value), w_set_checked, $set_checked)
 	var $tx = { cmds: $c, next: n3, free: f3, routes: r3, work: w4, paths: p3, site_free: sf3, observations: ob3, fx: fx3, probe: pr3 }
 	if cfg.dynamic {
-		var $insts = []
+		var $insts = List.with_capacity(cfg.plan.mounts.len())
 		var $km = kid_mask
 		var $j = 0.U64
-		for m in cfg.plan.mounts {
-			mount = match m {
-				Mount(f) => f
-			}
+		var $made = made
+		scope = row_scope(cfg)
+		while $j < cfg.plan.mounts.len() {
+			nested = cfg.plan.mounts.get($j) ?? crash "internal: Core.place_row: site"
 			bid = $bound.get($j) ?? crash "internal: Core.place_row: bind"
-			(inst, reads, t4) = mount(row_env, { depth: cfg.depth, path: cfg.path.concat([slot, $j.to_u32_wrap()]), parent: 0, before: bid, sole: False, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.every, Sig.upto(cfg.depth))), over: cfg.over, enclosing: root_enclosing }, $tx)
-			$insts = $insts.append(inst)
+			(kid, reads, made2, t4) = place_nested(nested, $made, row_env, scope, { above: cfg.path, slot: Slot(slot), child: $j.to_u32_wrap(), anchor: bid }, $tx)
+			$insts = $insts.append(kid)
 			$km = Sig.mask_or($km, reads)
+			$made = made2
 			$tx = t4
 			$j = $j + 1
 		}
-		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids: put_at(kids, si, $insts), binds: put_at(binds, si, $bound), pend: pend2, dirty, sels: $sels, known: known2, kid_mask: $km, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
+		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids: put_at(kids, si, $insts), binds: put_at(binds, si, $bound), made: $made, pend: pend2, dirty, sels: $sels, known: known2, kid_mask: $km, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
 		(cols2, slot, $tx)
 	} else {
-		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids, binds, pend: pend2, dirty, sels: $sels, known: known2, kid_mask, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
+		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids, binds, made, pend: pend2, dirty, sels: $sels, known: known2, kid_mask, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
 		(cols2, slot, $tx)
 	}
 }
@@ -7761,8 +8371,8 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 ## release the row. `remove` emits REMOVE.
 drop_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), U32, Bool, Tx -> (Cols(r, item), Tx)
 drop_row = |cfg, cols, env, slot, remove, tx| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
-	unindexed = { items, keys, order, free, index: index_remove(index, slot), lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	unindexed = { items, keys, order, free, index: index_remove(index, slot), lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 	remove_row(cfg, unindexed, env, slot, remove, tx)
 }
 
@@ -7780,8 +8390,8 @@ clear_mark = |cols, slot| {
 }
 
 clear_mark_dirty : Cols(r, item), U64 -> Cols(r, item)
-clear_mark_dirty = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, si| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend: pend.set(si, Sig.empty) ?? crash "internal: row marks", dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+clear_mark_dirty = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, si| {
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend: pend.set(si, Sig.empty) ?? crash "internal: row marks", dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## Release one row's storage and nested sites, and forget its node, which
@@ -7789,7 +8399,7 @@ clear_mark_dirty = |{ items, keys, order, free, index, lasts, kids, binds, pend,
 ## REMOVE. Like `place_row`, it leaves the key index to the site.
 remove_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), U32, Bool, Tx -> (Cols(r, item), Tx)
 remove_row = |cfg, cols0, env, slot, remove, tx| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = clear_mark(cols0, slot)
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = clear_mark(cols0, slot)
 	si = slot.to_u64()
 	key = keys.get(si) ?? crash "internal: Core.remove_row: key"
 	node = nodes.get(si) ?? crash "internal: row node"
@@ -7806,28 +8416,30 @@ remove_row = |cfg, cols0, env, slot, remove, tx| {
 		var $j = 0.U64
 		var $orph = []
 		while $j < $rk.len() {
-			{ list: rl, prev: kid } = $rk.replace($j, vacant({})) ?? crash "internal: Core.remove_row: kid"
-			(_, out, t2) = call(kid, row_env, Dispose(False), $t)
-			$orph = $orph.concat(orphans_of(out))
+			{ list: rl, prev: kid } = $rk.replace($j, Gone) ?? crash "internal: Core.remove_row: kid"
+			(left, t2) = dispose_kid(kid, row_env, $t)
+			$orph = $orph.concat(left)
 			$rk = rl
 			$t = t2
 			$j = $j + 1
 		}
-		for b in row_binds {
-			$t = free_id($t, b)
+		var $at = 0.U64
+		while $at < row_binds.len() {
+			$t = free_id($t, row_binds.get($at) ?? crash "internal: Core.remove_row: id")
+			$at = $at + 1
 		}
 		$t = release_node($t, node)
 		$t = if (remove) emit_op($t, 5, |commands| put_u32(commands, node)) else $t
 		$t = free_id($t, node)
 		dropped2 = if ($orph.is_empty()) dropped else dropped.append({ key, item, orphans: $orph })
-		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, pend, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
+		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, made, pend, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
 	} else {
 		released = release_node(t1, node)
 		removed = if (remove) emit_op(released, 5, |commands| put_u32(commands, node)) else released
 		# Every per-row mark goes with the row, as in the dynamic branch: a
 		# browser echo of the row's open state left pending would be settled
 		# against the removed slot and address its released node.
-		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
+		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
 	}
 }
 
@@ -7852,7 +8464,7 @@ mark_all = |cols, m| {
 }
 
 mark : Cols(r, item), U32, Sig.Mask -> Cols(r, item)
-mark = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, m| {
+mark = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, m| {
 	si = slot.to_u64()
 	p = pend.get(si) ?? Sig.empty
 	already_echo = match pending_echo {
@@ -7863,7 +8475,7 @@ mark = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels
 	# fallback naming the column would make each row copy it under Boxy
 	# (see `set_row_route`).
 	dirty2 = if (!Sig.any_bit(p) and !already_echo) dirty.append(slot) else dirty
-	{ items, keys, order, free, index, lasts, kids, binds, pend: pend.set(si, Sig.mask_or(p, m)) ?? crash "internal: row marks", dirty: dirty2, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend: pend.set(si, Sig.mask_or(p, m)) ?? crash "internal: row marks", dirty: dirty2, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## A kept row whose new item may differ: equal items are pruned here.
@@ -7879,19 +8491,19 @@ keep_row_n = |cols, slot, item, row_bit| {
 	if same {
 		(cols, 0)
 	} else {
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
-		(mark({ items: items.set(si, item) ?? crash "internal: Core.keep_row_n: item", keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, row_bit), 1)
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+		(mark({ items: items.set(si, item) ?? crash "internal: Core.keep_row_n: item", keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, row_bit), 1)
 	}
 }
 
 set_order : Cols(r, item), List(U32) -> Cols(r, item)
-set_order = |{ items, keys, order: _, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+set_order = |{ items, keys, order: _, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order| {
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 take_order : Cols(r, item) -> (Cols(r, item), List(U32))
-take_order = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
-	({ items, keys, order: [], free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order)
+take_order = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
+	({ items, keys, order: [], free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order)
 }
 
 end_ref : EachCfg(r, find) -> U32
@@ -7927,9 +8539,9 @@ clear_rows = |cfg, cols, env, dom, tx| {
 					var $j = 0.U64
 					var $orph = []
 					while $j < $rk.len() {
-						{ list: rl, prev: kid } = $rk.replace($j, vacant({})) ?? crash "internal: Core.clear_rows: kid"
-						(_, out, t2) = call(kid, row_env, Dispose(False), $tx)
-						$orph = $orph.concat(orphans_of(out))
+						{ list: rl, prev: kid } = $rk.replace($j, Gone) ?? crash "internal: Core.clear_rows: kid"
+						(left, t2) = dispose_kid(kid, row_env, $tx)
+						$orph = $orph.concat(left)
 						$rk = rl
 						$tx = t2
 						$j = $j + 1
@@ -7962,10 +8574,10 @@ clear_rows = |cfg, cols, env, dom, tx| {
 	for slot in cols.order {
 		$tx = free_id($tx, node_of(cols, slot))
 	}
-	{ sels, known, kid_mask, lasts, dropped: dropped0, shown: _, pending_echo: _, items: _, keys: _, order: _, free: _, index: _, kids: _, binds: _, pend: _, dirty: _, rnodes: _ } = cols
+	{ sels, known, kid_mask, lasts, made, dropped: dropped0, shown: _, pending_echo: _, items: _, keys: _, order: _, free: _, index: _, kids: _, binds: _, pend: _, dirty: _, rnodes: _ } = cols
 	dropped = dropped0.concat($dropped)
 	ncols = lasts.len()
-	({ items: [], keys: [], order: [], free: [], index: index_empty, lasts: List.repeat([], ncols), kids: [], binds: [], pend: [], dirty: [], sels, known, kid_mask, dropped, shown: [], pending_echo: NoEcho, rnodes: [] }, $tx)
+	({ items: [], keys: [], order: [], free: [], index: index_empty, lasts: List.repeat([], ncols), kids: [], binds: [], made, pend: [], dirty: [], sels, known, kid_mask, dropped, shown: [], pending_echo: NoEcho, rnodes: [] }, $tx)
 }
 
 ## Append rows new_rows[from..] at the end of the site.
@@ -8220,12 +8832,14 @@ template_readers = |holes, depth| {
 ## a row's handler settles as a turn: its rows carry their own marks.
 settle : EachCfg(r, find), Cols(r, item), (Str, item -> r), Sig.Pass, Tx -> (Cols(r, item), Tx)
 settle = |cfg, cols, env, pass, tx| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	var $lasts = lasts
 	var $pend = pend
 	var $kids = kids
+	var $made = made
 	var $shown = shown
 	var $tx = tx
+	scope = row_scope(cfg)
 	# Hole evaluations, counted once after the loop.
 	var $evals = 0.U64
 	# Template holes and nested sites gone over, counted once after the loop.
@@ -8300,8 +8914,10 @@ settle = |cfg, cols, env, pass, tx| {
 			var $rk = row_kids
 			var $j = 0.U64
 			while $j < $rk.len() {
-				{ list: rl, prev: kid } = $rk.replace($j, vacant({})) ?? crash "internal: Core.settle: kid"
-				(k2, _, t2) = call(kid, row_env, Changed(kid_pass), probe_note($tx, Entered($j)))
+				{ list: rl, prev: kid } = $rk.replace($j, Gone) ?? crash "internal: Core.settle: kid"
+				anchor = (binds.get(si) ?? []).get($j) ?? crash "internal: Core.settle: bind"
+				(k2, made2, t2) = change_kid(kid, $made, row_env, kid_pass, scope, { above: cfg.path, slot: Slot(slot), child: $j.to_u32_wrap(), anchor }, probe_note($tx, Entered($j)))
+				$made = made2
 				$rk = rl.set($j, k2) ?? crash "internal: Core.settle: kid"
 				$tx = probe_note(t2, Left)
 				$j = $j + 1
@@ -8312,7 +8928,7 @@ settle = |cfg, cols, env, pass, tx| {
 		$shown = row_shown_since($shown, si, start, $tx)
 		$tx = probe_note($tx, Left)
 	}
-	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, bump(count_evals($tx, $evals), w_readers_tested, $tested))
+	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, made: $made, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, bump(count_evals($tx, $evals), w_readers_tested, $tested))
 }
 
 ## A keyed selection changed: mark the rows each selector hole's change
@@ -8400,14 +9016,14 @@ select_drift = |cfg, cols, env| {
 
 ## The columns without their selectors, and the selectors.
 take_sels : Cols(r, item) -> (Cols(r, item), List(Selector(r)))
-take_sels = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
-	({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels: [], known, kid_mask, dropped, shown, pending_echo, rnodes }, sels)
+take_sels = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
+	({ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels: [], known, kid_mask, dropped, shown, pending_echo, rnodes }, sels)
 }
 
 ## The columns with these selectors, which have observed a row or not.
 with_sels : Cols(r, item), List(Selector(r)), Bool -> Cols(r, item)
-with_sels = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels: _, known: _, kid_mask, dropped, shown, pending_echo, rnodes }, sels, known| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+with_sels = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels: _, known: _, kid_mask, dropped, shown, pending_echo, rnodes }, sels, known| {
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## The drawn rows' answer to `Describe`, in drawn order: each row opened
@@ -8436,9 +9052,8 @@ describe_rows = |cfg, cols, env, tx| {
 		var $rk = cols.kids.get(si) ?? []
 		var $j = 0.U64
 		while $j < $rk.len() {
-			{ list, prev } = $rk.replace($j, vacant({})) ?? crash "internal: Core.describe_rows: kid"
-			(_, _, t1) = call(prev, row_env, Describe, probe_note($tx, ChildAt({ index: $j, reads: cols.kid_mask })))
-			$tx = probe_note(t1, Close)
+			{ list, prev } = $rk.replace($j, Gone) ?? crash "internal: Core.describe_rows: kid"
+			$tx = probe_note(describe_kid(prev, cols.made, row_env, { depth: cfg.depth, cap: cols.kid_mask }, probe_note($tx, ChildAt({ index: $j, reads: cols.kid_mask }))), Close)
 			$rk = list
 			$j = $j + 1
 		}
@@ -8461,18 +9076,18 @@ each_fire_kid : Cols(r, item), r, U64, List(U32), U64, U32, Payload, Tx -> (Cols
 each_fire_kid = |cols, row_env, si, path, pos, h, payload, tx| {
 	start = tx.observations.shown.len()
 	j = (path.get(pos + 1) ?? 0).to_u64()
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "internal: Core.each_fire_kid: kids"
 	if j < row_kids.len() {
-		{ list: rl, prev: kid } = row_kids.replace(j, vacant({})) ?? crash "internal: Core.each_fire_kid: kid"
-		(k2, out, t3) = call(kid, row_env, Fire(path, pos + 2, h, payload), probe_note(probe_note(tx, EnteredRow(si.to_u32_wrap())), Entered(j)))
+		{ list: rl, prev: kid } = row_kids.replace(j, Gone) ?? crash "internal: Core.each_fire_kid: kid"
+		(k2, out, t3) = fire_nested(kid, made, row_env, { path, pos: pos + 2, handler: h, payload }, probe_note(probe_note(tx, EnteredRow(si.to_u32_wrap())), Entered(j)))
 		t2 = probe_note(probe_note(t3, Left), Left)
 		kids2 = kl.set(si, rl.set(j, k2) ?? crash "internal: Core.each_fire_kid: kid") ?? crash "internal: Core.each_fire_kid: kids"
 		(outer, m) = row_out(out)
 		shown2 = row_shown_since(shown, si, start, t2)
-		({ items, keys, order, free, index, lasts, kids: kids2, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown2, pending_echo, rnodes }, outer, m, t2)
+		({ items, keys, order, free, index, lasts, kids: kids2, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown: shown2, pending_echo, rnodes }, outer, m, t2)
 	} else {
-		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "internal: Core.each_fire_kid: kids", binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
+		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "internal: Core.each_fire_kid: kids", binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
 	}
 }
 
@@ -8591,7 +9206,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
-					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(t2, cfg.site))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(free_made(c1.made, t2), cfg.site))
 				}
 			}
 		},
@@ -8696,7 +9311,7 @@ view_site = |source, parts, template| reporting(
 				rows = get(env)
 				{ view, placed } = (parts.build)(rows, q, window, show_path(args.path))
 				# The query, the window, and the rows the build placed with the query.
-				(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan_selectors(plan)), |_, key| ViewRow.{ outer: env, key }, (parts.shown)(view), count_evals(tx3, 2 + placed))
+				(cols, slots, tx4) = view_enter(cfg, cols_empty(plan), |_, key| ViewRow.{ outer: env, key }, (parts.shown)(view), count_evals(tx3, 2 + placed))
 				base_reads = Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window))
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
 				if args.parent == 0 and reports(parts.report) {
@@ -9226,7 +9841,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
-					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(t2, cfg.site))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(free_made(c1.made, t2), cfg.site))
 				}
 			}
 		},
@@ -9264,6 +9879,10 @@ elem_reads = |elem, depth| match elem {
 	Placed(_, child) | Reporting(_, child) => elem_reads(child, depth)
 	TextV(v) => eff_mask(v)
 	Site(_, rf) => rf(depth)
+	Branching(boxed) => {
+		branches = Box.unbox(boxed)
+		branch_reads(branches, branches.mask, branches.count, depth)
+	}
 }
 
 state_handle : U64 -> State(In(ctx, s), s)
@@ -9278,108 +9897,14 @@ state_handle = |depth| {
 }
 
 ## ------------------------------------------------------------------
-## A conditional over a value: the content is `body(k)` for the current
-## value `k` of `sel`, rebuilt when it changes. `cases` lists every value
-## `sel` can take; the site's static reads are the union over them (so it
-## listens exactly), and a value outside `cases` is a contract error.
-Switch(ctx, k) : { sel : Signal(ctx, k), cases : List(k), body : (k -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
-
-switch_reads : Signal(ctx, k), List(k), (k -> Elem(ctx)), U64 -> Sig.Mask
-switch_reads = |sel, cases, body, d| {
-	var $m = eff_mask(sel)
-	for c in cases {
-		$m = Sig.mask_or($m, elem_reads(body(c), d))
-	}
-	$m
-}
-
-switch_value : Signal(ctx, k), List(k), ctx, List(U32) -> k
-	where [k.is_eq : k, k -> Bool]
-switch_value = |sel, cases, env, path| {
-	k = (sel.read)(env)
-	if (cases.contains(k)) k else crash "contract: switch value is not one of its cases at site ${show_path(path)}"
-}
-
-## A `switch` site holding the body built for case `cur`. `adopted` and
-## `fresh` are as for a `when` site ([when_inst]).
-switch_inst : Switch(ctx, k), k, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
-	where [k.is_eq : k, k -> Bool]
-switch_inst = |w0, cur0, adopted0, fresh0, block0| {
-	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
-	Inst(
-		|env, msg, tx| {
-			{ w, cur, adopted, fresh, block } = held
-			match msg {
-				Changed(pass) => {
-					if Sig.meets(pass, eff_mask(w.sel)) {
-						k = switch_value(w.sel, w.cases, env, w.path)
-						t1 = probe_note(count_evals(tx, 1), Chose({ kept: k == cur }))
-						if k == cur {
-							(b2, t2) = refresh(block, env, pass, t1)
-							(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
-						} else {
-							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
-							(b3, t3) = mount_block(env, (w.body)(k), w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(switch_inst(w, k, adopts(adopted, orph), True, b3), Done, t3)
-						}
-					} else {
-						(b2, t2) = refresh(block, env, pass, tx)
-						(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
-					}
-				}
-				Fire(path, pos, h, payload) => {
-					if walk_stops(payload, fresh) {
-						return (switch_inst(w, cur, adopted, fresh, block), Pending(env, Sig.none), tx)
-					}
-					match leaf_fx(path, pos, payload) {
-						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
-							(switch_inst(w, cur, ad2, False, block), out, t2)
-						}
-						Err(_) => {
-							match fire_target(block, path, pos) {
-								Leaf => {
-									(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-									(switch_inst(w, cur, adopted, False, b2), out, t2)
-								}
-								Kid => {
-									(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-									(switch_inst(w, cur, adopted, False, b2), out, t2)
-								}
-								Miss => (switch_inst(w, cur, adopted, False, block), Pending(env, Sig.none), tx)
-							}
-						}
-					}
-				}
-				Asks(hit) => {
-					reads = Sig.intersects(hit, eff_mask(w.sel))
-					asked = count_asked(tx, reads)
-					if reads and (w.sel.read)(env) != cur {
-						(switch_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
-					} else {
-						(b2, t2) = ask_kids(block, env, hit, asked)
-						(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
-					}
-				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Switch, depth: w.depth, waiting: False, own: eff_mask(w.sel), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
-				Dispose(remove) => {
-					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
-					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
-					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_id(t2, w.anchor))
-				}
-			}
-		},
-	)
-}
-
 ## A `remount_on` site's fixed part: its key, its body, its anchor
 ## and where the body mounts.
 Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## A `remount_on` site holding the body built for key `cur`.
 ## `adopted`: orphans reparented to this site when a body it disposed left
-## admitted requests behind; `fresh` is as for a `when` site
-## ([when_inst]). Like `switch_inst`, every case returns a rebuilt site
+## admitted requests behind; `fresh` is as for a site of branches
+## ([branches_inst]). Like it, every case returns a rebuilt site
 ## directly (roc-lang/roc#12846).
 remount_inst : Remount(ctx, k), k, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool]
@@ -10587,12 +11112,12 @@ take_dropped = |cols, depth| {
 	if cols.dropped.is_empty() {
 		(cols, [])
 	} else {
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 		var $o = []
 		for d in dropped {
 			$o = $o.concat(lower_row(d.orphans, d.key, d.item, depth))
 		}
-		({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
+		({ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
 	}
 }
 
@@ -10613,7 +11138,7 @@ take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 	if cols.dropped.is_empty() {
 		(cols, [])
 	} else {
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 		var $o = []
 		for d in dropped {
 			row_key = d.item
@@ -10629,7 +11154,7 @@ take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 				})
 			}
 		}
-		({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
+		({ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
 	}
 }
 
@@ -11573,7 +12098,7 @@ work_bytes = |Core.App.(AppBody.({ tx, .. })), buf| {
 	$b = put_u64($b, work_get(counters, 47))
 	$b = put_u64($b, work_get(counters, 48))
 	var $startup_counter = 49.U64
-	while $startup_counter <= w_readers_tested {
+	while $startup_counter <= w_branches_filled {
 		$b = put_u64($b, work_get(counters, $startup_counter))
 		$startup_counter = $startup_counter + 1
 	}
@@ -12383,7 +12908,7 @@ expect {
 }
 
 ## Serialized work retains RELEASE at counter 43 and starts the cleanup table
-## after all 58 counters, including a multibyte cleanup name and its run count.
+## after all 59 counters, including a multibyte cleanup name and its run count.
 expect {
 	mounted = Core.mount(
 		Core.state(
@@ -12413,7 +12938,7 @@ expect {
 	(name, after_name) = get_str(bytes, cleanup_at + 4, "cleanup name")
 	runs = get_u64(bytes, after_name, "cleanup runs")
 	{ count, counters_match: $decoded == counters, released: $decoded.get(43), names, name, runs, consumed: after_name + 8 == bytes.len() } == {
-		count: 58,
+		count: 59,
 		counters_match: True,
 		released: Ok(1),
 		names: 1,

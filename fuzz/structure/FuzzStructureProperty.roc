@@ -28,8 +28,10 @@ import Vectors
 ##   click adds 1 to a writable layer (a `state`); `Bump2(i, j)`: a button
 ##   whose click adds 1 to two writable layers as one event, one handler
 ##   composed of both writes (in mode 0 it is a `Bump(i)`);
-##   Bump buttons also own size/seen observations; they follow the same
-##   varied conditional, nested-layer and row lifetimes as their controls.
+##   Bump buttons of an even index also own size/seen observations; they
+##   follow the same varied conditional, nested-layer and row lifetimes as
+##   their controls. A branch of a row with one is mounted as on a page, and
+##   one without is filled in from its template;
 ## - `Pair(i, j)`: a `derive` of visible layer `i` and, below it, a text and
 ##   a `watch` that read layer `i`, the derived value and layer `j` together,
 ##   as `pair x~d~y`. Whatever an event writes, `d` is `x * 2 + 1` once every
@@ -97,6 +99,9 @@ import Vectors
 ## - in mode 6 the tree and clicks of one entry of `trees.txt` run as a
 ##   valued session, so the engine meets every tree the value model is
 ##   held to against the turn kernel (`Vectors`);
+## - in mode 7 the decoded tree stands in a `when` and in a `switch` in each
+##   row of a list (`in_branches`), as a valued session, because bytes alone
+##   seldom put a branch in a row;
 ## - the session frees everything it allocated.
 
 Node : Reference.Node
@@ -271,7 +276,11 @@ chosen = |g, sel| match sel {
 bump_button : G(ctx), U64 -> Core.Elem(ctx)
 bump_button = |g, i|
 	match wr_of(g, i) {
-		Ok(w) => Core.element("button", [Core.on_with("click", { prevent: i % 2 == 0, stop: i % 3 == 0 }, w.update(|n| n + 1)), Core.on_size(w.update(|value| value)), Core.on_seen({ ahead: i % 2 == 0 }, w.update(|value| value))], [Core.text("+")])
+		Ok(w) => {
+			click = Core.on_with("click", { prevent: i % 2 == 0, stop: i % 3 == 0 }, w.update(|n| n + 1))
+			observed = if (i % 2 == 0) [Core.on_size(w.update(|value| value)), Core.on_seen({ ahead: i % 4 == 0 }, w.update(|value| value))] else []
+			Core.element("button", [click].concat(observed), [Core.text("+")])
+		}
 		Err(_) => Core.text("-")
 	}
 
@@ -815,18 +824,52 @@ probe_check = |s, what| {
 probed : S -> S
 probed = |s| probe_check({ ..s, eng: Core.probe_start(s.eng) }, "mount").0
 
-run : List(Node), Bool, List(U8) -> {}
+## What a session did with the branches of rows, which have a template of
+## their own: the branches filled in, and the turns that filled one in without
+## creating a row, so that a row on the page changed its branch.
+Walked : { filled : U64, changed : U64 }
+
+no_walk : Walked
+no_walk = { filled: 0, changed: 0 }
+
+walked : Walked, S, S -> Walked
+walked = |sofar, before, after| {
+	delta = |i| (Core.work_counters(after.eng).get(i) ?? 0) - (Core.work_counters(before.eng).get(i) ?? 0)
+	filled = delta(58)
+	{ filled: sofar.filled + filled, changed: sofar.changed + if (filled > 0 and delta(1) == 0) 1 else 0 }
+}
+
+## What some walks must do, by name. A run whose sessions never do one of
+## these fails, so a search that tries nothing can't pass.
+goals : Walked -> List({ name : Str, reached : Bool })
+goals = |did| [
+	{ name: "ten branches filled in", reached: did.filled >= 10 },
+	{ name: "five turns that changed a branch of a row", reached: did.changed >= 5 },
+]
+
+mark! : Walked => {}
+mark! = |did| {
+	for { name, reached } in goals(did) {
+		if reached {
+			Star.mark!(name)
+		}
+	}
+}
+
+run : List(Node), Bool, List(U8) -> Walked
 run = |tree, pure, events| {
 	var $s = probed(settle_check(mount(tree, pure, 0), "mount"))
+	var $did = { ..no_walk, filled: Core.work_counters($s.eng).get(58) ?? 0 }
 	var $i = 0.U64
 	while $i + 1 < events.len() {
 		(s1, what0) = step($s, (events.get($i) ?? 0).to_u64(), (events.get($i + 1) ?? 0).to_u64())
 		what = "step ${($i // 2).to_str()} (${what0})"
 		s2 = probe_check(settle_check(s1, what), what).0
+		$did = walked($did, $s, s2)
 		$s = if (pure) scratch_check(s2, tree, what) else s2
 		$i = $i + 2
 	}
-	{}
+	$did
 }
 
 # ---------------------------------------------------------- the value model
@@ -923,11 +966,12 @@ counted = |want, before, s, what| {
 ## Mode 4: a session of clicks, each compared with the value model. Every
 ## second event byte chooses the button; the first is the op byte of the
 ## other modes and is not read, since valued mode only clicks.
-run_valued : List(Node), List(U8) -> Reference.Tally
+run_valued : List(Node), List(U8) -> { tally : Reference.Tally, did : Walked }
 run_valued = |tree, events| {
 	var $s = probed(settle_check(mount_as(tree, False, True, 0), "mount"))
 	var $seen = Reference.start
 	var $tally = Reference.no_tally
+	var $did = { ..no_walk, filled: Core.work_counters($s.eng).get(58) ?? 0 }
 	agree($s, tree, $seen.held, "mount")
 	counted(Counts.mount(tree, []), { work: [], layers: [] }, $s, "mount")
 	var $i = 0.U64
@@ -939,13 +983,14 @@ run_valued = |tree, events| {
 		(s2, facts) = probe_check(settle_check(s1, what), what)
 		r = Reference.click(tree, $seen, k)
 		counted(Counts.turn(tree, $seen.held, r.seen.held, Reference.writes_at(tree, $seen.held, k)), { work: Core.work_counters($s.eng), layers: ProbeRules.layers(facts) }, s2, what)
+		$did = walked($did, $s, s2)
 		$s = s2
 		$seen = r.seen
 		agree($s, tree, $seen.held, what)
 		$tally = Reference.add($tally, r.tally)
 		$i = $i + 2
 	}
-	$tally
+	{ tally: $tally, did: $did }
 }
 
 ## The trees and click bytes of the seeded valued series: `count` inputs of
@@ -979,7 +1024,7 @@ valued_count = 400
 
 ## Mode 5: the seeded valued series, each session against the engine.
 valued_series : U64, U64 -> Reference.Tally
-valued_series = |seed, count| valued_inputs(seed, count).fold(Reference.no_tally, |tally, input| Reference.add(tally, run_valued(input.tree, input.events)))
+valued_series = |seed, count| valued_inputs(seed, count).fold(Reference.no_tally, |tally, input| Reference.add(tally, run_valued(input.tree, input.events).tally))
 
 ## The same series in the model alone: what it exercises, with no engine.
 valued_tally : U64, U64 -> Reference.Tally
@@ -1073,7 +1118,41 @@ constant_tree_property = |tree| {
 	{}
 }
 
-Input : { mode : U8, tree : List(U8), events : List(U8) }
+## A session's bytes, or with a `length` above 0 a session of that many
+## events, at most 80, grown from `seed` ([grown]). A walk's input is a seed
+## and a length, and leaves the rest empty.
+Input : { mode : U8, tree : List(U8), events : List(U8), seed : U64, length : U8 }
+
+## `count` bytes grown from `seed`.
+seeded : U64, U64 -> List(U8)
+seeded = |seed, count| {
+	var $x = seed
+	var $bytes = List.with_capacity(count)
+	while $bytes.len() < count {
+		$x = SpecRunner.prng($x)
+		$bytes = $bytes.append($x.shr_zf_wrap(40).to_u8_wrap())
+	}
+	$bytes
+}
+
+## The modes that run a session of their own from the bytes given.
+session_modes : List(U8)
+session_modes = [0, 1, 4, 7]
+
+## The session that an input stands for.
+grown : Input -> Input
+grown = |input| if input.length == 0 {
+	input
+} else {
+	bytes = seeded(input.seed, 161)
+	choice = (bytes.first() ?? 0).to_u64() % session_modes.len()
+	{
+		..input,
+		mode: session_modes.get(choice) ?? 0,
+		tree: bytes.sublist({ start: 1, len: 80 }),
+		events: bytes.sublist({ start: 81, len: input.length.to_u64().min(80) }),
+	}
+}
 
 ## Mode 2: a seeded series of generated trees and sessions.
 series : U64, U64 -> {}
@@ -1089,7 +1168,7 @@ series = |seed, count| {
 			$j = $j + 1
 		}
 		tree = decode($bytes.take_first(80))
-		run(tree, $k % 2 == 0, $bytes.drop_first(80))
+		_did = run(tree, $k % 2 == 0, $bytes.drop_first(80))
 		$k = $k + 1
 	}
 	{}
@@ -1114,30 +1193,55 @@ expect {
 	} == { both_read: True, through_derived: True, disposed_live: True, reinserted: True, kept_changed: True }
 }
 
+## Mode 7: the tree in branches of rows. The first button writes the root
+## state, which decides the rows. A state below it, with a button of its own,
+## decides the `when`, so rows that stay change their branch. The row's own
+## item decides the `switch`.
+in_branches : List(Node) -> List(Node)
+in_branches = |tree| [
+	Bump(1),
+	Layer(
+		0,
+		0,
+		[
+			Each(
+				One(0),
+				[
+					When(One(1), tree, [Bump(1), Show(1)]),
+					Switch(One(255), [Show(255), Bump(1)], tree, [Show(0)]),
+				],
+			),
+		],
+	),
+]
+
 ## One runner serves ordinary preflight expects and the compiled fuzz
 ## property's leak-checked region, so both replay the exact same histories.
-run_input : Input -> {}
-run_input = |{ mode, tree, events }| {
+run_input : Input -> Walked
+run_input = |input| {
+	{ mode, tree, events, .. } = grown(input)
 	unsafe_html_history(events)
 	constant_tree_property(decode(tree))
 	if mode == 5 {
 		_tally = valued_series(valued_seed + tree.len().to_u64(), valued_count)
-		{}
+		no_walk
 	} else if mode == 4 {
-		_tally = run_valued(decode(tree), events)
-		{}
+		run_valued(decode(tree), events).did
+	} else if mode == 7 {
+		run_valued(in_branches(decode(tree)), events).did
 	} else if mode == 6 {
 		# A declared example names its vector by index; an explored input
 		# may name any number, so it replays the vector its first byte names,
 		# counted round the file.
 		at = (tree.first() ?? 0).to_u64() % Vectors.good.len()
 		vector = Vectors.good.get(at) ?? crash "structure: trees.txt holds no tree"
-		_tally = run_valued(vector.tree, Vectors.clicks(vector))
-		{}
+		run_valued(vector.tree, Vectors.clicks(vector)).did
 	} else if mode == 3 {
 		observation_release_case({})
+		no_walk
 	} else if mode == 2 {
 		series(11 + tree.len().to_u64(), 400)
+		no_walk
 	} else {
 		run(decode(tree), mode == 0, events)
 	}
@@ -1145,17 +1249,18 @@ run_input = |{ mode, tree, events }| {
 
 test! : Input => Fuzz.Outcome
 test! = |input| {
-	Star.expect_no_leaks!(|| run_input(input))
+	Star.expect_no_leaks!(|| mark!(run_input(input)))
 	Fuzz.keep
 }
 
 Case : { name : Str, input : Input }
 
 ex : Str, U8, List(U8), List(U8) -> Case
-ex = |name, mode, tree, events| { name, input: { mode, tree, events } }
+ex = |name, mode, tree, events| { name, input: { mode, tree, events, seed: 0, length: 0 } }
 
 fixed_cases : List(Case)
 fixed_cases = [
+	ex("branches-of-rows", 7, [3, 1, 0, 0, 3, 1, 0, 2, 1, 0, 0, 0, 1, 0, 0], [0, 0, 0, 1, 0, 2, 0, 0, 0, 3, 0, 4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0]),
 	ex("opaque-html-updates-moves-and-disposal", 0, [], [0, 1, 2, 3, 0, 3, 2, 0, 1, 0, 0, 0]),
 	ex("constant-text-and-attributes", 0, [3, 5, 0, 1, 0, 0, 7, 0, 1, 0, 0, 3, 0, 1, 0, 0, 1, 0, 1], []),
 	# `When(0, [Show(0)], [Layer(state, 0, [Show(1), Bump(1)])])`: a state
@@ -1221,15 +1326,15 @@ fixed_cases = [
 ## Every declared fixed history runs in the ordinary preflight as well.
 ## This catches an invalid generated event before an expensive LLVM build;
 ## the compiled fixed replay still checks the same history for leaks.
-expect fixed_cases.map(|case| run_input(case.input)) == List.repeat({}, fixed_cases.len())
+expect fixed_cases.map(|case| run_input(case.input)).len() == fixed_cases.len()
 
 fuzz_target = Fuzz.target_with!({
 	name: "structure",
 	examples: fixed_cases.map(|case| Fuzz.example({ name: case.name, revision: "1", make: || case.input })),
-	generator: { mode: Fuzz.map(Fuzz.u8_in(0, 2), |m| if (m == 2) 4 else m), tree: Fuzz.list(Fuzz.u8, 80), events: Fuzz.list(Fuzz.u8, 80) }.Fuzz,
+	generator: { seed: Fuzz.u64_in(0, 2_147_483_647), length: Fuzz.u8, mode: Fuzz.map(Fuzz.u8_in(0, 3), |m| if (m == 2) 4 else if (m == 3) 7 else m), tree: Fuzz.list(Fuzz.u8, 80), events: Fuzz.list(Fuzz.u8, 80) }.Fuzz,
 	test!,
 	show: Str.inspect,
-})
+}).with_goals(goals(no_walk).map(|{ name, .. }| name))
 
 ## A write that gives a state the value it had is still a write: a state
 ## does not prune on write, so the turn refreshes its readers from its own
@@ -1261,7 +1366,7 @@ expect {
 
 ## Ordinary root turns repeatedly dispose generated document shortcuts. The
 ## independent DOM oracle refuses any detached declaration without RELEASE.
-expect run([Show(0), When(One(0), [Show(0)], [])], Bool.True, [0, 0, 0, 0, 0, 0, 0, 0]) == {}
+expect run([Show(0), When(One(0), [Show(0)], [])], Bool.True, [0, 0, 0, 0, 0, 0, 0, 0]) == no_walk
 
 ## A branch owns both ordinary and template observations, including nested
 ## row state. Closing, reopening and closing it leaves no registration alive.
@@ -1330,7 +1435,7 @@ expect observation_release_case({}) == {}
 expect {
 	bytes = [1.U8, 3, 0, 0, 1, 20, 0]
 	match decode(bytes) {
-		[When(One(0), [], [Control(0)])] => run(decode(bytes), True, [0, 0, 0, 0]) == {}
+		[When(One(0), [], [Control(0)])] => run(decode(bytes), True, [0, 0, 0, 0]) == no_walk
 		_ => False
 	}
 }
@@ -1403,7 +1508,7 @@ expect {
 expect {
 	held = mount([Bump(0)], True, 0)
 	clicks = click_candidates(held.dom)
-	clicks.len() == 2 and SpecRunner.candidates(held.dom).len() > clicks.len() and clicks.keep_if(|(_, event)| event != "click").is_empty() and run(decode([1, 3, 0, 1, 0, 0, 1, 5, 0, 2, 0, 1, 2, 1]), False, [0, 0, 0, 1, 0, 2, 0, 1, 0, 0, 0, 1]) == {}
+	clicks.len() == 2 and SpecRunner.candidates(held.dom).len() > clicks.len() and clicks.keep_if(|(_, event)| event != "click").is_empty() and run(decode([1, 3, 0, 1, 0, 0, 1, 5, 0, 2, 0, 1, 2, 1]), False, [0, 0, 0, 1, 0, 2, 0, 1, 0, 0, 0, 1]) == no_walk
 }
 
 ## The model reads the target's independent rendered guard facts and their

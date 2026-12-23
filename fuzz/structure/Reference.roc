@@ -414,7 +414,7 @@ drawn = |n, scope, level, at, held| match n {
 	Bump(i) => if (scope.wrs.is_empty()) [Text("-")] else Reference.button(
 		"+",
 		[wrote(scope, i)],
-		[Reference.listening("click", [(i % 2 == 0, "prevent"), (i % 3 == 0, "stop")]), "size paced", Reference.listening("seen paced", [(i % 2 == 0, "ahead")])],
+		[Reference.listening("click", [(i % 2 == 0, "prevent"), (i % 3 == 0, "stop")])].concat(if (i % 2 == 0) ["size paced", Reference.listening("seen paced", [(i % 4 == 0, "ahead")])] else []),
 	)
 	Bump2(i, j) => if (scope.wrs.is_empty()) [Text("-")] else Reference.button("++", [wrote(scope, i), wrote(scope, j)], ["click"])
 	Pair(i, j) => {

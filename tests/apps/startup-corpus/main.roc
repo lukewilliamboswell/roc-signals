@@ -93,6 +93,7 @@ view = |route| Engine.state(
 						[Engine.test_id_s(row.key().map(|key| "row-${key}"))],
 						[
 							Engine.when(Engine.const(True), || Engine.element("em", [], [Engine.text("nested")]), || Engine.text("")),
+							Engine.when(Engine.const(True), || Engine.text_s(row.item().map(|item| "said ${item}")), || Engine.text("")),
 							Engine.element("span", [Engine.test_id_s(row.key().map(|key| "tail-${key}")), Engine.ref_s(row.key().map(|key| "ref-${key}"))], [Engine.text_s(row.item())]),
 						],
 					),

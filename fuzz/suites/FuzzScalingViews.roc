@@ -9,6 +9,7 @@ app [target] {
 	p6: "../table-reclaim-scaling/fuzz-package.roc",
 	p7: "../each-turn-scaling/fuzz-package.roc",
 	p8: "../dispose-scaling/fuzz-package.roc",
+	p9: "../row-cost/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
@@ -22,6 +23,7 @@ import p5.FuzzViewSelectionScalingProperty
 import p6.FuzzTableReclaimScalingProperty
 import p7.FuzzEachTurnScalingProperty
 import p8.FuzzDisposeScalingProperty
+import p9.FuzzRowCostProperty
 
 target = Star.suite([
 	FuzzRowMountScalingProperty.target,
@@ -33,4 +35,5 @@ target = Star.suite([
 	FuzzTableReclaimScalingProperty.target,
 	FuzzEachTurnScalingProperty.target,
 	FuzzDisposeScalingProperty.target,
+	FuzzRowCostProperty.target,
 ])

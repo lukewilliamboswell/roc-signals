@@ -348,7 +348,7 @@ Checks := [].{
 			{ name: "oracle-content-container", rejection: "invalid child container", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "raw-uppercase-value", rejection: "claimed by a property", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "construction-later-branch", rejection: "close the paragraph first", prefix: "contract:", code: 70, program: Oracle },
-			{ name: "construction-later-row", rejection: "close the paragraph first", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "construction-later-row", rejection: "close the paragraph first at site /0/0/0/0", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "construction-later-state", rejection: "close the paragraph first", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "construction-later-text", rejection: "move the text outside the table; a text hole here can hold text", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "construction-later-row-text", rejection: "move the text outside the table; a text hole here can hold text", prefix: "contract:", code: 70, program: Oracle },

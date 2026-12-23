@@ -216,7 +216,7 @@ Scaling := [].{
 	}
 
 	## The most one more part of a view may cost to mount, for the
-	## `mount-cost` gate, or to meet in a turn, for the `turn-cost` gate
+	## gates `mount-cost` and `row-cost`, or to meet in a turn, for `turn-cost`
 	## (engine/design.md, "Cost of a mounted view"). Each is
 	## the cost measured in the builds it judges, raised to a whole number: a
 	## page's lists grow with its parts, which adds a fraction to each.
@@ -233,6 +233,8 @@ Scaling := [].{
 		{ gate: "mount-cost", part: "read-text", general: { allocs: 7, bytes: 1451 }, specialized: { allocs: 2, bytes: 907 } },
 		{ gate: "mount-cost", part: "handler", general: { allocs: 8, bytes: 788 }, specialized: { allocs: 3, bytes: 444 } },
 		{ gate: "mount-cost", part: "turn", general: { allocs: 10, bytes: 1696 }, specialized: { allocs: 1, bytes: 24 } },
+		{ gate: "row-cost", part: "row", general: { allocs: 3, bytes: 1601 }, specialized: { allocs: 1, bytes: 1105 } },
+		{ gate: "row-cost", part: "row-with-branch", general: { allocs: 5, bytes: 2382 }, specialized: { allocs: 3, bytes: 1886 } },
 		{ gate: "turn-cost", part: "turn-state", general: { allocs: 1, bytes: 296 }, specialized: { allocs: 0, bytes: 0 } },
 		{ gate: "turn-cost", part: "turn-beside", general: { allocs: 0, bytes: 0 }, specialized: { allocs: 0, bytes: 0 } },
 	]

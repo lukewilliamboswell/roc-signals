@@ -934,6 +934,7 @@ does not fail your spec.
 | `rows_reused` | Old rows an `each` reconciliation kept; a reconciliation whose list equals the old one counts nothing. A table view compares no list and counts nothing here |
 | `rows_updated` | Rows kept whose content was written: a row of an `each` whose item changed, and a drawn row a table view draws before and after the event whose row in the table was written. Pinned beside `rows_created`, `rows_removed` and `rows_moved`, it says exactly which drawn rows of a table view a write woke |
 | `rows_moved` | Rows moved |
+| `branches_filled` | Branches of a `when` or `switch` in a row that were filled in from the template the rows share. A branch no template can hold is mounted as on a page and does not count |
 | `view_transitions` | Host-call batches marked for animation, including result turns; never mount |
 | `startup` / `startup_ack` / `startup_complete` | Cold frame declarations, private acknowledgement requests and completed bootstrap records |
 | `opportunity_commands` | Arm/cancel records for the one browser-task opportunity |

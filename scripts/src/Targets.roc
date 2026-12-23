@@ -35,6 +35,7 @@ Targets := [].{
 		{ name: "turns", main: "fuzz/turns/main.roc", property: "fuzz/turns/FuzzTurnsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/structure/main.roc" },
 		{ name: "block-readers", main: "fuzz/block-readers/main.roc", property: "fuzz/block-readers/FuzzBlockReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "branch-templates", main: "fuzz/branch-templates/main.roc", property: "fuzz/branch-templates/FuzzBranchTemplatesProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "edited-fields", main: "fuzz/edited-fields/main.roc", property: "fuzz/edited-fields/FuzzEditedFieldsProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "markup", main: "fuzz/markup/main.roc", property: "fuzz/markup/FuzzMarkupProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
@@ -96,6 +97,7 @@ Targets := [].{
 		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
 		{ name: "document-key-scaling", main: "fuzz/document-key-scaling/main.roc", property: "fuzz/document-key-scaling/FuzzDocumentKeyScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
 		{ name: "mount-cost", main: "fuzz/mount-cost/main.roc", property: "fuzz/mount-cost/FuzzMountCostProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "row-cost", main: "fuzz/row-cost/main.roc", property: "fuzz/row-cost/FuzzRowCostProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
 		{ name: "turn-cost", main: "fuzz/turn-cost/main.roc", property: "fuzz/turn-cost/FuzzTurnCostProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
 		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
@@ -615,8 +617,8 @@ Targets := [].{
 	}
 
 	## Judge what a view costs to mount in each build that ran the
-	## `mount-cost` gate or the `turn-cost` gate, printing each part's cost beside its limit
-	## (`Scaling.judge_mount`).
+	## `mount-cost`, `row-cost` or `turn-cost` gate, printing each part's cost
+	## beside its limit (`Scaling.judge_mount`).
 	mount_problems! : List({ name : Str, label : Str, report : Str }), Str => List({ name : Str, problems : List(Str) })
 	mount_problems! = |replays, compiler| {
 		var $found = []

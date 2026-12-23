@@ -3456,7 +3456,10 @@ SpecRunner := [].{
 	check_counters = |s| {
 		var $op = 1.U64
 		while $op <= 18 {
-			engine = s.work.counters.get($op) ?? 0
+			# An `INST` creates a row or fills in a branch of one, and the engine
+			# counts them apart.
+			branches = if ($op == 1) s.work.counters.get(58) ?? 0 else 0
+			engine = (s.work.counters.get($op) ?? 0) + branches
 			wire_op = if ($op == 13) 32 else $op
 			oracle = s.ops.get(wire_op) ?? 0
 			if engine != oracle {
@@ -9385,7 +9388,7 @@ expect {
 ## it, by their index in the record; a counter the record lacks reads 0.
 expect {
 	record = |values| SpecRunner.put_u32(values.fold(SpecRunner.put_u32([], values.len().to_u32_wrap()), SpecRunner.put_u64), 0)
-	counters = List.repeat(0.U64, 58).map_with_index(|_, i| i)
+	counters = List.repeat(0.U64, 59).map_with_index(|_, i| i)
 	earlier = SpecRunner.round_trip_work(record(counters))
 	later = SpecRunner.round_trip_work(record(counters.map_with_index(|value, i| if (i == 1 or i == 30) value + 1 else value)))
 	{ earlier, work: SpecRunner.work_between(earlier, later), short: SpecRunner.round_trip_work(record([7, 8])) } == { earlier: [1, 22, 25, 26, 30, 32, 33, 53, 54, 55, 56], work: [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], short: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }

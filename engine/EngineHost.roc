@@ -541,7 +541,7 @@ expect {
 }
 
 ## Attributes that follow one reading send what the same ones send when each
-## reads it by itself, in a block and in a row: at the mount, when one changes,
+## reads it by itself, in a block, in a row and in a branch of a row: at the mount, when one changes,
 ## when all do, when one goes away, and nothing when none does. They work the
 ## reading out once each time, and the others once each. A page with rows also
 ## works out its list, and only the row that changed.
@@ -555,6 +555,12 @@ expect {
 		"main",
 		[],
 		[Engine.state(121.U64, |look| Engine.element("p", [Engine.on("next", look.update(following))], [Engine.each(look.signal().map(|n| Engine.Rows.distinct([{ key: "a", n }, { key: "b", n: 121 }], |row| row.key)), |row| Engine.element("i", attrs(row.field(|item| item.n)), []))]))],
+	)
+	# The same rows, with the element in a branch of each.
+	branches = |attrs| Engine.element(
+		"main",
+		[],
+		[Engine.state(121.U64, |look| Engine.element("p", [Engine.on("next", look.update(following))], [Engine.each(look.signal().map(|n| Engine.Rows.distinct([{ key: "a", n }, { key: "b", n: 121 }], |row| row.key)), |row| Engine.element("i", [], [Engine.when(row.field(|item| item.n > 0), || Engine.element("b", attrs(row.field(|item| item.n)), []), || Engine.text("none"))]))]))],
 	)
 	# The row a selection names has another look, and "a" and "b" take turns.
 	picks = |attrs| Engine.element(
@@ -588,12 +594,15 @@ expect {
 	three = run(block(apart))
 	row_one = run(rows(|signal| [EngineHost.attrs_s(signal, names, words)]))
 	row_three = run(rows(apart))
+	branch_one = run(branches(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	branch_three = run(branches(apart))
 	pick_one = run(picks(|signal| [EngineHost.attrs_s(signal, names, words)]))
 	pick_three = run(picks(apart))
-	one.settled and row_one.settled and pick_one.settled
-		and one.sent == three.sent and row_one.sent == row_three.sent and pick_one.sent == pick_three.sent
+	one.settled and row_one.settled and branch_one.settled and pick_one.settled
+		and one.sent == three.sent and row_one.sent == row_three.sent and branch_one.sent == branch_three.sent and pick_one.sent == pick_three.sent
 		and one.evals == [1, 1, 1, 1, 1, 1] and three.evals == [3, 3, 3, 3, 3, 3]
 		and row_one.evals == [3, 2, 2, 2, 2, 1] and row_three.evals == [7, 4, 4, 4, 4, 1]
+		and branch_one.evals == [5, 3, 3, 3, 3, 1] and branch_three.evals == [9, 5, 5, 5, 5, 1]
 		and pick_one.evals == [4, 2, 2, 2, 0, 0] and pick_three.evals == [10, 6, 6, 6, 0, 0]
 }
 
