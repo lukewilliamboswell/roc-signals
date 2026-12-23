@@ -34,8 +34,14 @@ key_space = 12
 selectable : U64, U64 -> Bool
 selectable = |_, row| row % 4 != 0
 
+## A few rows that events name often, and 100 others, so that a selection of
+## many rows (`Many`) is still a small part of the table.
 first_rows : List(Row)
-first_rows = [1.U64, 2, 3, 5, 6].map(|key| { key, row: key })
+first_rows = [1.U64, 2, 3, 5, 6].concat((100.U64).until(200).fold([], |keys, key| keys.append(key))).map(|key| { key, row: key })
+
+## More keys than a selection looks up one by one.
+many_keys : U64, U64 -> List(U64)
+many_keys = |a, b| (100 + a * 6).until(118 + a * 6 + b).fold([a, b], |keys, key| keys.append(key))
 
 plain : List(Row) -> Table(U64, U64)
 plain = |rows| Table.from_list(rows) ?? crash "selectable-table: distinct keys refused"
@@ -79,8 +85,12 @@ Op : [Reset, Set(List(Row)), Put(Row), Drop(U64), Back(Row), EditAll, ReplaceAll
 some_rows : U64, U64 -> List(Row)
 some_rows = |a, b| [{ key: a, row: b }, { key: (a + 1 + b % 5) % key_space, row: a + b }, { key: (a + 7) % key_space, row: b + 1 }].take_first(b % 4)
 
+## How many kinds of write `op_of` tells apart.
+kinds : U8
+kinds = 19
+
 op_of : { kind : U8, a : U64, b : U64 } -> Op
-op_of = |{ kind, a, b }| match kind % 17 {
+op_of = |{ kind, a, b }| match kind % kinds {
 	0 => Reset
 	1 => Set(some_rows(a, b))
 	2 | 3 => Put({ key: a, row: b })
@@ -94,6 +104,8 @@ op_of = |{ kind, a, b }| match kind % 17 {
 	13 => Clear
 	14 => Scroll(a)
 	16 => Search(1 + a % 3)
+	17 => Select(many_keys(a, b))
+	18 => Add(many_keys(a, b))
 	_ => if (b % 2 == 0) Show else Hide
 }
 
@@ -382,6 +394,7 @@ goals : Tally -> List({ name : Str, reached : Bool })
 goals = |tally| [
 	{ name: "50 turns", reached: tally.turns >= 50 },
 	{ name: "three rows selected", reached: tally.most >= 3 },
+	{ name: "more rows selected than are looked up", reached: tally.most > 16 },
 	{ name: "ten turns that left fewer rows selected", reached: tally.lost >= 10 },
 ]
 
@@ -479,6 +492,10 @@ scroll = |a| { kind: 14.U8, a, b: 0.U64 }
 
 search = |a| { kind: 16.U8, a, b: 0.U64 }
 
+select_many = |a, b| { kind: 17.U8, a, b }
+
+add_many = |a, b| { kind: 18.U8, a, b }
+
 show = { kind: 15.U8, a: 0.U64, b: 0.U64 }
 
 hide = { kind: 15.U8, a: 0.U64, b: 1.U64 }
@@ -499,7 +516,7 @@ walk = |seed, count| {
 		var $event = []
 		for _ in 0.U64..<(1 + ($state // 65_536) % 3) {
 			$state = ($state * 1_103_515_245 + 12_345) % 2_147_483_648
-			$event = $event.append({ kind: (($state // 65_536) % 17).to_u8_wrap(), a: ($state // 1024) % key_space, b: ($state // 4_194_304) % key_space })
+			$event = $event.append({ kind: (($state // 65_536) % kinds.to_u64()).to_u8_wrap(), a: ($state // 1024) % key_space, b: ($state // 4_194_304) % key_space })
 		}
 		$events = $events.append($event)
 	}
@@ -519,7 +536,8 @@ fuzz_target = Fuzz.target_with!({
 		ex("a-row-that-left-the-new-table", [[select(1, 3)], [set(1, 3), back(1, 3)], [reset, drop(1), put(1, 1)]]),
 		ex("a-row-that-left-before-the-new-table", [[select(1, 3)], [drop(1), replace_all(1, 3)], [add(1), replace_all(1, 3)]]),
 		ex("a-search", [[select(2, 3), add(6)], [search(1)], [add(5)], [search(2), drop(3)], [search(0)], [remove(6, 2)]]),
-		Fuzz.example({ name: "a-walk", revision: "2", make: || { events: [], seed: 285095412, length: 200 } }),
+		ex("many-after-writes", [[put(1, 5)], [put(1, 6)], [select_many(1, 3)], [put(1, 7)], [add(2)], [clear], [clear], [search(1)], [select_many(2, 5)], [remove(1, 2)], [add_many(0, 1)], [drop(1)], [select(1, 2)]]),
+		Fuzz.example({ name: "a-walk", revision: "3", make: || { events: [], seed: 285095412, length: 200 } }),
 		ex("hidden-and-scrolled", [[select(5, 6)], [scroll(4)], [hide], [drop(5), add(2)], [show], [scroll(0)], [remove(2, 6)]]),
 	],
 	generator: {

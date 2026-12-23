@@ -870,7 +870,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
 | `fuzz/suites/FuzzScalingData.roc` | `table-write-scaling`, `table-walk-scaling`, `table-versions`, `ordered-write-scaling`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `wire-encode-scaling`, `port-json-scaling` |
-| `fuzz/suites/FuzzScalingTurns.roc` | `keyed-turn-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `replaced-turn-scaling`, `effects-scaling`, `document-key-scaling`, `boot-scaling` |
+| `fuzz/suites/FuzzScalingTurns.roc` | `keyed-turn-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `replaced-turn-scaling`, `effects-scaling`, `document-key-scaling`, `boot-scaling`, `turn-cost` |
 | `fuzz/suites/FuzzScalingViews.roc` | `row-mount-scaling`, `mount-cost`, `row-width-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`, `each-turn-scaling`, `dispose-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |

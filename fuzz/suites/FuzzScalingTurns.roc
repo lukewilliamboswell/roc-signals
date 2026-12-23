@@ -7,6 +7,7 @@ app [target] {
 	p4: "../effects-scaling/fuzz-package.roc",
 	p5: "../document-key-scaling/fuzz-package.roc",
 	p6: "../boot-scaling/fuzz-package.roc",
+	p7: "../turn-cost/fuzz-package.roc",
 	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 }
 
@@ -18,6 +19,7 @@ import p3.FuzzReplacedTurnScalingProperty
 import p4.FuzzEffectsScalingProperty
 import p5.FuzzDocumentKeyScalingProperty
 import p6.FuzzBootScalingProperty
+import p7.FuzzTurnCostProperty
 
 target = Star.suite([
 	FuzzKeyedTurnScalingProperty.target,
@@ -27,4 +29,5 @@ target = Star.suite([
 	FuzzEffectsScalingProperty.target,
 	FuzzDocumentKeyScalingProperty.target,
 	FuzzBootScalingProperty.target,
+	FuzzTurnCostProperty.target,
 ])

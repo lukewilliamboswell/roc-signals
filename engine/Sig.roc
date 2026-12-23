@@ -119,6 +119,14 @@ Sig :: [].{
 		Check => Sig.any_bit(reads)
 	}
 
+	## Whether a pass goes into a block whose readers read `reads`: a turn
+	## when it reaches one of them, and the check always.
+	enters : Pass, Mask -> Bool
+	enters = |pass, reads| match pass {
+		Turn(mask) => Sig.intersects(mask, reads)
+		Check => True
+	}
+
 	## A pass that also carries `bits` from here down: what a layer's site
 	## hands its subtree when its own layer changed in the same pass (a
 	## `derive` that recomputed, a waiting state that joins). The check

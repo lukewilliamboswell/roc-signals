@@ -507,7 +507,10 @@ table. `selectable_ordered_table` is the same for an ordered table.
   a new query, a rewritten table, a selection whose changes aren't named, and
   when the keys are more than a quarter of the rows. While only a few keys can
   be selected, it looks those up. When the others leave and one row is left,
-  one more pass finds its key.
+  one more pass finds its key. When no row is selected and none was, it
+  keeps what it has without looking at the table or the query. The rows that
+  are selected next are then all that can count, so they alone are looked up,
+  however many turns wrote the table since.
 - **A command's rows.** `handle_shown` does the same pass when its handler
   runs, and sorts only what it found. A signal of keys would repeat that work
   at every change.
@@ -1719,13 +1722,25 @@ much each one asks for. These rules keep the cost of one view small.
   written directly.** The other commands go through `emit_op`, whose `write` is a
   value that a build of general functions allocates.
 
+The same holds for a turn that changes many rows, which passes the sites
+between a row and its view:
+
+- **The place of a child that is being called holds no function**, because a
+  function allocates (`Core.vacant`).
+- **A site lets go of its block before it hands it on.** While a site still needs
+  the value of its layer, it holds everything it kept, its block too, and the
+  write of a hole then copies the list of all its holes. The value is therefore
+  moved into the context of the block, and taken from there for the next instance.
+
 `fuzz/mount-cost` mounts a page with fewer and with more of one part, and
 holds the allocations and requested bytes of each part added to a limit. A
 build of general functions (`--specialize=no`, the default of `dev` and
 `size`) boxes values that a specialized one passes directly, so each has
 limits of its own, in `Scaling.mount_limits`. The same gate holds one turn that
 writes a plain cell, in a store without a table or a selection, so that no
-turn pays for a feature that its app does not use. A limit is not a known defect: a
+turn pays for a feature that its app does not use. `fuzz/turn-cost` holds what a
+state on the way to the changed text adds to a turn, and what another text beside
+it adds, which is nothing. A limit is not a known defect: a
 change that lands below one lowers it. The gate prints each cost beside its
 limit.
 

@@ -96,6 +96,7 @@ Targets := [].{
 		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
 		{ name: "document-key-scaling", main: "fuzz/document-key-scaling/main.roc", property: "fuzz/document-key-scaling/FuzzDocumentKeyScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
 		{ name: "mount-cost", main: "fuzz/mount-cost/main.roc", property: "fuzz/mount-cost/FuzzMountCostProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "turn-cost", main: "fuzz/turn-cost/main.roc", property: "fuzz/turn-cost/FuzzTurnCostProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
 		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
@@ -614,15 +615,15 @@ Targets := [].{
 	}
 
 	## Judge what a view costs to mount in each build that ran the
-	## `mount-cost` gate, printing each part's cost beside its limit
+	## `mount-cost` gate or the `turn-cost` gate, printing each part's cost beside its limit
 	## (`Scaling.judge_mount`).
 	mount_problems! : List({ name : Str, label : Str, report : Str }), Str => List({ name : Str, problems : List(Str) })
 	mount_problems! = |replays, compiler| {
 		var $found = []
 		for { name, label, report } in replays {
-			if name == "mount-cost" {
+			if Scaling.mount_limits.any(|limit| limit.gate == name) {
 				json = Path.read_utf8!(Path.utf8("${report}/report.json")) ?? ""
-				verdict = Scaling.judge_mount({ lowering: label, build: "${label}, ${compiler}", report: json })
+				verdict = Scaling.judge_mount({ gate: name, lowering: label, build: "${label}, ${compiler}", report: json })
 				for note in verdict.notes {
 					Proc.note!(note)
 				}

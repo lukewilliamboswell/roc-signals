@@ -79,6 +79,13 @@ SelectionCore := [].{
 		with_ends : Picks(k), Ends(k) -> Picks(k)
 		with_ends = |{ held, asks, version, from, wrote, few, .. }, ends| { held, asks, version, from, wrote, few, ends }
 
+		## Whether no row is selected, known without a look at the table.
+		is_none : Picks(k) -> Bool
+		is_none = |picks| match picks.few {
+			Few([]) => True
+			_ => False
+		}
+
 		## Keys that hold every selected one, while they are few.
 		few_of : Picks(k) -> [Few(List(k)), Lots]
 		few_of = |picks| picks.few
@@ -172,8 +179,9 @@ SelectionCore := [].{
 		}
 
 		## How many of the selected rows `keep` lets through, and which it is if
-		## it is one, for a reader that
-		## counted before: `held` is what it had then, for the same `keep`.
+		## it is one, for a reader that counted before: `seen` is what it had
+		## then, for the same `keep`, or for any if it counted a selection of
+		## no row (`Tally.is_of_none`).
 		##
 		## A few selected rows are looked up. Otherwise the count is corrected
 		## from the keys that the turn wrote or selected, if the reader saw the
@@ -189,15 +197,8 @@ SelectionCore := [].{
 				Lots => match seen {
 					First => counted_all(set, table, keep)
 					After(old) => {
-						written = if old.table_version == table_version {
-							Keys([])
-						} else if old.table_version == TableCore.changes_start(table) {
-							TableCore.written_keys(table)
-						} else {
-							Rewritten
-						}
-						match (written, picks.changed_since({ seen: old.version, most: table.len() // 4 })) {
-							(Keys(rows), Keys(keys)) if (rows.len() + keys.len()) * 4 <= table.len() => {
+						match to_look_up(picks, table, old) {
+							Keys({ written: rows, selected: keys }) => {
 								var $count = old.count
 								var $came = NotOne
 								for key in distinct(rows.concat(keys)) {
@@ -222,7 +223,7 @@ SelectionCore := [].{
 									_ => ($count, NotOne)
 								}
 							}
-							_ => counted_all(set, table, keep)
+							Many => counted_all(set, table, keep)
 						}
 					}
 				}
@@ -340,6 +341,15 @@ SelectionCore := [].{
 	## How many selected rows a view keeps, which it is if it is one, and what
 	## was counted: the selection and the versions of it and of its table.
 	Tally(k) :: { count : U64, only : [One(k), NotOne], set : SerialSet, version : U64, table_version : U64 }.{
+
+		## Whether no row was selected at all, so that the count holds for any
+		## table and any query.
+		is_of_none : Tally(k) -> Bool
+		is_of_none = |tally| tally.set.len() == 0
+
+		## Whether the selection is still the one that was counted.
+		is_of : Tally(k), Picks(k) -> Bool
+		is_of = |tally, picks| tally.version == picks.version
 
 		## The number counted.
 		count_of : Tally(k) -> U64
@@ -655,6 +665,28 @@ counted = |keys, set, table, keep| {
 		}
 	}
 	($count, if ($count == 1) $last else NotOne)
+}
+
+## The keys that can count otherwise than they did for `old`: those of rows
+## written since and those selected or taken out since. `Many` if they aren't
+## known, or are more than a quarter of the rows, for which one pass over the
+## table is cheaper.
+to_look_up : SelectionCore.Picks(k), Table(k, v), SelectionCore.Tally(k) -> [Keys({ written : List(k), selected : List(k) }), Many]
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+to_look_up = |picks, table, old| {
+	# With no row selected then, none was counted, whatever was written since
+	# and whatever the query was.
+	written = if old.set.len() == 0 or old.table_version == TableCore.version(table) {
+		Keys([])
+	} else if old.table_version == TableCore.changes_start(table) {
+		TableCore.written_keys(table)
+	} else {
+		Rewritten
+	}
+	match (written, picks.changed_since({ seen: old.version, most: table.len() // 4 })) {
+		(Keys(rows), Keys(keys)) if (rows.len() + keys.len()) * 4 <= table.len() => Keys({ written: rows, selected: keys })
+		_ => Many
+	}
 }
 
 ## The key takes a second pass, which only a single row pays for.
@@ -998,6 +1030,25 @@ expect {
 	cleared = turn(removed, written, [Select([6, 7, 8])])
 	fourth = cleared.tally(written, only([6, 7, 8]), After(third))
 	[first, second, third, fourth].map(SelectionCore.Tally.count_of) == [20, 21, 20, 2]
+}
+
+## After a count of no row, only the rows that are selected next are looked up,
+## however old the count is: the table was written twice since, and the query is
+## another one.
+expect {
+	rows = Table.from_list((0.U64).until(100).fold([], |out, key| out.append({ key, row: "row" }))) ?? Table.empty({})
+	table = TableCore.begin_changes(TableCore.with_id(TableCore.watch(rows), 1))
+	none = SelectionCore.Picks.none(table)
+	old = none.tally(table, |_, _| True, First)
+	written = |held, key| TableCore.begin_changes(TableCore.finish_changes(held)).update(key, |_| "new")
+	later = written(written(table, 1), 2)
+	picks = none.rest().ask(Select((0.U64).until(20).fold([], |out, key| out.append(key)))).answer(later, |_, _| True)
+	even = |key, _| key % 2 == 0
+	only_selected = match to_look_up(picks, later, old) {
+		Keys({ written: rows_written, selected }) => rows_written.is_empty() and selected.len() == 20
+		Many => False
+	}
+	only_selected and TableCore.changes_start(later) > TableCore.version(table) and picks.tally(later, even, After(old)).count == 10 and picks.tally(later, even, First).count == 10
 }
 
 ## The one row that a view shows is named however it came to be alone: it was

@@ -216,33 +216,36 @@ Scaling := [].{
 	}
 
 	## The most one more part of a view may cost to mount, for the
-	## `mount-cost` gate (engine/design.md, "Cost of a mounted view"). Each is
+	## `mount-cost` gate, or to meet in a turn, for the `turn-cost` gate
+	## (engine/design.md, "Cost of a mounted view"). Each is
 	## the cost measured in the builds it judges, raised to a whole number: a
 	## page's lists grow with its parts, which adds a fraction to each.
 	## `turn` is not mounted: it is one more turn that writes a plain cell.
-	MountLimit : { part : Str, general : MountCost, specialized : MountCost }
+	MountLimit : { gate : Str, part : Str, general : MountCost, specialized : MountCost }
 
 	MountCost : { allocs : U64, bytes : U64 }
 
 	mount_limits : List(MountLimit)
 	mount_limits = [
-		{ part: "element", general: { allocs: 2, bytes: 473 }, specialized: { allocs: 0, bytes: 185 } },
-		{ part: "attribute", general: { allocs: 2, bytes: 297 }, specialized: { allocs: 0, bytes: 121 } },
-		{ part: "fixed-text", general: { allocs: 1, bytes: 457 }, specialized: { allocs: 0, bytes: 185 } },
-		{ part: "read-text", general: { allocs: 7, bytes: 1451 }, specialized: { allocs: 2, bytes: 907 } },
-		{ part: "handler", general: { allocs: 8, bytes: 788 }, specialized: { allocs: 3, bytes: 444 } },
-		{ part: "turn", general: { allocs: 10, bytes: 1696 }, specialized: { allocs: 1, bytes: 24 } },
+		{ gate: "mount-cost", part: "element", general: { allocs: 2, bytes: 473 }, specialized: { allocs: 0, bytes: 185 } },
+		{ gate: "mount-cost", part: "attribute", general: { allocs: 2, bytes: 297 }, specialized: { allocs: 0, bytes: 121 } },
+		{ gate: "mount-cost", part: "fixed-text", general: { allocs: 1, bytes: 457 }, specialized: { allocs: 0, bytes: 185 } },
+		{ gate: "mount-cost", part: "read-text", general: { allocs: 7, bytes: 1451 }, specialized: { allocs: 2, bytes: 907 } },
+		{ gate: "mount-cost", part: "handler", general: { allocs: 8, bytes: 788 }, specialized: { allocs: 3, bytes: 444 } },
+		{ gate: "mount-cost", part: "turn", general: { allocs: 10, bytes: 1696 }, specialized: { allocs: 1, bytes: 24 } },
+		{ gate: "turn-cost", part: "turn-state", general: { allocs: 1, bytes: 296 }, specialized: { allocs: 0, bytes: 0 } },
+		{ gate: "turn-cost", part: "turn-beside", general: { allocs: 0, bytes: 0 }, specialized: { allocs: 0, bytes: 0 } },
 	]
 
 	## Judge what each part of a view costs to mount in the build `lowering`,
-	## from the `report.json` of the `mount-cost` gate: the difference of its
+	## from the `report.json` of the gate `gate`: the difference of its
 	## two regions `mount <part> <count>` over the difference of their
 	## counts. The notes give each part's cost beside its limit, so a limit
 	## can follow a cost down.
-	judge_mount : { lowering : Str, build : Str, report : Str } -> Verdict
-	judge_mount = |{ lowering, build, report }| mount_limits.fold(
+	judge_mount : { gate : Str, lowering : Str, build : Str, report : Str } -> Verdict
+	judge_mount = |{ gate, lowering, build, report }| mount_limits.keep_if(|limit| limit.gate == gate).fold(
 		{ notes: [], problems: [] },
-		|verdict, { part, general, specialized }| {
+		|verdict, { part, general, specialized, .. }| {
 			limit = if (lowering == "speed") specialized else general
 			match mounts_of(report, part) {
 				[few, many] if many.count > few.count => {
@@ -250,14 +253,14 @@ Scaling := [].{
 					allocs = many.allocs.to_i64_wrap() - few.allocs.to_i64_wrap()
 					bytes = many.bytes.to_i64_wrap() - few.bytes.to_i64_wrap()
 					over = allocs > (limit.allocs * added).to_i64_wrap() or bytes > (limit.bytes * added).to_i64_wrap()
-					line = "mount-cost ${part} (${build}): ${each_of(allocs, added)} allocations and ${each_of(bytes, added)} bytes each, of at most ${limit.allocs.to_str()} and ${limit.bytes.to_str()}"
+					line = "${gate} ${part} (${build}): ${each_of(allocs, added)} allocations and ${each_of(bytes, added)} bytes each, of at most ${limit.allocs.to_str()} and ${limit.bytes.to_str()}"
 					if over {
 						{ ..verdict, problems: verdict.problems.append(line) }
 					} else {
 						{ ..verdict, notes: verdict.notes.append(line) }
 					}
 				}
-				_ => { ..verdict, problems: verdict.problems.append("mount-cost ${part} (${build}): its two mounts are not in the report") }
+				_ => { ..verdict, problems: verdict.problems.append("${gate} ${part} (${build}): its two mounts are not in the report") }
 			}
 		},
 	)
@@ -693,13 +696,13 @@ expect {
 expect {
 	region = |name, allocs, bytes| "{\"id\":2,\"parent_id\":1,\"name\":\"${name}\",\"stats\":{\"allocs\":${allocs},\"reallocs\":0,\"requested_bytes\":${bytes},\"exit_live_bytes\":0}}"
 	report = "\"observations\":[${region("$property", "9", "9")},${region("mount element 32", "100", "1000")},${region("mount element 64", "164", "12200")}],\"diagnostics\":{\"regions\":[${region("mount element 32", "100", "1000")}]}"
-	general = Scaling.judge_mount({ lowering: "dev", build: "dev", report })
-	specialized = Scaling.judge_mount({ lowering: "speed", build: "speed", report })
+	general = Scaling.judge_mount({ gate: "mount-cost", lowering: "dev", build: "dev", report })
+	specialized = Scaling.judge_mount({ gate: "mount-cost", lowering: "speed", build: "speed", report })
 	general.notes == ["mount-cost element (dev): 2.0 allocations and 350.0 bytes each, of at most 2 and 473"] and specialized.notes.is_empty() and specialized.problems.first() == Ok("mount-cost element (speed): 2.0 allocations and 350.0 bytes each, of at most 0 and 185")
 }
 
 ## A part that the report does not measure is a problem, not a pass.
 expect {
-	v = Scaling.judge_mount({ lowering: "dev", build: "dev", report: "" })
-	v.notes.is_empty() and v.problems.len() == Scaling.mount_limits.len()
+	v = Scaling.judge_mount({ gate: "turn-cost", lowering: "dev", build: "dev", report: "" })
+	v.notes.is_empty() and v.problems.len() == Scaling.mount_limits.keep_if(|limit| limit.gate == "turn-cost").len()
 }

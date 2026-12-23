@@ -1768,11 +1768,12 @@ Core := [].{
 	## places. Values from the enclosing context enter `body` with `lift`.
 	derive : Signal(ctx, a), (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool]
-	derive = |input, body| kept_reading({ mask: eff_mask(input), next: |e, _| (input.read)(e), equal: Old }, body)
+	derive = |input, body| kept_reading({ mask: eff_mask(input), first: input.read, next: |e, _| Now((input.read)(e)), equal: Old }, body)
 
 	## A `derive` whose reading is made from the one before, which its site
-	## keeps: `next` is given the context and, after the first time, the value
-	## it gave last. A new value that equals the last wakes nothing. `equal`
+	## keeps: `first` gives the first value from the context, and `next` is also
+	## given the last one, which it can keep without working out another
+	## (`Still`). A new value that equals the last wakes nothing. `equal`
 	## says which of the two the site then keeps: the old one, so that every
 	## reader has the same value also if `is_eq` leaves a part of it out, or
 	## the new one, if the readers can see no such part.
@@ -1782,7 +1783,7 @@ Core := [].{
 		Mount(
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
-				v = (input.next)(env, First)
+				v = (input.first)(env)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
 				(block, tx1) = mount_block(In.{ outer: env, value: v }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: Sig.mask_or(args.over, input.mask), enclosing: args.enclosing }, count_evals(tx, 1))
 				# Everything the body reads except this layer, which only this
@@ -1813,14 +1814,24 @@ Core := [].{
 		kept_reading(
 			{
 				mask: Sig.mask_or(eff_mask(query), Sig.mask_or(Sig.cell_bit(rows.cell), Sig.cell_bit(selection.cell))),
-				next: |env, last| {
+				first: |env| {
 					st = Box.unbox(store_get(env))
 					asked = (query.read)(env)
-					seen = match last {
-						After({ query: same, tally }) if same == asked => After(tally)
-						_ => First
+					{ query: asked, tally: (selection.get)(st).tally(rows_of((rows.get)(st)), keep(asked), First) }
+				},
+				next: |env, last| {
+					st = Box.unbox(store_get(env))
+					picks = (selection.get)(st)
+					# Whatever the turn wrote and whatever the query, nothing of
+					# nothing is let through.
+					was_none = SelectionCore.Tally.is_of_none(last.tally)
+					if was_none and picks.is_none() and SelectionCore.Tally.is_of(last.tally, picks) {
+						Still
+					} else {
+						asked = (query.read)(env)
+						seen = if (was_none or last.query == asked) After(last.tally) else First
+						Now({ query: asked, tally: picks.tally(rows_of((rows.get)(st)), keep(asked), seen) })
 					}
-					{ query: asked, tally: (selection.get)(st).tally(rows_of((rows.get)(st)), keep(asked), seen) }
 				},
 				# The readers get the count and the key, which `is_eq` compares.
 				equal: New,
@@ -4554,8 +4565,8 @@ orphans_of = |out| match out {
 	_ => []
 }
 
-## A site instance. `Spare` is never built: it is there for the compiler
-## (see `call`).
+## A site instance. `Spare` keeps the place of a child while that is called
+## (`vacant`). Its list is always empty: it is there for the compiler (see `call`).
 Inst(ctx) := [Inst((ctx, Msg, Tx -> (Inst(ctx), Out(ctx), Tx))), Spare(List(Inst(ctx)))]
 
 ## The site tree, the store and the turn of a [Core.App], behind its opaque
@@ -4704,7 +4715,7 @@ describe_block = |{ holes, handlers: _, children, child_facts, nodes, tops: _, r
 	var $ks = children
 	var $j = 0.U64
 	while $j < $ks.len() {
-		{ list, prev } = $ks.replace($j, noop({})) ?? crash "internal: Core.describe_block: child"
+		{ list, prev } = $ks.replace($j, vacant({})) ?? crash "internal: Core.describe_block: child"
 		(_, _, t1) = call(prev, env, Describe, probe_note($tx, ChildAt({ index: $j, reads: child_facts.get($j).map_ok(|child| child.reads) ?? Sig.empty })))
 		$tx = probe_note(t1, Close)
 		$ks = list
@@ -5913,6 +5924,11 @@ noop = |_| Inst(
 	},
 )
 
+## The place of a child that is being called. It holds no function, so it
+## costs no allocation.
+vacant : {} -> Inst(ctx)
+vacant = |{}| Spare([])
+
 ## Call a site with the instance moved in, so it owns its storage and
 ## rebuilds its block in place. The host boxes the engine state, so a
 ## site's function is erased, and an erased call reads its captures
@@ -5921,10 +5937,10 @@ noop = |_| Inst(
 ## call in tail position is deferred, and a deferred call never hands its
 ## closure over, so the result is bound before it is returned; and a callee
 ## whose answer holds exactly one function keeps its own closure to build
-## that function in, so `Inst` has the `Spare` variant, which makes the
-## answer hold a list of functions too. Neither half alone keeps the
+## that function in, so `Inst` has the `Spare` variant with a list, which makes
+## the answer hold a list of functions too. Neither half alone keeps the
 ## captures owned. Compiler workaround for roc-lang/roc#13374 (see
-## design.md's compiler limitations): bind the call and drop `Spare` once
+## design.md's compiler limitations): bind the call and drop the list of `Spare` once
 ## the pinned compiler owns an erased callee's captures.
 call : Inst(ctx), ctx, Msg, Tx -> (Inst(ctx), Out(ctx), Tx)
 call = |inst, env, msg, tx| match inst {
@@ -5932,7 +5948,7 @@ call = |inst, env, msg, tx| match inst {
 		(next, out, tx1) = f(env, msg, tx)
 		(next, out, tx1)
 	}
-	Spare(_) => crash "internal: a spare instance is never built"
+	Spare(_) => crash "internal: a child was called while a call of it was running"
 }
 
 ## Re-evaluate the holes that read a changed layer, then descend into the
@@ -6007,7 +6023,7 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 		at = $here.at - $holes.len()
 		r = child_facts.get(at).map_ok(|child| child.reads) ?? Sig.empty
 		if all or Sig.intersects(r, mask) {
-			{ list, prev } = $kids.replace(at, noop({})) ?? crash "internal: Core.refresh: child"
+			{ list, prev } = $kids.replace(at, vacant({})) ?? crash "internal: Core.refresh: child"
 			(next, _, t2) = call(prev, env, Changed(pass), probe_note($tx, Entered(at)))
 			$kids = list.set(at, next) ?? crash "internal: Core.refresh: child"
 			$tx = probe_note(t2, Left)
@@ -6110,7 +6126,7 @@ fire_kid : Block(ctx), ctx, List(U32), U64, U32, Payload, Tx -> (Block(ctx), Out
 fire_kid = |block, env, path, pos, h, payload, tx| {
 	k = (path.get(pos) ?? 0).to_u64()
 	{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
-	{ list, prev } = children.replace(k, noop({})) ?? crash "internal: Core.fire_kid: child"
+	{ list, prev } = children.replace(k, vacant({})) ?? crash "internal: Core.fire_kid: child"
 	(next, out, tx1) = call(prev, env, Fire(path, pos + 1, h, payload), probe_note(tx, Entered(k)))
 	({ holes, handlers, children: list.set(k, next) ?? crash "internal: Core.fire_kid: child", child_facts, nodes, tops, reads, readers }, out, probe_note(tx1, Left))
 }
@@ -6126,7 +6142,7 @@ dispose_block = |block, env, remove, tx| match block {
 		var $orph = []
 		while $j < $ks.len() {
 			kid_top = child_facts.get($j).map_ok(|child| child.top) ?? False
-			(list, prev) = match $ks.replace($j, noop({})) {
+			(list, prev) = match $ks.replace($j, vacant({})) {
 				Ok(r) => (r.list, r.prev)
 				Err(_) => crash "internal: Core.dispose_block: child"
 			}
@@ -6272,15 +6288,16 @@ state_inst = |s0, block0, depth0, waits0| {
 							# site: the layer joins it. Its bit is added here, so it
 							# is carried in this subtree and nowhere else, and a
 							# reader below of both writes is evaluated once.
-							(b2, t2) = refresh(block, In.{ outer: env, value: s }, Sig.joined(pass, Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), Joined(depth)))
-							(state_inst(s, b2, depth, Settled), Done, t2)
+							inside = In.{ outer: env, value: s }
+							(b2, t2) = refresh(block, inside, Sig.joined(pass, Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), Joined(depth)))
+							(state_inst(inside.value, b2, depth, Settled), Done, t2)
 						}
-						Settled => match pass {
-							Turn(mask) if !Sig.intersects(mask, block.reads) => (state_inst(s, block, depth, Settled), Done, tx)
-							_ => {
-								(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, tx)
-								(state_inst(s, b2, depth, Settled), Done, t2)
-							}
+						Settled => if Sig.enters(pass, block.reads) {
+							inside = In.{ outer: env, value: s }
+							(b2, t2) = refresh(block, inside, pass, tx)
+							(state_inst(inside.value, b2, depth, Settled), Done, t2)
+						} else {
+							(state_inst(s, block, depth, Settled), Done, tx)
 						}
 					}
 				}
@@ -6305,8 +6322,9 @@ state_inst = |s0, block0, depth0, waits0| {
 					}
 				}
 				Asks(hit) => {
-					(b2, t2) = ask_kids(block, In.{ outer: env, value: s }, hit, tx)
-					(state_inst(s, b2, depth, waits), Done, t2)
+					inside = In.{ outer: env, value: s }
+					(b2, t2) = ask_kids(block, inside, hit, tx)
+					(state_inst(inside.value, b2, depth, waits), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(tx, AtSite({ kind: State, depth, waiting: is_waiting(waits), own: Sig.empty, cap: Sig.empty })), ValueHeld(Str.inspect(s)))))
 				Dispose(remove) => {
@@ -7788,7 +7806,7 @@ remove_row = |cfg, cols0, env, slot, remove, tx| {
 		var $j = 0.U64
 		var $orph = []
 		while $j < $rk.len() {
-			{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.remove_row: kid"
+			{ list: rl, prev: kid } = $rk.replace($j, vacant({})) ?? crash "internal: Core.remove_row: kid"
 			(_, out, t2) = call(kid, row_env, Dispose(False), $t)
 			$orph = $orph.concat(orphans_of(out))
 			$rk = rl
@@ -7909,7 +7927,7 @@ clear_rows = |cfg, cols, env, dom, tx| {
 					var $j = 0.U64
 					var $orph = []
 					while $j < $rk.len() {
-						{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.clear_rows: kid"
+						{ list: rl, prev: kid } = $rk.replace($j, vacant({})) ?? crash "internal: Core.clear_rows: kid"
 						(_, out, t2) = call(kid, row_env, Dispose(False), $tx)
 						$orph = $orph.concat(orphans_of(out))
 						$rk = rl
@@ -8282,7 +8300,7 @@ settle = |cfg, cols, env, pass, tx| {
 			var $rk = row_kids
 			var $j = 0.U64
 			while $j < $rk.len() {
-				{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.settle: kid"
+				{ list: rl, prev: kid } = $rk.replace($j, vacant({})) ?? crash "internal: Core.settle: kid"
 				(k2, _, t2) = call(kid, row_env, Changed(kid_pass), probe_note($tx, Entered($j)))
 				$rk = rl.set($j, k2) ?? crash "internal: Core.settle: kid"
 				$tx = probe_note(t2, Left)
@@ -8418,7 +8436,7 @@ describe_rows = |cfg, cols, env, tx| {
 		var $rk = cols.kids.get(si) ?? []
 		var $j = 0.U64
 		while $j < $rk.len() {
-			{ list, prev } = $rk.replace($j, noop({})) ?? crash "internal: Core.describe_rows: kid"
+			{ list, prev } = $rk.replace($j, vacant({})) ?? crash "internal: Core.describe_rows: kid"
 			(_, _, t1) = call(prev, row_env, Describe, probe_note($tx, ChildAt({ index: $j, reads: cols.kid_mask })))
 			$tx = probe_note(t1, Close)
 			$rk = list
@@ -8446,7 +8464,7 @@ each_fire_kid = |cols, row_env, si, path, pos, h, payload, tx| {
 	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "internal: Core.each_fire_kid: kids"
 	if j < row_kids.len() {
-		{ list: rl, prev: kid } = row_kids.replace(j, noop({})) ?? crash "internal: Core.each_fire_kid: kid"
+		{ list: rl, prev: kid } = row_kids.replace(j, vacant({})) ?? crash "internal: Core.each_fire_kid: kid"
 		(k2, out, t3) = call(kid, row_env, Fire(path, pos + 2, h, payload), probe_note(probe_note(tx, EnteredRow(si.to_u32_wrap())), Entered(j)))
 		t2 = probe_note(probe_note(t3, Left), Left)
 		kids2 = kl.set(si, rl.set(j, k2) ?? crash "internal: Core.each_fire_kid: kid") ?? crash "internal: Core.each_fire_kid: kids"
@@ -9433,8 +9451,14 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 	)
 }
 
-## What a derived site evaluates, given what it gave last.
-KeptReading(ctx, a) : { mask : Sig.Mask, next : (ctx, [First, After(a)] -> a), equal : [Old, New] }
+## What a derived site evaluates, at first and given what it gave last.
+KeptReading(ctx, a) : { mask : Sig.Mask, first : (ctx -> a), next : (ctx, a -> [Still, Now(a)]), equal : [Old, New] }
+
+is_news : [Still, Now(a)], a -> Bool where [a.is_eq : a, a -> Bool]
+is_news = |next, v| match next {
+	Still => False
+	Now(v2) => v2 != v
+}
 
 derive_inst : KeptReading(ctx, a), a, Block(In(ctx, a)), U64 -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
@@ -9446,22 +9470,21 @@ derive_inst = |input0, v0, block0, depth0| {
 			match msg {
 				Changed(pass) => {
 					if Sig.meets(pass, input.mask) {
-						v2 = (input.next)(env, After(v))
-						t1 = probe_note(count_evals(tx, 1), Derived({ depth, kept: v2 == v }))
-						if v2 == v {
-							same = if (input.equal == Old) v else v2
-							(b2, t2) = refresh(block, In.{ outer: env, value: same }, pass, t1)
-							(derive_inst(input, same, b2, depth), Done, t2)
-						} else {
-							(b2, t2) = refresh(block, In.{ outer: env, value: v2 }, Sig.joined(pass, Sig.bit(depth)), t1)
-							(derive_inst(input, v2, b2, depth), Done, t2)
+						(v2, kept) = match (input.next)(env, v) {
+							Still => (v, True)
+							Now(next) if next == v => (if (input.equal == Old) v else next, True)
+							Now(next) => (next, False)
 						}
-					} else match pass {
-						Turn(mask) if !Sig.intersects(mask, block.reads) => (derive_inst(input, v, block, depth), Done, tx)
-						_ => {
-							(b2, t2) = refresh(block, In.{ outer: env, value: v }, pass, tx)
-							(derive_inst(input, v, b2, depth), Done, t2)
-						}
+						t1 = probe_note(count_evals(tx, 1), Derived({ depth, kept }))
+						inside = In.{ outer: env, value: v2 }
+						(b2, t2) = refresh(block, inside, if (kept) pass else Sig.joined(pass, Sig.bit(depth)), t1)
+						(derive_inst(input, inside.value, b2, depth), Done, t2)
+					} else if Sig.enters(pass, block.reads) {
+						inside = In.{ outer: env, value: v }
+						(b2, t2) = refresh(block, inside, pass, tx)
+						(derive_inst(input, inside.value, b2, depth), Done, t2)
+					} else {
+						(derive_inst(input, v, block, depth), Done, tx)
 					}
 				}
 				Fire(path, pos, h, payload) => {
@@ -9480,11 +9503,12 @@ derive_inst = |input0, v0, block0, depth0| {
 				Asks(hit) => {
 					reads = Sig.intersects(hit, input.mask)
 					asked = count_asked(tx, reads)
-					if reads and (input.next)(env, After(v)) != v {
+					if reads and is_news((input.next)(env, v), v) {
 						(derive_inst(input, v, block, depth), Done, answers_due(asked))
 					} else {
-						(b2, t2) = ask_kids(block, In.{ outer: env, value: v }, hit, asked)
-						(derive_inst(input, v, b2, depth), Done, t2)
+						inside = In.{ outer: env, value: v }
+						(b2, t2) = ask_kids(block, inside, hit, asked)
+						(derive_inst(input, inside.value, b2, depth), Done, t2)
 					}
 				}
 				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: v }, probe_note(probe_note(tx, AtSite({ kind: Derive, depth, waiting: False, own: input.mask, cap: Sig.empty })), ValueHeld(Str.inspect(v)))))
@@ -9743,7 +9767,7 @@ ask_kids = |{ holes, handlers, children, child_facts, nodes, tops, reads, reader
 			at = $here.at - holes.len()
 			r = child_facts.get(at).map_ok(|child| child.reads) ?? Sig.empty
 			if Sig.intersects(r, hit) {
-				{ list, prev } = $kids.replace(at, noop({})) ?? crash "internal: Core.ask_kids: child"
+				{ list, prev } = $kids.replace(at, vacant({})) ?? crash "internal: Core.ask_kids: child"
 				(next, _, t2) = call(prev, env, Asks(hit), $tx)
 				$kids = list.set(at, next) ?? crash "internal: Core.ask_kids: child"
 				$tx = t2
@@ -11079,12 +11103,11 @@ resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
 					# at its own site, as a written state does.
 					pass = if (is_waiting(waits)) Sig.joined(incoming, Sig.bit(rc.depth)) else incoming
 					if !Sig.meets(pass, eff_mask(rc.input)) {
-						match pass {
-							Turn(mask) if !is_waiting(waits) and !Sig.intersects(mask, block.reads) => (resource_inst(rc, last, l, owned, block, Settled), Done, tx)
-							_ => {
-								(b2, t2) = refresh(block, inner(l), pass, tx)
-								(resource_inst(rc, last, l, owned, b2, Settled), Done, t2)
-							}
+						if is_waiting(waits) or Sig.enters(pass, block.reads) {
+							(b2, t2) = refresh(block, inner(l), pass, tx)
+							(resource_inst(rc, last, l, owned, b2, Settled), Done, t2)
+						} else {
+							(resource_inst(rc, last, l, owned, block, Settled), Done, tx)
 						}
 					} else {
 						a = (rc.input.read)(env)
