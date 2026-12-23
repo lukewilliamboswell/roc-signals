@@ -307,7 +307,7 @@ Sig :: [].{
 		} else {
 			kept = a.hi.take_first(w)
 			last = (kept.get(w - 1) ?? 0).bitwise_and(low)
-			{ lo: a.lo, hi: trim(kept.set(w - 1, last) ?? kept), cells: a.cells, more: a.more, posts: a.posts }
+			{ lo: a.lo, hi: trim(kept.set(w - 1, last) ?? crash "internal: Sig.below: word"), cells: a.cells, more: a.more, posts: a.posts }
 		}
 	}
 
@@ -325,11 +325,11 @@ Sig :: [].{
 			var $hi = a.hi
 			var $k = 0.U64
 			while $k + 1 < w {
-				$hi = $hi.set($k, 0) ?? $hi
+				$hi = $hi.set($k, 0) ?? crash "internal: Sig.from: word"
 				$k = $k + 1
 			}
 			cut = ($hi.get(w - 1) ?? 0).bitwise_and(high)
-			{ lo: 0, hi: trim($hi.set(w - 1, cut) ?? $hi), cells: 0, more: [], posts: [] }
+			{ lo: 0, hi: trim($hi.set(w - 1, cut) ?? crash "internal: Sig.from: word"), cells: 0, more: [], posts: [] }
 		}
 	}
 

@@ -20,7 +20,7 @@ import harness.EngineTurn
 ## the limits and judges the difference, as it does for `mount-cost`. That gate
 ## is in another suite, because in a specialized build the types of one
 ## example change what another one costs.
-Example : [Layers, Beside, Listed, Viewed, Remounted, Written, Outboxes, Post, Dropped, Moved]
+Example : [Layers, Beside, Listed, Viewed, Remounted, Filled, Written, Outboxes, Post, Dropped, Moved]
 
 Passage := [Passage]
 
@@ -116,6 +116,9 @@ remounted! = |count| paged!(
 	|| Engine.remount_on(shelves.other.signal(), || Engine.element("ul", [], List.repeat(counted(), count))),
 )
 
+## A turn in one state of a branch in a row, with `count` states in the branch.
+filled! = |count| paged!({ part: "turn-filled", count, evals: 1 }, "own", || shelf.with_initial(shelves.other, 0), || Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.by_position([0.U64])), |_| Engine.element("li", [], [Engine.when(Engine.const(True), || Engine.element("ul", [], List.repeat(counted(), count)), || Engine.text(""))]))]))
+
 ## A write of one row of a table, of which a view draws `count` rows. The row shows
 ## its other branch, so a node goes and one comes. The branches of the other rows
 ## don't read the write, so the turn doesn't go to them.
@@ -191,6 +194,11 @@ test! = |example| match example {
 		_many = remounted!(256)
 		Fuzz.keep
 	}
+	Filled => {
+		_few = filled!(16)
+		_many = filled!(64)
+		Fuzz.keep
+	}
 	Written => {
 		few = written!(64)
 		many = written!(256)
@@ -234,6 +242,7 @@ fuzz_target = Fuzz.target_with!({
 		Fuzz.example({ name: "turn-listed", revision: "1", make: || Listed }),
 		Fuzz.example({ name: "turn-viewed", revision: "1", make: || Viewed }),
 		Fuzz.example({ name: "turn-remounted", revision: "1", make: || Remounted }),
+		Fuzz.example({ name: "turn-filled", revision: "1", make: || Filled }),
 		Fuzz.example({ name: "turn-written", revision: "1", make: || Written }),
 		Fuzz.example({ name: "turn-outboxes", revision: "1", make: || Outboxes }),
 		Fuzz.example({ name: "turn-post", revision: "1", make: || Post }),

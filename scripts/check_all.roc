@@ -124,6 +124,7 @@ main! = |raw_args| {
 	$run = stage!(plan, $run, "platform packages", || platform_packages!(o.root))?
 	$run = stage!(plan, $run, "crash prefixes", || Checks.crash_prefixes!(o))?
 	$run = stage!(plan, $run, "hidden names", || Checks.hidden_names!(o.root))?
+	$run = stage!(plan, $run, "shared writes", || Checks.shared_writes!(o.root))?
 	$run = stage!(
 		plan,
 		$run,

@@ -658,7 +658,7 @@ in_order = |order, taken| if order.is_empty() {
 	while $at > 0 {
 		$at = $at - 1
 		outbox = taken.get($at).map_ok(|post| post.outbox) ?? 0
-		$after = $after.set($at, $first.get(outbox) ?? taken.len()) ?? $after
+		$after = $after.set($at, $first.get(outbox) ?? taken.len()) ?? crash "internal: FxCore.in_order: post"
 		$first = $first.insert(outbox, $at)
 	}
 	var $out = List.with_capacity(taken.len())

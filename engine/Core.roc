@@ -8269,12 +8269,12 @@ fire_filled = |{ node, binds, lasts, kids }, index, made, env, arriving, tx| {
 		}
 	} else {
 		j = (path.get(pos) ?? 0).to_u64()
-		match kids.replace(j, Gone) {
-			Ok({ list, prev }) => {
-				(kid, out, tx1) = fire_nested(prev, made, env, { path, pos: pos + 1, handler, payload }, probe_note(tx, Entered(j)))
-				({ node, binds, lasts, kids: list.set(j, kid) ?? crash "internal: Core.fire_filled: site" }, out, probe_note(tx1, Left))
-			}
-			Err(_) => ({ node, binds, lasts, kids }, Pending(env, Sig.none), tx)
+		if j < kids.len() {
+			{ list, prev } = kids.replace(j, Gone) ?? crash "internal: Core.fire_filled: site"
+			(kid, out, tx1) = fire_nested(prev, made, env, { path, pos: pos + 1, handler, payload }, probe_note(tx, Entered(j)))
+			({ node, binds, lasts, kids: list.set(j, kid) ?? crash "internal: Core.fire_filled: site" }, out, probe_note(tx1, Left))
+		} else {
+			({ node, binds, lasts, kids }, Pending(env, Sig.none), tx)
 		}
 	}
 }

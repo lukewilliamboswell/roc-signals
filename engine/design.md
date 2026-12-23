@@ -1087,6 +1087,10 @@ ownership law that makes this hold is:
   Consuming and rebuilding each holder leaves the updated storage uniquely
   owned. The native runner also moves its instance out before an engine call,
   so its bookkeeping cannot retain a second store reference during a write.
+- **A write doesn't fall back to the list that it writes.** `list.set(at, x) ?? list`
+  holds the list while it is written, so it is copied. A write crashes where the
+  index can't be out of bounds, or tests it first. The check's stage "shared
+  writes" refuses the other form, also as the `Err` branch of a `match`.
 - **The environment is moved, not shared.** A handler receives the context by
   value and returns it. A state's value moves into the environment for the
   reducer and comes back out, and the store moves into the root context and
@@ -1816,7 +1820,7 @@ a list, the same row with a branch, and that branch outside a row in the same wa
 a state on the way to the changed text adds to a turn, and what another text beside
 it adds, which is nothing. It holds the same of another drawn row, beside a turn in
 one row of a list or of a view, and of another state in the body of a
-`remount_on`. A post in one row costs nothing for the other rows that have an outbox of
+`remount_on` or in a branch of a row that has up to 64 of them. A post in one row costs nothing for the other rows that have an outbox of
 their own, and each post of a turn whose request finds a free slot has a limit.
 A write of one row of a table tests no reader of another row, whose
 branches read their own row; the 24 bytes that it asks for each are the entries of

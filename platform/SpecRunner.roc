@@ -1000,7 +1000,7 @@ SpecRunner := [].{
 			$at = r.next
 			var $ops = prior.ops
 			for op in r.ops {
-				$ops = $ops.set(op.to_u64(), ($ops.get(op.to_u64()) ?? 0) + 1) ?? $ops
+				$ops = $ops.set(op.to_u64(), ($ops.get(op.to_u64()) ?? 0) + 1) ?? crash "internal: SpecRunner.take_batch: opcode"
 			}
 			var $w = prior.writes
 			while $w.len() < r.dom.nodes.len() {
@@ -1008,10 +1008,10 @@ SpecRunner := [].{
 			}
 			for i in r.written {
 				if i < before_count {
-					$w = $w.set(i, ($w.get(i) ?? 0) + 1) ?? $w
+					$w = $w.set(i, ($w.get(i) ?? 0) + 1) ?? crash "internal: SpecRunner.take_batch: node"
 					n = Dom.node(r.dom, i)
 					if n.kind == 2 and n.parent != 0 {
-						$w = $w.set(n.parent - 1, ($w.get(n.parent - 1) ?? 0) + 1) ?? $w
+						$w = $w.set(n.parent - 1, ($w.get(n.parent - 1) ?? 0) + 1) ?? crash "internal: SpecRunner.take_batch: parent"
 					}
 				}
 			}
@@ -3432,17 +3432,20 @@ SpecRunner := [].{
 
 	# ----------------------------------------------------------------- steps
 
-	## Use the Web adapter’s observation for the title metric. The raw
-	## work record remains available for the per-opcode oracle.
-	measured_counters : S(state) -> List(U64)
-	measured_counters = |s| s.work.counters.set(17, s.browser.title_writes) ?? s.work.counters
+	## Counter `k` of the last work record. The title metric is the Web adapter’s
+	## observation. The raw work record remains available for the per-opcode oracle.
+	measured_counter : S(state), U64 -> U64
+	measured_counter = |s, k| match s.work.counters.get(k) {
+		Ok(_) if k == 17 => s.browser.title_writes
+		Ok(count) => count
+		Err(_) => 0
+	}
 
 	## A work metric's value now: the sum of the counters it names.
 	metric_now : S(state), Str -> Try(I64, Str)
 	metric_now = |s, metric| {
 		counters = Scm.metric_counters(metric) ? |_| Scm.unknown_metric(metric)
-		measured = SpecRunner.measured_counters(s)
-		Ok(counters.fold(0.I64, |acc, k| acc + (measured.get(k) ?? 0).to_i64_wrap()))
+		Ok(counters.fold(0.I64, |acc, k| acc + SpecRunner.measured_counter(s, k).to_i64_wrap()))
 	}
 
 	## A metric's change since the last `mark-metrics`, after checking that
@@ -4103,7 +4106,7 @@ SpecRunner := [].{
 					Ok(SpecRunner.broadcast(program, s1, |x| x.sub == VisibilitySub, [9, SpecRunner.flag_byte(vis)]))
 				}
 			}
-			MarkMetrics => Ok({ ..s, mark: SpecRunner.measured_counters(s) })
+			MarkMetrics => Ok({ ..s, mark: s.work.counters.map_with_index(|_, k| SpecRunner.measured_counter(s, k)) })
 			ExpectMetricDelta({ metric, delta }) => {
 				got = SpecRunner.metric_delta(s, metric)?
 				check(got == delta, "${metric} changed by ${got.to_str()}, expected ${delta.to_str()}")

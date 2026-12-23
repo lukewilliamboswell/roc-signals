@@ -739,6 +739,20 @@ Checks := [].{
 		Ok($problems)
 	}
 
+	## No `set`, `update` or `swap` of a list in the engine, the platform or the tool may
+	## fall back to the list that it writes. The fallback keeps the list shared, so
+	## Roc copies all of it for one entry.
+	shared_writes! : Str => Try(List(Str), _)
+	shared_writes! = |root| {
+		var $problems = []
+		for dir in ["engine", "platform", "cli"] {
+			for path in SpecSuite.roc_files!("${root}/${dir}")? {
+				$problems = $problems.concat(shared_write_problems(path.drop_prefix("${root}/"), Path.read_utf8!(Path.utf8(path))?))
+			}
+		}
+		Ok($problems)
+	}
+
 	## Add a stage's problems to those a gate has collected. A stage that
 	## cannot run (a tool that will not start, a build that will not link)
 	## aborts the gate with its error instead; the problems collected before
@@ -931,6 +945,155 @@ hidden_name_problems = |path, text| {
 	$problems
 }
 
+## Each `list.set(...) ?? list` of a source, and each `update` and `swap`, and each
+## `match` on such a call, or on `replace`, whose branch for `Err` or `_` names the list.
+## A call that goes on over several lines ends at the line that closes it with the
+## same indent, and so does a `match`.
+shared_write_problems : Str, Str -> List(Str)
+shared_write_problems = |path, text| {
+	var $problems = []
+	var $open = []
+	var $matches = []
+	var $line_no = 1.U64
+	for line in text.split_on("\n") {
+		code = without_texts(line.trim_start())
+		if !code.is_empty() {
+			indent = line.count_utf8_bytes() - line.trim_start().count_utf8_bytes()
+			closed = if (code.starts_with(")")) $open.keep_if(|call| call.indent == indent and falls_back_to(code.drop_prefix(")"), call.list)) else []
+			calls = writes_of(code, [".set(", ".update(", ".swap("])
+			shared = calls.keep_if(
+				|{ list, rest }| match after_call(rest) {
+					Ok(after) => falls_back_to(after, list)
+					Err(_) => Bool.False
+				},
+			)
+			# A branch for `Err` begins one step inside its `match`, and goes on deeper.
+			$matches = $matches
+				.drop_if(|match_on| match_on.indent >= indent)
+				.map(|match_on| if (indent == match_on.indent + 1) { ..match_on, failed: code.starts_with("Err(") or code.starts_with("_ =>") } else match_on)
+			held = $matches.keep_if(|{ failed, list, .. }| failed and names_value(code, list))
+			if code.contains("match ") and code.ends_with("{") {
+				$matches = $matches.concat(writes_of(code, [".set(", ".update(", ".swap(", ".replace("]).keep_if(|{ list, .. }| code.contains("match ${list}.")).map(|{ list, .. }| { indent, list, failed: Bool.False }))
+			}
+			for list in closed.map(|call| call.list).concat(shared.map(|call| call.list)).concat(held.map(|match_on| match_on.list)) {
+				$problems = $problems.append("${path}:${$line_no.to_str()}: the fallback of a write to ${list} is ${list}, so the whole list is copied; test the index first, or crash where it can't be out of bounds")
+			}
+			$open = $open
+				.drop_if(|call| call.indent >= indent)
+				.concat(calls.keep_if(|{ rest, .. }| after_call(rest).is_err()).map(|{ list, .. }| { indent, list }))
+		}
+		$line_no = $line_no + 1
+	}
+	$problems
+}
+
+## A line without its comment, and with a space for each byte of its texts and
+## characters, which can hold a parenthesis.
+without_texts : Str -> Str
+without_texts = |code| {
+	bytes = code.to_utf8()
+	var $out = []
+	var $within = Err(Outside)
+	var $escaped = Bool.False
+	var $at = 0.U64
+	while $at < bytes.len() {
+		byte = bytes.get($at) ?? 0
+		match $within {
+			Ok(quote) => {
+				if byte == quote and !$escaped {
+					$within = Err(Outside)
+				}
+				$escaped = byte == '\\' and !$escaped
+				$out = $out.append(' ')
+			}
+			Err(_) if byte == '#' => {
+				$at = bytes.len()
+			}
+			Err(_) if byte == '"' or byte == '\'' => {
+				$within = Ok(byte)
+				$out = $out.append(' ')
+			}
+			Err(_) => {
+				$out = $out.append(byte)
+			}
+		}
+		$at = $at + 1
+	}
+	Str.from_utf8_lossy($out).trim_end()
+}
+
+## Whether a line reads a name, or a path of fields. A name before a colon is a
+## field's.
+names_value : Str, Str -> Bool
+names_value = |code, name| {
+	pieces = code.split_on(name)
+	pieces.drop_last(1).map_with_index(|before, index| (before, pieces.get(index + 1) ?? "")).any(
+		|(before, after)| {
+			next = after.to_utf8().first() ?? ' '
+			!in_path(before.to_utf8().last() ?? ' ') and !in_path(next) and next != ':'
+		},
+	)
+}
+
+## The lists that a line writes with one of `calls`, each with the text that
+## follows the opening parenthesis.
+writes_of : Str, List(Str) -> List({ list : Str, rest : Str })
+writes_of = |code, methods| methods.map(
+	|call| {
+		pieces = code.split_on(call)
+		pieces.drop_last(1).map_with_index(
+			|_, index| {
+				list: receiver(Str.join_with(pieces.take_first(index + 1), call)),
+				rest: Str.join_with(pieces.drop_first(index + 1), call),
+			},
+		)
+	},
+).join().drop_if(|{ list, .. }| list.is_empty())
+
+## The name, or the path of fields, at the end of a text.
+receiver : Str -> Str
+receiver = |text| {
+	bytes = text.to_utf8()
+	var $from = bytes.len()
+	while $from > 0 and in_path(bytes.get($from - 1) ?? 0) {
+		$from = $from - 1
+	}
+	Str.from_utf8_lossy(bytes.drop_first($from))
+}
+
+in_path : U8 -> Bool
+in_path = |byte| (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or (byte >= '0' and byte <= '9') or ['_', '$', '.'].contains(byte)
+
+## What follows the parenthesis that closes a call.
+after_call : Str -> Try(Str, [Open])
+after_call = |rest| {
+	bytes = rest.to_utf8()
+	var $depth = 1.U64
+	var $at = 0.U64
+	while $depth > 0 and $at < bytes.len() {
+		match bytes.get($at) ?? 0 {
+			'(' => {
+				$depth = $depth + 1
+			}
+			')' => {
+				$depth = $depth - 1
+			}
+			_ => {}
+		}
+		$at = $at + 1
+	}
+	if ($depth == 0) Ok(Str.from_utf8_lossy(bytes.drop_first($at))) else Err(Open)
+}
+
+## Whether a text begins with `?? list` and nothing goes on from there.
+falls_back_to : Str, Str -> Bool
+falls_back_to = |after, list| {
+	fallback = after.trim_start()
+	start = "?? ${list}"
+	next = fallback.drop_prefix(start).to_utf8().first() ?? ' '
+	fallback.starts_with(start) and !in_path(next) and next != '('
+}
+
 ## The names that a line binds before its ` = `.
 assigned : Str -> List(Str)
 assigned = |code| match code.split_on(" = ").first() {
@@ -1094,4 +1257,23 @@ expect hidden_name_problems("A.roc", "opened = |out| out\n\tkept = 1\n") == []
 expect {
 	source = "opened = |out| out\nread = |text| {\n\topened = 1\n\t{ value: read, rest } = f(text)\n\tg(|opened, _| 2)\n\t# opened = 3\n\tf({ opened: 4 })\n\tfor opened in text {\n\tmatch text {\n\t\tOk({ opened: 4, kept: read }) if kept => 1\n\t\tErr(opened) => 2\n\t\tErr(_) => opened # opened => 3\n\tf(opened) # opened => 4\n}\n"
 	hidden_name_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:3", "A.roc:4", "A.roc:5", "A.roc:8", "A.roc:10", "A.roc:11"]
+}
+
+expect {
+	source = "a = xs.set(i, f(x)) ?? xs\nb = $xs.update(i, |x| (x)) ?? $xs\nc = s.xs.set(i, x) ?? s.xs\nd = g(xs.set(i, x) ?? xs, 1)\ne = xs.update(\n\ti,\n\t|x| ys.set(x) ?? zs,\n) ?? xs\nf = xs.set(0, xs.set(1, x) ?? xs)\n"
+	shared_write_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:1", "A.roc:2", "A.roc:3", "A.roc:4", "A.roc:8", "A.roc:9"]
+}
+expect {
+	source = "a = xs.set(i, x) ?? ys\nb = xs.set(i, x) ?? crash \"internal: a\"\nc = xs.set(i, x) ?? xs_before\nd = xs.get(i) ?? xs\n# e = xs.set(i, x) ?? xs\nf = xs.set(\n\ti,\n) ?? ys\n"
+	shared_write_problems("A.roc", source) == []
+}
+
+## A `match` on a write, and a parenthesis in a text.
+expect {
+	source = "a = {\n\tmatch xs.replace(i, x) {\n\t\tOk({ list, .. }) => g(xs)\n\t\tErr(_) => { a, xs }\n\t}\n\tmatch xs.set(i, x) {\n\t\tErr(_) => {\n\t\t\tb = 1\n\t\t\t(b, xs)\n\t\t}\n\t}\n\tys.set(i, \")\") ?? ys\n\tys.set(i, '(') ?? ys\n\tys.swap(1, 2) ?? ys\n\t{ list, prev } = match xs.replace(i, x) {\n\t\tOk(both) => both\n\t\t_ => { list: xs, prev: x }\n\t}\n}\n"
+	shared_write_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:4", "A.roc:9", "A.roc:12", "A.roc:13", "A.roc:14", "A.roc:17"]
+}
+expect {
+	source = "a = {\n\tmatch xs.replace(i, x) {\n\t\tErr(_) => { xs: ys, zs: xs2 }\n\t\tOk({ list, .. }) => g(xs)\n\t}\n\tmatch f(xs.set(i, x)) {\n\t\tErr(_) => xs\n\t}\n\tg(xs, \"xs.set(1, x) ?? xs\")\n}\n"
+	shared_write_problems("A.roc", source) == []
 }

@@ -623,7 +623,7 @@ Dom := [].{
 	unbind : Model, U32 -> Model
 	unbind = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies }, id| {
 		packed = statics.get(id.to_u64()) ?? 0
-		statics2 = statics.set(id.to_u64(), 0) ?? statics
+		statics2 = if (id.to_u64() < statics.len()) statics.set(id.to_u64(), 0) ?? crash "internal: Dom.unbind: static" else statics
 		site1 = packed.shr_zf_wrap(40)
 		if site1 == 0 {
 			{ nodes, statics: statics2, rows, tpls, root, documents, observed_count, transitions, policies }
