@@ -231,7 +231,9 @@ A fold may start from its own table, as `table.fold(table, |kept, key, row| …)
 does to remove rows. It sees the rows that the table had.
 Don't do that with a plain list or dictionary. A defect of Roc 0.1.0 in builds
 that are not specialized lets `list.fold(list, …)` read what it has just written.
-Use a `for` loop there.
+It happens with a value that nothing else holds. One is the new list that `f` gets
+from `g` in `signal.map(g).map(f)`. Use a loop there: start with `var $next = list`,
+and write `for value in list { $next = step($next, value) }`.
 
 ### Rows from outside
 

@@ -1093,6 +1093,11 @@ ownership law that makes this hold is:
   value and returns it. A state's value moves into the environment for the
   reducer and comes back out, and the store moves into the root context and
   comes back out, so a reducer or an `update` sees its value uniquely owned.
+- **The engine holds what it decodes or takes over itself, and then hands to an
+  app's function,** until that function is done: an answer, a list that comes with
+  an event, a message from outside. It doesn't hold what an app's function made.
+  Nothing else holds such a new value, and Roc 0.1.0 gives a wrong result when a
+  function uses it twice ([Compiler Limitations](../design.md#compiler-limitations)).
 - **No earlier copy is kept to find a change.** States and cells do not keep
   the previous value for equality pruning, because that copy would be a
   second holder and every write would copy what it changes. What changed

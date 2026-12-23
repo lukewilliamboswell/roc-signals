@@ -2114,7 +2114,14 @@ Core := [].{
 
 		## Classify the whole typed result, for example an HTTP status as an error.
 		map : Ask(a, e), (Try(a, e) -> Try(b, f)) -> Ask(b, f)
-		map = |{ request, read }, f| { request, read: |raw_result| f(read(raw_result)) }
+		map = |{ request, read }, f| {
+			request,
+			read: |raw_result| {
+				answer = read(raw_result)
+				holder = [answer]
+				kept_until(holder, f(answer))
+			},
+		}
 
 		## The request as data, for pure tests of a plan's URL, payload and policies.
 		sent : Ask(o, e) -> Request
@@ -3196,7 +3203,7 @@ Core := [].{
 			},
 		},
 		policy_bits(policy),
-		handler,
+		holding(handler),
 	)
 
 	## A mounted engine instance owns its store as plain data beside its site
@@ -3601,7 +3608,7 @@ Core := [].{
 			Receive(_) => crash "contract: with_root_ingress called twice at program root ingress"
 			NoIngress => {}
 		}
-		run_handler = handler.run
+		run_handler = holding(handler).run
 		receiver = {
 			phase: if (expect_initial) AwaitingInitial else LaterOnly,
 			run: |env, phase, record, handles| {
@@ -7364,6 +7371,26 @@ store_settle = |block, shelf, before, out, tx, ingress| match out {
 	_ => crash "internal: fire must hand the environment back"
 }
 
+## A handler of values that arrive in an event of the platform, such as a list of
+## dropped files, which holds each one while the app's function runs (`kept_until`).
+holding : Core.HandlerOf(ctx, p) -> Core.HandlerOf(ctx, p)
+holding = |{ run }| {
+	run: |env, payload, site| {
+		holder = [payload]
+		kept_until(holder, run(env, payload, site))
+	},
+}
+
+## What an app's function made of a value that has just arrived, and which `holder`
+## held until then. Nothing else holds such a value, so a function that uses it twice
+## would get a wrong result. The holder is a list, because its length is asked for
+## here, after the function. Nothing is captured, so the environment, which the function
+## writes, keeps its only holder.
+## TODO compiler: give the value away once this is fixed (design.md, compiler
+## limitations: "a call that gets one value twice").
+kept_until : List(a), b -> b
+kept_until = |holder, made| if (holder.is_empty()) crash "internal: Core.kept_until: the list that holds the value is empty" else made
+
 ## The halves of a pair of store cells, for the generated lenses.
 pair_first : (a, b) -> a
 pair_first = |(a, _)| a
@@ -10833,7 +10860,11 @@ held_reaction : Core.Reaction(ctx, a, Try(output, error)) -> Core.Reaction(ctx, 
 held_reaction = |reaction| {
 	run = reaction.run
 	{
-		run: |env, held, result, site| run(env, held.value, (held.read)(result), site),
+		run: |env, held, result, site| {
+			answer = (held.read)(result)
+			holder = [answer]
+			kept_until(holder, run(env, held.value, answer, site))
+		},
 		progress: match reaction.progress {
 			NoUpdates => NoUpdates
 			Reporting(report) => Reporting({ every_ms: report.every_ms, run: |env, held, frame, site| (report.run)(env, held.value, frame, site) })
@@ -12297,7 +12328,20 @@ resource_site = |input, cfg, body| {
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
 				(block, t2) = mount_block(In.{ outer: env, value: (cfg.value)(l) }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, t1)
 				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), eff_mask(input))
-				rc = { input, pending: cfg.pending, plan: planned, resolve: |value, held, at, raw_result| resolve(value, held.value, at, (held.read)(raw_result)), update: held_update, value: cfg.value, path: args.path, depth }
+				rc = {
+					input,
+					pending: cfg.pending,
+					plan: planned,
+					resolve: |value, held, at, raw_result| {
+						answer = (held.read)(raw_result)
+						holder = [answer]
+						kept_until(holder, resolve(value, held.value, at, answer))
+					},
+					update: held_update,
+					value: cfg.value,
+					path: args.path,
+					depth,
+				}
 				(resource_inst(rc, Box.box(a), Box.box(l), owned, block, Settled), reads, acts_on(t2, Sig.mask_or(args.over, eff_mask(input))))
 			},
 		),
