@@ -64,7 +64,7 @@ function cli(test, overrides = {}) {
     "--build-log", path.join(test.directory, "build.log"), "--check-log", path.join(test.directory, "check.log"),
     "--member-entry", "entry.roc", "--compiler-version", overrides.compilerVersion ?? "unit-test", "--build-cwd", test.directory, "--build-batch-ns", "42", "--check-batch-ns", "7",
     "--requested", overrides.requested ?? "speed",
-    "--build-command", "roc", "build", ...(overrides.covered ? ["--fuzz"] : []), `--opt=${overrides.optimizer ?? "speed"}`, ...(overrides.cacheFlags ?? []), "--timings", entry, `--output=${test.binary}`, ...(overrides.compilerFlags ?? []),
+    "--build-command", "roc", "build", ...(overrides.covered ? ["--fuzz"] : []), `--opt=${overrides.optimizer ?? "speed"}`, ...(overrides.lowering ?? ((overrides.optimizer ?? "speed") === "speed" ? ["--specialize=yes"] : [])), ...(overrides.cacheFlags ?? []), "--timings", entry, `--output=${test.binary}`, ...(overrides.compilerFlags ?? []),
   ], { encoding: "utf8" });
 }
 try {
@@ -197,7 +197,25 @@ try {
     const result = cli(fixture({ profile }), { requested, optimizer });
     assert.equal(result.status, expected, result.stderr); checks++;
   }
-  // The smoke build's flags are exactly the plain profile's: an added
+  // A general speed build passes only where the run asked for one, and its
+  // report says so in its profile, so it never stands for a specialized one.
+  const generalProfile = "fixed-examples-plain-speed-specialize-no", noSpecialize = ["--specialize=no"];
+  for (const [profile, requested, lowering, expected] of [
+    [generalProfile, "speed-specialize-no", noSpecialize, 0],
+    [generalProfile, "speed-specialize-no", [], 1],
+    [generalProfile, "speed", noSpecialize, 1],
+    ["fixed-examples-plain", "speed-specialize-no", noSpecialize, 1],
+    ["fixed-examples-plain", "speed", noSpecialize, 1],
+    ["fixed-examples-plain", "speed", [], 1],
+  ]) {
+    const test = fixture({ profile }), result = cli(test, { requested, lowering });
+    assert.equal(result.status, expected, result.stderr); checks++;
+    if (expected === 0) {
+      assert.equal(JSON.parse(fs.readFileSync(path.join(test.directory, "validation.json"))).build.lowering, "speed-specialize-no");
+      assert.match(result.stdout, /--opt=speed --specialize=no/);
+    }
+  }
+  // The smoke build's flags are exactly the ones its run asked for: an added
   // lowering flag is refused on every compiler and every suite.
   for (const [overrides, status] of [
     [{ entry: "fuzz/suites/FuzzRendering.roc" }, 0],

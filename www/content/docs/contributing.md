@@ -865,7 +865,7 @@ standalone builds use their own app as the suite root.
 
 | Suite | Members |
 |---|---|
-| `fuzz/suites/FuzzRendering.roc` | `structure`, `dom`, `markup` |
+| `fuzz/suites/FuzzRendering.roc` | `dom`, `markup` |
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges`, `selectable-table`, `selection-gestures` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
@@ -880,7 +880,18 @@ ship in the examples archive.
 A new target joins an existing suite rather than adding a root: each root is
 one more compile of the engine package in every `check`, `fuzz-smoke` and CI
 shard. Pick a light suite; `fuzz/suites/FuzzRendering.roc` and `fuzz/suites/FuzzLifecycle.roc` carry
-the engine-driving targets and are the slowest to build.
+engine-driving targets and are among the slowest to build.
+
+`structure` is a suite by itself, built at speed with `--specialize=no`
+(`Targets.chosen_lowerings`). A specialized build makes a copy of the engine's mount and
+refresh code for each of the ten contexts its pages nest in. With `dom` and
+`markup` beside it that build took 14 to 15 GB, and later ones ended with CI's
+runner shut down, probably for want of memory. Its report carries the profile
+`fixed-examples-plain-speed-specialize-no`, so it never stands for a specialized
+build. Generated pages are therefore not covered in a specialized build. Apps on
+Roc 0.1.0 ship with `--specialize=no`, because a specialized build can write
+the wrong cell (`specialized-wrong-write` in roc-native-macos's
+`UPSTREAM_COMPILER_BUGS.md`).
 
 `fuzz/suites/FuzzScaling.roc` is a root of its own because it is built more
 than once. Its members are allocation-scaling gates: mounting n and 4n rows

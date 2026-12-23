@@ -163,16 +163,20 @@ async function main(argv) {
   let options;
   try {
     options = argsOf(argv);
-    need(options.requested === "speed" || options.requested === "dev", "a smoke build is requested at speed or dev");
-    const optimizer = effectiveProfile({ compiler: options["compiler-version"], target: "native-fuzz", requested: options.requested });
-    const profile = optimizer === "speed" ? "fixed-examples-plain" : `fixed-examples-plain-${optimizer}`;
+    need(["speed", "speed-specialize-no", "dev"].includes(options.requested), "a smoke build is requested at speed, general or specialized, or dev");
+    const general = options.requested === "speed-specialize-no";
+    const optimizer = effectiveProfile({ compiler: options["compiler-version"], target: "native-fuzz", requested: general ? "speed" : options.requested });
+    // Only a speed build has a choice: the others are general by themselves.
+    const lowering = optimizer === "speed" ? [`--specialize=${general ? "no" : "yes"}`] : [];
+    const label = general && optimizer === "speed" ? "speed-specialize-no" : optimizer;
+    const profile = label === "speed" ? "fixed-examples-plain" : `fixed-examples-plain-${label}`;
     need(options.profile === profile, "the smoke facade requires the actual plain fixed profile");
     need(options["build-exit"] === "0", `compiler/linker exited ${options["build-exit"]}`);
     const binary = path.resolve(options.binary), cwd = path.resolve(options["build-cwd"]);
     const cacheFlags = buildCache(options["compiler-version"]).flags;
-    const entry = options.buildCommand[4 + cacheFlags.length];
-    const output = options.buildCommand[5 + cacheFlags.length];
-    const expected = ["build", `--opt=${optimizer}`, ...cacheFlags, "--timings", entry, output];
+    const entry = options.buildCommand[4 + lowering.length + cacheFlags.length];
+    const output = options.buildCommand[5 + lowering.length + cacheFlags.length];
+    const expected = ["build", `--opt=${optimizer}`, ...lowering, ...cacheFlags, "--timings", entry, output];
     need(options.buildCommand.length === expected.length + 1 && isDeepStrictEqual(options.buildCommand.slice(1), expected), "unexpected smoke compiler flags");
     need(typeof output === "string" && output.startsWith("--output=") && path.resolve(cwd, output.slice(9)) === binary, "smoke output path mismatch");
     need(typeof entry === "string" && entry.endsWith(".roc") && !path.isAbsolute(entry) && path.resolve(cwd, entry).startsWith(cwd + path.sep), "missing relative target entry");
@@ -182,11 +186,11 @@ async function main(argv) {
     need(Number.isInteger(checkExit), "invalid check exit status");
     const result = await validateReport({ reportDir: options["report-dir"], target: options.target, profile: options.profile, binary, exitCode: checkExit });
     const { semantics: _semantics, ...summary } = result;
-    summary.build = { instrumentation: false, optimizer, command: options.buildCommand, cwd, compiler_version: options["compiler-version"], entry_sha256: await hashFile(path.join(cwd, entry)), member_entry: memberEntry, member_entry_sha256: await hashFile(path.join(cwd, memberEntry)), log_sha256: await hashFile(options["build-log"]), check_log_sha256: await hashFile(options["check-log"]), build_batch_ns: integer(BigInt(options["build-batch-ns"]), "build batch duration").toString(), check_batch_ns: integer(BigInt(options["check-batch-ns"]), "check batch duration").toString() };
+    summary.build = { instrumentation: false, optimizer, lowering: label, command: options.buildCommand, cwd, compiler_version: options["compiler-version"], entry_sha256: await hashFile(path.join(cwd, entry)), member_entry: memberEntry, member_entry_sha256: await hashFile(path.join(cwd, memberEntry)), log_sha256: await hashFile(options["build-log"]), check_log_sha256: await hashFile(options["check-log"]), build_batch_ns: integer(BigInt(options["build-batch-ns"]), "build batch duration").toString(), check_batch_ns: integer(BigInt(options["check-batch-ns"]), "check batch duration").toString() };
     // This records the known entry and command, not a discovered dependency
     // graph or executable cache. Final matched proofs supply frozen manifests.
     fs.writeFileSync(path.join(path.dirname(path.resolve(options["report-dir"])), "validation.json"), stringify(summary) + "\n");
-    console.log(`${options.target}: ${result.fixed_examples} fixed examples passed (plain --opt=${optimizer})`);
+    console.log(`${options.target}: ${result.fixed_examples} fixed examples passed (plain ${[`--opt=${optimizer}`, ...lowering].join(" ")})`);
   } catch (error) {
     const failure = { passed: false, error: String(error.message ?? error) };
     if (options?.["report-dir"]) fs.writeFileSync(path.join(path.dirname(path.resolve(options["report-dir"])), "validation.json"), stringify(failure) + "\n");

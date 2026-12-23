@@ -33,7 +33,7 @@ Targets := [].{
 		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "turns", main: "fuzz/turns/main.roc", property: "fuzz/turns/FuzzTurnsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
-		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
+		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/structure/main.roc" },
 		{ name: "block-readers", main: "fuzz/block-readers/main.roc", property: "fuzz/block-readers/FuzzBlockReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "edited-fields", main: "fuzz/edited-fields/main.roc", property: "fuzz/edited-fields/FuzzEditedFieldsProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
@@ -104,6 +104,27 @@ Targets := [].{
 		{ name: "million-row-explorer-aggregates", main: "examples/million-row-explorer/fuzz-aggregates.roc", property: "examples/million-row-explorer/FuzzMillionRowExplorerAggregatesProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
 	]
 
+	## How a suite is lowered when it is built at speed: `Specialized`, which
+	## is what the compiler does by itself, or `General`, the `--specialize=no`
+	## that an app ships with. A development or size build is always general.
+	Lowering : [Specialized, General]
+
+	Suite : { main : Str, lowering : Lowering }
+
+	## The suites whose lowering is chosen. Every other suite is `Specialized`.
+	## `contributing.md` ("What runs where") says why, and what is then not
+	## covered.
+	chosen_lowerings : List(Suite)
+	chosen_lowerings = [
+		{ main: "fuzz/structure/main.roc", lowering: General },
+	]
+
+	lowering_of : List(Suite), Str -> Lowering
+	lowering_of = |chosen, main| match chosen.find_first(|suite| suite.main == main) {
+		Ok(suite) => suite.lowering
+		Err(_) => Specialized
+	}
+
 	## One compiler job for each selected suite, in first-member order. Members
 	## keep their own inventory, reports and accounting; only the build is shared.
 	suite_builds : List(Fuzz) -> List(Fuzz)
@@ -172,11 +193,27 @@ Targets := [].{
 	fuzz_opt : SpecSuite.Options -> Str
 	fuzz_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-fuzz", requested: o.fuzz_opt })
 
-	fuzz_profile : SpecSuite.Options -> Str
-	fuzz_profile = |o| if Targets.fuzz_opt(o) == "speed" {
-		"fixed-examples-plain"
-	} else {
-		"fixed-examples-plain-${Targets.fuzz_opt(o)}"
+	## A suite's own build, by the label `Scaling.lowerings` gives it, and the
+	## flags that select it.
+	fuzz_build : SpecSuite.Options, Str -> Scaling.Lowering
+	fuzz_build = |o, main| Targets.build_of(Targets.fuzz_opt(o), Targets.lowering_of(Targets.chosen_lowerings, main))
+
+	build_of : Str, Lowering -> Scaling.Lowering
+	build_of = |opt, lowering| {
+		label = if (opt == "speed" and lowering == General) "speed-specialize-no" else opt
+		Scaling.lowerings.find_first(|build| build.label == label) ?? crash "no lowering is named ${label}"
+	}
+
+	## The profile a report carries. It names the build, so a report never
+	## stands for another one.
+	fuzz_profile : SpecSuite.Options, Str -> Str
+	fuzz_profile = |o, main| {
+		{ label, .. } = Targets.fuzz_build(o, main)
+		if label == "speed" {
+			"fixed-examples-plain"
+		} else {
+			"fixed-examples-plain-${label}"
+		}
 	}
 
 	fuzz_notice! : SpecSuite.Options => {}
@@ -314,7 +351,7 @@ Targets := [].{
 		var $jobs = []
 		for suite in suites {
 			SpecSuite.fresh_dir!("${o.build_dir}/fuzz-suites/${suite.name}")?
-			$jobs = $jobs.append({ program: o.compiler, args: ["build", "--fuzz", "--opt=${Targets.fuzz_opt(o)}", "--timings", suite.main, "--output=${Targets.exe_of(o, suite)}"], cwd: o.root })
+			$jobs = $jobs.append({ program: o.compiler, args: ["build", "--fuzz"].concat(Targets.fuzz_build(o, suite.main).flags).concat(["--timings", suite.main, "--output=${Targets.exe_of(o, suite)}"]), cwd: o.root })
 		}
 		raw_results = Proc.parallel!($jobs, Proc.compiler_jobs!(FuzzTarget)?)?
 		results = Targets.check_suite_builds!(o, suites, raw_results, False)?
@@ -372,7 +409,7 @@ Targets := [].{
 	## from covered build_fuzz_all!; it never supplies a campaign.
 	smoke_build_job : SpecSuite.Options, Fuzz -> Proc.Job
 	smoke_build_job = |o, t| {
-		args = ["build", "--opt=${Targets.fuzz_opt(o)}"].concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"])
+		args = ["build"].concat(Targets.fuzz_build(o, t.suite).flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"])
 		{ program: o.compiler, args, cwd: o.root }
 	}
 
@@ -387,6 +424,10 @@ Targets := [].{
 		suites = Targets.suite_builds(fuzzes)
 		for suite in suites {
 			SpecSuite.fresh_dir!("${o.build_dir}/fuzz-smoke-suites/${suite.name}")?
+			own = Targets.fuzz_build(o, suite.main)
+			if own.label == "speed-specialize-no" {
+				Proc.note!("== fuzz-smoke ${suite.main}: ${Str.join_with(own.flags, " ")}, so no result of it is for a specialized build")
+			}
 		}
 		build_start = Monotonic.now!()
 		raw_suites = Proc.parallel!(suites.map(|suite| Targets.smoke_build_job(o, suite)), Proc.compiler_jobs!(FuzzTarget)?)?
@@ -431,7 +472,7 @@ Targets := [].{
 		{ outcomes: unbuilt, ready, elapsed: build_elapsed } = Targets.smoke_builds!(o, fuzzes)?
 		check_start = Monotonic.now!()
 		checked = Proc.parallel!(
-			ready.map(|target| { program: Targets.smoke_exe_of(o, target), args: ["--target=${target.name}", "check", "--timeout=1800", "--profile=${Targets.fuzz_profile(o)}", "--report-dir=${o.build_dir}/fuzz-smoke/${target.name}/report"], cwd: "${o.build_dir}/fuzz-smoke/${target.name}" }),
+			ready.map(|target| { program: Targets.smoke_exe_of(o, target), args: ["--target=${target.name}", "check", "--timeout=1800", "--profile=${Targets.fuzz_profile(o, target.suite)}", "--report-dir=${o.build_dir}/fuzz-smoke/${target.name}/report"], cwd: "${o.build_dir}/fuzz-smoke/${target.name}" }),
 			Proc.cpus!(),
 		)?
 		check_elapsed = check_start.elapsed!()
@@ -445,9 +486,10 @@ Targets := [].{
 			# A scaling gate a known compiler defect fails in this build is
 			# judged against that defect (`Scaling.judge_check`) rather than
 			# held to a clean report.
-			known = Scaling.expected_for_member(Scaling.known_defects, { compiler: o.nightly, suite: outcome.target.suite, lowering: Targets.fuzz_opt(o), member: outcome.target.name })
+			own = Targets.fuzz_build(o, outcome.target.suite).label
+			known = Scaling.expected_for_member(Scaling.known_defects, { compiler: o.nightly, suite: outcome.target.suite, lowering: own, member: outcome.target.name })
 			if !known.is_empty() {
-				verdict = Targets.judge_known!(outcome.target.name, "${Targets.fuzz_opt(o)}, ${o.nightly}", outcome.code, "${dir}/report", known)?
+				verdict = Targets.judge_known!(outcome.target.name, "${own}, ${o.nightly}", outcome.code, "${dir}/report", known)?
 				$known = $known.append({ name: outcome.target.name, problems: verdict })
 			} else {
 				$judges = $judges.append({
@@ -461,9 +503,9 @@ Targets := [].{
 						"--member-entry",
 						outcome.target.property,
 						"--profile",
-						Targets.fuzz_profile(o),
+						Targets.fuzz_profile(o, outcome.target.suite),
 						"--requested",
-						o.fuzz_opt,
+						Targets.build_of(o.fuzz_opt, Targets.lowering_of(Targets.chosen_lowerings, outcome.target.suite)).label,
 						"--binary",
 						Targets.smoke_exe_of(o, outcome.target),
 						"--build-exit",
@@ -494,7 +536,7 @@ Targets := [].{
 		for outcome in List.map2(ready.drop_if(|t| $known.any(|k| k.name == t.name)), judged, |target, result| { target, code: result.code, output: result.output }) {
 			$outcomes = $outcomes.append({ name: outcome.target.name, problems: if (outcome.code == 0) [] else ["fuzz smoke ${outcome.target.name}: ${outcome.output.trim()}; see ${o.build_dir}/fuzz-smoke/${outcome.target.name}"] })
 		}
-		mounted = Targets.mount_problems!(ready.map(|target| { name: target.name, label: Targets.fuzz_opt(o), report: "${o.build_dir}/fuzz-smoke/${target.name}/report" }), o.nightly)
+		mounted = Targets.mount_problems!(ready.map(|target| { name: target.name, label: Targets.fuzz_build(o, target.suite).label, report: "${o.build_dir}/fuzz-smoke/${target.name}/report" }), o.nightly)
 		lowered = Targets.lowered_replays!(o, fuzzes)?.concat(mounted)
 		Ok($outcomes.map(|outcome| { ..outcome, problems: outcome.problems.concat(lowered.keep_if(|l| l.name == outcome.name).map(|l| l.problems).join()) }))
 	}
@@ -986,6 +1028,14 @@ expect {
 	]
 	Targets.suite_builds(members).map(|suite| suite.main) == ["One.roc", "Two.roc"]
 }
+
+## A chosen lowering is of a registered suite, and changes a speed build only.
+expect Targets.chosen_lowerings.all(|suite| Targets.fuzz_targets.any(|member| member.suite == suite.main))
+expect Targets.lowering_of([{ main: "One.roc", lowering: General }], "One.roc") == General
+expect Targets.lowering_of([{ main: "One.roc", lowering: General }], "Two.roc") == Specialized
+expect Targets.build_of("speed", General) == { label: "speed-specialize-no", flags: ["--opt=speed", "--specialize=no"] }
+expect Targets.build_of("speed", Specialized) == { label: "speed", flags: ["--opt=speed", "--specialize=yes"] }
+expect Targets.build_of("dev", General) == { label: "dev", flags: ["--opt=dev"] }
 
 ## Only real package manifests bypass app discovery, never an app with that name.
 expect !Targets.is_target("fuzz/dom/fuzz-package.roc", "## Private members\npackage [Property] { star: platform \"release\" }\n")
