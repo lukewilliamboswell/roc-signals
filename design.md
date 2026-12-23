@@ -4770,8 +4770,8 @@ know nothing of the platform.
   engine work counts in Chrome at two table sizes.
 - **Scaling workloads** (`fuzz/suites/EngineBench.roc`, the local
   `scaling` task, never CI) are the other half of each scaling gate:
-  roc-star `bench` workloads that sweep the same turn over sizes a factor
-  of 16 apart and fit its retired instructions against the class the
+  roc-star `bench` workloads that sweep the same turn over sizes at least
+  a factor of 4 apart and fit its retired instructions against the class the
   complexity budget states (`max_growth`), in every lowering. Bytes catch
   a copy and miss a scan that allocates nothing; instructions catch the
   scan and miss a copy, which `memcpy` makes cheaply; so a gate has both.

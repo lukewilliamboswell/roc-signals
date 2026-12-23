@@ -186,7 +186,9 @@ EngineTurn := [].{
 		Fuzz.keep
 	}
 
-	## The sizes a workload sweeps by default: a factor of 16, doubling.
+	## The sizes a workload sweeps by default: a factor of 4, doubling. Each
+	## run mounts the page again, which costs thousands of times the turn, so
+	## the largest is no larger than a scan of the rows needs to show.
 	## Each is a multiple of 768, the rows a table view's ordered keys hold
 	## per chunk when built whole (three quarters of the engine's 1,024), so
 	## the chunk a turn writes holds the same entries at every size. A cost
@@ -194,7 +196,7 @@ EngineTurn := [].{
 	## then the same at every size rather than following T mod 768 and
 	## reading as growth in T.
 	sizes : List(U64)
-	sizes = [1536, 3072, 6144, 12288, 24576]
+	sizes = [1536, 3072, 6144]
 
 	## A `bench` workload of one turn on a page `setup` mounts at each size.
 	## The mounted page is handed to the turn uniquely held

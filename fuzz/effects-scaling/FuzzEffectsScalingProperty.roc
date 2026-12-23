@@ -382,11 +382,11 @@ fuzz_target = Fuzz.target_with!({
 	show: Str.inspect,
 })
 
-## The sizes a workload sweeps: a factor of 16, doubling.
+## The sizes a workload sweeps.
 sizes : Axis -> List(U64)
 sizes = |axis| match axis {
 	Flight | Watched | Latest | Adopted => [128, 256, 512, 1024, 2048]
-	Sites => [1536, 3072, 6144, 12288, 24576]
+	Sites => EngineTurn.sizes
 }
 
 ## The ceiling of each turn's retired instructions, from the budget.

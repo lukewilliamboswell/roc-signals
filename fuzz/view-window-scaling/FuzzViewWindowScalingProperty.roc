@@ -38,8 +38,8 @@ import harness.EngineTurn
 ## linear in the chunks, not in the rows, and is the one a scroll makes.
 ##
 ## The workloads fit retired instructions: a window change over T from
-## 1,536 to 24,576 against `Constant` (the chunk count the position is
-## found by, 2 to 32 here, is a pass of a few instructions per chunk beside
+## 1,536 to 6,144 against `Constant` (the chunk count the position is
+## found by, 2 to 8 here, is a pass of a few instructions per chunk beside
 ## the thousands a drawn row costs; a pass over the rows of the table is
 ## not), a move against `Logarithmic` (the binary search of the chunks a
 ## keyed write makes), and a window change over W from 64 to 1,024 against

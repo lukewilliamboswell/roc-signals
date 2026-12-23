@@ -31,7 +31,7 @@ import harness.EngineTurn
 ## of a drawn row, no more retained and at most a fixed 64 more bytes
 ## requested; releasing the earlier rows requests nothing. The workloads
 ## fit retired instructions against `Linear` over J from 128 to 2,048, and
-## against `Constant` over T from 1,536 to 24,576.
+## against `Constant` over T from 1,536 to 6,144.
 Op : [AfterManyJ, AfterManyT, AfterOne]
 
 Input : { op : Op, size : U64 }

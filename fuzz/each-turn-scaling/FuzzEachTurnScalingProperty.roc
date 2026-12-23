@@ -34,7 +34,7 @@ import harness.EngineTurn
 ## that grows with them, and the cell's list and the columns are written
 ## in place. The reverse's bytes stay below five times (linear: its moves
 ## and the plan's steps). The workloads fit its
-## retired instructions over L from 1,536 to 24,576 against `Linear` (the
+## retired instructions over L from 1,536 to 6,144 against `Linear` (the
 ## comparison), and the reverse against `NLogN`, the bound of the plan's
 ## longest increasing run, though its swapped ends are linear.
 Op : [Append, Change, Swap, Remove, Reverse]

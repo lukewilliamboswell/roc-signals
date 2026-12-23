@@ -24,7 +24,7 @@ import harness.EngineTurn
 ## holds when built whole, so the chunk written is the same at every size;
 ## see `EngineTurn.sizes`): the same commands, no more retained, and at
 ## most a fixed 64 more bytes requested. The workloads fit its retired
-## instructions over T from 1,536 to 24,576 against a `Logarithmic` ceiling
+## instructions over T from 1,536 to 6,144 against a `Logarithmic` ceiling
 ## (the binary search of the chunks). Where a compiler copies the table's
 ## rows or the keys' chunk list on such a write (design.md's compiler
 ## limitations), `Scaling.known_defects` names the build, and the

@@ -175,10 +175,13 @@ lowering! = |o, { label, flags }, { smoke, names }| {
 	Ok({ problems: $problems, rows: $rows })
 }
 
-## Run one `bench` workload, keeping its report under `out`.
+## Run one `bench` workload, keeping its report under `out`. Every run mounts
+## its page again, and a turn retires nearly the same instructions in each, so
+## three runs a size tell its growth. Sampling the CPU for functions would mount
+## the page hundreds of times.
 bench! : SpecSuite.Options, Str, Str, Str => Try({ code : I32, output : Str }, _)
 bench! = |o, exe, workload, out| {
-	ran = Proc.merged!({ program: exe, args: ["bench", workload, "--fail-on=max-growth,super-linear", "--min-runs=10", "--max-runs=50", "--min-time=0.05", "--time=0.5", "--cpu-time=0.25", "--source-dir=${o.root}", "--output=${out}"], cwd: o.root })?
+	ran = Proc.merged!({ program: exe, args: ["bench", workload, "--fail-on=max-growth,super-linear", "--min-runs=3", "--max-runs=3", "--min-time=0", "--time=10", "--no-cpu", "--source-dir=${o.root}", "--output=${out}"], cwd: o.root })?
 	output = Str.from_utf8_lossy(ran.stdout)
 	Path.write_utf8!(Path.utf8("${out}/bench.log"), output)?
 	Ok({ code: ran.code, output })

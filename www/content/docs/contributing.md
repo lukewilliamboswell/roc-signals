@@ -1195,8 +1195,8 @@ regressions:
   `fuzz/suites/FuzzScaling.roc`, so `fuzz-smoke` replays it in CI in its
   own profile and in the four lowerings of `Targets.lowered_suites`.
 - **`bench` workloads** (`EngineTurn.workload`, roc-star's `Bench.in_place`),
-  which sweep the turn over sizes a factor of 16 apart
-  (`EngineTurn.sizes`) and fit its retired instructions against the
+  which sweep the turn over sizes a factor of 4 apart
+  (`EngineTurn.sizes`), three runs a size, and fit its retired instructions against the
   workload's declared `max_growth`. They catch a scan that allocates
   nothing, which no byte count sees, but miss a copy: `memcpy` moves a
   whole table in fewer instructions than the turn's fixed cost. They live
@@ -1211,8 +1211,7 @@ enforce. A turn's instructions drift by a few percent with the allocator's
 heap, from run to run and case to case, so a workload that fails is
 measured once more and fails the task only if it fails again: a
 regression repeats. It ends with a table of every workload's growth for a pull
-request; `bench`'s reports, with the functions that grow and the sites
-that copy, stay under `.build/scaling/<lowering>/bench/`. `--smoke` runs
+request; `bench`'s reports, with the sites that copy, stay under `.build/scaling/<lowering>/bench/`. `--smoke` runs
 the properties only, `--lowering size` one lowering, and naming gates
 runs those. A full run takes a few minutes per compiler.
 

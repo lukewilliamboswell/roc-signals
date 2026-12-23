@@ -17,7 +17,7 @@ import harness.EngineTurn
 ## pass goes over to find them, which follow neither the width of a block
 ## (`CellFlat`, `FanOut`) nor that of a row's template (`RowItem`,
 ## `RowCell`), as long as either is wide enough to have an index. The
-## workloads fit its retired instructions over sizes a factor of 16 apart
+## workloads fit its retired instructions over sizes a factor of 4 apart
 ## against the class the budget states.
 ##
 ## Beside unrelated work, n is that work's size and the turn's cost must not
