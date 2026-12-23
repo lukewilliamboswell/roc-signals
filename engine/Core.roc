@@ -7104,6 +7104,17 @@ shown_fact = |tx, node, hole, property, value| {
 	{ ..tx, observations: { echo: tx.observations.echo, shown: tx.observations.shown.append(SetShown({ node, hole, property, value })), shown_nodes } }
 }
 
+## The shown column after the changes from `start` on, which are all of the row
+## in slot `si`. Most passes show nothing, and then the column isn't written.
+row_shown_since : List(ShownMap), U64, U64, Tx -> List(ShownMap)
+row_shown_since = |shown, si, start, tx| {
+	if start >= tx.observations.shown.len() {
+		return shown
+	}
+	{ list, prev } = shown.replace(si, shown_empty) ?? crash "internal: Core.row_shown_since: column"
+	list.set(si, shown_since(prev, start, tx)) ?? crash "internal: Core.row_shown_since: column"
+}
+
 shown_since : ShownMap, U64, Tx -> ShownMap
 shown_since = |shown, start, tx| {
 	var $shown = shown
@@ -7150,8 +7161,7 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match echo_of(handler,
 		node = rnodes.get(si) ?? crash "internal: Core.row_echo: paired row node"
 		start = tx.observations.shown.len()
 		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, echo.value)
-		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.row_echo: shown column"
-		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.row_echo: shown column"
+		shown2 = row_shown_since(shown, si, start, t2)
 		dirty2 = if !Sig.any_bit(pend.get(si) ?? Sig.empty) {
 			dirty.append(slot)
 		} else {
@@ -7930,8 +7940,7 @@ settle = |cfg, cols, env, pass, tx| {
 			$tested = $tested + $j
 			$kids = kl.set(si, $rk) ?? crash "internal: Core.settle: kids"
 		}
-		{ list: maps, prev: row_shown } = $shown.replace(si, shown_empty) ?? crash "internal: Core.settle: shown column"
-		$shown = maps.set(si, shown_since(row_shown, start, $tx)) ?? crash "internal: Core.settle: shown column"
+		$shown = row_shown_since($shown, si, start, $tx)
 		$tx = probe_note($tx, Left)
 	}
 	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, bump(count_evals($tx, $evals), w_readers_tested, $tested))
@@ -8091,8 +8100,7 @@ each_fire_kid = |cols, row_env, si, path, pos, h, payload, tx| {
 		t2 = probe_note(probe_note(t3, Left), Left)
 		kids2 = kl.set(si, rl.set(j, k2) ?? crash "internal: Core.each_fire_kid: kid") ?? crash "internal: Core.each_fire_kid: kids"
 		(outer, m) = row_out(out)
-		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.each_fire_kid: shown column"
-		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.each_fire_kid: shown column"
+		shown2 = row_shown_since(shown, si, start, t2)
 		({ items, keys, order, free, index, lasts, kids: kids2, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown2, pending_echo, rnodes }, outer, m, t2)
 	} else {
 		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "internal: Core.each_fire_kid: kids", binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
