@@ -447,11 +447,11 @@ sorted = {
 	},
 	follow: |view, table, query| {
 		{ view: next, reordered, wrote, .. } = view.follow(table)
-		drawn = match query {
+		queried = match query {
 			Same => next.draw(table, { query: Same, window, wrote })
 			New(asked) => next.draw(table, { query: New({ keep: hides(asked), sort: |_, row| row.name }), window, wrote })
 		}
-		{ view: drawn.view, moved: reordered or query != Same }
+		{ view: queried.view, moved: reordered or query != Same }
 	},
 	keys: |view, _| view.keys(),
 }
@@ -481,11 +481,11 @@ ordered = {
 	},
 	follow: |view, table, query| {
 		{ view: next, reordered, wrote, .. } = view.follow(table, { drawn: |key| key < 5, ranged: True })
-		drawn = match query {
+		queried = match query {
 			Same => next.draw(table, { query: Same, window, wrote })
 			New(asked) => next.draw(table, { query: New(if (asked == 0) Every else Kept(hides(asked))), window, wrote })
 		}
-		{ view: drawn.view, moved: reordered or query != Same }
+		{ view: queried.view, moved: reordered or query != Same }
 	},
 	keys: |view, table| view.keys(table),
 }
@@ -768,11 +768,11 @@ page = |which| {
 	# rows, the first ones by key, and if it allows none it makes the rows
 	# that are chosen headings.
 	heard = [cells.changes.update(|n| n + 1)]
-	limited = |chosen, most| if (chosen.len_with_hidden() <= most) Err(Fits) else Ok(chosen.keys_with_hidden().sort_with(|a, b| a.order_relative_to(b)).take_first(most))
+	first_keys = |chosen, most| if (chosen.len_with_hidden() <= most) Err(Fits) else Ok(chosen.keys_with_hidden().sort_with(|a, b| a.order_relative_to(b)).take_first(most))
 	changes = |selection, bar| Runs(
 		Engine.handle_by(
 			cells.most.signal(),
-			|most, chosen| if (most == 0) heard.concat([bar(chosen.keys_with_hidden())]) else match limited(chosen, most) {
+			|most, chosen| if (most == 0) heard.concat([bar(chosen.keys_with_hidden())]) else match first_keys(chosen, most) {
 				Ok(keys) => heard.concat([selection.select(keys)])
 				Err(Fits) => heard
 			},
@@ -1096,7 +1096,7 @@ as_appkit : Kind(tb, vw) -> {}
 as_appkit = |kind| for line in appkit.split_on("\n").keep_if(|text| !text.is_empty()) {
 	match line.split_on("\t") {
 		[name, count, .. as rest] => {
-			{ table, view } = (kind.start)(numbered(number(count), no_headings))
+			{ table, view } = (kind.start)(numbered(number_in(count), no_headings))
 			blank = { chosen: [], anchor: Err(None), focus: Err(None), order: 1, stands: True }
 			var $list = { table, view, order: 1, query: 0, picks: SelectionCore.Picks.none((kind.rows_of)(table)), model: blank }
 			var $left = rest
@@ -1137,14 +1137,14 @@ ours = [
 in_order : List(U64) -> List(U64)
 in_order = |keys| keys.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
 
-number : Str -> U64
-number = |text| U64.from_str(text) ?? crash "selection-gestures: ${text} is no number"
+number_in : Str -> U64
+number_in = |text| U64.from_str(text) ?? crash "selection-gestures: ${text} is no number"
 
 appkit_act : Str -> Act
 appkit_act = |text| match text.split_on(" ") {
-	["click", row] => Send(Only(number(row)))
-	["command-click", row] => Send(Toggle(number(row)))
-	["shift-click", row] => Send(Extend(number(row)))
+	["click", row] => Send(Only(number_in(row)))
+	["command-click", row] => Send(Toggle(number_in(row)))
+	["shift-click", row] => Send(Extend(number_in(row)))
 	["down"] => go(1)
 	["up"] => go(-1)
 	["shift-down"] => stretch(1)
@@ -1152,7 +1152,7 @@ appkit_act = |text| match text.split_on(" ") {
 	["shift-option-down"] => stretch(I64.highest)
 	["shift-option-up"] => stretch(-I64.highest)
 	["select-all"] => Send(Everything)
-	["app", .. as rows] => Ask(Select(rows.map(number)))
+	["app", .. as rows] => Ask(Select(rows.map(number_in)))
 	_ => crash "selection-gestures: no act is called ${text}"
 }
 
