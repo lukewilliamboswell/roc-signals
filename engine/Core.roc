@@ -4871,6 +4871,10 @@ bump = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, pr
 count_evals : Tx, U64 -> Tx
 count_evals = |tx, n| bump(tx, w_evals, n)
 
+## What a site reads to answer `Asks` is an evaluation like any other.
+count_asked : Tx, Bool -> Tx
+count_asked = |tx, reads| if (reads) count_evals(tx, 1) else tx
+
 ## A property's allowed elements, claimed attribute and work counter live
 ## beside its index. A later row extends this table, never attribute parsing.
 property_row : U8 -> { name : Str, elements : List(Str), counter : U64 }
@@ -6394,11 +6398,15 @@ when_inst = |w0, cur0, adopted0, fresh0, block0| {
 						}
 					}
 				}
-				Asks(hit) => if Sig.intersects(hit, eff_mask(w.cond)) and (w.cond.read)(env) != cur {
-					(when_inst(w, cur, adopted, fresh, block), Done, answers_due(tx))
-				} else {
-					(b2, t2) = ask_kids(block, env, hit, tx)
-					(when_inst(w, cur, adopted, fresh, b2), Done, t2)
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(w.cond))
+					asked = count_asked(tx, reads)
+					if reads and (w.cond.read)(env) != cur {
+						(when_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, env, hit, asked)
+						(when_inst(w, cur, adopted, fresh, b2), Done, t2)
+					}
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: When, depth: w.depth, waiting: False, own: eff_mask(w.cond), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
@@ -9093,11 +9101,15 @@ switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 						}
 					}
 				}
-				Asks(hit) => if Sig.intersects(hit, eff_mask(w.sel)) and (w.sel.read)(env) != cur {
-					(switch_inst(w, cur, adopted, fresh, block), Done, answers_due(tx))
-				} else {
-					(b2, t2) = ask_kids(block, env, hit, tx)
-					(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(w.sel))
+					asked = count_asked(tx, reads)
+					if reads and (w.sel.read)(env) != cur {
+						(switch_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, env, hit, asked)
+						(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
+					}
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Switch, depth: w.depth, waiting: False, own: eff_mask(w.sel), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
@@ -9168,11 +9180,15 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 						}
 					}
 				}
-				Asks(hit) => if Sig.intersects(hit, eff_mask(w.key)) and (w.key.read)(env) != cur {
-					(remount_inst(w, cur, adopted, fresh, block), Done, answers_due(tx))
-				} else {
-					(b2, t2) = ask_kids(block, env, hit, tx)
-					(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(w.key))
+					asked = count_asked(tx, reads)
+					if reads and (w.key.read)(env) != cur {
+						(remount_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, env, hit, asked)
+						(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
+					}
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Remount, depth: w.depth, waiting: False, own: eff_mask(w.key), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
@@ -9229,11 +9245,15 @@ derive_inst = |input0, v0, block0, depth0| {
 						Miss => (derive_inst(input, v, block, depth), Pending(env, Sig.none), tx)
 					}
 				}
-				Asks(hit) => if Sig.intersects(hit, input.mask) and (input.next)(env, After(v)) != v {
-					(derive_inst(input, v, block, depth), Done, answers_due(tx))
-				} else {
-					(b2, t2) = ask_kids(block, In.{ outer: env, value: v }, hit, tx)
-					(derive_inst(input, v, b2, depth), Done, t2)
+				Asks(hit) => {
+					reads = Sig.intersects(hit, input.mask)
+					asked = count_asked(tx, reads)
+					if reads and (input.next)(env, After(v)) != v {
+						(derive_inst(input, v, block, depth), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, In.{ outer: env, value: v }, hit, asked)
+						(derive_inst(input, v, b2, depth), Done, t2)
+					}
 				}
 				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: v }, probe_note(probe_note(tx, AtSite({ kind: Derive, depth, waiting: False, own: input.mask, cap: Sig.empty })), ValueHeld(Str.inspect(v)))))
 				Dispose(remove) => {
@@ -10468,8 +10488,10 @@ effect_inst = |cfg0, last0, owned0| {
 					}
 				}
 				Asks(hit) => {
-					acts = Sig.intersects(hit, eff_mask(cfg.v)) and (cfg.v.read)(env) != last
-					(effect_inst(cfg, last, owned), Done, if (acts) answers_due(tx) else tx)
+					reads = Sig.intersects(hit, eff_mask(cfg.v))
+					asked = count_asked(tx, reads)
+					acts = reads and (cfg.v.read)(env) != last
+					(effect_inst(cfg, last, owned), Done, if (acts) answers_due(asked) else asked)
 				}
 				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(wait_ids(owned))))
 				Dispose(_) => {
@@ -10561,8 +10583,10 @@ latest_inst = |cfg0, last0, owned0| {
 					}
 				}
 				Asks(hit) => {
-					acts = Sig.intersects(hit, eff_mask(cfg.v)) and (cfg.v.read)(env) != last
-					(latest_inst(cfg, last, owned), Done, if (acts) answers_due(tx) else tx)
+					reads = Sig.intersects(hit, eff_mask(cfg.v))
+					asked = count_asked(tx, reads)
+					acts = reads and (cfg.v.read)(env) != last
+					(latest_inst(cfg, last, owned), Done, if (acts) answers_due(asked) else asked)
 				}
 				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Latest, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(wait_ids(owned))))
 				Dispose(_) => {
@@ -10870,11 +10894,15 @@ resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
 						}
 					}
 				}
-				Asks(hit) => if Sig.intersects(hit, eff_mask(rc.input)) and (rc.input.read)(env) != Box.unbox(last) {
-					(resource_inst(rc, last, l, owned, block, waits), Done, answers_due(tx))
-				} else {
-					(b2, t2) = ask_kids(block, inner(l), hit, tx)
-					(resource_inst(rc, last, l, owned, b2, waits), Done, t2)
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(rc.input))
+					asked = count_asked(tx, reads)
+					if reads and (rc.input.read)(env) != Box.unbox(last) {
+						(resource_inst(rc, last, l, owned, block, waits), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, inner(l), hit, asked)
+						(resource_inst(rc, last, l, owned, b2, waits), Done, t2)
+					}
 				}
 				Describe => (noop({}), Done, describe_block(block, inner(l), probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: is_waiting(waits), own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect((rc.value)(Box.unbox(l))))), Owns(wait_ids(owned)))))
 				Dispose(remove) => {

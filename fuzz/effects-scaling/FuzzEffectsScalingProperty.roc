@@ -368,7 +368,7 @@ watching = |size| Engine.program_store(
 ## the start and the end of the answer and at the settle, for 576 bytes. The
 ## rest is two masks and this harness's own loop.
 ## A question to the sites that no answer follows would evaluate the map again,
-## which only the bytes show: the engine does not count what a question reads.
+## and the engine counts what a question reads.
 alone! : U64 => {}
 alone! = |size| {
 	aim = |shares| {
