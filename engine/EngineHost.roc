@@ -244,21 +244,28 @@ EngineHost := [].{
 	driver : Engine.Program(st) -> Driver(st)
 	driver = Core.driver
 
-	## The driver's calls into a mounted instance. They need only the instance,
-	## so a host that makes one call for each input uses these and builds no
-	## driver for it.
+	## Deliver an event, or a service result without handles, as one turn. Like
+	## the four functions after it, this is the driver's call into a mounted
+	## instance. It needs only the instance, so a host that makes one call for
+	## each input builds no driver for it.
 	deliver_event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8))
 	deliver_event = Core.deliver_event
 
+	## Deliver an event or a service result that brings handles, as one turn.
 	deliver_handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
 	deliver_handles = Core.handle_ingress
 
+	## Deliver one occurrence that names no node to the program's root receiver.
 	deliver_ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
 	deliver_ingress = Core.deliver_ingress
 
+	## Take one of several answers that arrived together. Its handler runs now,
+	## and `settle_answers` must follow the last one before any other input.
 	collect_answer : App(st), U32, List(U8), List(Box(U64)) -> App(st)
 	collect_answer = Core.collect
 
+	## Refresh what the collected answers wrote, and hand over the commands of
+	## all of them as one batch.
 	settle_answers : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
 	settle_answers = Core.settle_collected
 
