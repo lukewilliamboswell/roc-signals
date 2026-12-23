@@ -75,6 +75,7 @@ Targets := [].{
 		{ name: "table-write-matrix", main: "fuzz/table-write-matrix/main.roc", property: "fuzz/table-write-matrix/FuzzTableWriteMatrixProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "table-walk-scaling", main: "fuzz/table-walk-scaling/main.roc", property: "fuzz/table-walk-scaling/FuzzTableWalkScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "follow-scaling", main: "fuzz/follow-scaling/main.roc", property: "fuzz/follow-scaling/FuzzFollowScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "settle-scaling", main: "fuzz/settle-scaling/main.roc", property: "fuzz/settle-scaling/FuzzSettleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
 		{ name: "oracle-scaling", main: "fuzz/oracle-scaling/main.roc", property: "fuzz/oracle-scaling/FuzzOracleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },

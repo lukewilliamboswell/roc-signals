@@ -100,12 +100,14 @@ OrderedTableCore := [].{
 			ordered.seq.slice(window).map(|key| { key, row: row_of(table, key) })
 		}
 
-		## Visit every row in order.
+		## Visit every row in order. The record counts as a holder, as in
+		## `Table.fold`.
 		fold : OrderedTable(k, v), s, (s, k, v -> s) -> s
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		fold = |ordered, init, step| {
-			table = ordered.table
-			ordered.seq.fold(init, |acc, key| step(acc, key, row_of(table, key)))
+			held = { ordered: ordered }
+			table = held.ordered.table
+			held.ordered.seq.fold(init, |acc, key| step(acc, key, row_of(table, key)))
 		}
 
 		## Every row with its key, in order.

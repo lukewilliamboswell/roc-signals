@@ -163,9 +163,17 @@ TableCore := [].{
 		}
 
 		## Walk the dictionary once in unspecified order, threading the
-		## accumulator without constructing an intermediate row list.
+		## accumulator without constructing an intermediate row list. The record
+		## counts as a holder of the rows, so a walk that starts from `table`
+		## itself writes a copy, once.
+		## TODO compiler: fold `table.rows` when a call counts each of its
+		## arguments ("a call that gets one value twice" in design.md's compiler
+		## limitations).
 		fold : Table(k, v), state, (state, k, v -> state) -> state
-		fold = |table, init, step| table.rows.fold(init, |acc, key, { row, .. }| step(acc, key, row))
+		fold = |table, init, step| {
+			held = { rows: table.rows }
+			held.rows.fold(init, |acc, key, { row, .. }| step(acc, key, row))
+		}
 
 		## Allocate one list entry per dictionary row. Its unspecified order
 		## is unsuitable as table-view identity or ordering.

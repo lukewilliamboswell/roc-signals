@@ -227,6 +227,12 @@ The toolbar attaches them, with the two kinds of whole rewrite:
 Write a table with `update`, never with a `set` of a table built from a
 reading of the cell: that copies the table.
 
+A fold may start from its own table, as `table.fold(table, |kept, key, row| …)`
+does to remove rows. It sees the rows that the table had.
+Don't do that with a plain list or dictionary. A defect of Roc 0.1.0 in builds
+that are not specialized lets `list.fold(list, …)` read what it has just written.
+Use a `for` loop there.
+
 ### Rows from outside
 
 Rows that arrive at run time (a server's answer, storage, a file) enter
