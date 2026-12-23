@@ -247,6 +247,8 @@ Sig :: [].{
 	## and the set is made when an event writes.
 	Target : [LayerAt(U64), CellAt(U64), PostAt(U64, [OfCell, OfLayer(U64)])]
 
+	## The set of what one write to `target` writes: its layer or its cell, and the
+	## post when it is an outbox.
 	written_by : Target -> Wrote
 	written_by = |target| match target {
 		LayerAt(depth) => Sig.one_layer(depth)
@@ -273,12 +275,15 @@ Sig :: [].{
 	## turn: it is made again for each turn, so it is small.
 	Cells : { cells : U64, more : List(U64) }
 
+	## No cell.
 	no_cells : Cells
 	no_cells = { cells: 0, more: [] }
 
+	## The cells of a set, without its layers and posts.
 	only_cells : Wrote -> Cells
 	only_cells = |{ cells, more, .. }| { cells, more }
 
+	## The set that names these cells and no layer.
 	of_cells : Cells -> Wrote
 	of_cells = |{ cells, more }| { lo: 0, hi: [], cells, more, posts: [] }
 

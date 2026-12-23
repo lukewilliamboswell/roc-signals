@@ -68,8 +68,10 @@ FxCore :: [].{
 	## without posts has none of it.
 	Posting(req) : [Quiet, Posting(Box(Posts(req)))]
 
+	## The held requests of the posts of a turn, as [Posting] says.
 	Posts(req) : { sent : List(U64), order : List({ outbox : U64, count : U64 }), taken : List(Taken), held : List(Held(req)) }
 
+	## Where in `held` the requests of one post start, and how many there are.
 	Taken : { outbox : U64, at : U64, count : U64 }
 
 	## A held request, and `Gone` in its place when its site gave it up.
@@ -1057,7 +1059,7 @@ expect admit_all(slots(0), [(Post, 1)]).0 == [Refused(1)]
 ## No more may wait at the bound, and nothing is dropped to make room.
 expect {
 	(_, l1) = admit_all(slots(1), [(Ask, 0), (Post, 1)])
-	entry = l1.waits.entries.get(FxCore.inner_base) ?? crash "the post waits"
+	entry = l1.waits.entries.get(FxCore.inner_base) ?? crash "internal: FxCore: the post waits"
 	entries = (0.U64).until(FxCore.max_waiting).fold(Dict.empty(), |held, at| held.insert(at, entry))
 	full = { ..l1, waits: { ..l1.waits, entries } }
 	(answer, after) = FxCore.admit(full, asked_for(Post, 2, 0))
