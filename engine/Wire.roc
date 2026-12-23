@@ -1,4 +1,5 @@
 import WireCodec
+import cbor.Cbor
 
 ## The derived payload types an app uses in worker task signatures.
 ## A task's types derive their codecs over the platform's payload format;
@@ -358,6 +359,54 @@ expect {
 		\\dict: [162, 97, 98, 2, 97, 97, 1]
 		\\count: [89, 1, 44]
 	actual == expected
+}
+
+## A text of `count` bytes.
+text_of : U64 -> Str
+text_of = |count| Str.repeat("x", count)
+
+## The output is written in pieces, and its bytes are the ones that roc-cbor
+## writes in one list, for items that end just before, at and after the end
+## of a piece and for items longer than several.
+expect [0.U64, 1, 2, 3, 4, 5, 6, 7, 8].all(
+	|shift| {
+		lengths = [shift, 243, 244, 245, 255, 256, 257, 511, 512, 513, 5000]
+		texts = lengths.map(text_of)
+		bytes = lengths.map(|count| List.repeat(7.U8, count))
+		rows = lengths.map(|count| { id: count, name: text_of(count), at: (count.to_f64() + 0.5, count.to_dec() - 0.25), big: U128.highest - count.to_u128(), low: I128.lowest, old: count % 2 == 0 })
+		WireCodec.encode(texts) == Cbor.encode(texts)
+			and WireCodec.encode(bytes) == Cbor.encode(bytes)
+			and WireCodec.encode(rows) == Cbor.encode(rows)
+			and round_trips(texts)
+			and round_trips(rows)
+	},
+)
+
+## `Bytes` is one item however long it is, between other items.
+expect [1.U64, 255, 256, 257, 70_000].all(
+	|count| {
+		value = [("before", Wire.Bytes.from_list(List.repeat(9, count))), ("after", Wire.Bytes.from_list([1]))]
+		round_trips(value) and WireCodec.encode(value) == Cbor.encode([("before", List.repeat(9.U8, count)), ("after", [1])])
+	},
+)
+
+## A key can be more than one CBOR item: a decimal is a tag and a list, and a
+## large number a tag and a byte string. They sort as roc-cbor sorts them.
+expect {
+	counts = [3.U64, 300, 1, 40, 2]
+	decimals = Dict.from_list(counts.map(|n| (n.to_dec() + 0.25, text_of(n))))
+	large = Dict.from_list(counts.map(|n| (U128.highest - n.to_u128(), { name: text_of(n), n })))
+	Ok(key_of(decimals)) == Cbor.encode_with(decimals, { key_order: Sorted }) and Ok(key_of(large)) == Cbor.encode_with(large, { key_order: Sorted })
+}
+
+## A record without its optional fields has a shorter head, also when its
+## head is in a piece before the one that its end is in.
+expect {
+	named : U64 -> Profile
+	named = |count| if (count % 3 == 0) { name: text_of(count) } else { name: text_of(count), age: 3 }
+	nested : List({ people : List(Profile), lead : Profile })
+	nested = (0.U64).until(9).map(|i| { people: [named(i), named(300 * i), named(3 * i)], lead: named(200 * i) }).collect()
+	round_trips(nested) and WireCodec.encode(nested) == Cbor.encode(nested)
 }
 
 ## Every strict prefix of a payload is refused, for every shape at once.

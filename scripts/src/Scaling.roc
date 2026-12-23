@@ -136,22 +136,6 @@ Scaling := [].{
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13725: pre-ARC ScopedGvn causes MarkupHtml.parse_source to copy quadratically under --opt=size and --opt=speed --specialize=no",
 		},
 		{
-			compiler: "nightly-2026-12-09-43f9ac8",
-			suites: ["fuzz/suites/FuzzScalingData.roc"],
-			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["wire-encode-scaling Records encode"],
-			excuses: Allocations,
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
-		},
-		{
-			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScalingData.roc"],
-			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["Records", "Tuples", "Tags", "Lists", "Dict"].map(|s| "wire-encode-scaling ${s} encode"),
-			excuses: Allocations,
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
-		},
-		{
 			compiler: "0.1.0",
 			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "speed-specialize-no"],

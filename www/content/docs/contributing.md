@@ -943,10 +943,12 @@ the 8n one below 24 times the bytes of the n one. Both are `FuzzScalingData`
 members, so the shipping `--opt=size` lowering is measured.
 `wire-encode-scaling` also holds how many allocations one more plain row
 makes, with one, five and ten fields and up to 512 rows. Under Boxy a
-derived encode of refcounted items copies its output (design.md's compiler
-limitations): `Scaling.known_defects` lists the compilers, lowerings and
-subjects (`wire-encode-scaling <shape> encode`) where it shows, the replay
-prints `XFAIL` there, and an `XPASS` flags the compiler's fix.
+derived encode of refcounted items copies the list that it appends to
+(design.md's compiler limitations). `WireCodec` writes in pieces, so that is
+one piece at most. Port JSON still copies its whole output:
+`Scaling.known_defects` lists the compilers, lowerings and subjects
+(`port-json-scaling <shape> encode`) where it shows, the replay prints
+`XFAIL` there, and an `XPASS` flags the fix.
 
 The driver builds each selected suite once, verifies its complete
 `--list-targets` inventory, then selects each member with `--target=NAME`.

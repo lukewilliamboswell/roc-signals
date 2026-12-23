@@ -12,16 +12,15 @@ import engine.WireCodec
 ## requests about 64 times. Every allocation it makes must be released when
 ## it returns, and the bytes must decode back to the value encoded.
 ##
-## A lost unique hold on the writer copies the whole output at every item
-## written, so a 1 MB payload took seconds to encode
+## A writer that appends to one list copies the whole output at every item
+## when a derived encoder hands its state on shared, as Roc 0.1.0 does in a
+## build that is not specialized
+## (https://github.com/roc-lang/roc/issues/13667): a 1 MB payload took
+## seconds to encode
 ## (https://github.com/lukewilliamboswell/roc-signals/issues/325). The
-## target is a member of `FuzzScalingData`, which `Targets.lowered_suites`
-## replays in every lowering an app may ship, `--opt=size` first. Where a
-## compiler's derived encode copies its output under Boxy
-## (https://github.com/roc-lang/roc/issues/13667, listed in design.md's
-## compiler limitations), `Scaling.known_defects` names the compiler, the
-## lowerings and the subjects (`wire-encode-scaling <shape> <step>`), so the
-## replay expects the byte rule to fail there and fails once it passes.
+## writer keeps its output in pieces for that reason. The target is a member
+## of `FuzzScalingData`, which `Targets.lowered_suites` replays in every
+## lowering an app may ship, `--opt=size` first.
 ##
 ## `PlainWrite` and `PlainRead` hold what one plain row costs to cross, and not
 ## only how a cost grows (see `most`).
@@ -81,7 +80,7 @@ measured! = |work, step, label| {
 	{ value, stats }
 }
 
-## The subject a failure names, as `Scaling.known_defects` lists it:
+## The subject a failure names, as `Scaling.known_defects` would list it:
 ## `wire-encode-scaling <shape> <step>`, from a label `<shape> of <count>`.
 subject : Str, Str -> Str
 subject = |label, step| "wire-encode-scaling ${label.split_on(" of ").first() ?? label} ${step}"
@@ -108,12 +107,13 @@ Way : [Written, Read]
 ## The most allocations that each added row may make, with one, five and ten
 ## fields. They are what a build that is not specialized makes with Roc 0.1.0,
 ## in the dearest of `--opt=dev`, `--opt=size` and the build that ships
-## (`--opt=speed --specialize=no`). A specialized build makes fewer. A write makes about six for each field: the functions that carry the
-## encoder's state, and a copy of the output for each text.
+## (`--opt=speed --specialize=no`). A specialized build makes fewer.
+## A write makes about four for each text: a copy of the last piece of the
+## output, and the encoder's state in each of its three steps.
 ## A rise is a cost that the codec added: remove it, don't raise the limit.
 most : Way -> { one : U64, five : U64, ten : U64 }
 most = |way| match way {
-	Written => { one: 13, five: 39, ten: 71 }
+	Written => { one: 9, five: 22, ten: 38 }
 	Read => { one: 3, five: 12, ten: 22 }
 }
 
