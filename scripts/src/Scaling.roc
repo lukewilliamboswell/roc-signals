@@ -221,23 +221,38 @@ Scaling := [].{
 	## the cost measured in the builds it judges, raised to a whole number: a
 	## page's lists grow with its parts, which adds a fraction to each.
 	## `turn` is not mounted: it is one more turn that writes a plain cell.
-	MountLimit : { gate : Str, part : Str, general : MountCost, specialized : MountCost }
+	MountLimit : { gate : Str, part : Str, general : Limit, specialized : Limit }
+
+	## `NotMeasured` is for a part that no build of that kind has measured. The
+	## gate prints its cost and holds it to nothing, and a run that has the gate
+	## names the part at its end. It goes when the cost is known.
+	Limit : [AtMost(MountCost), NotMeasured]
 
 	MountCost : { allocs : U64, bytes : U64 }
 
 	mount_limits : List(MountLimit)
 	mount_limits = [
-		{ gate: "mount-cost", part: "element", general: { allocs: 2, bytes: 473 }, specialized: { allocs: 0, bytes: 185 } },
-		{ gate: "mount-cost", part: "attribute", general: { allocs: 2, bytes: 297 }, specialized: { allocs: 0, bytes: 121 } },
-		{ gate: "mount-cost", part: "fixed-text", general: { allocs: 1, bytes: 457 }, specialized: { allocs: 0, bytes: 185 } },
-		{ gate: "mount-cost", part: "read-text", general: { allocs: 7, bytes: 1451 }, specialized: { allocs: 2, bytes: 907 } },
-		{ gate: "mount-cost", part: "handler", general: { allocs: 8, bytes: 788 }, specialized: { allocs: 3, bytes: 444 } },
-		{ gate: "mount-cost", part: "turn", general: { allocs: 10, bytes: 1696 }, specialized: { allocs: 1, bytes: 24 } },
-		{ gate: "row-cost", part: "row", general: { allocs: 3, bytes: 1601 }, specialized: { allocs: 1, bytes: 1105 } },
-		{ gate: "row-cost", part: "row-with-branch", general: { allocs: 5, bytes: 2382 }, specialized: { allocs: 3, bytes: 1886 } },
-		{ gate: "turn-cost", part: "turn-state", general: { allocs: 1, bytes: 296 }, specialized: { allocs: 0, bytes: 0 } },
-		{ gate: "turn-cost", part: "turn-beside", general: { allocs: 0, bytes: 0 }, specialized: { allocs: 0, bytes: 0 } },
+		{ gate: "mount-cost", part: "element", general: AtMost({ allocs: 2, bytes: 473 }), specialized: AtMost({ allocs: 0, bytes: 185 }) },
+		{ gate: "mount-cost", part: "attribute", general: AtMost({ allocs: 2, bytes: 297 }), specialized: AtMost({ allocs: 0, bytes: 121 }) },
+		{ gate: "mount-cost", part: "fixed-text", general: AtMost({ allocs: 1, bytes: 457 }), specialized: AtMost({ allocs: 0, bytes: 185 }) },
+		{ gate: "mount-cost", part: "read-text", general: AtMost({ allocs: 7, bytes: 1451 }), specialized: AtMost({ allocs: 2, bytes: 907 }) },
+		{ gate: "mount-cost", part: "handler", general: AtMost({ allocs: 8, bytes: 788 }), specialized: AtMost({ allocs: 3, bytes: 444 }) },
+		{ gate: "mount-cost", part: "turn", general: AtMost({ allocs: 10, bytes: 1696 }), specialized: AtMost({ allocs: 1, bytes: 24 }) },
+		{ gate: "row-cost", part: "row", general: AtMost({ allocs: 3, bytes: 1601 }), specialized: AtMost({ allocs: 1, bytes: 1105 }) },
+		{ gate: "row-cost", part: "row-with-branch", general: AtMost({ allocs: 5, bytes: 2382 }), specialized: AtMost({ allocs: 3, bytes: 1886 }) },
+		{ gate: "turn-cost", part: "turn-state", general: AtMost({ allocs: 1, bytes: 296 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
+		{ gate: "turn-cost", part: "turn-beside", general: AtMost({ allocs: 0, bytes: 0 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 	]
+
+	## The parts of these gates that a build is held to no limit for, as the end
+	## of a run names them.
+	not_measured : List(Str), List(MountLimit) -> List(Str)
+	not_measured = |ran, limits| limits.keep_if(|{ gate, .. }| ran.contains(gate)).map(
+		|{ gate, part, general, specialized }| {
+			line = |kind, limit| if (limit == NotMeasured) ["NOT MEASURED ${gate} ${part}: ${kind} builds are held to no limit yet; set it in Scaling.roc from the cost that such a build prints"] else []
+			line("general", general).concat(line("specialized", specialized))
+		},
+	).join()
 
 	## Judge what each part of a view costs to mount in the build `lowering`,
 	## from the `report.json` of the gate `gate`: the difference of its
@@ -254,8 +269,11 @@ Scaling := [].{
 					added = many.count - few.count
 					allocs = many.allocs.to_i64_wrap() - few.allocs.to_i64_wrap()
 					bytes = many.bytes.to_i64_wrap() - few.bytes.to_i64_wrap()
-					over = allocs > (limit.allocs * added).to_i64_wrap() or bytes > (limit.bytes * added).to_i64_wrap()
-					line = "${gate} ${part} (${build}): ${each_of(allocs, added)} allocations and ${each_of(bytes, added)} bytes each, of at most ${limit.allocs.to_str()} and ${limit.bytes.to_str()}"
+					cost = "${gate} ${part} (${build}): ${each_of(allocs, added)} allocations and ${each_of(bytes, added)} bytes each"
+					(over, line) = match limit {
+						AtMost(most) => (allocs > (most.allocs * added).to_i64_wrap() or bytes > (most.bytes * added).to_i64_wrap(), "${cost}, of at most ${most.allocs.to_str()} and ${most.bytes.to_str()}")
+						NotMeasured => (Bool.False, "${cost}, with no limit yet")
+					}
 					if over {
 						{ ..verdict, problems: verdict.problems.append(line) }
 					} else {
@@ -707,4 +725,13 @@ expect {
 expect {
 	v = Scaling.judge_mount({ gate: "turn-cost", lowering: "dev", build: "dev", report: "" })
 	v.notes.is_empty() and v.problems.len() == Scaling.mount_limits.keep_if(|limit| limit.gate == "turn-cost").len()
+}
+
+## A part without a measurement is named with the kind of build, and only when
+## its gate ran.
+expect {
+	cost = AtMost({ allocs: 1, bytes: 1 })
+	limits = [{ gate: "g", part: "held", general: cost, specialized: cost }, { gate: "g", part: "open", general: cost, specialized: NotMeasured }]
+	named = Scaling.not_measured(["f", "g"], limits)
+	named.len() == 1 and (named.first() ?? "").starts_with("NOT MEASURED g open: specialized builds") and Scaling.not_measured(["f"], limits).is_empty()
 }

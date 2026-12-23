@@ -1,4 +1,5 @@
 import Proc
+import Scaling
 import Targets
 
 ## Which registered fuzz targets a run builds and runs, and the account it
@@ -105,8 +106,8 @@ FuzzPlan := [].{
 		Elsewhere(why) => why
 	}
 
-	## Account for a run: its `SKIP` lines and accounting line, and the
-	## problems that fail it. Every registered target is run or skipped
+	## Account for a run: its `SKIP` lines and accounting line, the costs that
+	## a gate it ran holds to no limit, and the problems that fail it. Every registered target is run or skipped
 	## exactly once, every target run has exactly one outcome, and the
 	## problems are the outcomes' own followed by any the account found.
 	account : List(Targets.Fuzz), Plan, List(Outcome) -> { lines : List(Str), problems : List(Str) }
@@ -136,7 +137,7 @@ FuzzPlan := [].{
 		}
 		failed = outcomes.keep_if(|outcome| !outcome.problems.is_empty()).len()
 		passed = outcomes.len() - failed
-		lines = skip.map(|s| "SKIP ${s.name}: ${FuzzPlan.reason_text(s.reason)}").append("fuzz: ${registry.len().to_str()} targets: ${ran.to_str()} ran (${passed.to_str()} passed, ${failed.to_str()} failed), ${skipped.to_str()} skipped")
+		lines = skip.map(|s| "SKIP ${s.name}: ${FuzzPlan.reason_text(s.reason)}").append("fuzz: ${registry.len().to_str()} targets: ${ran.to_str()} ran (${passed.to_str()} passed, ${failed.to_str()} failed), ${skipped.to_str()} skipped").concat(Scaling.not_measured(run.map(|target| target.name), Scaling.mount_limits))
 		{ lines, problems: outcomes.map(|outcome| outcome.problems).join().concat($problems) }
 	}
 
