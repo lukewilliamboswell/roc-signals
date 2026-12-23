@@ -42,7 +42,7 @@ const runtimeWith = batch => {
 };
 
 // Keep ordered handles in the generic envelope; the worker body carries ranges.
-const frame = (payload, tokens = []) => [0, FX, ...word(1), 8, 0, ...word(0), ...word(tokens.length), ...tokens.flatMap(natural), ...word(payload.length), ...payload];
+const frame = (payload, tokens = []) => [0, FX, ...natural(1), 8, 0, ...word(0), ...word(tokens.length), ...tokens.flatMap(natural), ...word(payload.length), ...payload];
 const work = ({ input = [1, 2, 3], files = [], tokens = [], cancel = 1, flag = 0, prep = [], task = text("sum") } = {}) =>
   frame([...task, ...word(input.length), ...input, ...word(files.length), ...files.flat(), ...word(0), cancel, flag, ...prep], tokens);
 
@@ -79,7 +79,7 @@ const invalidName = [...word(2), 0xc3, 0x28];
 contract("an unheld Blob handle is a contract fault", work({ tokens: [0x1010001], files: [[...natural(0), ...natural(0)]] }), /unheld handle/);
 contract("a task name that is not UTF-8 is a contract fault", work({ task: invalidName }), /invalid Web service text/);
 contract("a preparation name that is not UTF-8 is a contract fault", work({ flag: 1, prep: [...invalidName, ...word(0), ...word(0)] }), /invalid Web service text/);
-contract("the retired worker FX layout is rejected", [0, legacyFx, ...word(1), 8, ...text("sum"), ...word(0), ...word(0), ...word(0), 1, 0]);
+contract("the retired worker FX layout is rejected", [0, legacyFx, ...natural(1), 8, ...text("sum"), ...word(0), ...word(0), ...word(0), 1, 0]);
 
 // onWorkerFault is the page's own observer, called just before a lost
 // job's WorkLost result is delivered: one that throws must not keep that

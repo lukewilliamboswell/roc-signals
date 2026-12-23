@@ -64,14 +64,14 @@ EngineTurn := [].{
 	## Aim a mounted page at a result for request `id` instead of a
 	## control: each turn delivers `record` (a service answer, in the
 	## envelope `Services.read_answer` reads) as the host delivers an
-	## effect result, through the driver's `event` at the effect node.
+	## effect result.
 	## The request ids a page holds in flight are `Core.fx_live(page)`.
-	result : Mounted(st), U32, List(U8) -> Mounted(st)
-	result = |mounted, id, record| with_payload({ ..mounted, node: effect_node, handler: id }, record)
+	result : Mounted(st), U64, List(U8) -> Mounted(st)
+	result = |mounted, id, record| { ..mounted, event: |page, buf, wbuf, _, _, _| EngineHost.deliver_answer(page, buf, wbuf, id, record, []) }
 
 	## Aim a mounted page at answers that arrive together: each turn collects
 	## `record` for every request of `ids`, in their order, and settles once.
-	answers : Mounted(st), List(U32), List(U8) -> Mounted(st)
+	answers : Mounted(st), List(U64), List(U8) -> Mounted(st)
 	answers = |mounted, ids, record| {
 		..mounted,
 		event: |page, buf, wbuf, _, _, _| EngineHost.settle_answers(ids.fold(page, |held, id| EngineHost.collect_answer(held, id, record, [])), buf, wbuf),
@@ -327,11 +327,6 @@ with_payload = |mounted, payload| if (payload.is_empty()) mounted else {
 	inner = mounted.event
 	{ ..mounted, event: |page, buf, wbuf, node, handler, _| inner(page, buf, wbuf, node, handler, payload) }
 }
-
-## The node id the host gives an effect result (`Core.fx_node`): the turn's
-## handler is then the request id the result answers.
-effect_node : U32
-effect_node = 4294967295
 
 ## One measured turn of a uniquely held page; the page is dropped after.
 measured! : EngineTurn.Mounted(st) => { cmds : List(U8), stats : Star.Stats }

@@ -31,12 +31,12 @@ FxCore :: [].{
 	## subscription (a result does not retire it) and whether it asked for
 	## transfer progress. A nonzero exclusive key is held until this entry
 	## leaves the table, including across adoption.
-	Live : { id : U32, path : List(U32), sub : Bool, progress : Bool, exclusive : U64 }
+	Live : { id : U64, path : List(U32), sub : Bool, progress : Bool, exclusive : U64 }
 
-	## A follow-up waiting for its turn: a refusal (an id of the request
-	## space) or a `Self` (an id of the follow-up space), the path it is
+	## A follow-up waiting for its turn: a refusal (a request's id) or a `Self`
+	## (a follow-up's id), the path it is
 	## delivered to and the result it carries.
-	Queued(res) : { id : U32, path : List(U32), res : res }
+	Queued(res) : { id : U64, path : List(U32), res : res }
 
 	## The follow-ups waiting to run, in order, and the ids among them that
 	## still will. Giving one up removes its id from `waiting` alone, so
@@ -44,7 +44,7 @@ FxCore :: [].{
 	## holds; the drain skips an entry whose id is no longer waiting. The
 	## queue follows the app's data (a refusal for each row that fetches
 	## past the in-flight bound), so a scan of it per given-up id would too.
-	FollowUps(res) : { entries : List(Queued(res)), waiting : Dict(U32, {}) }
+	FollowUps(res) : { entries : List(Queued(res)), waiting : Dict(U64, {}) }
 
 	## The effect counters (design.md, "Counters", which states the law they
 	## keep). The work record carries them at indices 32-38, the live gauge
@@ -62,12 +62,12 @@ FxCore :: [].{
 	## cap raised per program makes quadratic in what the scope owns
 	## (`fuzz/effects-scaling`'s `dispose` gate). Ids are minted in
 	## increasing order, so issue order is id order ([live_ids]).
-	Life(res) : { next : U32, inner : U32, live : Dict(U32, Live), queue : FollowUps(res), max : U64, counts : Counts }
+	Life(res) : { next : U64, inner : U64, live : Dict(U64, Live), queue : FollowUps(res), max : U64, counts : Counts }
 
 	## What admitting a request decided: it took a slot and the id, or it
 	## was refused at the cap, took the id but no slot, and its refusal is
 	## queued as a follow-up.
-	Admission : [Admitted(U32), Refused(U32)]
+	Admission : [Admitted(U64), Refused(U64)]
 
 	## What giving up an id found: a request in flight, now cancelled (the
 	## caller emits its `CANCEL`); a follow-up still queued, now dropped and
@@ -90,7 +90,7 @@ FxCore :: [].{
 	## running, how many turns of depth 2 or more have run, the id
 	## thresholds of both spaces when the current depth began, and the
 	## breadth bound fixed at the start of the call.
-	Drain : { depth : U64, deep : U64, below_next : U32, below_inner : U32, breadth : U64 }
+	Drain : { depth : U64, deep : U64, below_next : U64, below_inner : U64, breadth : U64 }
 
 	## What the drain does next: nothing (the queue is empty); drop an entry
 	## that was given up, which takes no turn and no depth; run a follow-up's
@@ -99,10 +99,22 @@ FxCore :: [].{
 	## naming the follow-up's path).
 	Step(res) : [Idle(Life(res)), Skipped(Life(res), Drain), Run({ entry : Queued(res), depth : U64 }, Life(res), Drain), TooDeep(List(U32)), TooBroad(List(U32))]
 
-	## The first `Self` follow-up id: follow-ups are a space of their own,
-	## above every request id.
-	inner_base : U32
-	inner_base = 2147483648
+	## The last id a request can have, and so the most requests that one instance
+	## can issue. No id is given twice, so an answer that comes late never
+	## reaches another request. Every host holds an id exactly up to here: a
+	## JavaScript number has 53 bits for it.
+	last_request : U64
+	last_request = 9007199254740991
+
+	## Whether `id`, the next in the count, can still be given to a request,
+	## admitted or refused.
+	has_request : U64 -> Bool
+	has_request = |id| id <= FxCore.last_request
+
+	## The first `Self` follow-up id. Follow-ups count for themselves, from
+	## above every request id, and no host sees their ids.
+	inner_base : U64
+	inner_base = 9223372036854775808
 
 	## The deepest chain of follow-up turns one host call may run.
 	max_turns : U64
@@ -154,25 +166,25 @@ FxCore :: [].{
 	## Refuse a request without admitting it (a payload the engine will not
 	## write): it takes the next id but no slot, counts `refused`, and `res`
 	## is queued as its follow-up, as the cap's refusal is.
-	refuse : Life(res), List(U32), res -> (U32, Life(res))
+	refuse : Life(res), List(U32), res -> (U64, Life(res))
 	refuse = |{ next: id, inner, live, queue, max, counts }, path, res| {
 		(id, { next: id + 1, inner, live, queue: FxCore.follow_up(queue, { id, path, res }), max, counts: { ..counts, refused: counts.refused + 1 } })
 	}
 
 	## Queue a `Self` follow-up for `path` with result `res`, with an id of
 	## the follow-up space. It counts nothing until it is delivered.
-	follow : Life(res), List(U32), res -> (U32, Life(res))
+	follow : Life(res), List(U32), res -> (U64, Life(res))
 	follow = |{ next: upcoming, inner: id, live, queue, max, counts }, path, res| {
 		(id, { next: upcoming, inner: id + 1, live, queue: FxCore.follow_up(queue, { id, path, res }), max, counts })
 	}
 
 	## Whether `id` is in the in-flight table: an expected O(1) lookup.
-	in_flight : Life(res), U32 -> Bool
+	in_flight : Life(res), U64 -> Bool
 	in_flight = |life, id| life.live.contains(id)
 
 	## The ids in flight in issue order (ids are minted in increasing
 	## order), for harnesses and the probe: O(in-flight log in-flight).
-	live_ids : Life(res) -> List(U32)
+	live_ids : Life(res) -> List(U64)
 	live_ids = |life| life.live.keys().sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
 
 	## The number of requests in flight.
@@ -183,7 +195,7 @@ FxCore :: [].{
 	## request or a queued follow-up): a request in flight leaves the table
 	## and counts `cancelled`; a follow-up still waiting is dropped and
 	## counts `stale`; an id already answered costs nothing.
-	give_up : Life(res), U32 -> (Gave, Life(res))
+	give_up : Life(res), U64 -> (Gave, Life(res))
 	give_up = |life, id| match life {
 		{ next: upcoming, inner, live, queue, max, counts } =>
 			if live.contains(id) {
@@ -200,7 +212,7 @@ FxCore :: [].{
 	## A surviving site at `path` takes over the orphans `ids`: their results
 	## now route to it. Each adoption counts `reparented`, so an orphan whose
 	## adopter is disposed in turn counts again when it is adopted again.
-	adopt : Life(res), List(U32), List(U32) -> Life(res)
+	adopt : Life(res), List(U32), List(U64) -> Life(res)
 	adopt = |life, path, ids| match life {
 		{ next: upcoming, inner, live, queue, max, counts } =>
 			if ids.is_empty() {
@@ -224,7 +236,7 @@ FxCore :: [].{
 	## retires its id unless it is a subscription's message that does not
 	## end it; a report never retires it. The site that receives it counts
 	## it delivered (or stale, when it does not hold the id) with [count].
-	arrive : Life(res), U32, Arrival -> (Route, Life(res))
+	arrive : Life(res), U64, Arrival -> (Route, Life(res))
 	arrive = |life, id, arrival| match life {
 		{ next: upcoming, inner, live, queue, max, counts } =>
 			match live.get(id) {
@@ -299,12 +311,12 @@ FxCore :: [].{
 
 ## Remove an id from the in-flight table via `Dict.update` rather than
 ## `Dict.remove`, which copies under Boxy (roc-lang/roc#13087).
-drop_live : Dict(U32, FxCore.Live), U32 -> Dict(U32, FxCore.Live)
+drop_live : Dict(U64, FxCore.Live), U64 -> Dict(U64, FxCore.Live)
 drop_live = |live, id| live.update(id, |_| Err(Missing))
 
 ## Remove an id from the waiting follow-up set via `Dict.update`
 ## (roc-lang/roc#13087).
-drop_waiting : Dict(U32, {}), U32 -> Dict(U32, {})
+drop_waiting : Dict(U64, {}), U64 -> Dict(U64, {})
 drop_waiting = |waiting, id| waiting.update(id, |_| Err(Missing))
 
 ## The cap decides admission: below it a request takes a slot and its id,
@@ -358,4 +370,12 @@ expect {
 		}
 		_ => False
 	}
+}
+
+## The last id can be given, and none after it.
+expect {
+	last : FxCore.Life({})
+	last = { ..FxCore.empty({}), next: FxCore.last_request }
+	(id, spent) = FxCore.refuse(last, [], {})
+	id == 9007199254740991 and FxCore.has_request(last.next) and !FxCore.has_request(spent.next)
 }

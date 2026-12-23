@@ -15,7 +15,7 @@ Mode : [Posted, Latest, Resource]
 
 Input : { mode : Mode, bytes : List(U8) }
 
-Live : { id : U32, item : U64, marker : U64, orphan : Bool }
+Live : { id : U64, item : U64, marker : U64, orphan : Bool }
 
 marker : U64 -> U64
 marker = |value| value * 17 + 7
@@ -39,9 +39,9 @@ base_ask = |value| EngineHost.service_ask(
 )
 
 ## The simulator sends the same service-answer envelope as a platform host.
-deliver_answer : Core.App({}), { id : U32, tag : U8, ends : Bool } -> (Core.App({}), List(U8))
+deliver_answer : Core.App({}), { id : U64, tag : U8, ends : Bool } -> (Core.App({}), List(U8))
 deliver_answer = |page, { id, tag, ends }| {
-	(next, commands, _) = Core.handle_ingress(page, [], [], 0xffffffff, id, [32, if (ends) 1 else 0, tag, 0, 0, 0, 0, 0, 0, 0, 0, 0], [])
+	(next, commands, _) = Core.deliver_answer(page, [], [], id, [32, if (ends) 1 else 0, tag, 0, 0, 0, 0, 0, 0, 0, 0, 0], [])
 	(next, commands)
 }
 
@@ -109,8 +109,8 @@ sequence = |{ mode, bytes }| {
 	(initial, batch) = Core.take_cmds(Core.mount_with(256, view(mode)), [])
 	var $engine = initial
 	var $dom = Dom.apply(Dom.new({}), batch)
-	var $next = if (mode == Posted) 1.U32 else 2
-	var $live = if (mode == Posted) [] else [{ id: 1.U32, item: 0.U64, marker: marker(0), orphan: False }]
+	var $next = if (mode == Posted) 1.U64 else 2
+	var $live = if (mode == Posted) [] else [{ id: 1.U64, item: 0.U64, marker: marker(0), orphan: False }]
 	var $sample = 0.U64
 	var $query = 0.U64
 	var $shown = True
@@ -124,7 +124,7 @@ sequence = |{ mode, bytes }| {
 	var $skipped = 0.U64
 	for byte in bytes {
 		op = byte % 5
-		id = (byte // 5).to_u32() % $next + 1
+		id = (byte // 5).to_u64() % $next + 1
 		var $issue = False
 		(taken, commands) = if op == 3 or (op == 4 and mode != Resource) {
 			match $live.find_first(|entry| entry.id == id) {
@@ -161,7 +161,7 @@ sequence = |{ mode, bytes }| {
 					$cancelled = $cancelled + $live.count_if(|entry| !entry.orphan)
 					$live = $live.keep_if(|entry| entry.orphan)
 				}
-				3.U32
+				3.U64
 			} else if op == 2 {
 				$shown = !$shown
 				if !$shown {

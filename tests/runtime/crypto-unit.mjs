@@ -21,7 +21,7 @@ const batch = (operation, operands, id = 1) => {
   const keyed = operation === 3 || operation === 4;
   const handles = keyed ? operands.slice(0, 8) : [];
   const body = [operation, ...operands.slice(handles.length)];
-  return Uint8Array.from([0, SERVICE_FX, ...word(id), 21, 0, ...word(0), ...word(keyed ? 1 : 0), ...handles, ...block(body)]);
+  return Uint8Array.from([0, SERVICE_FX, ...wide(id), 21, 0, ...word(0), ...word(keyed ? 1 : 0), ...handles, ...block(body)]);
 };
 const flatten = payload => payload.parts ? Buffer.concat(payload.parts.map(part => Buffer.from(part))) : Buffer.from(payload);
 const settle = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve(); };
@@ -38,7 +38,8 @@ function fixture(options = {}) {
     cmd_ptr: () => 0, cmd_len: () => commandLength,
     payload_reserve(length) { stagedLength = length; memory.grow(1); return 65536; },
     event(node, handler) { calls.push({ node, handler, payload: new Uint8Array(memory.buffer, 65536, stagedLength).slice(), keyed: false }); commandLength = 0; return 0; },
-    event_service(handler) {
+    event_service(id) {
+      const handler = Number(id);
       const record = new Uint8Array(memory.buffer, 65536, stagedLength);
       const view = new DataView(record.buffer, record.byteOffset, record.length);
       assert.deepEqual([...record.subarray(0, 2)], [32, 1]);

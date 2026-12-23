@@ -124,7 +124,7 @@ show : Held -> Str
 show = |held| Str.inspect(held)
 
 ## `live` has the request of each job at work, with its position.
-Model : { held : Held, live : List((U32, U64)) }
+Model : { held : Held, live : List((U64, U64)) }
 
 working_in : List(Job) -> U64
 working_in = |jobs| jobs.count_if(|{ state, .. }| state == Working)
@@ -147,19 +147,19 @@ settled = |held| {
 	{ ..held, request: Idle, answer, working }
 }
 
-asked : Held, U64, U64, List(U32) -> Model
+asked : Held, U64, U64, List(U64) -> Model
 asked = |held, count, cap, ids| {
 	jobs = List.repeat({}, count).map_with_index(|_, at| { frames: 0, state: if (at < cap) Working else Failed(Refused) })
 	{ held: settled({ ..held, request: Pending, jobs }), live: ids.map_with_index(|id, at| (id, at)) }
 }
 
-answered : Model, U32, Job -> Model
+answered : Model, U64, Job -> Model
 answered = |{ held, live }, id, job| match live.find_first(|(known, _)| known == id) {
 	Ok((_, at)) => { held: settled({ ..held, jobs: held.jobs.set(at, job) ?? [] }), live: live.drop_if(|(known, _)| known == id) }
 	Err(_) => { held, live }
 }
 
-job_of : Model, U32 -> Job
+job_of : Model, U64 -> Job
 job_of = |{ held, live }, id| {
 	(_, at) = live.find_first(|(known, _)| known == id) ?? (0, 0)
 	held.jobs.get(at) ?? { frames: 0, state: Working }
@@ -200,11 +200,8 @@ goals = |tally| [
 	{ name: "a question closed while jobs work", reached: tally.closed > 0 },
 ]
 
-node : U32
-node = 4294967295
-
 ## One step towards a question that has jobs and all their answers.
-ending : Bool, Held, List(U32) -> Step
+ending : Bool, Held, List(U64) -> Step
 ending = |open, held, live| if !open {
 	Toggle
 } else if held.jobs.is_empty() {
@@ -252,12 +249,12 @@ compare = |case| {
 			}
 			Late(pick) => {
 				id = $gone.get(pick.to_u64() % $gone.len().max(1)) ?? 4_000_000
-				(next, _, _) = (driver.handles)($app, [], [], node, id, record(1), [])
+				(next, _, _) = (driver.answer)($app, [], [], id, record(1), [])
 				$app = next
 			}
 			Frame({ pick, value }) if custom and !live.is_empty() => {
 				id = id_at(pick)
-				(next, _, _) = (driver.handles)($app, [], [], node, id, frame(value), [])
+				(next, _, _) = (driver.answer)($app, [], [], id, frame(value), [])
 				$app = next
 				was = job_of($model, id)
 				job = framed(was, value)

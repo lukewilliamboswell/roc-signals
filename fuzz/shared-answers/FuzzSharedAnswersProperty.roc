@@ -289,12 +289,12 @@ compare = |{ parts, steps }| {
 					var $sent = []
 					var $next = $one
 					for { id, record } in chosen {
-						(after, commands, _) = (driver.handles)($next, [], [], 4294967295, id, record, [])
+						(after, commands, _) = (driver.answer)($next, [], [], id, record, [])
 						$next = after
 						$sent = $sent.concat(sent(commands))
 					}
-					collected = chosen.fold($many, |taken, { id, record }| (driver.collect)(taken, id, record, []))
-					(together, commands, _) = (driver.settle)(collected, [], [])
+					collected = chosen.fold($many, |taken, { id, record }| EngineHost.collect_answer(taken, id, record, []))
+					(together, commands, _) = EngineHost.settle_answers(collected, [], [])
 					($next, together, $sent, sent(commands))
 				}
 			}

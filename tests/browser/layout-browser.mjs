@@ -193,9 +193,9 @@ try {
     const f = __layoutFixture({ manualEffects: true, environment: { matchMedia: () => query } });
     f.rt.mediaQueries = ["q"];
     const operands = f.str("q");
-    f.raw(f.join([32], f.u32(7), [16, 0], f.u32(0), f.u32(0), f.u32(operands.length), operands));
+    f.raw(f.join([32], f.u32(7), f.u32(0), [16, 0], f.u32(0), f.u32(0), f.u32(operands.length), operands));
     query.matches = true; query.dispatchEvent(new Event("change")); f.rt.releaseReports();
-    f.raw(f.join([14], f.u32(7)));
+    f.raw(f.join([14], f.u32(7), f.u32(0)));
     query.matches = false; query.dispatchEvent(new Event("change")); f.rt.releaseReports();
     const result = [f.calls, f.rt.live.size]; f.end(); return result;
   });

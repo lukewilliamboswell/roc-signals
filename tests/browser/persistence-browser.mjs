@@ -63,7 +63,7 @@ async function fixture() {
       const raw = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; rt.busy = true; rt.guard(() => rt.apply()); rt.busy = rt.pendingTransition !== null; rt.drainQueue(); };
       const fx = (id, kind, ...operands) => {
         const body = join(...operands);
-        return join(new Uint8Array([32]), u32(id), Uint8Array.of(kind, 0), u32(0), u32(0), u32(body.length), body);
+        return join(new Uint8Array([32]), u32(id), u32(0), Uint8Array.of(kind, 0), u32(0), u32(0), u32(body.length), body);
       };
       const store = (op, key, value) => {
         const body = join(str(key), ...(value === undefined ? [] : [str(value)]));
@@ -363,7 +363,7 @@ try {
     check("manual clipboard answers automatically and denied attempts leave successful contents/count unchanged", manual, { pending: [0, 0], first: [[23], { text: "text", html: "<b>text</b>", writes: "1" }], denied: [[24, 1], { text: "text", html: "<b>text</b>", writes: "1" }], exhausted: [true, true, [23]] });
     const cancelled = await page.evaluate(async () => {
       const f = window.__fixture();
-      f.raw(f.join(new Uint8Array([0]), f.fx(1, 19, f.str("performed"), new Uint8Array([0])), new Uint8Array([14]), f.u32(1)));
+      f.raw(f.join(new Uint8Array([0]), f.fx(1, 19, f.str("performed"), new Uint8Array([0])), new Uint8Array([14]), f.u32(1), f.u32(0)));
       const immediate = f.rt.clipboardSnapshot(); await new Promise(resolve => setTimeout(resolve, 0));
       const result = [immediate, f.calls.length, f.rt.live.size]; f.end(); return result;
     });
@@ -429,10 +429,10 @@ try {
         let checked = false;
         try {
           stage(x, envelope);
-          x.event_service(route[0]);
+          x.event_service(BigInt(route[0]));
           if (!malformed) {
             stage(x, envelope);
-            x.event_service(999999);
+            x.event_service(999999n);
             checked = true;
           }
         } catch { checked = malformed && x.fault() === 1; }

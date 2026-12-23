@@ -35,18 +35,18 @@ Fate : [Live, Waiting, Retired, Cancelled, Dropped, Ran]
 
 ## A request or follow-up the model has minted. `holder` is the nonce of
 ## the path its results route to (`[holder]`).
-Known : { id : U32, nonce : U32, sub : Bool, progress : Bool, exclusive : U64, holder : U32, fate : Fate }
+Known : { id : U64, nonce : U32, sub : Bool, progress : Bool, exclusive : U64, holder : U32, fate : Fate }
 
 ## A queued follow-up with the depth the model gave it when it was queued.
-Waiting : { id : U32, depth : U64, nonce : U32, holder : U32, kind : [Full, Busy, Local, Again] }
+Waiting : { id : U64, depth : U64, nonce : U32, holder : U32, kind : [Full, Busy, Local, Again] }
 
 M : {
 	max : U64,
-	next : U32,
-	inner : U32,
+	next : U64,
+	inner : U64,
 	nonce : U32,
-	known : Dict(U32, Known),
-	live : List(U32),
+	known : Dict(U64, Known),
+	live : List(U64),
 	queue : List(Waiting),
 	head : U64,
 	issued : U64,
@@ -64,9 +64,9 @@ M : {
 }
 
 ## The first follow-up id, as design.md states it: a space of its own from
-## 2³¹.
-first_inner : U32
-first_inner = 2147483648
+## 2⁶³.
+first_inner : U64
+first_inner = 9223372036854775808
 
 model_new : U64 -> M
 model_new = |max| { max, next: 1, inner: first_inner, nonce: 1, known: Dict.empty(), live: [], queue: [], head: 0, issued: 0, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0, retired: 0, messages: 0, ran_refusals: 0, dropped_refusals: 0, deepest: 0 }
@@ -76,13 +76,13 @@ model_new = |max| { max, next: 1, inner: first_inner, nonce: 1, known: Dict.empt
 model_breadth : U64 -> U64
 model_breadth = |max| 64 * (if (max > 64) max else 64)
 
-find_known : M, U32 -> Try(Known, [Unknown])
+find_known : M, U64 -> Try(Known, [Unknown])
 find_known = |m, id| match m.known.get(id) {
 	Ok(k) => Ok(k)
 	Err(_) => Err(Unknown)
 }
 
-set_fate : M, U32, Fate -> M
+set_fate : M, U64, Fate -> M
 set_fate = |{ max, next, inner, nonce, known, live, queue, head, issued, delivered, stale, refused, cancelled, reparented, skipped, retired, messages, ran_refusals, dropped_refusals, deepest }, id, fate| {
 	changed = match known.get(id) {
 		Ok(k) => known.insert(id, { ..k, fate })
@@ -91,7 +91,7 @@ set_fate = |{ max, next, inner, nonce, known, live, queue, head, issued, deliver
 	{ max, next, inner, nonce, known: changed, live, queue, head, issued, delivered, stale, refused, cancelled, reparented, skipped, retired, messages, ran_refusals, dropped_refusals, deepest }
 }
 
-is_waiting : M, U32 -> Bool
+is_waiting : M, U64 -> Bool
 is_waiting = |m, id| match m.known.get(id) {
 	Ok(k) => k.fate == Waiting
 	Err(_) => False
@@ -259,7 +259,7 @@ follow = |{ life, m }, depth| {
 }
 
 ## Pick an id for a give-up: one in flight, one waiting, or any minted.
-pick_given : M, U8 -> U32
+pick_given : M, U8 -> U64
 pick_given = |m, b| {
 	which = b % 3
 	at = (b // 3).to_u64()
@@ -269,13 +269,13 @@ pick_given = |m, b| {
 	} else if which == 1 and !waiting.is_empty() {
 		(waiting.get(at % waiting.len()) ?? { id: 0, depth: 0, nonce: 0, holder: 0, kind: Again }).id
 	} else if m.next > 1 and at % 2 == 0 {
-		1 + (at % (m.next - 1).to_u64()).to_u32_wrap()
+		1 + (at % (m.next - 1).to_u64()).to_u64()
 	} else {
-		m.inner - 1 - (at % 3).to_u32_wrap()
+		m.inner - 1 - (at % 3).to_u64()
 	}
 }
 
-give_up : S, U32 -> S
+give_up : S, U64 -> S
 give_up = |{ life, m }, id| {
 	(got, life2) = FxCore.give_up(life, id)
 	(want, m2) = match find_known(m, id) {
@@ -320,25 +320,25 @@ adopt = |{ life, m }, mask| {
 ## Pick an id for a result from a host that answers anything: one in
 ## flight, any request id minted (a late answer), one never issued, or a
 ## follow-up's id.
-pick_arriving : M, U8 -> U32
+pick_arriving : M, U8 -> U64
 pick_arriving = |m, b| {
 	which = b % 4
 	at = (b // 4).to_u64()
 	if which == 0 and !m.live.is_empty() {
 		m.live.get(at % m.live.len()) ?? 0
 	} else if which == 1 and m.next > 1 {
-		1 + (at % (m.next - 1).to_u64()).to_u32_wrap()
+		1 + (at % (m.next - 1).to_u64()).to_u64()
 	} else if which == 3 {
-		m.inner - 1 - (at % 4).to_u32_wrap()
+		m.inner - 1 - (at % 4).to_u64()
 	} else {
-		m.next + (at % 3).to_u32_wrap()
+		m.next + (at % 3).to_u64()
 	}
 }
 
 ## Whether the arrival poisons the instance (a report no request asked for).
 Arrived : [Going(S), Poisoned]
 
-arrive : S, U32, FxCore.Arrival -> Arrived
+arrive : S, U64, FxCore.Arrival -> Arrived
 arrive = |{ life, m }, id, arrival| {
 	(got, life2) = FxCore.arrive(life, id, arrival)
 	known = find_known(m, id)

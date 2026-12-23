@@ -70,7 +70,7 @@ Kind : [G, H, Tick, Pop, Lh, Li, Rh, Rt, Ri, Rw, Ft, Pc, Ps, Xh, Oh]
 
 ## A live request: `at` is its position in the plan it was issued in
 ## (X's job).
-Live : { id : U32, k : U64, c : U64, at : U64, kind : Kind, orphan : Bool }
+Live : { id : U64, k : U64, c : U64, at : U64, kind : Kind, orphan : Bool }
 
 ## A queued follow-up: a refusal for G, H, an interval, L, R, F, P, X
 ## (at its job's position `at`) or O, or a Self (G's first or second, or
@@ -109,7 +109,7 @@ M : {
 	shown : List(Bool),
 	hits : List(U64),
 	log : List(Str),
-	next : U32,
+	next : U64,
 	live : List(Live),
 	queue : List(Follow),
 	issued : U64,
@@ -220,11 +220,11 @@ request = |m, k, c| {
 
 ## Admit (or refuse, queueing `refusal`) one awaited request of L, R, F,
 ## P or O: `cmd` is its effect command given the id.
-admit_x : M, U64, U64, Kind, (U32 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX, RefO] -> M
+admit_x : M, U64, U64, Kind, (U64 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX, RefO] -> M
 admit_x = |m, k, c, kind, cmd, refusal| admit_at(m, { k, c, at: 0 }, kind, cmd, refusal)
 
 ## `admit_x` for a request at position `at` of its plan.
-admit_at : M, { k : U64, c : U64, at : U64 }, Kind, (U32 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX, RefO] -> M
+admit_at : M, { k : U64, c : U64, at : U64 }, Kind, (U64 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX, RefO] -> M
 admit_at = |m, { k, c, at }, kind, cmd, refusal| {
 	id = m.next
 	if m.live.len() >= m.max {
@@ -600,7 +600,7 @@ model_toggle_r = |m| {
 	}
 }
 
-model_deliver : M, U32, FxApp.Result -> M
+model_deliver : M, U64, FxApp.Result -> M
 model_deliver = |m, id, res| {
 	match m.live.find_first(|l| l.id == id) {
 		Ok(l) => {
@@ -665,7 +665,7 @@ click! = |s, name| {
 
 ## Results go through the wire: an independent encoder here, the engine's
 ## decoder there (the round trip is part of what the model checks).
-deliver! : S, U32, FxApp.Result => E
+deliver! : S, U64, FxApp.Result => E
 deliver! = |s, id, res| {
 	raw = encode_res(res)
 	ended = match res {
@@ -796,7 +796,7 @@ run_program! = |prog| {
 		} else if op == 1 {
 			(click!($s, "toggle ${k.to_str()}"), model_toggle(m0, k), "toggle ${k.to_str()}")
 		} else if op == 2 {
-			id = (arg.to_u32() % $m.next) + 1
+			id = (arg.to_u64() % $m.next) + 1
 			body = "b${arg.to_str()}"
 			res = if arg % 3 == 0 {
 				Http({ status: 200, headers: [], body })
@@ -825,14 +825,14 @@ run_program! = |prog| {
 			(click!($s, "post"), model_post(m0), "post")
 		} else if op == 10 {
 			# A port's message, its close or its failure, for an arbitrary id.
-			id = (arg.to_u32() % $m.next) + 1
+			id = (arg.to_u64() % $m.next) + 1
 			res = if (arg % 3 == 0) PortAnswer("\"m${arg.to_str()}\"") else if (arg % 3 == 1) PortFailed(Closed) else PortFailed(Threw("t${arg.to_str()}"))
 			(deliver!($s, id, res), model_deliver(m0, id, res), "port result ${id.to_str()}")
 		} else {
 			# A tick, a job's answer (the echo task's answer `arg` in CBOR,
 			# then its `Ok` flag) or a lost job for an arbitrary id: a tick is
 			# an equal fold for R and "other" for logs.
-			id = (arg.to_u32() % $m.next) + 1
+			id = (arg.to_u64() % $m.next) + 1
 			answer = cbor_u8(arg).append(0)
 			res = if (arg % 4 == 1) Work({ output: answer, files: [] }) else if (arg % 4 == 3) WorkLost(AppCrash) else Fired(arg.to_i64())
 			(deliver!($s, id, res), model_deliver(m0, id, res), "result ${id.to_str()}")
@@ -852,9 +852,9 @@ MediaChoice : [NoQuery, Dark, Motion]
 
 MediaState : { query : MediaChoice, shown : Bool, answers : Str }
 
-MediaModel : { query : MediaChoice, shown : Bool, next : U32, current : U32, answers : Str, issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64 }
+MediaModel : { query : MediaChoice, shown : Bool, next : U64, current : U64, answers : Str, issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64 }
 
-MediaStep : [Choose(MediaChoice), Toggle, Answer(U32, Bool)]
+MediaStep : [Choose(MediaChoice), Toggle, Answer(U64, Bool)]
 
 media_query : MediaChoice -> Str
 media_query = |query| match query {
@@ -988,7 +988,7 @@ run_media : List(U8) -> {}
 run_media = |program| {
 	driver = ProgramCore.driver(media_program({}))
 	(initial, commands, _) = (driver.init)([])
-	var $held = { eng: initial, dom: Dom.apply(Dom.new({}), commands), model: { query: NoQuery, shown: True, next: 1.U32, current: 0.U32, answers: "", issued: 0.U64, delivered: 0.U64, stale: 0.U64, refused: 0.U64, cancelled: 0.U64 } }
+	var $held = { eng: initial, dom: Dom.apply(Dom.new({}), commands), model: { query: NoQuery, shown: True, next: 1.U64, current: 0.U64, answers: "", issued: 0.U64, delivered: 0.U64, stale: 0.U64, refused: 0.U64, cancelled: 0.U64 } }
 	var $at = 0.U64
 	while $at + 1 < program.len() {
 		op = (program.get($at) ?? 0) % 6
@@ -998,7 +998,7 @@ run_media = |program| {
 			1 => Choose(Motion)
 			2 => Choose(NoQuery)
 			3 => Toggle
-			4 => Answer((arg.to_u32() % $held.model.next) + 1, arg % 2 == 0)
+			4 => Answer((arg.to_u64() % $held.model.next) + 1, arg % 2 == 0)
 			_ => Answer(if ($held.model.current == 0) $held.model.next - 1 else $held.model.current, arg % 2 == 0)
 		}
 		$held = media_apply($held, step)
@@ -1170,9 +1170,9 @@ fuzz_target = Fuzz.target_with!({
 ## A second generated effect model exercises page persistence and clipboard
 ## requests. It knows only their disposal classes, issued ids and subscription
 ## lifetimes, independently of the engine's paths or effect-table representation.
-PersistLive : { id : U32, sub : Bool, keep : Bool, orphan : Bool }
+PersistLive : { id : U64, sub : Bool, keep : Bool, orphan : Bool }
 
-PersistModel : { next : U32, live : List(PersistLive), max : U64, shown : Bool, query : U64, issued : U64, delivered : U64, refused : U64, stale : U64, cancelled : U64, reparented : U64 }
+PersistModel : { next : U64, live : List(PersistLive), max : U64, shown : Bool, query : U64, issued : U64, delivered : U64, refused : U64, stale : U64, cancelled : U64, reparented : U64 }
 
 persist_plan : U64 -> List(Core.Request)
 persist_plan = |query| [
@@ -1245,7 +1245,7 @@ run_persistence = |bytes| {
 		model = $model
 		var $wanted = []
 		(engine, next) = if byte % 3 == 2 {
-			id = byte.to_u32() % model.next + 1
+			id = byte.to_u64() % model.next + 1
 			payload = if (byte % 2 == 0) [23] else [25, 2, 1, 'd']
 			found = model.live.find_first(|entry| entry.id == id)
 			after = match found {
@@ -1314,8 +1314,8 @@ run_progress = |bytes| {
 	(initial, mount) = Core.take_cmds(Core.mount_with(64, view), [])
 	var $engine = initial
 	var $dom = Dom.apply(Dom.new({}), mount)
-	var $live = [{ id: 1.U32, query: 0.U64, orphan: False }]
-	var $next = 2.U32
+	var $live = [{ id: 1.U64, query: 0.U64, orphan: False }]
+	var $next = 2.U64
 	var $shown = True
 	var $query = 0.U64
 	var $progress = 0.U64
@@ -1328,7 +1328,7 @@ run_progress = |bytes| {
 	for byte in bytes {
 		var $wanted = []
 		engine = if byte % 4 < 2 {
-			id = byte.to_u32() % $next + 1
+			id = byte.to_u64() % $next + 1
 			found = $live.find_first(|entry| entry.id == id)
 			match found {
 				Err(_) => {
@@ -1413,7 +1413,7 @@ apply_web_fx = |dom, bytes| {
 	)
 }
 
-deliver_service : Core.App(st), U32, List(U8), Bool -> Core.App(st)
+deliver_service : Core.App(st), U64, List(U8), Bool -> Core.App(st)
 deliver_service = |engine, id, raw, terminal| {
 	tag = raw.first() ?? crash "fixture service answer has no tag"
 	body = raw.drop_first(1)

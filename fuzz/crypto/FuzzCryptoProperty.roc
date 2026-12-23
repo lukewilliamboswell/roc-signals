@@ -51,15 +51,15 @@ sequence = |bytes| {
 	var $shown = True
 	var $has_key = False
 	var $failures = 0.U64
-	var $live = [1.U32]
-	var $next = 2.U32
+	var $live = [1.U64]
+	var $next = 2.U64
 	var $issued = 1.U64
 	var $delivered = 0.U64
 	var $cancelled = 0.U64
 	var $stale = 0.U64
 	for byte in bytes {
 		op = byte % 6
-		id = (byte // 6).to_u32() % $next + 1
+		id = (byte // 6).to_u64() % $next + 1
 		var $issues = False
 		var $cancels = False
 		(engine, commands, work) = if op == 3 or op == 4 {
@@ -76,11 +76,11 @@ sequence = |bytes| {
 			}
 			if op == 3 {
 				record = SpecRunner.service_answer([27], { ends: True, handles: 1 })
-				key = Box.box(0x1020000 + id.to_u64())
-				(program.handles)($engine, $buffer, $work, SpecRunner.fx_node, id, record, [key])
+				key = Box.box(0x1020000 + id)
+				(program.answer)($engine, $buffer, $work, id, record, [key])
 			} else {
 				record = SpecRunner.service_answer([30, 6], { ends: True, handles: 0 })
-				(program.event)($engine, $buffer, $work, SpecRunner.fx_node, id, record)
+				(program.answer)($engine, $buffer, $work, id, record, [])
 			}
 		} else {
 			label = match op {

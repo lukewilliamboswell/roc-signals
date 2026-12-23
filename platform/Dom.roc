@@ -1125,7 +1125,7 @@ Dom := [].{
 
 	## An adapter request has an engine id and a progress interval. Its
 	## payload and ordered tokens still belong to its platform service.
-	ServiceAsk : { id : U32, kind : U16, progress_ms : U32, tokens : List(U64), payload : List(U8) }
+	ServiceAsk : { id : U64, kind : U16, progress_ms : U32, tokens : List(U64), payload : List(U8) }
 
 	## Fire-and-forget service data uses the same body without a request id.
 	ServiceCommand : { kind : U16, tokens : List(U64), payload : List(U8) }
@@ -1137,31 +1137,31 @@ Dom := [].{
 		StartupAck,
 		StartupComplete,
 		Opportunity({ action : U8, generation : U64 }),
-		Environment(U32),
+		Environment(U64),
 		ServiceAsk(ServiceAsk),
 		ServiceCommand(ServiceCommand),
-		Http(U32, Str, Str, List((Str, Str)), Str, U32, HttpOptions, U64),
-		Get(U32, Str),
-		SessionGet(U32, Str),
-		StorageSub(U32, Str),
-		StorageFailures(U32),
-		Clipboard(U32, { text : Str, html : [Plain, Html(Str)] }),
+		Http(U64, Str, Str, List((Str, Str)), Str, U32, HttpOptions, U64),
+		Get(U64, Str),
+		SessionGet(U64, Str),
+		StorageSub(U64, Str),
+		StorageFailures(U64),
+		Clipboard(U64, { text : Str, html : [Plain, Html(Str)] }),
 		Guard(Bool),
 		SessionSet(Str, Str),
 		SessionRemove(Str),
-		Timer(U32, U32),
-		Interval(U32, U32),
-		Pop(U32),
-		OnlineSub(U32),
-		VisibilitySub(U32),
-		MediaSub(U32, Str),
+		Timer(U64, U32),
+		Interval(U64, U32),
+		Pop(U64),
+		OnlineSub(U64),
+		VisibilitySub(U64),
+		MediaSub(U64, Str),
 
 		## A worker job (service kind 8): its id, then its task's name, input
 		## bytes, the files it names (each a handle's token and a range of its
 		## file), timeout (ms, 0 none), cancel policy (1 stop, 2 finish) and,
 		## for a preparation's task, the preparation and where its input lies.
-		Work(U32, WorkJob),
-		Cancel(U32),
+		Work(U64, WorkJob),
+		Cancel(U64),
 		Push(Str),
 		Replace(Str),
 		Set(Str, Str),
@@ -1172,20 +1172,20 @@ Dom := [].{
 
 		## A read of a file into the page: id, mode (1 bytes, 2 text) and the
 		## file's handle token and range.
-		FileRead(U32, U8, { token : U64, start : U64, len : U64 }, U64),
+		FileRead(U64, U8, { token : U64, start : U64, len : U64 }, U64),
 
 		## An HTTP request whose body is a file's range: id, method, URL,
 		## headers, the file, the timeout (ms, 0 none), options and max_bytes.
-		Upload(U32, Str, Str, List((Str, Str)), { token : U64, start : U64, len : U64 }, U32, HttpOptions, U64),
+		Upload(U64, Str, Str, List((Str, Str)), { token : U64, start : U64, len : U64 }, U32, HttpOptions, U64),
 
 		## A digest of a file's range: id, algorithm (1 SHA-256) and the file.
-		Digest(U32, U8, { token : U64, start : U64, len : U64 }),
+		Digest(U64, U8, { token : U64, start : U64, len : U64 }),
 
 		## One crypto primitive, retaining its independently checked operands.
-		Crypto(U32, List(U8)),
+		Crypto(U64, List(U8)),
 
 		## A URL that shows a file's range: id and the file.
-		FileUrl(U32, { token : U64, start : U64, len : U64 }),
+		FileUrl(U64, { token : U64, start : U64, len : U64 }),
 
 		## A port command (service kind 107): the port and its message.
 		PortSend(Str, PortMsg),
@@ -1196,14 +1196,14 @@ Dom := [].{
 
 		## A port call (service kind 9): id, port, message and timeout (ms, 0
 		## none).
-		PortCall(U32, Str, PortMsg, U32),
+		PortCall(U64, Str, PortMsg, U32),
 
 		## A port subscription (service kind 10): id, port and message.
-		PortListen(U32, Str, PortMsg),
+		PortListen(U64, Str, PortMsg),
 
 		## An HTTP request whose body becomes a file (service kind 15): id,
 		## method, URL, headers and timeout (ms, 0 none).
-		Fetch(U32, Str, Str, List((Str, Str)), U32, HttpOptions),
+		Fetch(U64, Str, Str, List((Str, Str)), U32, HttpOptions),
 
 		## A file's range saved as a download (service command kind 63), and the name it is
 		## saved under.
@@ -1780,8 +1780,8 @@ Dom := [].{
 				$written = $written.append(i)
 				$d = Dom.set_text_on($d, i, t)
 			} else if op == 14 {
-				$fx = $fx.append(Cancel(Dom.u32(b, $at)))
-				$at = $at + 4
+				$fx = $fx.append(Cancel(Dom.u64(b, $at)))
+				$at = $at + 8
 			} else if op == 18 {
 				mode = Dom.byte(b, $at)
 				ref_node = Dom.u32(b, $at + 1)
@@ -1837,8 +1837,8 @@ Dom := [].{
 				$fx = $fx.append(Opportunity({ action, generation }))
 			} else if op == 32 or op == 33 {
 				requested = op == 32
-				id = if (requested) Dom.u32(b, $at) else 0
-				$at = $at + (if (requested) 4 else 0)
+				id = if (requested) Dom.u64(b, $at) else 0
+				$at = $at + (if (requested) 8 else 0)
 				kind = Dom.byte(b, $at).to_u16() + Dom.byte(b, $at + 1).to_u16().shl_wrap(8)
 				$at = $at + 2
 				progress_ms = if (requested) Dom.u32(b, $at) else 0
@@ -3878,7 +3878,7 @@ expect {
 ## Private startup records are independently decoded without consuming an
 ## awaited slot; quiet acknowledgement batches retain valid framing.
 expect {
-	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 32, 9, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29])
+	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 32, 9, 0, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29])
 	committed = Dom.apply_full(cold.dom, [0, 31, 1, 1, 0, 0, 0, 0, 0, 0, 0, 30])
 	cold.fx == [Startup({ mode: 0, entry: 2 }), ServiceAsk({ id: 9, kind: 22, progress_ms: 0, tokens: [], payload: [] }), StartupAck] and committed.fx == [Opportunity({ action: 1, generation: 1 }), StartupComplete] and cold.dom.nodes.len() == 1
 }

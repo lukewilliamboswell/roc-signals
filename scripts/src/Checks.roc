@@ -354,6 +354,7 @@ Checks := [].{
 			{ name: "construction-later-row-text", rejection: "move the text outside the table; a text hole here can hold text", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "answers-then-event", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "answers-then-handles", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "answers-then-answer", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "answers-then-ingress", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "answers-settled-then-event", rejection: "", prefix: "", code: 0, program: Oracle },
 		]

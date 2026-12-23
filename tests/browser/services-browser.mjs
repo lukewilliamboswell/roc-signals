@@ -138,7 +138,7 @@ async function open(prelude = "") {
     const p3 = utf8.payload_reserve(invalidText.length);
     new Uint8Array(utf8.memory.buffer, p3, invalidText.length).set(invalidText);
     try {
-      utf8.event_handles(0xffffffff, 1);
+      utf8.event_service(1n);
       out.utf8 = "accepted";
     } catch (_) {
       out.utf8 = [utf8.fault(), text(utf8)];

@@ -21,6 +21,7 @@ platform ""
 	exposes [Base64, Clipboard, Engine, FileType, Files, Html, Layout, Order, Port, PortJson, Svg, Url, Web, WebCrypto, Wire, Worker]
 	packages { cbor: "https://github.com/lukewilliamboswell/roc-cbor/releases/download/0.6.4-rc.1/32L5k5DXadhmQePQrTHxBbc2hnjPCMgB8mHp7xEDvcX.tar.zst", engine: "../engine/main.roc", parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/8.0.0/QPjv6NUUjYwRwr35Xfj1pjfTLRMre7ZnWq2zyQpxs7M.tar.zst", unicode: "https://github.com/roc-lang/unicode/releases/download/4.3.3/AJfFMmhvmbgn7THAF1E1sofC3dZaVWPFmVV7GH8Bc7k7.tar.zst" }
 	provides {
+		"roc_engine_answer": answer_for_host,
 		"roc_engine_ask": ask_for_host!,
 		"roc_engine_drop": drop_for_host,
 		"roc_engine_event": event_for_host,
@@ -28,7 +29,6 @@ platform ""
 		"roc_engine_handles": handles_for_host,
 		"roc_engine_ingress": ingress_for_host,
 		"roc_engine_init": init_for_host,
-
 		"roc_engine_keys": keys_for_host,
 		"roc_engine_prepare": prepare_for_host!,
 		"roc_engine_version": version_for_host,
@@ -164,7 +164,7 @@ init_for_host = |boot| {
 ## turn, reusing the previous call's command and work buffers.
 event_for_host : Handle, List(U8), List(U8), U32, U32, List(U8) -> Step
 event_for_host = |boxed, buf, wbuf, node, handler, payload| {
-	(next, cmds, work) = EngineHost.deliver_event(release(boxed), buf, wbuf, node, handler, ProgramCore.prepare(main, node, payload))
+	(next, cmds, work) = EngineHost.deliver_event(release(boxed), buf, wbuf, node, handler, payload)
 	{ cmds, state: hold(next), work }
 }
 
@@ -176,11 +176,19 @@ ingress_for_host = |boxed, buf, wbuf, phase, record, handles| {
 	{ cmds, state: hold(next), work }
 }
 
-## Move staged boxes into a platform DOM event or an ordinary service
-## result turn. Roc takes ownership of every listed box, even on a stale route.
+## Move staged boxes into a platform DOM event. Roc takes ownership of every
+## listed box, even on a stale route.
 handles_for_host : Handle, List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> Step
 handles_for_host = |boxed, buf, wbuf, node, handler, record, handles| {
-	(next, cmds, work) = EngineHost.deliver_handles(release(boxed), buf, wbuf, node, handler, ProgramCore.prepare(main, node, record), handles)
+	(next, cmds, work) = EngineHost.deliver_handles(release(boxed), buf, wbuf, node, handler, record, handles)
+	{ cmds, state: hold(next), work }
+}
+
+## Move the result of request `id`, or a report of its transfer, with its staged
+## boxes into the turn of the site that waits for it.
+answer_for_host : Handle, List(U8), List(U8), U64, List(U8), List(Box(U64)) -> Step
+answer_for_host = |boxed, buf, wbuf, id, record, handles| {
+	(next, cmds, work) = ProgramCore.deliver_answer(main, release(boxed), buf, wbuf, { id, record, handles })
 	{ cmds, state: hold(next), work }
 }
 

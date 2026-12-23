@@ -59,7 +59,7 @@ V : { n : U64, plan : U64 }
 
 R : { va : V, vb : V, vs : V, shown_a : Bool, shown_b : Bool, shown_s : Bool, log : U64 }
 
-Req : { id : U32, scope : U64, mount : U64, v : V, step : U64, kind : Kind, holder : Holder, eligible : Bool }
+Req : { id : U64, scope : U64, mount : U64, v : V, step : U64, kind : Kind, holder : Holder, eligible : Bool }
 
 M : {
 	cap : U64,
@@ -71,7 +71,7 @@ M : {
 	values : List(V),
 	states : List(U64),
 	log : U64,
-	next : U32,
+	next : U64,
 	live : List(Req),
 	fx : List(Dom.FxCmd),
 	issued : U64,
@@ -396,7 +396,7 @@ toggle = |m, scope| {
 	}
 }
 
-deliver : M, U32, U64 -> M
+deliver : M, U64, U64 -> M
 deliver = |m, id, res| match m.live.find_first(|r| r.id == id) {
 	Err(_) => { ..m, stale: m.stale + 1 }
 	Ok(req) => {
@@ -411,7 +411,7 @@ deliver = |m, id, res| match m.live.find_first(|r| r.id == id) {
 
 ## The ids the probe shows each effect site owning and each `when` having
 ## adopted, in document order, and what is queued and in flight.
-Held : { owns : List(List(U32)), adopted : List(List(U32)), waiting : List(U32), live : List(U32) }
+Held : { owns : List(List(U64)), adopted : List(List(U64)), waiting : List(U64), live : List(U64) }
 
 held_of : List(Core.Fact) -> Held
 held_of = |facts| {
@@ -439,7 +439,7 @@ held_of = |facts| {
 	$held
 }
 
-sorted : List(U32) -> List(U32)
+sorted : List(U64) -> List(U64)
 sorted = |ids| ids.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
 
 ## The table agrees with the sites (design.md, "Ids, results and
@@ -531,13 +531,13 @@ check = |{ engine, dom, effects }, m, what| {
 	check_probe(engine, m, what)
 }
 
-pick : M, U8 -> U32
+pick : M, U8 -> U64
 pick = |m, b| {
 	at = (b // 3).to_u64()
 	match b % 3 {
 		0 if !m.live.is_empty() => (m.live.get(at % m.live.len()) ?? { id: 0, scope: 0, mount: 0, v: { n: 0, plan: 0 }, step: 0, kind: Kept, holder: Own, eligible: False }).id
-		1 if m.next > 1 => 1 + (at % (m.next - 1).to_u64()).to_u32_wrap()
-		_ => m.next + (at % 2).to_u32_wrap()
+		1 if m.next > 1 => 1 + (at % (m.next - 1).to_u64()).to_u64()
+		_ => m.next + (at % 2).to_u64()
 	}
 }
 

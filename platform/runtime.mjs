@@ -38,8 +38,8 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // performs commands naming no node before waiting for its update callback;
 // node commands and shown properties wait until its DOM changes are applied.
 // The page instance cannot be called or staged while that batch is waiting.
-// Each awaited result comes back as its own event on FX_NODE (one turn, in
-// completion order). In manual mode (options.manualEffects) HTTP requests,
+// Each awaited result comes back by its request's id through `event_service`
+// (one turn, in completion order). In manual mode (options.manualEffects) HTTP requests,
 // timers and work jobs wait in `pending` until runEffect() answers or runs them and intervals
 // tick only through tick(); the engine, not this file, decides staleness: a
 // result for a cancelled subscription or timer is never sent because CANCEL
@@ -185,7 +185,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // text is never interpreted as absence, including empty or false text.
 
 // The wire protocol version this runtime implements (design.md, Appendix B).
-export const PROTOCOL_VERSION = 26;
+export const PROTOCOL_VERSION = 27;
 
 // Each of the ingress queue's two budgets, and its drain budget (see
 // "Ingress" above).
@@ -806,15 +806,23 @@ function readCryptoRequest(runtime, { u8, dv, at, dry, held }) {
   return { request: { ...request, tooLarge }, at };
 }
 
+// The engine counts request ids from 1 and issues none above the largest exact
+// Number, so any other is a damaged command.
+function requestId(dv, at) {
+  const id = dv.getBigUint64(at, true);
+  if (id === 0n || id > BigInt(Number.MAX_SAFE_INTEGER)) throw new ContractFault("contract: request id out of range");
+  return Number(id);
+}
+
 function readServiceCommand(runtime, reader, requested) {
   const { dv, u8 } = reader;
   let at = reader.at;
   const need = size => {
     if (size > u8.length - at) throw new ContractFault("contract: short service command");
   };
-  need(requested ? 14 : 6);
-  const id = requested ? dv.getUint32(at, true) : undefined;
-  if (requested) at += 4;
+  need(requested ? 18 : 6);
+  const id = requested ? requestId(dv, at) : undefined;
+  if (requested) at += 8;
   const kind = dv.getUint16(at, true); at += 2;
   const progressMs = requested ? dv.getUint32(at, true) : 0;
   if (requested) at += 4;
@@ -1030,8 +1038,8 @@ const COMMAND_APPLIERS = {
   CANCEL(reader) {
     const { dv } = reader;
     let at = reader.at;
-    queueEffect(this, reader, { op: "cancel", id: dv.getUint32(at, true) });
-    at += 4;
+    queueEffect(this, reader, { op: "cancel", id: requestId(dv, at) });
+    at += 8;
     return at;
   },
   GUARD(reader) {
@@ -5157,6 +5165,15 @@ export class RocEngineRuntime {
     }
   }
 
+  // Give the staged record to request `id`.
+  callAnswer(id) {
+    this.calling = true;
+    const said = this.x.event_service(BigInt(id));
+    this.calling = false;
+    if (said === 1) this.takeDbg(null);
+    return said;
+  }
+
   callServiceResult(id, answer) {
     try {
       const free = this.serviceHandleCapacity();
@@ -5175,11 +5192,7 @@ export class RocEngineRuntime {
       view.setUint32(4, staged.resources.length, true);
       view.setUint32(8, staged.parts.reduce((sum, part) => sum + part.length, 0), true);
       this.stage({ parts: [header, ...staged.parts] });
-      this.calling = true;
-      const said = this.x.event_service(id);
-      this.calling = false;
-      if (said === 1) this.takeDbg(null);
-      return said;
+      return this.callAnswer(id);
     } finally {
       answer.settled?.();
     }
@@ -5194,6 +5207,8 @@ export class RocEngineRuntime {
     if (payload?.opportunity) this.cancelOpportunity();
     if (payload === null || typeof payload !== "object" || payload.files === undefined) {
       this.stage(payload);
+      // The record of an answer or a report arrives here as the engine reads it.
+      if (node === FX_NODE && !payload?.opportunity) return this.callAnswer(handler);
       return this.callEvent(node, handler);
     }
     const files = payload.files;

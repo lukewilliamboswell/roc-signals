@@ -542,7 +542,7 @@ view = |tree, pure, valued, init| Core.state(
 
 ## The engine, the oracle's DOM, the clicks so far, and the worker jobs
 ## issued and not yet answered or cancelled (id and input).
-S : { eng : Core.App({}), dom : Dom.Model, clicks : U64, jobs : List((U32, List(U8))), guard : Bool }
+S : { eng : Core.App({}), dom : Dom.Model, clicks : U64, jobs : List((U64, List(U8))), guard : Bool }
 
 ## Mount through the engine's normal driver. The oracle recognizes the Web
 ## worker request that the typed task puts on the service stream.

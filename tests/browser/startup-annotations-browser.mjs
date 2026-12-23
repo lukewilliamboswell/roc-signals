@@ -184,7 +184,7 @@ try {
     const handoffDeclaration = section(16, [0, ...word(0)]);
     const declarations = [...section(2, word(0)), ...section(5, word(0)), ...section(6, word(0)), ...section(10, [110, 1]), ...section(11, word(0)), ...protocolSection, ...section(14, startupDeclaration), ...handoffDeclaration];
     const key = text('example');
-    const coldGet = [32, ...word(9), 2, 0, ...word(0), ...word(0), ...word(key.length), ...key];
+    const coldGet = [32, ...word(9), ...word(0), 2, 0, ...word(0), ...word(0), ...word(key.length), ...key];
     const batch = [0, 28, 1, ...word(2),
       8, ...word(1), ...word(0), ...word(0), ...htmlName('p'), 0,
       10, ...word(2), ...word(1), ...word(0), ...text('ab'),
@@ -194,11 +194,11 @@ try {
       ...coldGet, 29];
     const f = fixture(), memory = new WebAssembly.Memory({ initial: 4 }); let length = 0; const calls = [], effects = [];
     const write = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; };
-    const host = { memory, protocol_version: () => 26, dbg_len: () => 0, dbg_ptr: () => 0,
+    const host = { memory, protocol_version: () => 27, dbg_len: () => 0, dbg_ptr: () => 0,
       boot_keys() { write(declarations); }, cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 200000,
       init() { calls.push('init'); write(batch); return 0; },
       handles_begin() {},
-      event_service(handler) { calls.push([handler, new DataView(memory.buffer).getUint16(200002, true)]); write([]); return 0; },
+      event_service(id) { calls.push([Number(id), new DataView(memory.buffer).getUint16(200002, true)]); write([]); return 0; },
       event(node, handler) { const payload = new Uint8Array(memory.buffer, 200000, 1)[0]; calls.push([handler, payload]); write(handler === 0 && payload === 254 ? [0, 30] : []); return 0; },
       handles_released: () => 0, fault: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
     };
@@ -211,7 +211,7 @@ try {
       if (key === 'sessionStorage') { throwingCounts.session++; return { getItem() { throwingCounts.sessionRead++; return 'session'; } }; }
       const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value;
     } });
-    const environmentAsk = [32, ...word(77), 22, 0, ...word(0), ...word(0), ...word(0)];
+    const environmentAsk = [32, ...word(77), ...word(0), 22, 0, ...word(0), ...word(0), ...word(0)];
     const service = (kind, body) => [33, kind, 0, ...word(0), ...word(body.length), ...body];
     const neutral = fixture();
     const neutralHost = { ...host, boot_keys() { write(neutralDeclarations); }, init() { write([...domOnly, 29]); return 0; } };

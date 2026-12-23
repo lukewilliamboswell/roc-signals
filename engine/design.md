@@ -1424,8 +1424,9 @@ request is in it now, because the branch that is not built is not known.
 
 When an answer writes something in the mask, the instance asks before the next
 answer fires. No question follows the last answer of a group, so an answer that
-comes alone costs what a turn of its own does. An `Asks` message goes to the sites that read what was written,
-and each compares its value with the one it last saw. Many answers write a
+comes alone evaluates what it does in a turn of its own, and requests less than
+1 KB more, whatever the size of the page. An `Asks` message goes to the sites
+that read what was written, and each compares its value with the one it last saw. Many answers write a
 value that is equal, as a handler that empties an outbox does, and those need
 no refresh. If a site finds a difference, the engine settles what it has
 collected, and the next answer starts on a view that is up to date. A layer

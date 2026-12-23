@@ -2456,7 +2456,7 @@ Core := [].{
 	}
 
 	## For test platforms and harnesses: the ids of the requests in flight, in issue order.
-	fx_live : App(st) -> List(U32)
+	fx_live : App(st) -> List(U64)
 	fx_live = |App.(AppBody.({ tx, .. }))| FxCore.live_ids(tx.fx.life)
 
 	## The measured mount element, retained separately from platform bytes.
@@ -3106,23 +3106,23 @@ Core := [].{
 	## For test platforms and harnesses: deliver an effect result for request `id`,
 	## as one turn exactly like an event. An id that is not in flight is
 	## dropped and counted `stale`.
-	result : App(st), U32, Result -> App(st)
+	result : App(st), U64, Result -> App(st)
 	result = |App.(AppBody.({ store, root, tx, programs })), id, res| {
 		final_result(App.(AppBody.{ store, root, tx, programs }), Alone, { id, res, ended: False })
 	}
 
 	## Deliver platform bytes with no attachments to a mounted fixture.
-	receive_service : App(st), U32, List(U8) -> App(st)
+	receive_service : App(st), U64, List(U8) -> App(st)
 	receive_service = |instance, id, record| deliver_service(instance, Alone, { id, record, handles: [] })
 
 	## Deliver a sampled transfer through its live request’s owning path without
 	## retiring the request. An unsolicited report is a contract error.
-	progress : App(st), U32, Transfer -> App(st)
+	progress : App(st), U64, Transfer -> App(st)
 	progress = |instance, id, transfer| deliver_update(instance, Alone, id, { tag: 26, payload: encode_transfer_payload(transfer), handles: [] })
 
 	## Deliver a non-final service frame through its live request's owning path
 	## without retiring the request. An unsolicited frame is a contract error.
-	service_update : App(st), U32, Services.Frame -> App(st)
+	service_update : App(st), U64, Services.Frame -> App(st)
 	service_update = |instance, id, frame| deliver_update(instance, Alone, id, frame)
 
 	## Deliver one of several answers that arrived together. Its handler runs
@@ -3131,7 +3131,7 @@ Core := [].{
 	## the answers before it are refreshed first: when they wrote something
 	## that an effect site acts on, or that decides whether a site with state
 	## or effects is there (design.md, "Answers that share a turn").
-	collect : App(st), U32, List(U8), List(Box(U64)) -> App(st)
+	collect : App(st), U64, List(U8), List(Box(U64)) -> App(st)
 	collect = |instance, id, record, boxes| {
 		App.(AppBody.({ store, root, tx, programs })) = instance
 		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
@@ -3292,10 +3292,10 @@ Core := [].{
 		ChildAt({ index : U64, reads : Sig.Mask }),
 		RowAt({ slot : U32, node : U32, key : Str, reads : Sig.Mask, kids : Sig.Mask }),
 		Close,
-		Owns(List(U32)),
-		Adopted(List(U32)),
+		Owns(List(U64)),
+		Adopted(List(U64)),
 		Ids({ next : U32, free : List(U32) }),
-		Queued({ follow_ups : List(U32), live : List(U32) }),
+		Queued({ follow_ups : List(U64), live : List(U64) }),
 		TurnBegan,
 		RootPass(Sig.Mask),
 		PassFrom(U64),
@@ -3355,7 +3355,7 @@ Core := [].{
 	## host exports it, and the runtime refuses an instance whose version it does
 	## not implement.
 	protocol_version : U32
-	protocol_version = 26
+	protocol_version = 27
 
 	## What the host drives: the protocol version, the declaration sections (read
 	## before mount), mount once with the boot bytes, then one turn per
@@ -3481,8 +3481,7 @@ Core := [].{
 		check_service : (U16, List(U8) -> Try({}, Str)),
 	}
 
-	## The host gives a platform event or service result its staged boxes.
-	## A service result uses the effect node, so both enter ordinary routing.
+	## The host gives a platform event its staged boxes.
 	handle_ingress : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
 	handle_ingress = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, node, handler, record, boxes| {
 		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
@@ -3492,13 +3491,31 @@ Core := [].{
 		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
 		handles = boxes.map(Services.from_box)
 		if node == fx_node {
-			finish(deliver_service(fresh, Alone, { id: handler, record, handles }), [], wbuf)
+			crash "contract: the effect node takes no event with handles"
+		}
+		finish(deliver(fresh, node, handler, HandleEvent(record, handles)), [], wbuf)
+	}
+
+	## Deliver the result of request `id`, or a report of its transfer, with its
+	## staged boxes, as one turn. An id that is not in flight is counted stale.
+	deliver_answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_answer = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, id, record, boxes| {
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
+			crash "contract: bootstrap acknowledgement required before an answer"
+		}
+		check_no_answers(tx)
+		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
+		if record.first() == Ok(26) {
+			if !boxes.is_empty() {
+				crash "contract: transfer progress takes no handles"
+			}
+			finish(Core.progress(fresh, id, decode_progress(record)), [], wbuf)
 		} else {
-			finish(deliver(fresh, node, handler, HandleEvent(record, handles)), [], wbuf)
+			finish(deliver_service(fresh, Alone, { id, record, handles: boxes.map(Services.from_box) }), [], wbuf)
 		}
 	}
 
-	## Deliver an event, or a service result without handles, as one turn.
+	## Deliver an event, or a startup record on the effect node, as one turn.
 	deliver_event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8))
 	deliver_event = |instance, buf, wbuf, node, handler, payload| result_event(instance, buf, wbuf, node, handler, payload)
 
@@ -3514,7 +3531,7 @@ Core := [].{
 	}
 
 	## The platform's turn entry points, plus settle and liveness checks for harnesses.
-	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), collect : App(st), U32, List(U8), List(Box(U64)) -> App(st), settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)), live : App(st) -> List(U32) }
+	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), collect : App(st), U64, List(U8), List(Box(U64)) -> App(st), settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)), live : App(st) -> List(U64) }
 	driver = |p| {
 		init = p.init
 		check_service = p.check_service
@@ -3527,6 +3544,7 @@ Core := [].{
 			event: Core.deliver_event,
 			ingress: Core.deliver_ingress,
 			handles: Core.handle_ingress,
+			answer: Core.deliver_answer,
 			collect: Core.collect,
 			settle: Core.settle_collected,
 			settled: Core.settled,
@@ -3656,14 +3674,9 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 		return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), [], wbuf)
 	}
 	if node == fx_node {
-		if payload.first() == Ok(26) {
-			finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
-		} else {
-			finish(deliver_service(fresh, Alone, { id: handler, record: payload, handles: [] }), [], wbuf)
-		}
-	} else {
-		finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
+		crash "contract: the effect node takes startup records only, and an answer has an entry of its own"
 	}
+	finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
 }
 
 # ------------------------------------------------------------------
@@ -3895,7 +3908,7 @@ Mount(ctx) := [Mount((ctx, Args, Tx -> (Inst(ctx), Sig.Mask, Tx)))]
 ## the written layers below it (`Sig.at_state`). Each of them joined that
 ## pass if the pass reached its site; the walk refreshes, at its own site,
 ## each one the pass did not reach, and stops at the deepest of them.
-Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), TextState(Str), Activate(U64)]
+Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Fx(Arrived), Settle(Sig.Wrote, Bool), OpenState(Bool), TextState(Str), Activate(U64)]
 
 ## Whether a payload is a `Settle` walk, and if so whether it names a
 ## layer below index `depth`, so that it goes on past the state site there.
@@ -4402,7 +4415,7 @@ Out(ctx) := [Done, Pending(ctx, Sig.Wrote), Orphaned(List(Orphan(ctx)))]
 ## with the disposed scope land in a snapshot that is discarded (the third
 ## part of its answer counts them), writes to surviving states commit, and
 ## the write set names only surviving layers.
-Orphan(ctx) : { id : U32, run : (ctx, EffectInput -> (ctx, Sig.Wrote, U64)) }
+Orphan(ctx) : { id : U64, run : (ctx, EffectInput -> (ctx, Sig.Wrote, U64)) }
 
 ## The orphans that one site has adopted, by id. An orphan is two words, so
 ## each is in a box (see `IdIndex`).
@@ -4413,7 +4426,7 @@ no_orphans = || IdIndex.IdIndex.empty()
 
 ## Take over the requests of a scope that the site disposed.
 adopts : Adopted(ctx), List(Orphan(ctx)) -> Adopted(ctx)
-adopts = |adopted, orphans| adopted.add_all(orphans.map(|orphan| { key: orphan.id.to_u64(), value: Box.box(orphan) }))
+adopts = |adopted, orphans| adopted.add_all(orphans.map(|orphan| { key: orphan.id, value: Box.box(orphan) }))
 
 ## The orphans of a site that is itself disposed, by id.
 orphans_in : Adopted(ctx) -> List(Orphan(ctx))
@@ -4560,7 +4573,7 @@ last_text = |last| match last {
 }
 
 ## The ids a list of orphans holds, for `Adopted`.
-orphan_ids : List(Orphan(ctx)) -> List(U32)
+orphan_ids : List(Orphan(ctx)) -> List(U64)
 orphan_ids = |orphans| orphans.map(|orphan| orphan.id)
 
 ## A block's answer to `Describe`: what it reports above it, its holes and
@@ -6363,7 +6376,7 @@ when_inst = |w0, cur0, adopted0, fresh0, block0| {
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
+							(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
 							(when_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
@@ -8272,7 +8285,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
 						res = fx ?? crash "internal: Core.each_inst: fx"
-						(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
+						(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
 						(each_inst(cfg, rows, ad2, cols), out, t2)
 					} else if !is_live(cols, si) {
 						# No such row any more, or a `Settle` come as far as a row's
@@ -8877,7 +8890,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
 						res = fx ?? crash "internal: Core.view_inst: fx"
-						(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
+						(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
 						(view_inst(cfg, shows, q, view, ad2, cols, slots), out, t2)
 					} else if pos >= path.len() and fires(payload) {
 						# The site's own event, heard on its parent element. The
@@ -9062,7 +9075,7 @@ switch_inst = |w0, cur0, adopted0, fresh0, block0| {
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
+							(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
 							(switch_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
@@ -9137,7 +9150,7 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
+							(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
 							(remount_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
@@ -9282,7 +9295,7 @@ derive_settle = |input, block, depth, out, tx| {
 # - `Self` asks for a follow-up turn with result `Now`: how an effect site
 #   changes state in response to its value changing, without writing
 #   during the turn that is evaluating. Follow-up ids are a separate
-#   space (high bit set) so host-visible ids stay consecutive.
+#   space, from 2^63, so host-visible ids stay consecutive.
 # - Follow-up turns run after the current turn, in order. Each has
 #   its chain depth: a follow-up queued by an external turn (a DOM event,
 #   an effect result, the mount) is depth 1, one queued by a follow-up of
@@ -9438,7 +9451,10 @@ answers_of : Tx -> Answers
 answers_of = |tx| Box.unbox(tx.fx.answers)
 
 with_answers : Tx, Answers -> Tx
-with_answers = |tx, answers| with_fx(tx, |fx| { ..fx, answers: Box.box(answers) })
+with_answers = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, answers| {
+	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: _ } = fx
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: Box.box(answers) }, probe }
+}
 
 ## Record what a site must see change by change: an answer that changes some
 ## of `reads` is refreshed before the next one fires. An effect site records
@@ -9540,7 +9556,7 @@ fx_node = 4294967295
 ## it is kept on disposal, its held snapshot, its position in the plan and the
 ## step that issued it (counted for `keep_current` only). Typed
 ## asks keep the issued-for value and reader together in that snapshot.
-Owned(a) : { id : U32, sub : Bool, keep : Bool, a : a, at : U64, step : U64 }
+Owned(a) : { id : U64, sub : Bool, keep : Bool, a : a, at : U64, step : U64 }
 
 ## The requests that one site waits for, by id. An answer takes its own out and
 ## with it the value it was asked for, so a handle in it is released then.
@@ -9552,18 +9568,17 @@ no_waits = || IdIndex.IdIndex.empty()
 
 ## A request as the index takes it.
 by_id : Owned(a) -> { key : U64, value : Box(Owned(a)) }
-by_id = |entry| { key: entry.id.to_u64(), value: Box.box(entry) }
+by_id = |entry| { key: entry.id, value: Box.box(entry) }
 
 ## Take the request that `id` answers: what it is, and the requests that
 ## still wait after its answer.
-take_answered : Waits(a), U32, EffectInput -> Try((Owned(a), Waits(a)), [Missing])
+take_answered : Waits(a), U64, EffectInput -> Try((Owned(a), Waits(a)), [Missing])
 take_answered = |waits, id, input| {
-	key = id.to_u64()
-	entry = waits.get(key)?
-	Ok((Box.unbox(entry), if (keeps_owned(input)) waits else waits.remove(key)))
+	entry = waits.get(id)?
+	Ok((Box.unbox(entry), if (keeps_owned(input)) waits else waits.remove(id)))
 }
 
-wait_ids : Waits(a) -> List(U32)
+wait_ids : Waits(a) -> List(U64)
 wait_ids = |waits| waits.values().map(|entry| Box.unbox(entry).id)
 
 ## Every issued request keeps the value and reader chosen by its plan.
@@ -9592,7 +9607,7 @@ held_reaction = |reaction| {
 Sharing : [Alone, Shared]
 
 ## Apply the lifecycle's retirement decision before reaching the owner.
-final_result : App(st), Sharing, { id : U32, res : Result, ended : Bool } -> App(st)
+final_result : App(st), Sharing, { id : U64, res : Result, ended : Bool } -> App(st)
 final_result = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { id, res, ended }| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Final({ ends: ended })))
 	match route {
@@ -9602,7 +9617,7 @@ final_result = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { i
 }
 
 ## Deliver a non-final service frame without retiring the request.
-deliver_update : App(st), Sharing, U32, Services.Frame -> App(st)
+deliver_update : App(st), Sharing, U64, Services.Frame -> App(st)
 deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, id, frame| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Report))
 	match route {
@@ -9612,7 +9627,7 @@ deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, i
 	}
 }
 
-deliver_service : App(st), Sharing, { id : U32, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
+deliver_service : App(st), Sharing, { id : U64, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
 deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { id, record, handles }| {
 	match Services.read_answer(record, handles) {
 		Ok({ ended, answer }) => {
@@ -9632,13 +9647,13 @@ deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, 
 }
 
 ## Fire a routed answer: as a turn of its own, or into the shared one.
-enter_answer : App(st), Sharing, { path : List(U32), id : U32, input : EffectInput } -> App(st)
+enter_answer : App(st), Sharing, { path : List(U32), id : U64, input : EffectInput } -> App(st)
 enter_answer = |instance, sharing, { path, id, input }| match sharing {
-	Alone => drain(turn(instance, path, id, Fx(input)))
+	Alone => drain(turn(instance, path, 0, Fx({ id, input })))
 	Shared => {
 		Core.App.(AppBody.({ store, root, tx, programs })) = instance
 		(walks, tx1) = answer_begins(tx)
-		match call(root, store, Fire(path, 0, id, Fx(input)), tx1) {
+		match call(root, store, Fire(path, 0, 0, Fx({ id, input })), tx1) {
 			(root2, out, tx2) => {
 				(env, wrote) = root_env_answer(out)
 				Core.App.(AppBody.{ store: env, root: root2, tx: answer_wrote(tx2, walks, path, wrote), programs })
@@ -9793,6 +9808,9 @@ decode_progress = |bytes| {
 ## liveness decision already made at ingress; a non-final service frame keeps
 ## the id live.
 EffectInput : [Final(Result, Bool), ServiceUpdate(Services.Frame)]
+
+## An answer or a follow-up on its way to the site that waits for `id`.
+Arrived : { id : U64, input : EffectInput }
 
 UpdateHandler(ctx, a) : [NoUpdates, Reporting({ every_ms : U32, run : (ctx, a, Services.Update, List(U32) -> (ctx, Sig.Wrote)) })]
 
@@ -9959,11 +9977,11 @@ is_kept = |req| match req {
 }
 
 ## An admitted request's effect command (design.md, Appendix B).
-put_req : List(U8), U32, Request, U32 -> List(U8)
+put_req : List(U8), U64, Request, U32 -> List(U8)
 put_req = |c, id, req, progress_ms| match req {
 	ServiceRequest(sent) => {
 		{ kind, payload, handles, policy, .. } = Services.request_data(sent)
-		header = put_u32(put_u16(put_u32(c.append(32), id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
+		header = put_u32(put_u16(put_u64(c.append(32), id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
 		put_service_body(header, { payload, handles })
 	}
 	_ => crash "contract: an unawaited command cannot issue a request"
@@ -9982,10 +10000,10 @@ put_service_body = |head, { payload, handles }| {
 }
 
 ## Admit an awaited request (or refuse it when the table is full).
-fx_admit : Tx, List(U32), Request -> (U32, Tx)
+fx_admit : Tx, List(U32), Request -> (U64, Tx)
 fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, 0)
 
-fx_admit_progress : Tx, List(U32), Request, U32 -> (U32, Tx)
+fx_admit_progress : Tx, List(U32), Request, U32 -> (U64, Tx)
 fx_admit_progress = |tx, path, req, progress_ms| {
 	{ exclusive, local, busy } = match req {
 		ServiceRequest(sent) => {
@@ -10005,6 +10023,7 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 		}
 		_ => { exclusive: 0, local: None, busy: Refused }
 	}
+	check_request_ids(tx)
 	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, local, busy, full: Refused }))
 	# Only an admitted request contributes an effect record to the batch.
 	match admission {
@@ -10019,8 +10038,17 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 ## Refuse a request without admitting it: it takes an id but no slot, sends
 ## nothing and is not in the in-flight table, and its result is queued for
 ## the next turn as the in-flight bound's `Refused` is, counted with it.
-fx_refuse : Tx, List(U32), Result -> (U32, Tx)
-fx_refuse = |tx, path, res| life_step(tx, |life| FxCore.refuse(life, path, res))
+fx_refuse : Tx, List(U32), Result -> (U64, Tx)
+fx_refuse = |tx, path, res| {
+	check_request_ids(tx)
+	life_step(tx, |life| FxCore.refuse(life, path, res))
+}
+
+## Ids are never given twice, so an instance ends with its last one.
+check_request_ids : Tx -> {}
+check_request_ids = |tx| if !FxCore.has_request(tx.fx.life.next) {
+	crash "resource_limit: the instance issued ${FxCore.last_request.to_str()} requests, and an id is never used twice"
+}
 
 ## Queue reference resolution or a check against the platform's declarations.
 turn_end_later : Tx, List(U32), Request -> Tx
@@ -10046,7 +10074,7 @@ turn_end_later = |tx, path, req| {
 }
 
 ## Queue a follow-up turn for `path` with result `res`.
-fx_follow : Tx, List(U32), Result -> (U32, Tx)
+fx_follow : Tx, List(U32), Result -> (U64, Tx)
 fx_follow = |tx, path, res| life_step(tx, |life| FxCore.follow(life, path, res))
 
 ## Issue a site's requests for value `a`.
@@ -10143,7 +10171,7 @@ fx_dispose_by = |tx, { owned, orphan }| {
 			$orph = $orph.append(orphan(o))
 		} else {
 			(gave, t1) = life_step($tx, |life| FxCore.give_up(life, id))
-			$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u32(c, id)) else t1
+			$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u64(c, id)) else t1
 		}
 	}
 	($orph, $tx)
@@ -10188,11 +10216,11 @@ fx_adopt = |tx, path, orphans| {
 }
 
 ## An effect result arriving at the site path itself (not below it).
-leaf_fx : List(U32), U64, Payload -> Try(EffectInput, [NotFx])
+leaf_fx : List(U32), U64, Payload -> Try(Arrived, [NotFx])
 leaf_fx = |path, pos, payload| {
 	if pos >= path.len() {
 		match payload {
-			Fx(r) => Ok(r)
+			Fx(arrived) => Ok(arrived)
 			_ => Err(NotFx)
 		}
 	} else {
@@ -10203,12 +10231,12 @@ leaf_fx = |path, pos, payload| {
 ## Deliver a result to an adopted orphan: its reaction runs in this
 ## site's current environment; writes to retired states are counted as
 ## skipped. An id this site does not hold is dropped and counted stale.
-adopt_deliver : Adopted(ctx), ctx, U32, EffectInput, Tx -> (Adopted(ctx), Out(ctx), Tx)
-adopt_deliver = |adopted, env, id, res, tx| {
-	match adopted.get(id.to_u64()) {
+adopt_deliver : Adopted(ctx), ctx, Arrived, Tx -> (Adopted(ctx), Out(ctx), Tx)
+adopt_deliver = |adopted, env, { id, input: res }, tx| {
+	match adopted.get(id) {
 		Ok(boxed) => {
 			run = Box.unbox(boxed).run
-			kept = if (keeps_owned(res)) adopted else adopted.remove(id.to_u64())
+			kept = if (keeps_owned(res)) adopted else adopted.remove(id)
 			(e2, m, sk) = run(env, res)
 			(kept, Pending(e2, m), with_life(count_delivery(tx, res), |life| FxCore.count(life, Skipped(sk))))
 		}
@@ -10429,12 +10457,12 @@ effect_inst = |cfg0, last0, owned0| {
 						}
 					}
 				}
-				Fire(path, pos, h, payload) => {
+				Fire(path, pos, _, payload) => {
 					if pos < path.len() {
 						(effect_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 					} else {
 						match payload {
-							Fx(res) => effect_deliver(cfg, last, owned, env, h, res, tx)
+							Fx(res) => effect_deliver(cfg, last, owned, env, res, tx)
 							_ => (effect_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 						}
 					}
@@ -10453,9 +10481,9 @@ effect_inst = |cfg0, last0, owned0| {
 	)
 }
 
-effect_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+effect_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, Arrived, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
-effect_deliver = |cfg, last, owned, env, id, res, tx| {
+effect_deliver = |cfg, last, owned, env, { id, input: res }, tx| {
 	match take_answered(owned, id, res) {
 		Ok((entry, kept)) => {
 			accepted = accepts_result(cfg.only, entry)
@@ -10496,7 +10524,7 @@ fx_supersede = |tx, owned| {
 	for boxed in owned.values() {
 		id = Box.unbox(boxed).id
 		(gave, t1) = life_step($tx, |life| FxCore.give_up(life, id))
-		$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u32(c, id)) else t1
+		$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u64(c, id)) else t1
 	}
 	$tx
 }
@@ -10526,9 +10554,9 @@ latest_inst = |cfg0, last0, owned0| {
 						}
 					}
 				}
-				Fire(path, pos, h, payload) => {
+				Fire(path, pos, _, payload) => {
 					match leaf_fx(path, pos, payload) {
-						Ok(res) => latest_deliver(cfg, last, owned, env, h, res, tx)
+						Ok(res) => latest_deliver(cfg, last, owned, env, res, tx)
 						Err(_) => (latest_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 					}
 				}
@@ -10546,9 +10574,9 @@ latest_inst = |cfg0, last0, owned0| {
 	)
 }
 
-latest_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+latest_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, Arrived, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
-latest_deliver = |cfg, last, owned, env, id, res, tx| {
+latest_deliver = |cfg, last, owned, env, { id, input: res }, tx| {
 	match take_answered(owned, id, res) {
 		Ok((entry, kept)) => {
 			react = cfg.react
@@ -10826,7 +10854,7 @@ resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
 						return call(resource_inst(rc, last, l, owned, b2, Settled), env, Fire(path, pos, h, payload), t2)
 					}
 					match leaf_fx(path, pos, payload) {
-						Ok(fx_input) => resource_deliver(rc, last, l, owned, block, waits, env, h, fx_input, tx)
+						Ok(fx_input) => resource_deliver(rc, last, l, owned, block, waits, env, fx_input, tx)
 						Err(_) => {
 							match fire_target(block, path, pos) {
 								Leaf => {
@@ -10889,9 +10917,9 @@ resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
 ## An equal value changes nothing. Otherwise the site refreshes its own subtree
 ## now: the answer writes nothing else, so nothing above has a pass to
 ## run first.
-resource_deliver : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting], ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+resource_deliver : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting], ctx, Arrived, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
-resource_deliver = |rc, last, l, owned, block, waits, env, id, fx_input, tx| {
+resource_deliver = |rc, last, l, owned, block, waits, env, { id, input: fx_input }, tx| {
 	match take_answered(owned, id, fx_input) {
 		Ok((entry, kept)) => {
 			{ layer, changed } = match fx_input {
@@ -11194,7 +11222,7 @@ drain = |Core.App.(AppBody.({ store: store0, root: root0, tx: tx0, programs }))|
 			}
 			Run(q, d) => {
 				$drain = d
-				Core.App.(AppBody.({ store, root, tx: tx2, programs: _ })) = turn(Core.App.(AppBody.{ store: $store, root: $root, tx: $tx, programs }), q.path, q.id, Fx(Final(q.res, False)))
+				Core.App.(AppBody.({ store, root, tx: tx2, programs: _ })) = turn(Core.App.(AppBody.{ store: $store, root: $root, tx: $tx, programs }), q.path, 0, Fx({ id: q.id, input: Final(q.res, False) }))
 				$store = store
 				$root = root
 				$tx = tx2
@@ -13832,7 +13860,7 @@ expect {
 	view = Core.resource_with_updates(Core.const("job-1"), cfg, |layer| Core.text_s(layer.map(show_layer)))
 	(m0, mount_cmds) = Core.take_cmds(Core.mount(view), [])
 	# Sampling interval below 16 ms is clamped to 16 ms on the emitted FX command.
-	fx_header = put_u32(put_u16(put_u32([32], 1), 400), 16)
+	fx_header = put_u32(put_u16(put_u64([32], 1), 400), 16)
 	(s1, c1) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [2], handles: 0 })), [])
 	(s2, c2) = Core.take_cmds(Core.receive_service(s1, 1, test_envelope({ kind: NonFinal, tag: 11, payload: [], handles: 0 })), [])
 	(s3, c3) = Core.take_cmds(Core.receive_service(s2, 1, test_envelope({ kind: Final, tag: 1, payload: "done".to_utf8(), handles: 0 })), [])
@@ -14068,11 +14096,11 @@ expect {
 	drv = Core.driver(program)
 	(m0, _, _) = (drv.init)([])
 	# Non-final frame carrying a minted handle arrives via handle_ingress.
-	(m1, cmds1, _) = (drv.handles)(m0, [], [], fx_node, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 1 }), [Box.box(42.U64)])
+	(m1, cmds1, _) = (drv.answer)(m0, [], [], 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 1 }), [Box.box(42.U64)])
 	# Dispose the `when` branch while request 1 is still live; it reparents.
 	(hidden, _, _) = (drv.event)(m1, [], [], 2, 0, [])
-	(orphan_u, _, _) = (drv.handles)(hidden, [], [], fx_node, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 0 }), [])
-	(orphan_f, _, _) = (drv.event)(orphan_u, [], [], fx_node, 1, test_envelope({ kind: Final, tag: 1, payload: "ok".to_utf8(), handles: 0 }))
+	(orphan_u, _, _) = (drv.answer)(hidden, [], [], 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 0 }), [])
+	(orphan_f, _, _) = (drv.answer)(orphan_u, [], [], 1, test_envelope({ kind: Final, tag: 1, payload: "ok".to_utf8(), handles: 0 }), [])
 	stats = Core.fx_stats(orphan_f)
 	{
 		handle_text: cmds1 == put_str(put_u32([0, 12], 4), "42"),

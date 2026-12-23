@@ -50,7 +50,8 @@ try {
       cmd_ptr: () => 0, cmd_len: () => length,
       payload_reserve(count) { staged = count; memory.grow(1); return 65536; },
       event(node, id) { calls.push({ node, id, payload: [...new Uint8Array(memory.buffer, 65536, staged)], key: false }); length = 0; return 0; },
-      event_service(id) {
+      event_service(request) {
+        const id = Number(request);
         const record = new Uint8Array(memory.buffer, 65536, staged);
         const view = new DataView(record.buffer, record.byteOffset, record.length);
         if (record[0] !== 32 || record[1] !== 1 || record.length !== 12 + view.getUint32(8, true)) throw new Error("bad crypto answer frame");
@@ -72,7 +73,7 @@ try {
       const id = next++;
       const keyed = operation === 3 || operation === 4;
       const handles = keyed ? operands.slice(0, 8) : [];
-      const batch = Uint8Array.from([0, 32, ...word(id), 21, 0, ...word(0), ...word(keyed ? 1 : 0), ...handles, ...block([operation, ...operands.slice(handles.length)])]);
+      const batch = Uint8Array.from([0, 32, ...wide(id), 21, 0, ...word(0), ...word(keyed ? 1 : 0), ...handles, ...block([operation, ...operands.slice(handles.length)])]);
       runtime.manual = true; new Uint8Array(memory.buffer).set(batch); length = batch.length;
       runtime.guard(() => runtime.apply());
       if (runtime.poisoned) throw new Error(runtime.poisoned.message);

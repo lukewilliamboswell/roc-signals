@@ -169,15 +169,16 @@ EngineHost := [].{
 		init : List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
+		answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 
 		## For service answers that arrived together: `collect` runs the handler
 		## of each, in order, and `settle` then refreshes once and answers the
 		## one batch of commands. Call `settle` before any other entry.
-		collect : App(st), U32, List(U8), List(Box(U64)) -> App(st),
+		collect : App(st), U64, List(U8), List(Box(U64)) -> App(st),
 		settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)),
 		settled : App(st) -> Try({}, { cmds : List(U8), note : Str }),
-		live : App(st) -> List(U32),
+		live : App(st) -> List(U64),
 	}
 
 	## Initial is the one startup occurrence. Later occurrences are ordered
@@ -244,16 +245,22 @@ EngineHost := [].{
 	driver : Engine.Program(st) -> Driver(st)
 	driver = Core.driver
 
-	## Deliver an event, or a service result without handles, as one turn. Like
-	## the four functions after it, this is the driver's call into a mounted
-	## instance. It needs only the instance, so a host that makes one call for
-	## each input builds no driver for it.
+	## Deliver an event as one turn. Like the five functions after it, this is
+	## the driver's call into a mounted instance. It needs only the instance, so
+	## a host that makes one call for each input builds no driver for it. A
+	## platform that adds to a record in its own driver, as for an answer of its
+	## environment service, must do it before these calls too.
 	deliver_event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8))
 	deliver_event = Core.deliver_event
 
-	## Deliver an event or a service result that brings handles, as one turn.
+	## Deliver an event that brings handles, as one turn.
 	deliver_handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
 	deliver_handles = Core.handle_ingress
+
+	## Deliver the answer to request `id`, which its command gave, or a report of
+	## its transfer, as one turn.
+	deliver_answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_answer = Core.deliver_answer
 
 	## Deliver one occurrence that names no node to the program's root receiver.
 	deliver_ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
@@ -261,7 +268,7 @@ EngineHost := [].{
 
 	## Take one of several answers that arrived together. Its handler runs now,
 	## and `settle_answers` must follow the last one before any other input.
-	collect_answer : App(st), U32, List(U8), List(Box(U64)) -> App(st)
+	collect_answer : App(st), U64, List(U8), List(Box(U64)) -> App(st)
 	collect_answer = Core.collect
 
 	## Refresh what the collected answers wrote, and hand over the commands of
@@ -327,7 +334,6 @@ expect {
 ## EngineHost.follow_with, follow_when_with, resource_with_updates and gather_with
 ## fold platform-defined non-final frames through EngineHost.driver.
 expect {
-	fx_node = 4294967295.U32
 	show_layer = |layer| {
 		r = match layer.request {
 			Idle => "idle"
@@ -402,12 +408,12 @@ expect {
 	driver = EngineHost.driver(EngineHost.program_raw({}, view))
 	(s0, _, _) = (driver.init)([])
 	# id 1 belongs to resource_with_updates; ids 2 and 3 belong to gather_with.
-	(s1, _, _) = (driver.event)(s0, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 20, payload: [4] }))
-	(s2, _, _) = (driver.event)(s1, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
-	(s3, _, _) = (driver.event)(s2, [], [], fx_node, 1, host_envelope({ kind: Final, tag: 1, payload: "done".to_utf8() }))
-	(s4, c4, _) = (driver.event)(s3, [], [], fx_node, 3, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
-	(s5, c5, _) = (driver.event)(s4, [], [], fx_node, 2, host_envelope({ kind: Final, tag: 1, payload: "P".to_utf8() }))
-	(s6, c6, _) = (driver.event)(s5, [], [], fx_node, 3, host_envelope({ kind: Final, tag: 1, payload: "Q".to_utf8() }))
+	(s1, _, _) = (driver.answer)(s0, [], [], 1, host_envelope({ kind: NonFinal, tag: 20, payload: [4] }), [])
+	(s2, _, _) = (driver.answer)(s1, [], [], 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }), [])
+	(s3, _, _) = (driver.answer)(s2, [], [], 1, host_envelope({ kind: Final, tag: 1, payload: "done".to_utf8() }), [])
+	(s4, c4, _) = (driver.answer)(s3, [], [], 3, host_envelope({ kind: NonFinal, tag: 21, payload: [] }), [])
+	(s5, c5, _) = (driver.answer)(s4, [], [], 2, host_envelope({ kind: Final, tag: 1, payload: "P".to_utf8() }), [])
+	(s6, c6, _) = (driver.answer)(s5, [], [], 3, host_envelope({ kind: Final, tag: 1, payload: "Q".to_utf8() }), [])
 	{
 		live_mid: (driver.live)(s2),
 		live_after_res: (driver.live)(s3),
@@ -429,7 +435,6 @@ expect {
 
 ## EngineHost.follow_when_with issues nothing on Skip and folds updates on Run.
 expect {
-	fx_node = 4294967295.U32
 	config = EngineHost.follow_when_with(
 		HostTestAsker.Live,
 		{
@@ -476,8 +481,8 @@ expect {
 	driver = EngineHost.driver(EngineHost.program_raw({}, view))
 	(s0, _, _) = (driver.init)([])
 	(s1, _, _) = (driver.event)(s0, [], [], 2, 0, [])
-	(s2, _, _) = (driver.event)(s1, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
-	(s3, _, _) = (driver.event)(s2, [], [], fx_node, 1, host_envelope({ kind: Final, tag: 1, payload: "yes".to_utf8() }))
+	(s2, _, _) = (driver.answer)(s1, [], [], 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }), [])
+	(s3, _, _) = (driver.answer)(s2, [], [], 1, host_envelope({ kind: Final, tag: 1, payload: "yes".to_utf8() }), [])
 	{
 		live_skip: (driver.live)(s0),
 		live_run: (driver.live)(s1),

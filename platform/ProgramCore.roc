@@ -97,21 +97,25 @@ ProgramCore := [].{
 
 	## The entries of `EngineHost.Driver` that this platform calls. It gives each
 	## answer a turn of its own, so it has no `collect` and `settle`, whose
-	## records would also need the preparation that `handles` does.
+	## records would also need the preparation that `answer` does.
 	Driver(st) : {
 		version : U32,
 		keys : () -> List(U8),
 		init : List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
 		event : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
 		handles : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		answer : EngineHost.App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
 		ingress : EngineHost.App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
 		settled : EngineHost.App(st) -> Try({}, { cmds : List(U8), note : Str }),
-		live : EngineHost.App(st) -> List(U32),
+		live : EngineHost.App(st) -> List(U64),
 	}
 
-	## The same driver underlies the browser and native spec turn adapters.
+	## The driver that the native spec runner calls. The page's own entries mount
+	## with it, and then call the engine and `deliver_answer` directly, as
+	## this driver does.
 	driver : Program(st) -> Driver(st)
-	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports, worker_names, .. })| {
+	driver = |held| {
+		Program.({ shared, has_handoffs, ports, worker_names, .. }) = held
 		handoffs = if (has_handoffs) shared else EngineHost.with_declaration(shared, { section: 16, bytes: Handoff.empty_declaration, entries: [] })
 		ports_declared = EngineHost.with_declaration(handoffs, { section: 5, bytes: ports.bytes, entries: [] })
 		declared = if worker_names.is_empty() {
@@ -141,15 +145,16 @@ ProgramCore := [].{
 				}
 				do_init(boot)
 			},
-			event: |state, cmds, work, node, handler, record| EngineHost.deliver_event(state, cmds, work, node, handler, prepared(snapshot_declarations, node, record)),
-			handles: |state, cmds, work, node, handler, record, handles| EngineHost.deliver_handles(state, cmds, work, node, handler, prepared(snapshot_declarations, node, record), handles),
+			event: EngineHost.deliver_event,
+			handles: EngineHost.deliver_handles,
+			answer: |state, cmds, work, id, record, handles| ProgramCore.deliver_answer(held, state, cmds, work, { id, record, handles }),
 		}
 	}
 
-	## The record of an input for `node`, with what the platform adds to an
-	## answer of its environment service for this program.
-	prepare : Program(st), U32, List(U8) -> List(U8)
-	prepare = |Program.({ snapshot_declarations, .. }), node, record| prepared(snapshot_declarations, node, record)
+	## Give an answer to its request, after the platform has added to an answer of
+	## its environment service what this program declared.
+	deliver_answer : Program(st), EngineHost.App(st), List(U8), List(U8), { id : U64, record : List(U8), handles : List(Box(U64)) } -> (EngineHost.App(st), List(U8), List(U8))
+	deliver_answer = |Program.({ snapshot_declarations, .. }), state, cmds, work, { id, record, handles }| EngineHost.deliver_answer(state, cmds, work, id, WebEnvironment.prepare_result(snapshot_declarations, record), handles)
 
 	## The Web catalogue a worker instance uses without mounting a page.
 	workers : Program(st) -> List(WorkerRuntime.Registration)
@@ -162,9 +167,6 @@ ProgramCore := [].{
 		commands.len()
 	}
 }
-
-prepared : List(U8), U32, List(U8) -> List(U8)
-prepared = |snapshot_declarations, node, record| if (node == 0xffffffff) WebEnvironment.prepare_result(snapshot_declarations, record) else record
 
 wrap : WebBoot.ProgramProps, Shared.Program(st) -> ProgramCore.Program(st)
 wrap = |props, shared| {

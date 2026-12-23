@@ -21,7 +21,7 @@ const vector = entries => [...leb(entries.length), ...entries.flat()];
 const moduleBytes = (() => {
   const names = ["protocol_version", "boot_keys", "cmd_ptr", "cmd_len", "payload_reserve", "init", "handles_released", "fault", "work_len", "metric", "drop", "dbg_ptr", "dbg_len"];
   const bodies = [
-    [0x41, 26],
+    [0x41, 27],
     [0x41, 0, 0x24, 0, 0x41, ...leb(declarations.length), 0x24, 1],
     [0x23, 0], [0x23, 1], [0x41, ...leb(65536)],
     [0x41, ...leb(16384), 0x24, 0, 0x41, 1, 0x24, 1],
@@ -63,7 +63,7 @@ try {
     const word = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
     const text = value => { const bytes = [...new TextEncoder().encode(value)]; return [...word(bytes.length), ...bytes]; };
     const checks = [], check = (name, ok) => checks.push([name, !!ok]);
-    const fixture = ({ marked = true, batch = [0], version = 26, trap = false, authoredInert = null, ownedInert = false, invalidInert = false, namespacedInert = false, bootTrap = null, beforeInit = () => {} } = {}) => {
+    const fixture = ({ marked = true, batch = [0], version = 27, trap = false, authoredInert = null, ownedInert = false, invalidInert = false, namespacedInert = false, bootTrap = null, beforeInit = () => {} } = {}) => {
       const root = document.createElement("div");
       if (marked) root.setAttribute("data-roc-picture", "");
       if (authoredInert !== null) root.setAttribute("inert", authoredInert);
@@ -136,7 +136,7 @@ try {
     const scalar = (low, high = 0) => [...word(low), ...word(high)];
     const blob = scalar(0x10001);
     const service = (kind, payload, handles = []) => [33, kind, 0, ...word(handles.length / 8), ...handles, ...word(payload.length), ...payload];
-    const request = (id, kind, payload) => [32, ...word(id), kind, 0, ...word(0), ...word(0), ...word(payload.length), ...payload];
+    const request = (id, kind, payload) => [32, ...scalar(id), kind, 0, ...word(0), ...word(0), ...word(payload.length), ...payload];
     const save = service(63, [...scalar(1), ...scalar(2), ...text("saved.txt")], blob);
     const malformedFile = fixture({ batch: [0, ...save, 255] }); malformedFile.runtime.files.set(0x10001n, file); malformedFile.runtime.mount();
     check("pure preflight does not resolve file slices or stage effects", slices === 0 && malformedFile.runtime.fxOut.length === 0 && malformedFile.root.firstChild === malformedFile.old && malformedFile.runtime.poisoned?.class === "executor"); malformedFile.cleanup();

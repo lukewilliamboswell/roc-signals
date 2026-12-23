@@ -1750,9 +1750,8 @@ are all of that kind.
   request takes the next one too. `Self` follow-up ids are a separate
   internal space and never appear on the wire. Neither is reused; what
   happens when they run out is in [Boundedness](#boundedness).
-- A result enters exactly as a DOM event does: one turn on the reserved effect
-  node `0xffffffff` with the id as handler number, firing down the owning
-  site's path, where the reaction runs with the issued-for value, followed by
+- A result enters by its request's id and becomes one turn, as a DOM event
+  does, firing down the owning site's path, where the reaction runs with the issued-for value, followed by
   the Changed pass.
 - A result whose id is not in flight — never issued, already delivered,
   cancelled, or purged — is dropped before any state is touched and counted
@@ -3659,7 +3658,7 @@ bound and a declared behaviour at the bound:
 |---|---|---|
 | Awaited requests in flight | 32 (per-program setting) | Typed `Refused` follow-up |
 | An admitted request kept past its owner, with no timeout (an `Http` or port call with `Unlimited`, a kept job without one) | Its in-flight slot, until its result arrives or the instance is torn down | Nothing retires it: it holds the slot, and its orphan's snapshot, for as long as no result comes |
-| Request ids, issued and refused together | U32, from 1, never reused; `Self` follow-up ids are U32 from 2³¹ | No declared bound. From the 2³¹st request, request ids lie in the follow-up space, where a request and a `Self` follow-up can share an id and the follow-up chain's depth is misjudged; when either counter would pass 2³² − 1 its increment overflows and the instance traps (`app_crash`), with no diagnostic naming the bound |
+| Request ids, issued and refused together | U64, from 1 to 2⁵³ − 1, which a JavaScript number holds exactly, and never reused. `Self` follow-ups count for themselves from 2⁶³, and no host sees their ids | `resource_limit` poison |
 | Follow-up chain depth per host call | 64 | `contract` poison |
 | Follow-up turns of depth 1 per host call | One for each request the external turn issued past the in-flight cap, and one for each `Self` it asked for | All run |
 | Follow-up turns of depth 2 or more per host call | 64 per in-flight slot, at least 4096 | `resource_limit` poison |
@@ -5802,7 +5801,7 @@ a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **26**. The engine declares it
+This appendix is protocol version **27**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5829,13 +5828,13 @@ roc-lang/roc#12953 workaround (see [Compiler Limitations](#compiler-limitations)
 
 | Symbol | Signature | Meaning |
 |---|---|---|
-| `roc_engine_version` | `() -> u32` | The protocol version (26) |
+| `roc_engine_version` | `() -> u32` | The protocol version (27) |
 | `roc_engine_keys` | `() -> List(U8)` | The program's declaration sections, described under Boot below. An invalid port catalogue is a `contract` crash |
 | `roc_engine_init` | `List(U8) -> { cmds, state, work }` | Mount with the boot bytes |
 | `roc_engine_event` | `Handle, List(U8), List(U8), u32, u32, List(U8) -> { cmds, state, work }` | One turn: state, recycled command buffer, recycled work buffer, node, handler, payload |
-| `roc_engine_handles` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A typed platform listener, or a service result on the effect node. Staged bytes and boxes move whole into Roc |
+| `roc_engine_handles` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A typed platform listener. Staged bytes and boxes move whole into Roc |
+| `roc_engine_answer` | `Handle, List(U8), List(U8), u64, List(U8), List(Box(U64)) -> { cmds, state, work }` | A service result for a request id. A derived key result is exactly the byte 27 with exactly one staged key handle from the key heap; anything else is a contract error |
 | `roc_engine_ingress` | `Handle, List(U8), List(U8), u8, List(U8), List(Box(U64)) -> { cmds, state, work }` | One untargeted occurrence for the root decision after bootstrap |
-| `roc_engine_key` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A derived key result: the effect node, request id, exactly the byte 27 and exactly one staged key handle from the key heap; anything else is a contract error |
 | `roc_engine_drop` | `Handle, List(U8), List(U8) -> {}` | Teardown |
 | `roc_engine_work` | `List(U8), List(Box(U64)) => List(U8)` | A worker instance's job (effectful): payload `name:str input:rest` and the handles the instance's host minted for the files the request named, in its order; returns the answer, `n:u32 (token:u64)*n output:rest`: the instance's tokens of the files the answer holds (in the order its payload refers to them), then the answer's bytes, a list of its own. `name` is a `str` (a `u32` length), while `input` is one CBOR item (RFC 8949), so a harness meets both encodings in one buffer. `output` is one such item, the job's `Ok` value or `Err` error, followed by one byte, `0` or `1`, which the typed layer writes and reads; an answer nested past the payload bound is the one byte `2`, one holding more than 16 files the one byte `3` and one holding a dictionary with two NaN keys the one byte `4`, each with no files, which the typed layer reads as `TooDeep`, `TooManyFiles` and `NanKeys`. The item is what the task's type derives over the platform's payload format, written and read by the pinned roc-cbor release in its derived forms: integers in their shortest head (a bignum past 64 bits), floats in the shortest width that keeps the value (the zero sign kept, every NaN one NaN), `Dec` an integer when it is whole and fits 64 bits and otherwise a normalized decimal fraction, text, a non-empty `List(U8)` and every `Wire.Bytes` a byte string, other lists, sets and tuples arrays, a record a map with a text key per field present (an absent optional field, `name ?: a` or a `Try(a, [Missing])` field holding `Err(Missing)`, has no entry, its one encoding; the reader reads a missing entry as absent and refuses the field spelled as a tag), a `Dict` a map, and a tag its name, or a one-entry map from its name to its payload (an array when it has several). Every map's keys are in RFC 8949 section 4.2.1 bytewise encoded-key order. A file is the six-item array `[place, name, type, size, start, len]`, `place` its index in the list of handles passed beside the bytes, which the reader checks against that list and the file's range. The reader is strict, with no leniency: shortest heads, keys in that order and none repeated, no record field the type lacks, each `F32`, `F64` and `Dec` only in its writer's form, an empty byte string only as a `Wire.Bytes` and an empty array only as a list (so the two empty forms never read as each other; both ends always have the same type), a CBOR depth of at most 259, and nothing after the item. The writer bounds the value's own nesting at 128 levels, one for each list, set, dictionary, record, tuple, tag with a payload and file, and does not descend past it; 259 is the deepest CBOR structure such a value writes (a tag with several payloads is a map and an array, and the deepest leaf, a decimal fraction whose mantissa is past 64 bits, its tag, its array and a bignum's tag; `WireCodec.max_cbor_depth` gives the derivation), a backstop the reader applies before any typed callback, so the reader accepts everything the writer writes. A dictionary's key is a number, `Bool`, text or a tag without payloads; a key of any other type is refused when the app is checked. A dictionary whose keys are `F32` or `F64` and that holds both `0.0` and `-0.0`, which float equality makes one key, is refused at the second key (roc-lang/roc#13057). One NaN key crosses and is read back as a NaN key; a dictionary holding two, which every NaN being written as one NaN would make two equal keys, is not written: its input is not sent (`NanKeys`) and its answer is the flag byte `4`. Anything else is `InvalidCbor(position)` or `MissingRequiredField(name)`, which the receiving instance makes a `contract` crash naming the task; both instances are one compiled module, so that is a platform bug. A name the catalogue does not hold, a preparation's name or a preparation's task's name, a payload without a name, is a `contract` crash (it poisons that worker instance only) |
 | `roc_engine_prepare` | `List(U8), List(Box(U64)) => Box(Core.Kept)` | Prepare a state to keep (effectful): payload `prep:str init:rest` (the preparation's name and its own input) and the handles of the preparation's files; returns the state. A name that is not a preparation is a `contract` crash |
@@ -5885,7 +5884,7 @@ boundary").
 | `handles_tokens() -> ptr` | The full-width tokens from the last stage or release |
 | `handles_released(kind) -> u32` | Reclaim retired slots of this kind after effects resolve, and publish their tokens. Zero when poisoned |
 | `event_handles(node, handler) -> u32` | Move staged bytes and boxes to the platform's listener |
-| `event_service(handler) -> u32` | Move a staged service result and boxes to the request's route |
+| `event_service(id: u64) -> u32` | Move a staged service result and boxes to the request with this id |
 | `ingress(phase) -> u32` | Move staged bytes and boxes to the root receiver. Phase 0 is Initial and phase 1 is Later |
 | `work()` | A worker instance's job: the staged payload and the handles staged with `handles_stage` move into `roc_engine_work`, the hosted effects may act for the length of the call, and the answer stays readable through `cmd_ptr`/`cmd_len` until the next call, the previous one released first. Traps when the instance is poisoned; a `contract` fault when an engine state is mounted in this instance (the page's) |
 | `prepare()` | In a worker instance: release the kept state, if any, and the previous answer, then prepare a new state from the staged payload and handles (`roc_engine_prepare`, effects allowed) and keep it. Refuses like `work()` |
@@ -6224,7 +6223,7 @@ An event is `event(node, handler)` with the payload staged first:
   `minted:u32 refused:u32 (size:u64 name:str type:str)*minted` (the files
   in event order, `refused` those the heap had no slot for), and calls
   `event_handles`.
-- **Effect results:** `node = 0xffffffff`, `handler` = request id. A service
+- **Effect results:** delivered by request id through `event_service`. A service
   answer uses the generic record below. This table gives the Web adapter's
   answer tag and body inside that record. Progress and private startup
   occurrences retain their own ingress records.
@@ -6270,14 +6269,14 @@ than `1`–`3`, a port answer, job answer or fetched body whose file count is no
 the handles staged with it, a truncated HTTP record, text that is not UTF-8) is
 a `contract` fault.
 
-Private adapter events also use node `0xffffffff`, handler `0`: exactly `[254]`
+Private adapter events use the reserved node `0xffffffff`, handler `0`: exactly `[254]`
 acknowledges a pending cold batch; `[255] generation:u64` supplies a placeholder
 task occurrence. A repeated/nonpending acknowledgement, an opportunity before
 acknowledgement, or malformed private framing is a contract error. An old
 cancelled generation is counted stale and reaches no owner. These are ordinary
 page calls, never app-facing requests or worker results.
 
-Progress uses the same effect node and request id as its final result. Unknown
+Progress names the same request id as its final result. Unknown
 directions, unknown total flags, nonzero Unknown totals, truncation or trailing
 bytes are contract faults. A cancelled or completed id is stale under the
 ordinary id rule.
@@ -6318,7 +6317,8 @@ record consumes every staged handle.
 - Because ids are reused, the runtime drops a queued DOM event whose original
   target or routing element has left the document or whose id now names a different element, before it
   reaches the engine.
-- `0xffffffff` is the effect node and never names a DOM node.
+- `0xffffffff` is reserved for private adapter events and never names a DOM
+  node.
 - An HTML template's intrinsic content fragment has no engine id. Commands
   address its owning element and explicitly select that child container.
 
@@ -6347,7 +6347,7 @@ command batches and have no header.
 | 11 | `LISTEN` | `node handler:u32 type:str kind:u8 policies:u32` |
 | 12 | `SETTEXT` | `node text:str` |
 | 13 | `RESERVED_13` | Rejected |
-| 14 | `CANCEL` | `id` |
+| 14 | `CANCEL` | `id:u64` |
 | 15 | `RESERVED_15` | Rejected |
 | 16 | `RESERVED_16` | Rejected |
 | 17 | `RESERVED_17` | Rejected |
@@ -6365,7 +6365,7 @@ command batches and have no header.
 | 29 | `STARTUP_ACK` | No operands; last command of that cold batch |
 | 30 | `STARTUP_COMPLETE` | No operands; last command of the unmarked acknowledgement batch, including a quiet acknowledgement |
 | 31 | `OPPORTUNITY` | `action:u8 generation:u64`, action `0` cancel or `1` request; nonzero monotonic generation, one registration per instance |
-| 32 | `SERVICE_FX` | `id:u32 kind:u16 progress_ms:u32 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
+| 32 | `SERVICE_FX` | `id:u64 kind:u16 progress_ms:u32 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
 | 33 | `SERVICE_CMD` | `kind:u16 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
 
 The startup cold plan contains the same ordinary construction commands in

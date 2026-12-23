@@ -21,8 +21,8 @@ ModelState : {
 	ready : Bool,
 	built : Bool,
 	open : Bool,
-	next : U32,
-	pending : List(U32),
+	next : U64,
+	pending : List(U64),
 	answers : U64,
 	turns : U64,
 	dirty : U64,
@@ -107,7 +107,7 @@ advance = |{ driver, check, harness, event }| {
 		}
 		Answer => {
 			id = model.pending.first() ?? 0
-			(next_page, frame, _) = (driver.event)(page, [], [], effect_node, id, [32, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+			(next_page, frame, _) = (driver.answer)(page, [], [], id, [32, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], [])
 			expected = if (id == 0) model else { ..model, pending: model.pending.drop_first(1), answers: model.answers + 1, turns: model.turns + 1, dirty: model.dirty + 1 }
 			{ next_page, frame, expected }
 		}

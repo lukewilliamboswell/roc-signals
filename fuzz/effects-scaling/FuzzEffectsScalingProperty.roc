@@ -204,24 +204,24 @@ put_str = |bytes, text| {
 	bytes.concat([n.to_u8_wrap(), (n // 256).to_u8_wrap(), (n // 65536).to_u8_wrap(), (n // 16777216).to_u8_wrap()]).concat(utf8)
 }
 
-## A request id far below the follow-up space that no page issues.
-never_issued : U32
+## A request id that no page issues.
+never_issued : U64
 never_issued = 2000000000
 
 ## The id of the holder in the middle of the in-flight table.
-middle : EngineTurn.Mounted(st) -> U32
+middle : EngineTurn.Mounted(st) -> U64
 middle = |at| {
 	live = Core.fx_live(at.page)
 	live.get(live.len() // 2) ?? crash "effects-scaling: no request in flight"
 }
 
 ## The id of the first holder, for a warm-up result.
-first : EngineTurn.Mounted(st) -> U32
+first : EngineTurn.Mounted(st) -> U64
 first = |at| Core.fx_live(at.page).first() ?? crash "effects-scaling: no request in flight"
 
 ## The id of the last of the `holders` requests. The cancelling site's own
 ## request, issued after them at mount, is the one behind it.
-newest : EngineTurn.Mounted(st) -> U32
+newest : EngineTurn.Mounted(st) -> U64
 newest = |at| {
 	live = Core.fx_live(at.page)
 	live.get(live.len() - 2) ?? crash "effects-scaling: no request in flight"
@@ -363,7 +363,10 @@ watching = |size| Engine.program_store(
 )
 
 ## One answer that shares its turn with no other costs what it does in a turn of
-## its own: the same evaluations, and at most 512 more bytes, whatever the size.
+## its own: the same evaluations, and at most 1,024 more bytes, whatever the
+## size. The record of what the turn's answers wrote is boxed three times, at
+## the start and the end of the answer and at the settle, for 576 bytes. The
+## rest is two masks and this harness's own loop.
 ## A question to the sites that no answer follows would evaluate the map again,
 ## which only the bytes show: the engine does not count what a question reads.
 alone! : U64 => {}
@@ -380,7 +383,7 @@ alone! = |size| {
 	}
 	own_bytes = measured!(aim(Bool.False)).requested_bytes
 	shared_bytes = measured!(aim(Bool.True)).requested_bytes
-	if shared_bytes > own_bytes + 512 {
+	if shared_bytes > own_bytes + 1024 {
 		crash "effects-scaling alone: bytes grew: one collected answer at ${size.to_str()} requested ${shared_bytes.to_str()} bytes, ${own_bytes.to_str()} in a turn of its own"
 	}
 	{}
