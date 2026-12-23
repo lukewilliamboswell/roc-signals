@@ -405,24 +405,33 @@ fuzz_target = Fuzz.target_with!({
 	show: |input| Str.inspect(input),
 })
 
+## The payload of `value` with its keys in order, by which a kept state is found.
+looked_up : a -> List(U8) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), []))]
+looked_up = |value| {
+	encoded : Try({ bytes : List(U8), handles : List(WireCodec.Attachment({})) }, [TooDeep, NanKeys])
+	encoded = WireCodec.encode_with_handles("wire fuzz", value, ForLookup)
+	encoded.map_ok(|sent| sent.bytes) ?? []
+}
+
 ## A saved full Canon with floating money must be refused without weakening canonical equality.
 expect decode_canon(Saved.canon_money_float).is_err()
 
 ## Independent complete Rich seed reaches every maintained derived shape.
 expect decode_rich(Saved.rich) == Ok(sample_rich)
 
-## Independent complete Canon seed is accepted and re-encodes byte-for-byte.
-expect decode_canon(Saved.canon) == Ok(sample_canon) and WireCodec.encode(sample_canon) == Saved.canon
+## The independent, complete Canon seed is accepted, and is the encoding of its
+## value for a lookup. Only that encoding promises an order of the keys.
+expect decode_canon(Saved.canon) == Ok(sample_canon) and looked_up(sample_canon) == Saved.canon
 
 ## A `Try(a, [Missing])` field holding `Err(Missing)` has one encoding: no
 ## entry. The Canon seed without its `note` entry decodes to that value and
-## re-encodes byte for byte, and the same field spelled as the tag `Err`
+## is encoded for a lookup byte for byte, and the same field spelled as the tag `Err`
 ## holding `Missing` is refused.
 expect {
 	absent = { ..sample_canon, note: Err(Missing) }
 	spelled : Try({ note : Try(Str, [Missing]) }, WireCodec.Error)
 	spelled = WireCodec.decode([0xa1, 0x64, 0x6e, 0x6f, 0x74, 0x65, 0xa1, 0x63, 0x45, 0x72, 0x72, 0x67, 0x4d, 0x69, 0x73, 0x73, 0x69, 0x6e, 0x67])
-	decode_canon(Saved.canon_absent_note) == Ok(absent) and WireCodec.encode(absent) == Saved.canon_absent_note and spelled.is_err()
+	decode_canon(Saved.canon_absent_note) == Ok(absent) and looked_up(absent) == Saved.canon_absent_note and spelled.is_err()
 }
 
 ## The six-item file metadata array agrees with the owned-handle encoder.
