@@ -6669,7 +6669,7 @@ store_settle = |block, tables, before, out, tx, ingress| match out {
 	# Answers that share a turn end their tables together.
 	Pending(env, named) => {
 		open = answers_of(tx).open
-		due = Sig.intersects(Sig.mask_of(named), tables.following) and (
+		due = Sig.any_bit(tables.following) and Sig.intersects(Sig.mask_of(named), tables.following) and (
 			match env {
 				Root.({ store }) => any_due(Box.unbox(store), tables, named)
 			}
