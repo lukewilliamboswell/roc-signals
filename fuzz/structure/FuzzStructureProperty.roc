@@ -86,11 +86,13 @@ import Vectors
 ## - in the valued modes (4, one session; 5, a seeded series) every state
 ##   is written, resources issue nothing and the session only clicks, so the
 ##   page is a function of the tree and the local states alive: after every
-##   click its texts and its click candidates must be those `Reference.page`
-##   draws from scratch for the states `Reference.clicked` holds. A kept
-##   scope whose state the engine started again, a state carried across a
+##   click its elements, with their attributes, properties and events, its
+##   texts and its click candidates must be those `Reference.page` draws from
+##   scratch for the states `Reference.clicked` holds, in the same order. A
+##   kept scope whose state the engine started again, a state carried across a
 ##   removal, or a reader that settled on one new value beside one old one
-##   shows up as a different text. The series' shape shares are held to
+##   shows up as a different text, and a value put into the wrong element or
+##   left old there as a different element. The series' shape shares are held to
 ##   minimums (`valued_tally`);
 ## - in mode 6 the tree and clicks of one entry of `trees.txt` run as a
 ##   valued session, so the engine meets every tree the value model is
@@ -834,35 +836,62 @@ run = |tree, pure, events| {
 # that are alive. `Reference.page` is that function, written from each
 # node's meaning and from nothing in the engine.
 
-## What the comparison reads of the oracle's DOM: every text node that is
-## not empty, in document order. Wrapper elements, attributes, properties
-## and the order among nodes that are not text are left out, so the
-## comparison does not depend on how `flat` nests its `div`s, and it cannot
-## see a wrong attribute, a wrong property or a misplaced element without
-## text.
-page_texts : Dom.Model, U64 -> List(Str)
-page_texts = |dom, index| {
+## What the comparison reads of the oracle's DOM, in document order: every
+## element with its attributes, its live properties and the events it listens
+## to with their policies, and every text node that is not empty. Comments and empty texts are the
+## engine's anchors, and the model has none.
+page_markup : Dom.Model, U64 -> List(Reference.Leaf)
+page_markup = |dom, index| {
 	entry = Dom.node(dom, index)
 	if entry.kind == 2 {
-		if (entry.text.is_empty()) [] else [entry.text]
+		if (entry.text.is_empty()) [] else [Text(entry.text)]
 	} else if entry.kind == 3 {
 		[]
 	} else {
-		entry.kids.fold([], |acc, kid| acc.concat(page_texts(dom, kid)))
+		inner = entry.kids.fold([], |acc, kid| acc.concat(page_markup(dom, kid)))
+		pairs = |list| list.map(|(name, value)| "${name}=${value}").sort_with(|a, b| compare_bytes(a.to_utf8(), b.to_utf8()))
+		Reference.within(
+			{
+				tag: entry.tag,
+				attrs: pairs(entry.attrs.map(|(name, value)| (name.local, value))),
+				props: pairs(entry.props),
+				events: entry.hs.map(|listener| listening(entry, listener)),
+			},
+			inner,
+		)
 	}
 }
 
-## The page the engine drew must show the texts the model draws from
-## scratch, button labels included, in document order, and offer as many
-## click candidates as the model has buttons (the model's buttons are the
-## page's click candidates, in the same order, so the session clicks the
-## same button in both).
+## A listener as `Reference.Element` names it.
+listening : Dom.DNode, Dom.Listener -> Str
+listening = |drawn_node, { event, policies, .. }| {
+	carries = |bit| policies.bitwise_and(bit) != 0
+	chords = match drawn_node.keymaps.get(event) {
+		Ok(index) => index.ctrl.exact.values().join().map(|entry| (True, entry.chord.key))
+		Err(_) => []
+	}
+	Reference.listening(event, [(carries(1), "prevent"), (carries(2), "stop"), (carries(8), "paced"), (carries(16), "document"), (carries(32), "ahead")].concat(chords))
+}
+
+## Where two pages first differ, with what stands around it.
+first_difference : List(Reference.Leaf), List(Reference.Leaf) -> Str
+first_difference = |got, want| {
+	at = List.map2(got, want, |a, b| a == b).find_first_index(|same| !same) ?? got.len().min(want.len())
+	near = |list| Str.inspect(list.drop_first(if (at > 4) at - 4 else 0).take_first(7))
+	"from entry ${at.to_str()}\n  engine ${near(got)}\n  model  ${near(want)}"
+}
+
+## The page the engine drew must be the one the model draws from scratch, and
+## offer as many click candidates as the model has buttons (the model's
+## buttons are the page's click candidates, in the same order, so the session
+## clicks the same button in both).
 agree : S, List(Node), Reference.Held, Str -> {}
 agree = |s, tree, held, what| {
 	want = Reference.page(tree, held)
-	got = page_texts(s.dom, s.dom.root)
-	if got != Reference.texts(want) {
-		crash "${what}: the page differs from the value model:\n  engine ${Str.inspect(got)}\n  model  ${Str.inspect(Reference.texts(want))}\n  states ${Str.inspect(held)}"
+	got = Dom.node(s.dom, s.dom.root).kids.fold([], |acc, kid| acc.concat(page_markup(s.dom, kid)))
+	drawn = Reference.markup(want)
+	if got != drawn {
+		crash "${what}: the page differs from the value model ${first_difference(got, drawn)}\n  states ${Str.inspect(held)}"
 	}
 	if click_candidates(s.dom).len() != Reference.buttons(want) {
 		crash "${what}: the page offers ${click_candidates(s.dom).len().to_str()} buttons, the value model ${Reference.buttons(want).to_str()}"

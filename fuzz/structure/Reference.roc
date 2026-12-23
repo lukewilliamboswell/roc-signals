@@ -65,8 +65,31 @@ Reference := [].{
 	## label and the states a click writes (by identity, in the handler's
 	## order); a state that is alive and its value; a row drawn at its
 	## identity with its item; and a structural reader with the states its
-	## selector depends on (`Live`, `Drawn` and `Reads` draw nothing).
-	Leaf : [Text(Str), Button(Str, List(Str)), Live(Str, U64), Drawn(Str, U64), Reads(Deps)]
+	## selector depends on (`Live`, `Drawn` and `Reads` draw nothing). `Open`
+	## and `Close` stand around what an element holds, so the leaves also say
+	## which element has which text, attribute and handler, and in what order.
+	Leaf : [Open(Element), Close, Text(Str), Button(Str, List(Str)), Live(Str, U64), Drawn(Str, U64), Reads(Deps)]
+
+	## An element without what it holds: its attributes and its live
+	## properties, each as `name=value` in the order of their names, and the
+	## events it listens to in the order it was given them, each with its
+	## policies and, for a document key, the chord (`click prevent stop`).
+	Element : { tag : Str, attrs : List(Str), props : List(Str), events : List(Str) }
+
+	## `inner` in an element.
+	within : Element, List(Leaf) -> List(Leaf)
+	within = |element, inner| [Open(element)].concat(inner).append(Close)
+
+	plain : Str -> Element
+	plain = |tag| { tag, attrs: [], props: [], events: [] }
+
+	## A button that a click presses, and the other events it listens to.
+	button : Str, List(Str), List(Str) -> List(Leaf)
+	button = |label, writes, events| within({ ..plain("button"), events }, [Button(label, writes)])
+
+	## `event` with the words whose condition holds.
+	listening : Str, List((Bool, Str)) -> Str
+	listening = |event, words| Str.join_with([event].concat(words.keep_if(|(holds, _)| holds).map(|(_, word)| word)), " ")
 
 	## The states a value depends on: those it reads directly, and those it
 	## reaches through a `derive`, a `resource` or a row's item.
@@ -127,11 +150,18 @@ Reference := [].{
 	derived = |kind, x| if ((kind // 5) % 2 == 0) x * 2 + 1 else x // 2
 
 	## The page drawn from scratch for the states held: the root state, its
-	## button, then the tree.
+	## button, then the tree, and a span with a key handler for each of its
+	## nodes while the root is even.
 	page : List(Node), Held -> List(Leaf)
 	page = |tree, held| {
 		root = held_value(held, "")
-		[Live("", root), Text(root.to_str()), Button("+", [""])].concat(drawn_list(tree, { vals: [{ value: root, deps: { direct: [""], derived: [] } }], wrs: [""] }, Root, "", held))
+		body = drawn_list(tree, { vals: [{ value: root, deps: { direct: [""], derived: [] } }], wrs: [""] }, Root, "", held)
+		chord = |node| match node {
+			Show(_) => "Escape"
+			_ => "F2"
+		}
+		keys = if (root % 2 == 0) tree.map(|node| within({ ..plain("span"), events: ["keydown document ${chord(node)}"] }, [])).join() else []
+		within(plain("main"), [Live("", root), Text(root.to_str())].concat(button("+", [""], ["click"])).concat(body).concat(within(plain("aside"), keys)))
 	}
 
 	## The states the `k`-th button in document order writes, in its
@@ -240,6 +270,31 @@ Reference := [].{
 		},
 	).1
 
+	## What a page holds of the leaves: its elements, texts and button labels.
+	## An empty text isn't there to be told from an anchor.
+	markup : List(Leaf) -> List(Leaf)
+	markup = |leaves| leaves.fold(
+		[],
+		|acc, leaf| match leaf {
+			Text(text) | Button(text, _) => if (text.is_empty()) acc else acc.append(Text(text))
+			Open(_) | Close => acc.append(leaf)
+			_ => acc
+		},
+	)
+
+	## A text in another element, an old attribute and two elements in another
+	## order are other pages, although the texts are the same.
+	expect {
+		span = |attrs, inner| Reference.within({ ..Reference.plain("span"), attrs }, inner)
+		page_of = |list| Reference.markup(list.join())
+		right = page_of([span(["data-a=1"], [Text("x")]), span([], [])])
+		[
+			page_of([span(["data-a=1"], []), span([], [Text("x")])]),
+			page_of([span(["data-a=0"], [Text("x")]), span([], [])]),
+			page_of([span([], []), span(["data-a=1"], [Text("x")])]),
+		].all(|wrong| wrong != right and Reference.texts(wrong) == Reference.texts(right))
+	}
+
 	## What a page shows of the leaves: each text and each button's label,
 	## in document order.
 	texts : List(Leaf) -> List(Str)
@@ -325,6 +380,7 @@ drawn_rows = |leaves| leaves.fold(
 	},
 )
 
+## Every list of nodes is drawn in a `div` of its own.
 drawn_list : List(Reference.Node), Scope, Level, Str, Reference.Held -> List(Reference.Leaf)
 drawn_list = |ns, scope, level, at, held| {
 	var $out = []
@@ -333,18 +389,37 @@ drawn_list = |ns, scope, level, at, held| {
 		$out = $out.concat(drawn(n, scope, level, "${at}/${$k.to_str()}", held))
 		$k = $k + 1
 	}
-	$out
+	in_div($out)
 }
+
+in_div : List(Reference.Leaf) -> List(Reference.Leaf)
+in_div = |leaves| Reference.within(Reference.plain("div"), leaves)
+
+## A field of the generator's `Control`: an input with one live property,
+## which the oracle also writes as the attribute that the property stands for.
+field : List(Str), Str -> List(Reference.Leaf)
+field = |attrs, live| Reference.within({ ..Reference.plain("input"), attrs, props: [live] }, [])
 
 drawn : Reference.Node, Scope, Level, Str, Reference.Held -> List(Reference.Leaf)
 drawn = |n, scope, level, at, held| match n {
 	Show(i) => [Text(val_of(scope, i).value.to_str())]
-	Guard(_) | Control(_) | Watch(_, _) => []
-	Bump(i) => if (scope.wrs.is_empty()) [Text("-")] else [Button("+", [wrote(scope, i)])]
-	Bump2(i, j) => if (scope.wrs.is_empty()) [Text("-")] else [Button("++", [wrote(scope, i), wrote(scope, j)])]
+	Watch(_, _) => []
+	Guard(i) => Reference.within({ ..Reference.plain("span"), attrs: ["data-guard=${if (val_of(scope, i).value % 2 == 0) "on" else "off"}"] }, [])
+	Control(i) => {
+		x = val_of(scope, i).value
+		ticked = x % 2 == 0
+		text = field(["type=text", "value=${x.to_str()}"], "value=${x.to_str()}")
+		in_div(text.concat(field(if (ticked) ["checked=", "type=checkbox"] else ["type=checkbox"], if (ticked) "checked=true" else "checked=false")))
+	}
+	Bump(i) => if (scope.wrs.is_empty()) [Text("-")] else Reference.button(
+		"+",
+		[wrote(scope, i)],
+		[Reference.listening("click", [(i % 2 == 0, "prevent"), (i % 3 == 0, "stop")]), "size paced", Reference.listening("seen paced", [(i % 2 == 0, "ahead")])],
+	)
+	Bump2(i, j) => if (scope.wrs.is_empty()) [Text("-")] else Reference.button("++", [wrote(scope, i), wrote(scope, j)], ["click"])
 	Pair(i, j) => {
 		x = val_of(scope, i).value
-		[Text("pair ${x.to_str()}~${(x * 2 + 1).to_str()}~${val_of(scope, j).value.to_str()}")]
+		Reference.within(Reference.plain("p"), [Text("pair ${x.to_str()}~${(x * 2 + 1).to_str()}~${val_of(scope, j).value.to_str()}")])
 	}
 	When(sel, yes, no) => {
 		v = chosen(scope, sel)
@@ -361,11 +436,11 @@ drawn = |n, scope, level, at, held| match n {
 			if kind % 5 == 0 {
 				value = held_value(held, at)
 				own = { value, deps: { direct: [at], derived: [] } }
-				[Live(at, value), Text(value.to_str()), Button("+", [at])].concat(drawn_list(body, { vals: scope.vals.append(own), wrs: scope.wrs.append(at) }, below.layer, at, held))
+				in_div([Live(at, value), Text(value.to_str())].concat(Reference.button("+", [at], ["click"])).concat(drawn_list(body, { vals: scope.vals.append(own), wrs: scope.wrs.append(at) }, below.layer, at, held)))
 			} else {
 				x = val_of(scope, i)
 				v = derived_from(if (kind % 5 == 1) Reference.derived(kind, x.value) else x.value + 7, x)
-				[Text(v.value.to_str())].concat(drawn_list(body, { vals: scope.vals.append(v), wrs: scope.wrs }, below.layer, at, held))
+				in_div([Text(v.value.to_str())].concat(drawn_list(body, { vals: scope.vals.append(v), wrs: scope.wrs }, below.layer, at, held)))
 			}
 	}
 	Each(sel, body) => match level_below(level) {
@@ -377,7 +452,7 @@ drawn = |n, scope, level, at, held| match n {
 				|acc, row| {
 					id = "${at}k${row.key.to_str()}"
 					item = derived_from(row.item, v)
-					acc.concat([Drawn(id, row.item), Text("${row.key.to_str()}:${row.item.to_str()}")]).concat(drawn_list(body, { vals: scope.vals.append(item), wrs: scope.wrs }, below.row, id, held))
+					acc.concat(in_div([Drawn(id, row.item), Text("${row.key.to_str()}:${row.item.to_str()}")].concat(drawn_list(body, { vals: scope.vals.append(item), wrs: scope.wrs }, below.row, id, held))))
 				},
 			)
 		}

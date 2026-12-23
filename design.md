@@ -4576,11 +4576,14 @@ know nothing of the platform.
   where a local state is carried exactly when its structural identity (its
   path of child positions, branches taken and row keys) is drawn before and
   after. Every state is written there, resources issue nothing and the
-  session only clicks. After every click the engine's page must show the
-  model's texts in document order, button labels included, and offer as
+  session only clicks. After every click the engine's page must hold the
+  model's elements in the same order, each with the same attributes,
+  properties, texts and events with their policies, and offer as
   many click candidates as the model has buttons. That comparison sees a
-  kept scope whose state started again, a state carried across a removal
-  and a structural reader that settled on one new value beside one old one.
+  kept scope whose state started again, a state carried across a removal,
+  a structural reader that settled on one new value beside one old one, and
+  a value that a template put into the wrong element or left old in a kept
+  row.
   Structural readers may follow two values at once, rows keep their key
   while their item changes and keys leave and come back, derived values
   include one that maps two inputs to one, and the decoder is biased toward
