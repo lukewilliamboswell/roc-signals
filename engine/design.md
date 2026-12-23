@@ -501,7 +501,10 @@ table. `selectable_ordered_table` is the same for an ordered table.
     key, with the place each had and the order it was in. A row that an app
     sets again with the same key is the same row to the user, though it has a
     new serial. When the order is the same the place serves; otherwise the row
-    is looked up in the view. They are kept in the selection's cell, also when a gesture
+    is looked up in the view. Rows that arrive, leave or become headings
+    therefore move neither end to another block. If one of the two rows is
+    gone, the range ends at the edge of the block that the other is in, and
+    only when no row of the block is left does a step go to another. They are kept in the selection's cell, also when a gesture
     changes no row, and no reader sees them.
   - *One event, one turn.* Events aren't joined, so each starts from what
     the one before left. A key held down therefore depends on the cost of
@@ -517,7 +520,8 @@ table. `selectable_ordered_table` is the same for an ordered table.
     the same clicks and keys are the fixed cases of `selection-gestures`
     (`appkit-selection.tsv`, written by `AppKitSelection.swift`). A step that
     extends moves one edge of a block of selected rows and drops no other row: a
-    block that it meets joins the range. A range from the anchor to a clicked row
+    block that it meets joins the range. A range that gets smaller goes past a
+    row that arrived in it. A range from the anchor to a clicked row
     takes the place of the blocks at its two ends. After `Toggle` took a row out,
     or after `Everything`, a step goes on from the last block, or from the first
     if the range had gone up.

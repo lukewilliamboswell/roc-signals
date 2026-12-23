@@ -72,7 +72,7 @@ hides = |query| |key, _| query == 0 or key % (query + 1) != 0
 ## `stands` says that nothing but gestures has changed the selection since the
 ## anchor and the focus were set. A range then goes on from the one before:
 ## a heading in it that an edit made an ordinary row stays unselected.
-Model : { chosen : List(U64), anchor : Try(U64, [None]), focus : Try({ key : U64, place : U64, was : Was }, [None]), order : U64, stands : Bool }
+Model : { chosen : List(U64), anchor : Try({ key : U64, place : U64 }, [None]), focus : Try({ key : U64, place : U64, was : Was }, [None]), order : U64, stands : Bool }
 
 ## What the last gesture did at the focus: selected the row, took it out from
 ## the keyboard, or left the next step to the first or last block.
@@ -122,6 +122,9 @@ last_block = |shown, chosen| {
 key_at : Shown, U64 -> U64
 key_at = |{ keys, .. }, place| keys.get(place) ?? crash "selection-gestures: no row at ${place.to_str()}"
 
+at_row : Shown, U64 -> Try({ key : U64, place : U64 }, [None])
+at_row = |shown, place| Ok({ key: key_at(shown, place), place })
+
 focus_at : Shown, U64, Was -> Try({ key : U64, place : U64, was : Was }, [None])
 focus_at = |shown, place, was| Ok({ key: key_at(shown, place), place, was })
 
@@ -129,11 +132,33 @@ extend_to : Model, Shown, U64, U64 -> { model : Model, place : [At(U64), NoPlace
 extend_to = |model, shown, order, place| {
 	places = chosen_places(shown, model.chosen)
 	last = places.last()
+	# Where a row is that is shown and selected, or else the first selected row
+	# that nothing but headings parts from its place, from there down or up.
+	selected = |key| if (model.chosen.contains(key)) place_in(shown.keys, key).map_err(|_| ListWasEmpty) else Err(ListWasEmpty)
+	touching = |{ key, place: was_at }| {
+		gone = !shown.keys.contains(key)
+		at = place_in(shown.keys, key) ?? was_at
+		free = |other| chosen_at(shown, model.chosen, other) == Heading
+		can_see = |other| (U64.min(at, other)).until(U64.max(at, other) + 1).fold(Bool.True, |clear, between| clear and (between == other or (between == at and !(gone and other > at)) or free(between)))
+		down = places.keep_if(|other| other > at or (gone and other == at)).first() ?? at
+		up = places.keep_if(|other| other < at).last() ?? at
+		if ((down > at or (gone and places.contains(at))) and can_see(down)) Ok(down) else if (up < at and can_see(up)) Ok(up) else last
+	}
 	near = match (model.anchor, model.focus) {
-		(Ok(key), Ok(_)) if model.order == order => if (model.chosen.contains(key)) place_in(shown.keys, key).map_err(|_| ListWasEmpty) else last
-		(Err(None), Ok({ place: out, .. })) if model.order == order => match places.keep_if(|at| at > out).first() {
-			Ok(at) => Ok(at)
-			Err(_) => last
+		(Ok(anchor), Ok(focus)) => match (selected(anchor.key), selected(focus.key)) {
+			(Ok(at), _) => Ok(at)
+			(_, Ok(at)) => {
+				whole = block(shown, model.chosen, at).keep_if(|other| chosen_at(shown, model.chosen, other) == Selected)
+				if (anchor.place < focus.place) Ok(whole.fold(at, U64.min)) else Ok(whole.fold(at, U64.max))
+			}
+			_ => touching(anchor)
+		}
+		(Err(None), Ok({ key, place: out, .. })) => {
+			at = place_in(shown.keys, key) ?? out
+			match places.keep_if(|other| other > at).first() {
+				Ok(other) => Ok(other)
+				Err(_) => last
+			}
 		}
 		_ => last
 	}
@@ -142,7 +167,7 @@ extend_to = |model, shown, order, place| {
 	between = |a, b| (U64.min(a, b)).until(U64.max(a, b) + 1).fold([], |out, at| out.append(at))
 	range = between(from, place)
 	old = match (model.anchor, model.focus) {
-		(Ok(key), Ok(focus)) if model.order == order and model.stands and focus.was == At and model.chosen.contains(key) => between(from, focus.place)
+		(Ok({ key, .. }), Ok(focus)) if model.order == order and model.stands and focus.was == At and model.chosen.contains(key) => between(from, focus.place)
 		_ => []
 	}
 	# A row of the old range that isn't selected now is one that an edit made
@@ -152,13 +177,13 @@ extend_to = |model, shown, order, place| {
 	gone = block(as_was, model.chosen, from).concat(block(as_was, model.chosen, place)).map(|at| key_at(shown, at))
 	put = range.keep_if(|at| chosen_at(as_was, model.chosen, at) != Heading).map(|at| key_at(shown, at))
 	chosen = model.chosen.drop_if(|key| gone.contains(key) or put.contains(key)).concat(put)
-	{ model: { chosen, anchor: Ok(key_at(shown, from)), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
+	{ model: { chosen, anchor: at_row(shown, from), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
 }
 
 only_at : Model, Shown, U64, U64 -> { model : Model, place : [At(U64), NoPlace] }
 only_at = |_, shown, order, place| {
 	key = key_at(shown, place)
-	{ model: { chosen: [key], anchor: Ok(key), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
+	{ model: { chosen: [key], anchor: at_row(shown, place), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
 }
 
 chosen_places : Shown, List(U64) -> List(U64)
@@ -185,55 +210,87 @@ stretched = |model, shown, order, by| {
 	hop = |at| if (by > end) end else if (by < 0 - end) 0 else limit(at + by)
 	within = |at, a, b| at >= I64.min(a, b) and at <= I64.max(a, b)
 	all = (0.I64).until(end + 1).fold([], |out, at| out.append(at))
+	# A range that gets smaller ends at a row that is selected.
+	last_on = |chosen, from, anchor| {
+		var $at = from
+		while $at != anchor and !is_on(chosen, $at) {
+			$at = $at + way
+		}
+		$at
+	}
 	settle = |chosen, anchor, focus, wanted| {
 		more = wanted == anchor and by.abs_diff(0) > focus.abs_diff(anchor)
 		start = if (focus != anchor and (more or (focus > anchor and wanted < anchor) or (focus < anchor and wanted > anchor))) focus else anchor
-		goal = if (!within(wanted, anchor, focus) and is_on(chosen, wanted)) edge(chosen, wanted, way) else wanted
+		goal = if (!within(wanted, anchor, focus) and is_on(chosen, wanted)) edge(chosen, wanted, way) else if (within(wanted, anchor, focus)) last_on(chosen, wanted, anchor) else wanted
 		left = all.keep_if(|at| within(at, anchor, focus) and !within(at, start, goal)).map(name)
 		come = all.keep_if(|at| within(at, start, goal) and !within(at, anchor, focus)).map(name)
 		kept = chosen.drop_if(|key| left.contains(key) or come.contains(key)).concat(come)
-		place = place_in(shown.keys, name(goal)) ?? crash "selection-gestures: a row isn't shown"
-		{ model: { chosen: kept, anchor: Ok(name(start)), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
+		place_of = |at| place_in(shown.keys, name(at)) ?? crash "selection-gestures: a row isn't shown"
+		place = place_of(goal)
+		{ model: { chosen: kept, anchor: at_row(shown, place_of(start)), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
 	}
 	ons = all.keep_if(|at| is_on(model.chosen, at))
 	from_block = |which| match if (which == First) ons.first() else ons.last() {
-		Err(_) => match walk_to(shown, step_from(model, shown, order), by) {
+		Err(_) => match walk_to(shown, step_from(model, shown), by) {
 			Err(None) => { model, place: NoPlace }
 			Ok(place) => {
 				key = key_at(shown, place)
-				{ model: { chosen: model.chosen.append(key), anchor: Ok(key), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
+				{ model: { chosen: model.chosen.append(key), anchor: at_row(shown, place), focus: focus_at(shown, place, At), order, stands: True }, place: At(place) }
 			}
 		}
 		Ok(focus) => settle(model.chosen, edge(model.chosen, focus, if (which == First) 1 else -1), focus, hop(focus))
 	}
+	at_of = |key| place_in(rows, key).map_ok(|at| at.to_i64_wrap())
+	anchor_at = match model.anchor {
+		Ok({ key, .. }) if model.chosen.contains(key) => at_of(key)
+		_ => Err(NotFound)
+	}
+	rises = match (model.anchor, model.focus) {
+		(Ok(anchor), Ok(focus)) => focus.place < anchor.place
+		_ => Bool.False
+	}
+	# The whole block around the range moves its edge at the focus.
+	range = |anchor, at| {
+		low = edge(model.chosen, I64.min(anchor, at), -1)
+		high = edge(model.chosen, I64.max(anchor, at), 1)
+		down = if (anchor != at) anchor < at else if ((low == at) == (high == at)) way > 0 else high == at
+		if (down) settle(model.chosen, low, high, hop(high)) else settle(model.chosen, high, low, hop(low))
+	}
+	# The next row, and as many as asked for from there, beside one taken out.
+	apart = |next| if next < 0 or next > end {
+		{ model, place: NoPlace }
+	} else if is_on(model.chosen, next) {
+		far = edge(model.chosen, next, way)
+		settle(model.chosen, edge(model.chosen, next, 0 - way), far, hop(far))
+	} else {
+		chosen = model.chosen.append(name(next))
+		far = edge(chosen, next, way)
+		asked = hop(next - way)
+		settle(chosen, edge(chosen, next, 0 - way), far, if (way > 0) I64.max(far, asked) else I64.min(far, asked))
+	}
 	match model.focus {
-		Ok({ was: Beside(which), .. }) => from_block(if (model.order == order) which else Last)
-		Ok({ key, was, .. }) if model.order == order and shown.keys.contains(key) and !shown.headings.contains(key) and (was == Out or model.chosen.contains(key)) and !(was == Out and model.chosen.contains(key)) => {
-			at = (place_in(rows, key) ?? crash "selection-gestures: the focus isn't shown").to_i64_wrap()
-			next = at + way
-			if was == Out {
-				if next < 0 or next > end {
-					{ model, place: NoPlace }
-				} else if is_on(model.chosen, next) {
-					far = edge(model.chosen, next, way)
-					settle(model.chosen, next, far, hop(far))
+		Err(None) => from_block(Last)
+		Ok({ was: Beside(which), .. }) => from_block(which)
+		Ok({ key, place, was }) => match at_of(key) {
+			Ok(at) => if (model.chosen.contains(key)) range(anchor_at ?? at, at) else if (was == Out) apart(at + way) else from_block(Last)
+			# No row that can be selected: the user is between two that can.
+			Err(_) => {
+				here = place_in(shown.keys, key) ?? place
+				below = shown.keys.take_first(here).keep_if(|other| !shown.headings.contains(other)).len().to_i64_wrap()
+				if was == Out {
+					apart(if (way > 0) below else below - 1)
 				} else {
-					chosen = model.chosen.append(name(next))
-					far = edge(chosen, next, way)
-					settle(chosen, next, far, if (way > 0) I64.max(far, hop(at)) else I64.min(far, hop(at)))
+					sides = if (rises) [below, below - 1] else [below - 1, below]
+					side = sides.keep_if(|at| is_on(model.chosen, at)).first().map_err(|_| NotFound)
+					own = anchor_at.map_ok(|at| edge(model.chosen, at, if (rises) -1 else 1))
+					stays = shown.keys.contains(key)
+					match if (stays) (side, own) else (own, side) {
+						(Ok(at), _) | (Err(_), Ok(at)) => range(anchor_at ?? at, at)
+						_ => from_block(Last)
+					}
 				}
-			} else {
-				anchor = match model.anchor {
-					Ok(other) if model.stands and model.chosen.contains(other) => (place_in(rows, other) ?? at.to_u64_wrap()).to_i64_wrap()
-					_ => at
-				}
-				low = edge(model.chosen, I64.min(anchor, at), -1)
-				high = edge(model.chosen, I64.max(anchor, at), 1)
-				down = if (anchor != at) anchor < at else if ((low == at) == (high == at)) way > 0 else high == at
-				if (down) settle(model.chosen, low, high, hop(high)) else settle(model.chosen, high, low, hop(low))
 			}
 		}
-		_ => from_block(Last)
 	}
 }
 
@@ -257,8 +314,8 @@ walk_to = |shown, start, by| {
 	}
 }
 
-step_from : Model, Shown, U64 -> [Row(U64), Gap(U64), Edge]
-step_from = |model, shown, order| {
+step_from : Model, Shown -> [Row(U64), Gap(U64), Edge]
+step_from = |model, shown| {
 	places = chosen_places(shown, model.chosen)
 	last = places.last().map_ok(|at| Row(at)) ?? Edge
 	match model.focus {
@@ -266,7 +323,7 @@ step_from = |model, shown, order| {
 		# The user knows a row by what it says, so a row that the app set again
 		# is the same row, and one that is gone leaves its place.
 		Ok({ key, place, was }) => match (was, place_in(shown.keys, key)) {
-			(Beside(First), _) if model.order == order => places.first().map_ok(|at| Row(at)) ?? Edge
+			(Beside(First), _) => places.first().map_ok(|at| Row(at)) ?? Edge
 			(Beside(_), _) => last
 			(_, Err(_)) => Gap(place)
 			(_, Ok(at)) => if (shown.headings.contains(key)) Gap(at) else if (was == At and !model.chosen.contains(key)) last else Row(at)
@@ -311,16 +368,16 @@ gestured = |model, gesture, shown, order| {
 			key = key_at(shown, place)
 			held = model.chosen.contains(key)
 			side = match (model.anchor, model.focus) {
-				(_, Ok({ was: Beside(which), .. })) if model.order == order => which
-				(Ok(anchor), Ok(focus)) if model.order == order and focus.key != key and focus.place < (place_in(shown.keys, anchor) ?? 0) => First
+				(_, Ok({ was: Beside(which), .. })) => which
+				(Ok(anchor), Ok(focus)) if focus.key != key and focus.place < anchor.place => First
 				_ => Last
 			}
 			chosen = if (held) model.chosen.drop_if(|other| other == key) else model.chosen.append(key)
-			{ model: { chosen, anchor: if (held) Err(None) else Ok(key), focus: focus_at(shown, place, if (held) Beside(side) else At), order, stands: True }, place: At(place) }
+			{ model: { chosen, anchor: if (held) Err(None) else at_row(shown, place), focus: focus_at(shown, place, if (held) Beside(side) else At), order, stands: True }, place: At(place) }
 		}
 		Step({ by: 0, .. }) => still
 		Step({ by, extend: True }) => stretched(model, shown, order, by)
-		Step({ by, extend: False }) => match walk_to(shown, step_from(model, shown, order), by) {
+		Step({ by, extend: False }) => match walk_to(shown, step_from(model, shown), by) {
 			Err(None) => still
 			Ok(place) => only_at(model, shown, order, place)
 		}
@@ -549,7 +606,7 @@ step = |kind, list, act| {
 		Write(change) => turn(|held| (kind.write)(held, change), [], query)
 		Query(asked) => turn(|held| held, [], asked)
 	}
-	agree(kind, next.list, Str.inspect(act))
+	agree(kind, next.list, "${Str.inspect(act)} with ${Str.inspect(model)}")
 	next
 }
 
@@ -934,6 +991,20 @@ sessions = {
 		{ name: "a range where a search hides every selected row", rows: short, acts: [Send(Only(4)), Query(1), Send(Extend(1))], chosen: [1, 3, 4] },
 		{ name: "a step of no rows after a row was taken out", rows: short, acts: [Send(Only(1)), Send(Extend(3)), Send(ToggleFocus), stretch(0)], chosen: [1, 2] },
 		{ name: "a step after the app took everything out", rows: short, acts: [Send(Only(3)), Ask(Remove([3])), stretch(1)], chosen: [0] },
+		{ name: "a row arrives and the range grows", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Refresh(50)), stretch(1)], chosen: [2, 3, 4, 5, 8, 9] },
+		{ name: "a row arrives and the range gets smaller", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Refresh(50)), stretch(-1)], chosen: [2, 3, 8, 9] },
+		{ name: "another row leaves and the range grows", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Delete(11)), stretch(1)], chosen: [2, 3, 4, 5, 8, 9] },
+		{ name: "the row at the end of the range leaves", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Delete(4)), stretch(1)], chosen: [2, 3, 5, 8, 9] },
+		{ name: "the row at the start of the range leaves", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Delete(2)), stretch(1)], chosen: [3, 4, 5, 8, 9] },
+		{ name: "a click after the row at the start of the range left", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Delete(2)), Send(Extend(5))], chosen: [3, 4, 5, 6, 8, 9] },
+		{ name: "the row at the end of the range becomes a heading", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Turn(4)), stretch(1)], chosen: [2, 3, 5, 8, 9] },
+		{ name: "a row arrives before a click that extends", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), Send(Extend(4)), Write(Refresh(50)), Send(Extend(6))], chosen: [2, 3, 4, 5, 8, 9] },
+		{ name: "a range gets smaller past a row that arrived in it", rows: numbered(12, { from: 3, headings: 1 }), acts: [Send(Only(1)), Send(Extend(4)), Write(Turn(3)), stretch(-1)], chosen: [1, 2] },
+		{ name: "a row arrives after one was taken out of a range that went up", rows: short, acts: [Send(Only(9)), Send(Toggle(6)), Send(Extend(3)), Send(Toggle(5)), Write(Refresh(50)), stretch(1)], chosen: [4, 6, 9] },
+		{ name: "a row taken out at the end leaves, and nothing is below it", rows: short, acts: [Send(Only(10)), stretch(1), Send(ToggleFocus), Write(Delete(11)), stretch(1)], chosen: [10] },
+		{ name: "a row taken out leaves, and the rows beside it join", rows: short, acts: [Send(Only(6)), stretch(-1), Send(ToggleFocus), Write(Delete(5)), stretch(-1)], chosen: [4, 6] },
+		{ name: "a long step into a block takes all of it", rows: short, acts: [Send(Only(8)), Send(Toggle(9)), Send(Toggle(2)), stretch(6)], chosen: from_to(2, 9) },
+		{ name: "a row taken out just above a block", rows: short, acts: [Send(Only(6)), Send(Extend(9)), Send(Toggle(4)), Send(ToggleFocus), stretch(1)], chosen: from_to(5, 9) },
 		{ name: "everything in a search without a match", rows: numbered(1, no_headings), acts: [Send(Only(0)), Query(1), Send(Everything)], chosen: [] },
 		{ name: "everything in a search leaves out what it hides", rows: short, acts: [Send(Only(4)), Query(1), Send(Everything)], chosen: [1, 3, 5, 7, 9, 11] },
 		{ name: "a range over the rows that are chosen already", rows: short, acts: [Send(Only(3)), Send(Extend(5)), Ask(Add([5])), Send(Extend(5))], chosen: from_to(3, 5) },
