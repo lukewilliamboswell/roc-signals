@@ -263,12 +263,13 @@ admit = |{ life, m }, { encoded, depth }| {
 	(ticket, ready) = if !posted {
 		(0, life)
 	} else {
-		(first, held) = FxCore.hold(life, { path: [holder], req: holder })
+		first = life.inner
+		held = FxCore.hold(life, { outbox: 1, path: [holder], reqs: [holder], counts: [1], sent: False })
 		if first != m.inner or !FxCore.outstanding(held, first) {
 			fail("hold: ticket ${first.to_str()}, model ${m.inner.to_str()}")
 		}
-		(taken, rest) = FxCore.take_held(FxCore.held_post(held, { outbox: 1, from: first }))
-		if taken != [{ ticket: first, path: [holder], req: holder }] or FxCore.has_posts(rest.used.posts) {
+		(taken, rest) = FxCore.take_held(held)
+		if taken != [{ ticket: first, path: [holder], req: Asked(holder) }] or FxCore.has_posts(rest.used.posts) {
 			fail("take held: ${Str.inspect(taken)}")
 		}
 		(first, rest)

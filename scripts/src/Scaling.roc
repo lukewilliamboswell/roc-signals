@@ -226,6 +226,7 @@ Scaling := [].{
 		{ gate: "mount-cost", part: "read-text", general: AtMost({ allocs: 7, bytes: 1451 }), specialized: AtMost({ allocs: 2, bytes: 907 }) },
 		{ gate: "mount-cost", part: "handler", general: AtMost({ allocs: 8, bytes: 788 }), specialized: AtMost({ allocs: 3, bytes: 436 }) },
 		{ gate: "mount-cost", part: "state", general: AtMost({ allocs: 11, bytes: 1044 }), specialized: NotMeasured },
+		{ gate: "mount-cost", part: "outbox", general: AtMost({ allocs: 30, bytes: 2915 }), specialized: NotMeasured },
 		{ gate: "mount-cost", part: "turn", general: AtMost({ allocs: 10, bytes: 1312 }), specialized: AtMost({ allocs: 1, bytes: 24 }) },
 		{ gate: "row-cost", part: "row", general: AtMost({ allocs: 3, bytes: 1066 }), specialized: AtMost({ allocs: 1, bytes: 570 }) },
 		{ gate: "row-cost", part: "row-with-branch", general: AtMost({ allocs: 5, bytes: 1798 }), specialized: AtMost({ allocs: 3, bytes: 1302 }) },
@@ -235,6 +236,10 @@ Scaling := [].{
 		{ gate: "turn-cost", part: "turn-viewed", general: AtMost({ allocs: 0, bytes: 0 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 		{ gate: "turn-cost", part: "turn-remounted", general: AtMost({ allocs: 0, bytes: 0 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 		{ gate: "turn-cost", part: "turn-written", general: AtMost({ allocs: 0, bytes: 24 }), specialized: NotMeasured },
+		{ gate: "turn-cost", part: "turn-outboxes", general: AtMost({ allocs: 0, bytes: 0 }), specialized: NotMeasured },
+		{ gate: "turn-cost", part: "turn-post", general: AtMost({ allocs: 9, bytes: 1937 }), specialized: NotMeasured },
+		{ gate: "turn-cost", part: "turn-post-dropped", general: AtMost({ allocs: 8, bytes: 1512 }), specialized: NotMeasured },
+		{ gate: "turn-cost", part: "turn-post-moved", general: AtMost({ allocs: 16, bytes: 4586 }), specialized: NotMeasured },
 		{ gate: "turn-cost", part: "turn-beside", general: AtMost({ allocs: 0, bytes: 0 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 	]
 

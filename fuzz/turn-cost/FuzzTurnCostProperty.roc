@@ -1,6 +1,7 @@
 import star.Fuzz
 import star.Star
 import engine.Engine
+import engine.EngineHost
 import harness.EngineTurn
 
 ## What one turn that writes a plain cell pays for the page around the one text
@@ -11,13 +12,15 @@ import harness.EngineTurn
 ## row that is drawn, and one in the body of a `remount_on` for each other state
 ## there. And what a write of one row of a table pays for each other row that is
 ## drawn, when each row holds a branch that reads its value.
+## And what a post in one row pays for each other row that has an outbox of its
+## own, and what each post of a turn costs whose request finds a free slot.
 ##
 ## Each example takes the same turns on two pages that differ in the number of
 ## one part, in the regions `mount <part> <count>`. `Scaling.mount_limits` keeps
 ## the limits and judges the difference, as it does for `mount-cost`. That gate
 ## is in another suite, because in a specialized build the types of one
 ## example change what another one costs.
-Example : [Layers, Beside, Listed, Viewed, Remounted, Written]
+Example : [Layers, Beside, Listed, Viewed, Remounted, Written, Outboxes, Post, Dropped, Moved]
 
 Passage := [Passage]
 
@@ -61,7 +64,7 @@ turned! = |{ part, count }, view| paged!(
 ## `aimed` is the test id of the control that each turn clicks, and `evals` what
 ## a turn evaluates. It gives the readers that the turns tested.
 paged! = |{ part, count, evals }, aimed, begin, view| {
-	program = Engine.program_store({}, begin, view)
+	program = Engine.program_store({ max_inflight: 256 }, begin, view)
 	var $page = EngineTurn.mount(program, { before: [aimed], aimed })
 	var $left = turns
 	measurement = Star.start_measure!("mount ${part} ${(turns * count).to_str()}")
@@ -130,6 +133,39 @@ written! = |count| paged!(
 	),
 )
 
+## A request that nobody answers here, so it keeps the slot that it finds.
+ask : [Keep, Cancel] -> Engine.Ask({}, [Refused])
+ask = |dispose| EngineHost.service_ask(
+	{ kind: 1000, payload: [], handles: [], policy: { dispose, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }, local_refusal: None },
+	|_| Ok({}),
+)
+
+## A button that makes `posts` posts to an outbox of its own.
+posting = |posts| Engine.outbox(
+	Engine.on_post(|_| [ask(Keep)], Engine.ignore({})),
+	|box| Engine.element("button", [Engine.test_id("own"), Engine.on("click", box.post_by(Engine.const({}), |_, _| List.repeat({}, posts)))], []),
+)
+
+## A turn that posts in one row of `count`, each with an outbox.
+outboxes! = |count| paged!({ part: "turn-outboxes", count, evals: 1 }, "own", || shelf.with_initial(shelves.other, 0), || Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.by_position(numbers(count))), |_| Engine.element("li", [], [posting(1)]))]))
+
+posts! = |count| paged!({ part: "turn-post", count, evals: 1 }, "own", || shelf.with_initial(shelves.other, 0), || Engine.element("main", [], [posting(count)]))
+
+## The same posts in a turn that also starts their sender afresh. The turn gives
+## up each request that it holds, or keeps it for the outbox's part of the page.
+restarted! = |part, dispose, count| paged!(
+	{ part, count, evals: 2 },
+	"own",
+	|| shelf.with_initial(shelves.other, 0),
+	|| Engine.state(
+		0.U64,
+		|round| Engine.outbox(
+			Engine.on_post(|_| [ask(dispose)], Engine.ignore({})).restarted_by(round.signal()),
+			|box| Engine.element("button", [Engine.test_id("own"), Engine.on("click", box.post_by(Engine.const({}), |_, _| List.repeat({}, count)).also(round.lift().update(|n| n + 1)))], []),
+		),
+	),
+)
+
 test! : Example => Fuzz.Outcome
 test! = |example| match example {
 	Layers => {
@@ -163,6 +199,26 @@ test! = |example| match example {
 		}
 		Fuzz.keep
 	}
+	Outboxes => {
+		_few = outboxes!(64)
+		_many = outboxes!(4096)
+		Fuzz.keep
+	}
+	Post => {
+		_few = posts!(4)
+		_many = posts!(16)
+		Fuzz.keep
+	}
+	Dropped => {
+		_few = restarted!("turn-post-dropped", Cancel, 64)
+		_many = restarted!("turn-post-dropped", Cancel, 256)
+		Fuzz.keep
+	}
+	Moved => {
+		_few = restarted!("turn-post-moved", Keep, 64)
+		_many = restarted!("turn-post-moved", Keep, 256)
+		Fuzz.keep
+	}
 	Viewed => {
 		_few = viewed!(64)
 		_many = viewed!(256)
@@ -179,6 +235,10 @@ fuzz_target = Fuzz.target_with!({
 		Fuzz.example({ name: "turn-viewed", revision: "1", make: || Viewed }),
 		Fuzz.example({ name: "turn-remounted", revision: "1", make: || Remounted }),
 		Fuzz.example({ name: "turn-written", revision: "1", make: || Written }),
+		Fuzz.example({ name: "turn-outboxes", revision: "1", make: || Outboxes }),
+		Fuzz.example({ name: "turn-post", revision: "1", make: || Post }),
+		Fuzz.example({ name: "turn-post-dropped", revision: "1", make: || Dropped }),
+		Fuzz.example({ name: "turn-post-moved", revision: "1", make: || Moved }),
 	],
 	generator: Fuzz.map(Fuzz.u8, |byte| if (byte % 2 == 0) Layers else Beside),
 	test!,

@@ -55,16 +55,20 @@ FxCore :: [].{
 	Used(req) : { subs : U64, keys : Dict(U64, {}), crowded : Bool, posts : Posting(req) }
 
 	## The posts of a turn. `sent` are the outboxes whose posts were taken, by the id
-	## of `Outbox`, until the one that holds each empties it. Each request is `held` under
-	## a ticket until the turn ends (`take_held`). `taken` has the tickets of
-	## each post, from `from` to before `until`, in the order in which the outboxes
-	## were reached, and `order` that in which the posts were made, when there
-	## were several outboxes. A turn without posts has none of it.
-	Posting(req) : [Quiet, Posting(Box({ sent : List(U64), order : List({ outbox : U64, count : U64 }), taken : List(Taken), held : Dict(U64, Held(req)) }))]
+	## of `Outbox`, until the one that holds each empties it. `held` has their
+	## requests until the turn ends (`take_held`), each under a ticket, which
+	## only grows from one to the next. `taken` says where in it each post has its requests, in
+	## the order in which the outboxes were reached, and `order` is that in
+	## which the posts were made, when there were several outboxes. A turn
+	## without posts has none of it.
+	Posting(req) : [Quiet, Posting(Box(Posts(req)))]
 
-	Taken : { outbox : U64, from : U64, until : U64 }
+	Posts(req) : { sent : List(U64), order : List({ outbox : U64, count : U64 }), taken : List(Taken), held : List(Held(req)) }
 
-	Held(req) : { path : List(U32), req : req }
+	Taken : { outbox : U64, at : U64, count : U64 }
+
+	## A held request, and `Gone` in its place when its site gave it up.
+	Held(req) : { ticket : U64, path : List(U32), req : [Asked(req), Gone] }
 
 	## A follow-up waiting for its turn: a refusal (a request's id) or a `Self`
 	## (a follow-up's id), the path it is
@@ -334,10 +338,6 @@ FxCore :: [].{
 		Posting(_) => True
 	}
 
-	## Note that the posts of the outbox `id` were taken in this turn.
-	note_sent : Life(req, res), U64 -> Life(req, res)
-	note_sent = |life, id| with_posting(life, |{ sent, order, taken, held }| { sent: sent.append(id), order, taken, held })
-
 	## The outbox `id` was emptied after its posts were taken.
 	sent_done : Life(req, res), U64 -> Life(req, res)
 	sent_done = |life, id| with_posting(life, |{ sent, order, taken, held }| { sent: sent.drop_if(|other| other == id), order, taken, held })
@@ -360,38 +360,59 @@ FxCore :: [].{
 	new_id : Life(req, res) -> (U64, Life(req, res))
 	new_id = |{ next: upcoming, inner, live, used, waits, queue, max, counts }| (inner, { next: upcoming, inner: inner + 1, live, used, waits, queue, max, counts })
 
-	## Hold a request of a post for the site at `path`, which knows it by the ticket.
-	hold : Life(req, res), Held(req) -> (U64, Life(req, res))
-	hold = |{ next: upcoming, inner, live, used, waits, queue, max, counts }, request|
-		(inner, with_posting({ next: upcoming, inner: inner + 1, live, used, waits, queue, max, counts }, |{ sent, order, taken, held }| { sent, order, taken, held: held.insert(inner, request) }))
-
-	## The requests held since `from` are those of one post to `outbox`.
-	held_post : Life(req, res), { outbox : U64, from : U64 } -> Life(req, res)
-	held_post = |life, { outbox, from }| {
-		until = life.inner
-		with_posting(life, |{ sent, order, taken, held }| { sent, order, taken: taken.append({ outbox, from, until }), held })
+	## Hold the requests of the posts to `outbox` until the turn ends, for the site at
+	## `path`. It knows the first by the ticket that `inner` is before, and each other
+	## by the next one. `counts` has how many each post asked for. `sent` says that
+	## these are all posts of an outbox that is still to be emptied. All are held in one
+	## step, so each costs its place in the lists. Only the first step of a turn sets their
+	## size: to reserve room in each would copy them each time.
+	hold : Life(req, res), { outbox : U64, path : List(U32), reqs : List(req), counts : List(U64), sent : Bool } -> Life(req, res)
+	hold = |{ next: upcoming, inner, live, used, waits, queue, max, counts: tally }, { outbox, path, reqs, counts, sent: all }| {
+		n = reqs.len()
+		with_posting(
+			{ next: upcoming, inner: inner + n, live, used, waits, queue, max, counts: tally },
+			|{ sent, order, taken, held }| {
+				var $held = if (held.is_empty()) List.with_capacity(n) else held
+				var $taken = if (taken.is_empty()) List.with_capacity(counts.len()) else taken
+				var $start = held.len()
+				var $at = 0
+				while $at < counts.len() {
+					many = counts.get($at) ?? 0
+					$taken = $taken.append({ outbox, at: $start, count: many })
+					$start = $start + many
+					$at = $at + 1
+				}
+				$at = 0
+				while $at < n {
+					$held = $held.append({ ticket: inner + $at, path, req: Asked(reqs.get($at) ?? crash "internal: FxCore.hold: request") })
+					$at = $at + 1
+				}
+				{ sent: if (all) sent.append(outbox) else sent, order, taken: $taken, held: $held }
+			},
+		)
 	}
 
 	## Take the held requests at the end of a turn, in the order in which their
-	## posts were made. One that was given up since is gone. Costs a step for each
-	## post and each request.
-	take_held : Life(req, res) -> (List({ ticket : U64, path : List(U32), req : req }), Life(req, res))
+	## posts were made. Costs a step for each post and each request.
+	take_held : Life(req, res) -> (List(Held(req)), Life(req, res))
 	take_held = |life| match life.used.posts {
 		Quiet => ([], life)
 		Posting(boxed) => {
 			{ sent: _, order, taken, held } = Box.unbox(boxed)
-			var $out = []
-			for { from, until, .. } in in_order(order, taken) {
-				var $ticket = from
-				while $ticket < until {
-					$out = match held.get($ticket) {
-						Ok({ path, req }) => $out.append({ ticket: $ticket, path, req })
-						Err(_) => $out
+			all = if order.is_empty() {
+				held
+			} else {
+				var $out = List.with_capacity(held.len())
+				for { at, count: many, .. } in in_order(order, taken) {
+					var $at = at
+					while $at < at + many {
+						$out = $out.append(held.get($at) ?? crash "internal: FxCore.take_held: request")
+						$at = $at + 1
 					}
-					$ticket = $ticket + 1
 				}
+				$out
 			}
-			($out, with_posting(life, |{ sent, .. }| { sent, order: [], taken: [], held: Dict.empty() }))
+			(all, with_posting(life, |{ sent, .. }| { sent, order: [], taken: [], held: [] }))
 		}
 	}
 
@@ -611,14 +632,15 @@ refuse_as = |{ next: upcoming, inner, live, used, waits, queue, max, counts }, t
 
 ## Change what the turn knows of its posts. A turn that then knows nothing holds
 ## no box.
-with_posting : FxCore.Life(req, res), ({ sent : List(U64), order : List({ outbox : U64, count : U64 }), taken : List(FxCore.Taken), held : Dict(U64, FxCore.Held(req)) } -> { sent : List(U64), order : List({ outbox : U64, count : U64 }), taken : List(FxCore.Taken), held : Dict(U64, FxCore.Held(req)) }) -> FxCore.Life(req, res)
+with_posting : FxCore.Life(req, res), (FxCore.Posts(req) -> FxCore.Posts(req)) -> FxCore.Life(req, res)
 with_posting = |{ next, inner, live, used: { subs, keys, crowded, posts }, waits, queue, max, counts }, change| {
-	held_now = match posts {
-		Quiet => { sent: [], order: [], taken: [], held: Dict.empty() }
-		Posting(boxed) => Box.unbox(boxed)
-	}
-	after = change(held_now)
-	quiet = after.sent.is_empty() and after.order.is_empty() and after.taken.is_empty() and after.held.is_empty()
+	after = change(
+		match posts {
+			Quiet => { sent: [], order: [], taken: [], held: [] }
+			Posting(boxed) => Box.unbox(boxed)
+		},
+	)
+	quiet = after.sent.is_empty() and after.order.is_empty() and after.taken.is_empty()
 	{ next, inner, live, used: { subs, keys, crowded, posts: if (quiet) Quiet else Posting(Box.box(after)) }, waits, queue, max, counts }
 }
 
@@ -658,37 +680,44 @@ in_order = |order, taken| if order.is_empty() {
 
 ## A held request that its site gave up isn't sent, and counts as skipped.
 drop_held : FxCore.Life(req, res), U64 -> FxCore.Life(req, res)
-drop_held = |life, ticket| if is_held(life.used.posts, ticket) {
-	FxCore.count(with_posting(life, |{ sent, order, taken, held }| { sent, order, taken, held: held.update(ticket, |_| Err(Missing)) }), Skipped(1))
-} else life
-
-is_held : FxCore.Posting(req), U64 -> Bool
-is_held = |posts, ticket| match posts {
-	Quiet => False
-	Posting(boxed) => Box.unbox(boxed).held.contains(ticket)
+drop_held = |life, ticket| match held_at(life.used.posts, ticket) {
+	Err(Missing) => life
+	Ok(at) => FxCore.count(with_posting(life, |{ sent, order, taken, held }| { sent, order, taken, held: held.set(at, { ticket, path: [], req: Gone }) ?? crash "internal: FxCore.drop_held: request" }), Skipped(1))
 }
 
 ## The answer of a held request goes to `path`.
 move_held : FxCore.Used(req), U64, List(U32) -> FxCore.Used(req)
-move_held = |{ subs, keys, crowded, posts }, ticket, path| match posts {
-	Quiet => { subs, keys, crowded, posts: Quiet }
-	Posting(boxed) => {
+move_held = |{ subs, keys, crowded, posts }, ticket, path| match (held_at(posts, ticket), posts) {
+	(Ok(at), Posting(boxed)) => {
 		{ sent, order, taken, held } = Box.unbox(boxed)
-		{
-			subs,
-			keys,
-			crowded,
-			posts: Posting(
-				Box.box({
-					sent,
-					order,
-					taken,
-					held: match held.get(ticket) {
-						Ok({ req, .. }) => held.insert(ticket, { path, req })
-						Err(_) => held
-					},
-				}),
-			),
+		{ req, .. } = held.get(at) ?? crash "internal: FxCore.move_held: request"
+		{ subs, keys, crowded, posts: Posting(Box.box({ sent, order, taken, held: held.set(at, { ticket, path, req }) ?? crash "internal: FxCore.move_held: request" })) }
+	}
+	_ => { subs, keys, crowded, posts }
+}
+
+is_held : FxCore.Posting(req), U64 -> Bool
+is_held = |posts, ticket| held_at(posts, ticket) != Err(Missing)
+
+## Where a request is held. The tickets only grow, so it halves the list.
+held_at : FxCore.Posting(req), U64 -> Try(U64, [Missing])
+held_at = |posts, ticket| match posts {
+	Quiet => Err(Missing)
+	Posting(boxed) => {
+		held = Box.unbox(boxed).held
+		var $low = 0
+		var $high = held.len()
+		while $low < $high {
+			mid = ($low + $high) // 2
+			if (held.get(mid).map_ok(|entry| entry.ticket) ?? 0) < ticket {
+				$low = mid + 1
+			} else {
+				$high = mid
+			}
+		}
+		match held.get($low) {
+			Ok({ ticket: found, req: Asked(_), .. }) if found == ticket => Ok($low)
+			_ => Err(Missing)
 		}
 	}
 }
@@ -755,18 +784,21 @@ relinked = |entries, ticket, links| {
 }
 
 ## Held posts are taken in the order in which they were made, whichever outbox was
-## reached first, and one that was given up is left out.
+## reached first, and the place of one that was given up is empty.
 expect {
 	life = FxCore.order_posts(FxCore.empty({}), [{ outbox: 7, count: 1 }, { outbox: 3, count: 1 }, { outbox: 7, count: 2 }])
-	post = |held, outbox, asked| {
-		from = held.inner
-		FxCore.held_post(asked.fold(held, |l, req| FxCore.hold(l, { path: [0], req }).1), { outbox, from })
-	}
-	all = post(post(post(post(life, 3, ["b"]), 7, ["a", "a2"]), 7, ["gone"]), 7, ["c"])
+	post = |held, outbox, asks| FxCore.hold(held, { outbox, path: [0], reqs: asks.join(), counts: asks.map(List.len), sent: False })
+	all = post(post(life, 3, [["b"]]), 7, [["a", "a2"], ["gone"], ["c"]])
 	gone = FxCore.inner_base + 3
 	(_, left) = FxCore.give_up(all, gone)
 	(sent, after) = FxCore.take_held(left)
-	(FxCore.outstanding(all, gone), FxCore.outstanding(left, gone), sent.map(|asked| asked.req), FxCore.has_posts(after.used.posts)) == (True, False, ["a", "a2", "b", "c"], False)
+	reqs = sent.map(
+		|asked| match asked.req {
+			Asked(text) => text
+			Gone => "gone"
+		},
+	)
+	(FxCore.outstanding(all, gone), FxCore.outstanding(left, gone), reqs, FxCore.has_posts(after.used.posts)) == (True, False, ["a", "a2", "b", "gone", "c"], False)
 }
 
 ## The cap decides admission: below it a request takes a slot and its id,

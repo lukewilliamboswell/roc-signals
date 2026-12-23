@@ -5,7 +5,7 @@ import engine.EngineHost
 import harness.EngineTurn
 
 ## What one more part of a view costs to mount: an element, an attribute, a
-## fixed text, a text that reads a value, a handler and a state. And what one more
+## fixed text, a text that reads a value, a handler, a state and an outbox. And what one more
 ## turn costs that writes a plain cell which one text reads.
 ##
 ## A scaling gate asks how a cost grows, and passes a view that asks for
@@ -23,7 +23,7 @@ import harness.EngineTurn
 ## The turn is the plainest one an app can take: its store has no table and no
 ## selection. A step that every turn takes for a feature which the app does not
 ## use shows here, where a gate that compares two sizes has it on both sides.
-Part : [Element, Attribute, FixedText, ReadText, Handler, State]
+Part : [Element, Attribute, FixedText, ReadText, Handler, State, Outbox]
 
 Example : [Mounts(Part), Turns]
 
@@ -76,6 +76,12 @@ pages = |part| match part {
 		few: 0,
 		many: copies,
 	}
+	Outbox => {
+		fewer: page(copies, || Engine.element("p", [], [])),
+		more: page(copies, || Engine.outbox(Engine.on_post(|_| [], Engine.ignore({})), |_| Engine.element("p", [], []))),
+		few: 0,
+		many: copies,
+	}
 }
 
 name_of : Part -> Str
@@ -86,6 +92,7 @@ name_of = |part| match part {
 	ReadText => "read-text"
 	Handler => "handler"
 	State => "state"
+	Outbox => "outbox"
 }
 
 ## Mount one page as the host does, in a region of its own, and answer its
@@ -138,14 +145,14 @@ mounts! = |part| {
 	added = many - few
 	small = mounted!("mount ${name} ${few.to_str()}", fewer)
 	large = mounted!("mount ${name} ${many.to_str()}", more)
-	if part != State and large <= small or (large - small) % added != 0 {
+	if part != State and part != Outbox and large <= small or (large - small) % added != 0 {
 		crash "mount-cost ${name}: commands differ: ${added.to_str()} more took ${small.to_str()} command bytes to ${large.to_str()}, not the same number each"
 	}
 	Fuzz.keep
 }
 
 parts : List(Part)
-parts = [Element, Attribute, FixedText, ReadText, Handler, State]
+parts = [Element, Attribute, FixedText, ReadText, Handler, State, Outbox]
 
 fuzz_target = Fuzz.target_with!({
 	name: "mount-cost",

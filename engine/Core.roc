@@ -11126,7 +11126,7 @@ issue_effect = |cfg, { tx, planned, owned }| {
 		Every => (Every, planned, 0)
 		Current({ step, question }) => (Current({ step: step + 1, question }), check_site_plan(planned, { site: Current, path: cfg.path }), step + 1)
 	}
-	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now, of: Site })
+	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now })
 	({ ..cfg, only }, next, issued)
 }
 
@@ -11393,14 +11393,10 @@ issue : Tx, List(U32), List(Planned(h)), Waits(h) -> (Tx, Waits(h))
 issue = |tx, path, reqs, owned| issue_progress(tx, path, reqs, owned, 0)
 
 issue_progress : Tx, List(U32), List(Planned(h)), Waits(h), U32 -> (Tx, Waits(h))
-issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0, of: Site })
+issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0 })
 
-## Issue what a plan answered. The requests of a post are held until the turn ends
-## (`send_held`): the order of all posts is known there. A site also reads the turn
-## while the calls around it hold it too, so taking a slot here would copy every
-## request that waits.
-issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64, of : [Site, Post] } -> (Tx, Waits(h))
-issue_step = |tx, path, reqs, owned, { progress_ms, step, of }| {
+issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64 } -> (Tx, Waits(h))
+issue_step = |tx, path, reqs, owned, { progress_ms, step }| {
 	var $tx = tx
 	var $issued = []
 	var $at = 0
@@ -11409,7 +11405,7 @@ issue_step = |tx, path, reqs, owned, { progress_ms, step, of }| {
 		a = planned.held
 		at = $at
 		$at = $at + 1
-		$tx = match if (of == Post) life_step($tx, |life| FxCore.hold(life, { path, req: { request: req, progress_ms } })) else issue_one($tx, path, req, { ticket: 0, progress_ms, may_wait: False }) {
+		$tx = match issue_one($tx, path, req, { ticket: 0, progress_ms, may_wait: False }) {
 			(id, t1) => {
 				if is_owned(req) {
 					$issued = $issued.append(by_id({ id, sub: is_sub(req), keep: is_kept(req), a, at, step }))
@@ -11470,8 +11466,13 @@ send_held = |tx| if !FxCore.has_posts(tx.fx.life.used.posts) {
 } else {
 	(held, t1) = life_step(tx, FxCore.take_held)
 	var $tx = t1
-	for { ticket, path, req: { request, progress_ms } } in held {
-		$tx = issue_one($tx, path, request, { ticket, progress_ms, may_wait: True }).1
+	var $at = 0
+	while $at < held.len() {
+		$tx = match held.get($at) {
+			Ok({ ticket, path, req: Asked({ request, progress_ms }) }) => issue_one($tx, path, request, { ticket, progress_ms, may_wait: True }).1
+			_ => $tx
+		}
+		$at = $at + 1
 	}
 	$tx
 }
@@ -11590,24 +11591,25 @@ hold_late = |adopted, late, path, tx| {
 	var $adopted = adopted
 	var $tx = tx
 	for { outbox, requests } in late {
-		from = $tx.fx.life.inner
+		first = $tx.fx.life.inner
+		var $reqs = List.with_capacity(requests.len())
+		var $orphans = List.with_capacity(requests.len())
+		var $skipped = 0
 		for { held, run } in requests {
-			(is_command, stays) = match held.request {
-				Self => (False, False)
-				_ if is_owned(held.request) => (False, is_kept(held.request))
-				_ => (True, True)
-			}
-			if stays {
-				(ticket, t1) = life_step($tx, |life| FxCore.hold(life, { path, req: held }))
-				$tx = t1
-				if !is_command {
-					$adopted = adopts($adopted, [{ id: ticket, run }])
+			is_answered = is_owned(held.request)
+			if !is_answered or is_kept(held.request) {
+				if is_answered {
+					$orphans = $orphans.append({ id: first + $reqs.len(), run })
 				}
+				$reqs = $reqs.append(held)
 			} else {
-				$tx = with_life($tx, |life| FxCore.count(life, Skipped(1)))
+				$skipped = $skipped + 1
 			}
 		}
-		$tx = with_life($tx, |life| FxCore.held_post(life, { outbox, from }))
+		reqs = $reqs
+		skipped = $skipped
+		$adopted = adopts($adopted, $orphans)
+		$tx = with_life($tx, |life| FxCore.count(FxCore.hold(life, { outbox, path, reqs, counts: [reqs.len()], sent: False }), Skipped(skipped)))
 	}
 	($adopted, $tx)
 }
@@ -11855,9 +11857,11 @@ with_sender = |sender, body, { depth, id }| {
 }
 
 ## Plan what the outbox holds, unless its site has already in this turn: a sender
-## that starts afresh sends what was posted before it goes. The root or the layer
-## that holds the outbox empties it when the pass is over (`empty_sent`,
-## `emptied_layer`).
+## that starts afresh sends what was posted before it goes. The requests are held
+## until the turn ends (`send_held`): the order of all posts is known there. A
+## site also reads the turn while the calls around it hold it too, so taking a slot here
+## would copy every request that waits. The root or the layer that holds the outbox
+## empties it when the pass is over (`empty_sent`, `emptied_layer`).
 send_posts : PostCfg(ctx, a, h), ctx, Waits(h), Tx -> (Tx, Waits(h))
 send_posts = |cfg, env, owned, tx| {
 	items = (cfg.items)(env)
@@ -11865,18 +11869,29 @@ send_posts = |cfg, env, owned, tx| {
 		(tx, owned)
 	} else {
 		plan = cfg.plan
-		var $tx = with_life(tx, |life| FxCore.note_sent(life, cfg.id))
-		var $owned = owned
+		progress_ms = progress_interval(cfg.react)
+		first = tx.fx.life.inner
+		var $reqs = List.with_capacity(items.len())
+		var $counts = List.with_capacity(items.len())
+		var $issued = List.with_capacity(items.len())
 		var $at = 0
 		while $at < items.len() {
 			planned = plan(env, items.get($at) ?? crash "internal: Core.send_posts: post")
-			from = $tx.fx.life.inner
-			(next, issued) = issue_step($tx, cfg.path, planned, $owned, { progress_ms: progress_interval(cfg.react), step: 0, of: Post })
-			$tx = with_life(next, |life| FxCore.held_post(life, { outbox: cfg.id, from }))
-			$owned = issued
+			var $nth = 0
+			while $nth < planned.len() {
+				{ request, held: a } = planned.get($nth) ?? crash "internal: Core.send_posts: request"
+				if is_owned(request) {
+					$issued = $issued.append(by_id({ id: first + $reqs.len(), sub: is_sub(request), keep: is_kept(request), a, at: $nth, step: 0 }))
+				}
+				$reqs = $reqs.append({ request, progress_ms })
+				$nth = $nth + 1
+			}
+			$counts = $counts.append(planned.len())
 			$at = $at + 1
 		}
-		($tx, $owned)
+		reqs = $reqs
+		counts = $counts
+		(with_life(tx, |life| FxCore.hold(life, { outbox: cfg.id, path: cfg.path, reqs, counts, sent: True })), owned.add_all($issued))
 	}
 }
 
@@ -14579,6 +14594,97 @@ expect {
 		{ log: [("store", 12)], counts: (2, 3, 0, 0), settled: True },
 		{ log: [], counts: (1, 0, 0, 0), settled: True },
 	)
+}
+
+## Answers that share a turn send their posts in the order in which they arrived, not
+## in that of the page. So do those whose part of the page has gone, and those that
+## wait for a slot.
+expect {
+	run_case = |leave, shared, max| {
+		store = Core.store_of({}, { shown: Core.cell(True), log: Core.cell([]), first: Core.outbox_cell({}), second: Core.outbox_cell({}) }.Core.Cells)
+		cells = store.cells()
+		noted = || Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))]))
+		first = || cells.first.as_outbox()
+		second = || cells.second.as_outbox()
+		asks = |react| Core.watch(Core.const(1.U64), |_| [post_ask(Keep)], react)
+		part = || Core.outbox(
+			noted(),
+			|own| Core.element(
+				"p",
+				[],
+				[
+					asks(first().on_result(|_, _| [1.U64]).also(second().on_result(|_, _| [2])).also(own.on_result(|_, _| [3]))),
+					asks(second().on_result(|_, _| [4]).also(first().on_result(|_, _| [5]))),
+					asks(own.on_result(|_, _| [6]).also(first().on_result(|_, _| [7])).also(own.on_result(|_, _| [8]))),
+				],
+			),
+		)
+		view = Core.element("main", [], [Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.shown.set(False)]))], []), Core.when(cells.shown.signal(), part, || Core.text(""))])
+		(clean, _) = Core.take_cmds(Core.mount_store(max, store.sending([cells.second.sent_by(noted()), cells.first.sent_by(noted())]).initial(), view), [])
+		begun = if (leave) Core.event(clean, 2, 0, "") else clean
+		done = |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+		record = [32, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+		asked = if (shared) Core.settle_collected([1.U64, 2, 3].fold(begun, |page, id| Core.collect(page, id, record, [])), [], []).0 else [1.U64, 2, 3].fold(begun, done)
+		last = (4.U64).to(11).fold(asked, done)
+		(st, _) = Core.split(last)
+		{ log: (cells.log.get)(st), issued: Core.fx_stats(asked).issued, waited: Core.fx_stats(asked).waited, settled: Core.settled(last).is_ok() }
+	}
+	sent = { log: [1.U64, 2, 3, 4, 5, 6, 7, 8], issued: 11, waited: 0, settled: True }
+	cases = [run_case(False, False, 32), run_case(False, True, 32), run_case(True, False, 32), run_case(True, True, 32), run_case(True, True, 3)]
+	cases == [sent, sent, sent, sent, { ..sent, issued: 6, waited: 7 }]
+}
+
+## A late answer of a row sends its posts, when the row left the window of a table view or
+## left a list. When the key has left the table, or another row has it, the
+## answer is skipped, and so is the answer of a post that was sent before.
+expect {
+	run_case = |shows, steps| {
+		start = Table.from_list([{ key: 1.U64, row: 1.U64 }, { key: 2, row: 2 }]) ?? crash "internal: Core.expect: table"
+		store = Core.store_of({}, { items: Core.table(start), window: Core.cell({ start: 0, count: 4 }), list: Core.cell(["a", "b"]), log: Core.cell([]) }.Core.Cells)
+		cells = store.cells()
+		row = || Core.element(
+			"p",
+			[],
+			[
+				Core.outbox(
+					Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])),
+					|box| Core.watch(Core.const(1.U64), |_| [post_ask(Keep)], box.on_result(|_, _| [10.U64, 20])),
+				),
+			],
+		)
+		button = |writes| Core.element("button", [Core.on("click", Core.store_handler(|_| writes))], [])
+		view = Core.element(
+			"main",
+			[],
+			[
+				button([cells.window.set({ start: 0, count: 1 }), cells.list.set(["a"])]),
+				button([cells.items.update(|t| t.remove(2))]),
+				button([cells.items.update(|t| t.remove(2).insert(2, 3))]),
+				match shows {
+					View => Core.table_view(cells.items, { query: Core.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: cells.window.signal() }, |_, _| row())
+					Each => Core.each(cells.list.signal().map(|list| Core.Rows.by_position(list)), |_| row())
+				},
+			],
+		)
+		(clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+		last = steps.fold(
+			clean,
+			|page, step| match step {
+				Leave => Core.event(page, 2, 0, "")
+				Remove => Core.event(page, 3, 1, "")
+				Replace => Core.event(page, 4, 2, "")
+				Answer(id) => Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+			},
+		)
+		(st, _) = Core.split(last)
+		{ log: (cells.log.get)(st), skipped: Core.fx_stats(last).skipped, settled: Core.settled(last).is_ok() }
+	}
+	all = [Answer(2), Answer(3), Answer(4)]
+	sent = { log: [10, 20], skipped: 0, settled: True }
+	none = { log: [], skipped: 1, settled: True }
+	[run_case(View, all), run_case(View, [Leave].concat(all)), run_case(Each, all), run_case(Each, [Leave].concat(all))] == [sent, sent, sent, sent]
+		and [run_case(View, [Remove, Answer(2)]), run_case(View, [Leave, Replace, Answer(2)])] == [none, none]
+		and run_case(View, [Leave, Answer(2), Answer(3), Remove, Answer(4)]) == { log: [10], skipped: 1, settled: True }
 }
 
 ## The posts of two outboxes of the store are sent in the order of all of them.

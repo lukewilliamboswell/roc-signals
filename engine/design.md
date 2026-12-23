@@ -1814,7 +1814,9 @@ a list, the same row with a branch, and that branch outside a row in the same wa
 a state on the way to the changed text adds to a turn, and what another text beside
 it adds, which is nothing. It holds the same of another drawn row, beside a turn in
 one row of a list or of a view, and of another state in the body of a
-`remount_on`. A write of one row of a table tests no reader of another row, whose
+`remount_on`. A post in one row costs nothing for the other rows that have an outbox of
+their own, and each post of a turn whose request finds a free slot has a limit.
+A write of one row of a table tests no reader of another row, whose
 branches read their own row; the 24 bytes that it asks for each are the entries of
 the table, which Roc 0.1.0 copies (design.md, compiler limitations). A limit is not a known defect: a
 change that lands below one lowers it. The gate prints each cost beside its
