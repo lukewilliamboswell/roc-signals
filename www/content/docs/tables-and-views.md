@@ -387,8 +387,8 @@ Engine.table_view(cells.contacts.rows, { query, plan, window, ranges: Selecting(
 | `ToggleAlone(place)` | Command-click in a list that selects one row | Selects the row and no other, or takes it out |
 | `ToggleFocus` | Shift-Space | Takes out the row that the user went to last, or adds it again |
 | `Extend(place)` | Shift-click | Moves the end of the range to the row; other selected rows stay |
-| `Step({ by, extend })` | Down, Up, Page Down, with Shift for `extend` | Goes that many rows on, over those that can't be selected, and stops at the ends of the list |
-| `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows, or none |
+| `Step({ by, extend })` | Down, Up, Page Down, with Shift for `extend` | Goes that many rows on, over those that can't be selected, and stops at the ends of the list. With `extend`, a row that `ToggleFocus` took out stays out, and another range starts at the next row |
+| `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows and no others, or none |
 | `Activate(At(place))` | Double-click | Selects the row and opens it |
 | `Activate(Focus)` | Return | Opens the row that the user went to last |
 

@@ -513,6 +513,12 @@ table. `selectable_ordered_table` is the same for an ordered table.
     keeps how far around the range nothing else is selected (`clear`), until
     the selection, the order or the table changes, so a run of headings is read
     once and not at every step.
+  - *Rows that are apart.* A step that extends from a row which the user has just
+    taken out leaves it out and starts another range at the next row, so the
+    keyboard can select rows that are apart, as a Command-click can.
+  - *Everything* replaces the selection with the rows that the query shows. A
+    row that a search hides leaves it, so what a person sees selected after it is
+    all that is selected.
   - *No change.* A gesture that leaves the same rows selected, such as
     `Everything` for the second time, keeps the selection's version: it wakes
     no reader, and `on_change` doesn't run.

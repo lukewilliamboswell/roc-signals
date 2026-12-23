@@ -199,8 +199,9 @@ gestured = |model, gesture, shown, order| {
 	match gesture {
 		Nothing => { model: { chosen: [], anchor: Err(None), focus: Err(None), order, stands: True }, place: NoPlace }
 		Everything => {
-			chosen = model.chosen.drop_if(|key| shown.keys.contains(key)).concat(shown.keys.drop_if(|key| shown.headings.contains(key)))
-			{ model: { ..model, stands: model.stands and chosen.len() == model.chosen.len(), chosen }, place: NoPlace }
+			chosen = shown.keys.drop_if(|key| shown.headings.contains(key))
+			same = chosen.len() == model.chosen.len() and chosen.all(|key| model.chosen.contains(key))
+			{ model: { ..model, stands: model.stands and same, chosen }, place: NoPlace }
 		}
 		Activate(Focus) => still
 		Only(place) | Activate(At(place)) => if (can(place)) only_at(model, shown, order, place) else still
@@ -228,7 +229,21 @@ gestured = |model, gesture, shown, order| {
 		}
 		Step({ by, extend }) => match walk_to(shown, step_from(model, shown, order, extend), by) {
 			Err(None) => still
-			Ok(place) => if (extend) extend_to(model, shown, order, place) else only_at(model, shown, order, place)
+			Ok(place) => {
+				# A row that the user took out and is still at stays out.
+				apart = match model.focus {
+					Ok({ key, picked, .. }) => !picked and model.order == order and shown.keys.contains(key) and !shown.headings.contains(key) and !model.chosen.contains(key)
+					Err(None) => False
+				}
+				key = key_at(shown, place)
+				if !extend {
+					only_at(model, shown, order, place)
+				} else if apart {
+					{ model: { chosen: if (model.chosen.contains(key)) model.chosen else model.chosen.append(key), anchor: Ok(key), focus: focus_at(shown, place, True), order, stands: True }, place: At(place) }
+				} else {
+					extend_to(model, shown, order, place)
+				}
+			}
 		}
 	}
 }
@@ -829,6 +844,10 @@ sessions = {
 		{ name: "down after the selection was cleared starts at the top", rows: short, acts: [Send(Only(3)), Send(Toggle(3)), Send(Nothing), go(1)], chosen: [0] },
 		{ name: "down from the rows that the app chose", rows: short, acts: [Send(Only(3)), Ask(Select([6, 7])), go(1)], chosen: [8] },
 		{ name: "a row taken out is no anchor when the app chooses it again", rows: short, acts: [Send(Only(3)), Send(Toggle(3)), Ask(Select([3, 8])), Send(Extend(5))], chosen: [3, 5, 6, 7, 8] },
+		{ name: "the keyboard selects rows that are apart", rows: short, acts: [Send(Only(1)), stretch(1), Send(ToggleFocus), stretch(1)], chosen: [1, 3] },
+		{ name: "the keyboard goes on with a range that is apart", rows: short, acts: [Send(Only(1)), stretch(1), Send(ToggleFocus), stretch(1), stretch(2)], chosen: [1, 3, 4, 5] },
+		{ name: "the keyboard goes on from a selected row beside one taken out", rows: short, acts: [Send(Only(1)), Send(Extend(3)), Send(Toggle(2)), stretch(1), stretch(1)], chosen: [1, 3, 4] },
+		{ name: "everything in a search leaves out what it hides", rows: short, acts: [Send(Only(4)), Query(1), Send(Everything)], chosen: [1, 3, 5, 7, 9, 11] },
 		{ name: "a range over the rows that are chosen already", rows: short, acts: [Send(Only(3)), Send(Extend(5)), Ask(Add([5])), Send(Extend(5))], chosen: from_to(3, 5) },
 	]
 }

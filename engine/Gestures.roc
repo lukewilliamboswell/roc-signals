@@ -54,8 +54,10 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 	Everything => {
 		keys = keys_at(list_, [{ start: 0, count: length(list_) }]).first() ?? []
 		before = picks.selected().len()
-		after = done(picks.ask(Add(keys)), list_, selectable)
-		{ picks: if (after.selected().len() == before) picks else after, place: NoPlace, opens: NoRow }
+		after = done(picks.ask(Select(keys)), list_, selectable)
+		# The same rows are selected if there are as many, and none is new.
+		same = after.selected().len() == before and done(picks.ask(Add(keys)), list_, selectable).selected().len() == before
+		{ picks: if (same) picks else after, place: NoPlace, opens: NoRow }
 	}
 	Only(place) => only(picks, place, where_, list_, selectable)
 	Toggle(place) => toggled(picks, place, where_, list_, selectable)
@@ -94,7 +96,13 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 		from = started(picks, extend, where_, list_, selectable)
 		match stepped(from, by, picks, list_, selectable) {
 			Err(_) => { picks, place: NoPlace, opens: NoRow }
-			Ok(place) => if (extend) extended(picks, place, where_, list_, selectable) else only(picks, place, where_, list_, selectable)
+			Ok(place) => if !extend {
+				only(picks, place, where_, list_, selectable)
+			} else if goes_apart(picks, where_, list_, selectable) {
+				begun(picks, place, where_, list_, selectable)
+			} else {
+				extended(picks, place, where_, list_, selectable)
+			}
 		}
 	}
 }
@@ -151,11 +159,28 @@ toggled : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestur
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 toggled = |picks, place, where_, list_, selectable| match row_at(place, picks, list_, selectable) {
 	Ok({ key, state: Selected }) => taken_out(picks, { key, place }, where_, list_, selectable)
-	Ok({ key, state: Free }) => {
-		after = done(picks.ask(Add([key])), list_, selectable)
+	_ => begun(picks, place, where_, list_, selectable)
+}
+
+## Whether the user took the row at the focus out and hasn't gone on since. A
+## step that extends then leaves it out and starts another range beside it, so
+## that the keyboard can select rows that are apart.
+goes_apart : SelectionCore.Picks(k), { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Bool
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+goes_apart = |picks, { list, order }, list_, selectable| match picks.ends_of() {
+	Ends({ list: of, order: seen, focus, .. }) => !focus.picked and of == list and seen == order and place_of(list_, focus.key).is_ok() and state_of(picks, rows_of(list_), selectable, focus.key) == Free
+	NoEnds => False
+}
+
+## A range starts at a row, beside the rows that are selected already.
+begun : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+begun = |picks, place, { list, order }, list_, selectable| match row_at(place, picks, list_, selectable) {
+	Ok({ key, state }) if state != Heading => {
+		after = if (state == Selected) picks else done(picks.ask(Add([key])), list_, selectable)
 		# The rows beside it can be selected already.
 		clear = { from: place, to: place, table: TableCore.version(rows_of(list_)) }
-		{ picks: after.with_ends(Ends({ list: where_.list, order: where_.order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, picked: True } })), place: At(place), opens: NoRow }
+		{ picks: after.with_ends(Ends({ list, order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, picked: True } })), place: At(place), opens: NoRow }
 	}
 	_ => { picks, place: NoPlace, opens: NoRow }
 }
