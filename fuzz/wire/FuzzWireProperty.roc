@@ -162,7 +162,7 @@ table_of = |_| [
 ]
 
 decode_filed : List(U8), List(Slot) -> Try(Filed, WireCodec.Error)
-decode_filed = |input, table| WireCodec.decode_with_handles(input, table)
+decode_filed = |input, table| WireCodec.decode_with_handles(input, table, First)
 
 Canon : {
 	id : U64,
@@ -255,6 +255,11 @@ canonical! = |label, input, decode| {
 
 test! : List(U8) => Fuzz.Outcome
 test! = |input| {
+	# A value of every field is written for a lookup in a built program too, as
+	# the `expect`s below do in `roc test`.
+	if input == Saved.canon and decode_canon(input).map_ok(looked_up) != Ok(Ok(input)) {
+		crash "the full Canon is written for a lookup as other bytes"
+	}
 	rich = Star.measure!("Rich", || decode_rich(input))
 	check_bound!("Rich", input, rich.stats)
 	match rich.value {
@@ -294,7 +299,7 @@ test! = |input| {
 			if !all.all(|f| within(f.facts)) {
 				crash "a decoded file's range lies outside its size"
 			}
-			again = match WireCodec.encode_with_handles("wire fuzz", value, AsGiven) {
+			again = match WireCodec.encode_with_handles("wire fuzz", value, AsGiven, First) {
 				Ok(encoded) => encoded
 				Err(TooDeep) => crash "a decoded Filed, which cannot nest, is refused as too deep"
 				Err(NanKeys) => crash "a decoded Filed, which has no dictionary, holds two NaN keys"
@@ -375,7 +380,7 @@ sample_filed = {
 	# not the `Try` the derivation omits as an absent optional field.
 	seed : Filed
 	seed = { title: "t", docs: [empty], extra: Err(Missing) }
-	match WireCodec.encode_with_handles("wire fuzz", seed, AsGiven) {
+	match WireCodec.encode_with_handles("wire fuzz", seed, AsGiven, First) {
 		Ok(encoded) => encoded.bytes
 		Err(TooDeep) => crash "a seed Filed, which cannot nest, is refused as too deep"
 		Err(NanKeys) => crash "a seed Filed, which has no dictionary, holds two NaN keys"
@@ -406,12 +411,8 @@ fuzz_target = Fuzz.target_with!({
 })
 
 ## The payload of `value` with its keys in order, by which a kept state is found.
-looked_up : a -> List(U8) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), []))]
-looked_up = |value| {
-	encoded : Try({ bytes : List(U8), handles : List(WireCodec.Attachment({})) }, [TooDeep, NanKeys])
-	encoded = WireCodec.encode_with_handles("wire fuzz", value, ForLookup)
-	encoded.map_ok(|sent| sent.bytes) ?? []
-}
+looked_up : Canon -> Try(List(U8), [TooDeep, NanKeys])
+looked_up = |value| WireCodec.encode_with_handles("wire fuzz", value, ForLookup, {}).map_ok(|{ bytes, .. }| bytes)
 
 ## A saved full Canon with floating money must be refused without weakening canonical equality.
 expect decode_canon(Saved.canon_money_float).is_err()
@@ -421,7 +422,7 @@ expect decode_rich(Saved.rich) == Ok(sample_rich)
 
 ## The independent, complete Canon seed is accepted, and is the encoding of its
 ## value for a lookup. Only that encoding promises an order of the keys.
-expect decode_canon(Saved.canon) == Ok(sample_canon) and looked_up(sample_canon) == Saved.canon
+expect decode_canon(Saved.canon) == Ok(sample_canon) and looked_up(sample_canon) == Ok(Saved.canon)
 
 ## A `Try(a, [Missing])` field holding `Err(Missing)` has one encoding: no
 ## entry. The Canon seed without its `note` entry decodes to that value and
@@ -431,7 +432,7 @@ expect {
 	absent = { ..sample_canon, note: Err(Missing) }
 	spelled : Try({ note : Try(Str, [Missing]) }, WireCodec.Error)
 	spelled = WireCodec.decode([0xa1, 0x64, 0x6e, 0x6f, 0x74, 0x65, 0xa1, 0x63, 0x45, 0x72, 0x72, 0x67, 0x4d, 0x69, 0x73, 0x73, 0x69, 0x6e, 0x67])
-	decode_canon(Saved.canon_absent_note) == Ok(absent) and looked_up(absent) == Saved.canon_absent_note and spelled.is_err()
+	decode_canon(Saved.canon_absent_note) == Ok(absent) and looked_up(absent) == Ok(Saved.canon_absent_note) and spelled.is_err()
 }
 
 ## The six-item file metadata array agrees with the owned-handle encoder.

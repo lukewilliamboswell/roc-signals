@@ -765,9 +765,17 @@ WireCodec := [].{
 	## for a payload that a host looks up by its bytes, such as the input that
 	## a worker's prepared state was made from: equal values give the same
 	## bytes, however their dictionaries were built.
-	encode_with_handles : Str, a, KeyOrder -> Try({ bytes : List(U8), handles : List(Attachment(scope)) }, [TooDeep, NanKeys])
+	##
+	## The last argument is any value of the platform's scope, `{}` for a
+	## payload without attachments. It only says which type the scope is. A
+	## payload need not hold an attachment, and then nothing else would say it.
+	## TODO: drop the argument, here and in `decode_with_handles`, when a caller
+	## may leave the type open. Roc 0.1.0 compiles such a call to a program that
+	## ends with a memory fault (`open-type-in-hooks` in roc-native-macos'
+	## UPSTREAM_COMPILER_BUGS.md, not reported upstream yet).
+	encode_with_handles : Str, a, KeyOrder, scope -> Try({ bytes : List(U8), handles : List(Attachment(scope)) }, [TooDeep, NanKeys])
 		where [a.encoder_for : Format -> (a, Enc(scope) -> Try(Enc(scope), []))]
-	encode_with_handles = |name, value, order| match encode_payload(value, order) {
+	encode_with_handles = |name, value, order, _| match encode_payload(value, order) {
 		Ok(Sent({ bytes, handles })) => Ok({ bytes, handles })
 		Ok(TooDeep) => Err(TooDeep)
 		Ok(NanKeys) => Err(NanKeys)
@@ -780,9 +788,11 @@ WireCodec := [].{
 
 	## Decode an input or answer with the attachment values owned by its receiving
 	## instance. The worker layer supplies its task-specific failure message.
-	decode_with_handles : List(U8), List(Attachment(scope)) -> Try(a, Error)
+	## The last argument says which type the scope is, as in
+	## `encode_with_handles`, because the list can be empty.
+	decode_with_handles : List(U8), List(Attachment(scope)), scope -> Try(a, Error)
 		where [a.parser_for : Format -> (State(scope) -> Try({ value : a, rest : State(scope) }, Error))]
-	decode_with_handles = |bytes, handles| decode_payload(bytes, handles)
+	decode_with_handles = |bytes, handles, _| decode_payload(bytes, handles)
 
 	## Encode an ordinary no-file value for platform tests of the derived format.
 	encode : a -> List(U8) where [a.encoder_for : Format -> (a, Enc({}) -> Try(Enc({}), []))]
@@ -797,7 +807,7 @@ WireCodec := [].{
 	## Expose the writer's refusals to platform tests of own-encoded values.
 	try_encode : a -> Try(List(U8), [TooDeep, NanKeys]) where [a.encoder_for : Format -> (a, Enc({}) -> Try(Enc({}), []))]
 	try_encode = |value| {
-		encoded = WireCodec.encode_with_handles("payload", value, AsGiven)?
+		encoded = WireCodec.encode_with_handles("payload", value, AsGiven, {})?
 		if !encoded.handles.is_empty() {
 			crash "internal: a platform test encoded an attachment with try_encode; an attachment crosses only in a worker task's input or answer"
 		}
@@ -806,11 +816,7 @@ WireCodec := [].{
 
 	## Decode an ordinary no-file value for platform format tests.
 	decode : List(U8) -> Try(a, Error) where [a.parser_for : Format -> (State({}) -> Try({ value : a, rest : State({}) }, Error))]
-	decode = |bytes| {
-		empty : List(Attachment({}))
-		empty = []
-		decode_payload(bytes, empty)
-	}
+	decode = |bytes| WireCodec.decode_with_handles(bytes, [], {})
 
 }
 

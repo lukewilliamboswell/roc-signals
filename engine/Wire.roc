@@ -266,11 +266,7 @@ expect {
 
 ## The bytes a host looks a payload without files up by.
 key_of : a -> List(U8) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), []))]
-key_of = |value| {
-	encoded : Try({ bytes : List(U8), handles : List(WireCodec.Attachment({})) }, [TooDeep, NanKeys])
-	encoded = WireCodec.encode_with_handles("key", value, ForLookup)
-	encoded.map_ok(|sent| sent.bytes) ?? []
-}
+key_of = |value| WireCodec.encode_with_handles("key", value, ForLookup, {}).map_ok(|sent| sent.bytes) ?? []
 
 ## Equal dictionaries give the same key, however they were built, and an
 ## ordinary payload keeps the order each has.

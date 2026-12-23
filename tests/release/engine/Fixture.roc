@@ -40,12 +40,12 @@ Fixture := [].{
 	wire_check : {} -> {}
 	wire_check = |_| {
 		before = Attached.{ resource: EngineHost.handle_from_box(Box.box(7.U64)), label: "fixture", origin: Sent }
-		encoded = WireCodec.encode_with_handles("fixture", before, AsGiven) ?? crash "fixture resource did not encode"
+		encoded = WireCodec.encode_with_handles("fixture", before, AsGiven, Sent) ?? crash "fixture resource did not encode"
 		if encoded.handles.map(|slot| (WireCodec.attachment_data(slot)).handle.token()) != [7] {
 			crash "encoder lost a fixture handle"
 		}
 		after : Attached
-		after = WireCodec.decode_with_handles(encoded.bytes, [WireCodec.hold_attachment({ handle: EngineHost.handle_from_box(Box.box(8.U64)), scope: Received })]) ?? crash "fixture resource did not decode"
+		after = WireCodec.decode_with_handles(encoded.bytes, [WireCodec.hold_attachment({ handle: EngineHost.handle_from_box(Box.box(8.U64)), scope: Received })], Sent) ?? crash "fixture resource did not decode"
 		if after.label != "fixture" or after.resource.token() != 8 or after.origin != Received {
 			crash "decoder did not supply the receiving scope and box"
 		}

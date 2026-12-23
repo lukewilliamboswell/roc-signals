@@ -20,12 +20,12 @@ FileWire := [].{
 	## Return the typed Web attachments used by the existing worker envelope.
 	encode_with_files : Str, a, WireCodec.KeyOrder -> Try({ bytes : List(U8), files : List(FileInternal.File) }, [TooDeep, NanKeys])
 		where [a.Sendable]
-	encode_with_files = |name, value, order| WireCodec.encode_with_handles(name, value, order).map_ok(|{ bytes, handles }| { bytes, files: handles.map(FileInternal.attachment_file) })
+	encode_with_files = |name, value, order| WireCodec.encode_with_handles(name, value, order, FileInternal.no_scope).map_ok(|{ bytes, handles }| { bytes, files: handles.map(FileInternal.attachment_file) })
 
 	## Decode the files of a worker job using the receiving instance's scopes.
 	decode_with_held : List(U8), List(FileInternal.File) -> Try(a, WireCodec.Error)
 		where [a.Sendable]
-	decode_with_held = |bytes, files| WireCodec.decode_with_handles(bytes, files.map(FileInternal.wire_attachment))
+	decode_with_held = |bytes, files| WireCodec.decode_with_handles(bytes, files.map(FileInternal.wire_attachment), FileInternal.no_scope)
 }
 
 ## A writable file crosses with its Blob only. Decoding it keeps the
