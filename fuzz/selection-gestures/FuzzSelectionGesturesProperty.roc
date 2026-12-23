@@ -825,6 +825,10 @@ sessions = {
 		{ name: "up past many headings", rows: numbered(60, { from: 6, headings: 40 }), acts: [Send(Only(46)), go(-1)], chosen: [5] },
 		{ name: "many rows, and a new order", rows: long, acts: [Send(Only(5)), Send(Extend(45)), Write(Refresh(99)), stretch(1), stretch(-3)], chosen: from_to(5, 43) },
 		{ name: "nothing, twice, and everything, twice", rows: short, acts: [Send(Nothing), Send(Everything), Send(Everything), Send(Nothing), Send(Nothing)], chosen: [] },
+		{ name: "the focus is at the rows that the app chose", rows: short, acts: [Send(Only(3)), Ask(Select([6, 7])), Send(ToggleFocus)], chosen: [6] },
+		{ name: "down after the selection was cleared starts at the top", rows: short, acts: [Send(Only(3)), Send(Toggle(3)), Send(Nothing), go(1)], chosen: [0] },
+		{ name: "down from the rows that the app chose", rows: short, acts: [Send(Only(3)), Ask(Select([6, 7])), go(1)], chosen: [8] },
+		{ name: "a row taken out is no anchor when the app chooses it again", rows: short, acts: [Send(Only(3)), Send(Toggle(3)), Ask(Select([3, 8])), Send(Extend(5))], chosen: [3, 5, 6, 7, 8] },
 		{ name: "a range over the rows that are chosen already", rows: short, acts: [Send(Only(3)), Send(Extend(5)), Ask(Add([5])), Send(Extend(5))], chosen: from_to(3, 5) },
 	]
 }
