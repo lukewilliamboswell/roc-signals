@@ -116,14 +116,6 @@ Scaling := [].{
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an `each` or disposal turn copies and retains the cell list, row columns, free-id list or table rows under Boxy; fixed after 0.1.0",
 		},
 		{
-			compiler: "nightly-2026-12-09-43f9ac8",
-			suites: ["fuzz/suites/FuzzScalingData.roc"],
-			lowerings: ["size", "speed-specialize-no"],
-			subjects: ["oracle-scaling Picture"],
-			excuses: Allocations,
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13725: pre-ARC ScopedGvn causes MarkupHtml.parse_source to copy quadratically under --opt=size and --opt=speed --specialize=no",
-		},
-		{
 			compiler: "0.1.0",
 			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "speed-specialize-no"],

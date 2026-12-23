@@ -9,10 +9,10 @@ import PlatformTest
 ## The steps `check_all.roc` and `spec.roc` share.
 Checks := [].{
 
-	## The tools Blueprint.roc puts on PATH, and the package compiler: `roc`, the
-	## latest Roc nightly, which the environment expects on PATH and never pins
-	## (roc-automation's model). `roc-stable`, pinned in Blueprint.roc, runs and
-	## checks the scripts only. Native spec runners are built for `x64musl`,
+	## The tools Blueprint.roc puts on PATH, and the package compiler: `roc`, which
+	## the environment expects on PATH. CI installs the release that Blueprint.roc
+	## pins under that name. The same release as `roc-stable` runs and checks the
+	## scripts. Native spec runners are built for `x64musl`,
 	## the system CI runs on; `spec.roc` replaces the target with the one it
 	## was given or the system's own.
 	options! : { filter : Str } => Try(SpecSuite.Options, _)

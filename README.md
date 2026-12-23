@@ -52,7 +52,7 @@ specs that run natively against the same engine and replay in Chrome.
 
 ## Try it
 
-Install the current Roc nightly as `roc` and
+Install Roc 0.1.0 as `roc` and
 [Blueprint](https://github.com/lukewilliamboswell/roc-blueprint), which
 provides the pinned tooling (Zig, Node and the scripts' `roc-stable`), then:
 

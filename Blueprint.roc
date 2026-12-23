@@ -10,13 +10,12 @@
 #     blueprint tasks                      # list every task
 #     blueprint update                     # refresh Blueprint.lock
 #
-# Every pinned tool is a fetched release, so no environment starts Nix. Two
-# Roc compilers have two jobs (roc-automation's model): `roc-stable`, the
-# numbered Roc release pinned below, runs the scripts and checks each release
-# before it is published; `roc`, the latest Roc nightly, checks, builds and
-# tests the platform, the examples and the tests. `roc` is never pinned: CI
-# installs it with roc-lang/setup-roc, and a contributor installs the current
-# nightly as `roc`, so the environments expect it on PATH.
+# Every pinned tool is a fetched release, so no environment starts Nix. The
+# numbered Roc release pinned below has two names. `roc-stable` runs the
+# scripts and checks each release before it is published. `roc` checks, builds
+# and tests the platform, the examples and the tests: CI installs the same
+# release under that name (`.github/actions/setup-roc` reads it here), and a
+# contributor does too, so the environments expect it on PATH.
 app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0-rc.1/FwWWY6PczB7QsUoWKgaLTuBGGajLjfA4MhaLD36sJxrN.tar.zst" }
 
 import pf.Config
@@ -39,7 +38,8 @@ roc_docs_program = Fetch("roc-docs", Recipes.file("https://github.com/lukewillia
 # `roc_stable` below downloads: every script's `roc` header field names this
 # release, and `check` fails until they match. The release workflow also
 # checks the release it builds with it (`release-candidate`), and `check`
-# runs the same check on its release dry run. Nothing else is pinned to it.
+# runs the same check on its release dry run. CI installs the same release as
+# `roc` (`.github/actions/setup-roc`).
 roc_stable_program = Fetch("roc-stable", roc_stable)
 
 # RocPackages includes transitive bundles. The Blueprint configuration's own

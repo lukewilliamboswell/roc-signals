@@ -21,7 +21,7 @@ every tool but the package compiler. `Blueprint.roc` declares the scripts'
 Roc release (`roc-stable`), Zig, Node, Zola, Tailwind and roc-docs, and the
 tasks below; `Blueprint.lock` records the SHA-256 of every download. Install
 the `blueprint` release that `Blueprint.roc` names (no Nix is needed) and the
-current Roc nightly as `roc` (see [Compilers](#compilers)). `blueprint shell`
+Roc release that it pins as `roc` (see [Compilers](#compilers)). `blueprint shell`
 opens a shell with the tools on `PATH`.
 
 The platform and tooling pin the published roc-parser 8.0.0 package.
@@ -1153,7 +1153,7 @@ so every future runtime file needs a figure.
 `blueprint run sizes` also prints raw, gzip and Brotli sizes for development-only
 scripts and each catalogue example's `--opt=size` module. These have no size
 threshold: debug scripts do not ship to production pages, and Wasm sizes follow
-the floating Roc compiler as well as this repository. A failed module build is
+the Roc release as well as this repository. A failed module build is
 still a failed check, because its required report is unavailable. Record the
 compiler and report alongside a size-sensitive change. The compressor is Node's
 zlib module, gzip level 9 and Brotli quality 11, over the exact file bytes; the
@@ -1438,21 +1438,22 @@ The scripts and the `signals.roc` tool use basic-cli 0.29.0, which checks
 without warnings on the tooling compiler. `Blueprint.lock` records the
 published archive digests for each supported system.
 
-The repository follows roc-automation's three-compiler model:
+The repository uses one Roc release under two names, and Blueprint has a compiler of its own:
 
 | Compiler | Selected by | Used for |
 |---|---|---|
 | Blueprint's own | The `blueprint` release `Blueprint.roc` names | Evaluating `Blueprint.roc` |
 | `roc-stable` | The Roc release in `Blueprint.roc`'s `roc_stable` recipe | Running and checking the scripts under `scripts/`, except the keyboard oracle's exporter `scripts/unicode_symbols.roc`, which imports the platform and is built by `roc`; checking each release before it is published |
-| `roc`, the latest Roc nightly | Nothing: whatever `roc-lang/nightlies` published last | Checking, building and testing the platform, the examples, the tests and the docs samples |
+| `roc` | The same release, installed under this name | Checking, building and testing the platform, the examples, the tests and the docs samples |
 
-The platform floats on purpose: the question each pull request answers is
-whether it works with the compiler users install today. CI resolves the
-latest nightly once per run and installs it as `roc` with
-`roc-lang/setup-roc`; locally, install the current nightly as `roc`. No Roc
-file outside `scripts/` names a compiler, and `check` fails if one does.
+Each pull request is tested with the release that apps are built with. CI's
+`.github/actions/setup-roc` reads it from `Blueprint.roc`, checks the archive
+against the SHA-256 that the release publishes, and installs it as `roc`; locally,
+install the same release as `roc`. No Roc file outside `scripts/` names a compiler,
+and `check` fails if one does. The release workflow still builds with the latest
+nightly and checks what it built with `roc-stable`.
 
-To move `roc-stable`, in one pull request:
+To move the release, in one pull request:
 
 1. Change the release in the `roc_stable` recipe in `Blueprint.roc`: its
    download URLs, and the top directory of each archive, which the release
@@ -1464,11 +1465,10 @@ To move `roc-stable`, in one pull request:
 3. Run `blueprint update` and commit `Blueprint.lock`.
 4. Run `blueprint run check`.
 
-When a new nightly breaks the platform, CI says so on the next pull request;
-fix it there, and remove any workaround whose upstream issue the nightly
-fixes, with its row in `design.md`'s compiler limitations. The
-nightly-compatibility workflow separately tests the latest release against
-the latest nightly every day.
+When the release moves, remove any workaround whose upstream issue it fixes, with
+its row in `design.md`'s compiler limitations. The nightly-compatibility workflow
+tests the latest release of the platform against the latest nightly every day, so
+it says early what a later Roc release breaks.
 
 ## Native crypto ABI
 

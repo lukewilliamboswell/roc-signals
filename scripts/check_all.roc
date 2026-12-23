@@ -426,7 +426,7 @@ expect case_collisions(["a/B.roc", "a/c.roc", "A2/b.roc", "a/c.roc"]) == []
 ## Every script under `scripts/` names the tooling compiler Blueprint.roc pins,
 ## except the one root the package compiler builds, and nothing else pins a
 ## compiler: no `.roc-version`, and no `roc` header field in any Roc file
-## outside `scripts/` (roc-automation's model; the package compiler floats).
+## outside `scripts/`: an app and the platform build with the `roc` on PATH.
 script_pins! : () => Try(List(Str), _)
 script_pins! = || {
 	tag = match stable_release(Path.read_utf8!(Path.utf8("Blueprint.roc"))?) {
@@ -477,8 +477,8 @@ expect {
 }
 
 ## The scripts `roc-stable` runs pin its release. The root `roc` builds
-## (`Targets.unicode_symbols_root`) names no compiler, as an app does: `roc`
-## floats, and a header pin that differs from it is a warning that fails
+## (`Targets.unicode_symbols_root`) names no compiler, as an app does: a
+## contributor's `roc` can be another one, and a header pin that differs from it is a warning that fails
 ## the build.
 script_pin_problems : Str, List({ path : Str, text : Str }) -> List(Str)
 script_pin_problems = |tag, scripts|

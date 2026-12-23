@@ -27,24 +27,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The latest Roc nightly, resolved once so every job of this run tests
-  # with the same `roc` (roc-automation's model: the package compiler floats;
-  # only the scripts' `roc-stable` is pinned in Blueprint.roc).
-  nightly:
-    name: Resolve Roc nightly and cache packages
+  # Every job tests with the Roc release that Blueprint.roc pins, which
+  # `.github/actions/setup-roc` reads there and installs as `roc`.
+  packages:
+    name: Cache Roc packages
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
-    outputs:
-      tag: ${{ steps.nightly.outputs.tag }}
     steps:
-      - id: nightly
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          nightly=$(gh api repos/roc-lang/nightlies/releases/latest --jq .tag_name)
-          echo "tag=$nightly" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -70,7 +61,7 @@ jobs:
   # each is built once in a run; the Check result below needs it too.
   check-part:
     name: Check (part ${{ matrix.part }})
-    needs: nightly
+    needs: packages
     strategy:
       fail-fast: false
       matrix:
@@ -88,10 +79,7 @@ jobs:
         with:
           cache: 'true'
           cache-workload: engine
-      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
-        with:
-          version: nightly
-          nightly-tag: ${{ needs.nightly.outputs.tag }}
+      - uses: ./.github/actions/setup-roc
       - run: blueprint check
         shell: bash .github/retry-roc-downloads.sh {0}
       # The fuzz targets are the Fuzz smoke job's; check prints a SKIP line
@@ -131,7 +119,7 @@ jobs:
   # compiler process), so the legs are what run the compilers in parallel.
   fuzz-shard:
     name: Fuzz smoke (shard ${{ matrix.shard }})
-    needs: nightly
+    needs: packages
     strategy:
       fail-fast: false
       matrix:
@@ -150,10 +138,7 @@ jobs:
         with:
           cache: 'true'
           cache-workload: engine
-      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
-        with:
-          version: nightly
-          nightly-tag: ${{ needs.nightly.outputs.tag }}
+      - uses: ./.github/actions/setup-roc
       - env:
           INDEX: ${{ strategy.job-index }}
           TOTAL: ${{ strategy.job-total }}
@@ -189,7 +174,7 @@ jobs:
   # with the pinned Zig exactly as the release builds them.
   spec-inputs:
     name: Spec runner inputs
-    needs: nightly
+    needs: packages
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -203,10 +188,7 @@ jobs:
         with:
           cache: 'true'
           cache-workload: engine
-      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
-        with:
-          version: nightly
-          nightly-tag: ${{ needs.nightly.outputs.tag }}
+      - uses: ./.github/actions/setup-roc
       - run: blueprint run platform
         shell: bash .github/retry-roc-downloads.sh {0}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -227,7 +209,7 @@ jobs:
   # the runner ends at its 30 s bound.
   native-specs:
     name: Specs on ${{ matrix.name }}
-    needs: [nightly, spec-inputs]
+    needs: [packages, spec-inputs]
     strategy:
       fail-fast: false
       matrix:
@@ -254,42 +236,19 @@ jobs:
         with:
           name: spec-inputs
           path: platform/targets
-      - name: Ensure unzip is available for setup-roc on Windows
-        if: runner.os == 'Windows'
-        run: |
-          if ! command -v unzip >/dev/null 2>&1; then
-            mkdir -p "$RUNNER_TEMP/bin"
-            cat <<'EOF' > "$RUNNER_TEMP/bin/unzip"
-          #!/usr/bin/env bash
-          set -euo pipefail
-          for arg in "$@"; do
-            case "$arg" in
-              -*) ;;
-              # Windows' bsdtar reads zip; Git Bash's GNU tar, first on
-              # PATH on newer runner images, does not.
-              *) exec "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$arg" ;;
-            esac
-          done
-          exit 1
-          EOF
-            chmod +x "$RUNNER_TEMP/bin/unzip"
-            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          fi
-      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
-        with:
-          version: nightly
-          nightly-tag: ${{ needs.nightly.outputs.tag }}
+      - id: roc
+        uses: ./.github/actions/setup-roc
       - env:
           TARGET: ${{ matrix.target }}
           EXE: ${{ matrix.exe }}
           BUILD: .build/native
-          ROC_NIGHTLY: ${{ needs.nightly.outputs.tag }}
+          ROC_VERSION: ${{ steps.roc.outputs.version }}
         run: |
           cache_flags=()
-          read -r cache_flag issue < <(awk -F '\t' -v version="$ROC_NIGHTLY" '$1 == version && $2 == "app-build" && $3 == "cache" { print $4, $5 }' cli/compiler-profiles.tsv) || true
+          read -r cache_flag issue < <(awk -F '\t' -v version="$ROC_VERSION" '$1 == version && $2 == "app-build" && $3 == "cache" { print $4, $5 }' cli/compiler-profiles.tsv) || true
           if [ -n "$cache_flag" ]; then
             cache_flags=("$cache_flag")
-            echo "SKIP cached app builds on $ROC_NIGHTLY: ${issue%$'\r'}; using $cache_flag."
+            echo "SKIP cached app builds on $ROC_VERSION: ${issue%$'\r'}; using $cache_flag."
           fi
           failed=0
           for app in examples/form-builder tests/apps/files tests/apps/tasks tests/apps/prepared tests/apps/workers tests/apps/dbg tests/apps/dbg-job-only; do
@@ -341,13 +300,13 @@ jobs:
       - name: CLI end to end
         env:
           EXE: ${{ matrix.exe }}
-          ROC_NIGHTLY: ${{ needs.nightly.outputs.tag }}
+          ROC_VERSION: ${{ steps.roc.outputs.version }}
         run: |
           failed=0
           root=$(pwd -W 2>/dev/null || pwd)
           cli_url=$(sed -n 's/.*cli: platform "\(.*\)",/\1/p' cli/main.roc)
           printf '%s\n' 'app [main!] {' "	cli: platform \"$cli_url\"," "	signals: \"$root/cli/main.roc\"," '}' '' 'import signals.Signals' '' 'main! = |args| Signals.run!(args)' > signals.roc
-          echo "== init ($cli_url, $ROC_NIGHTLY)"
+          echo "== init ($cli_url, $ROC_VERSION)"
           roc signals.roc init tool-app || exit 1
           cd tool-app
           visible_path='parent/long-visible-directory-with-more-than-24-bytes/file.txt'
@@ -397,7 +356,7 @@ jobs:
 
   site:
     name: Site
-    needs: nightly
+    needs: packages
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -411,10 +370,7 @@ jobs:
         with:
           cache: 'true'
           cache-workload: site
-      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
-        with:
-          version: nightly
-          nightly-tag: ${{ needs.nightly.outputs.tag }}
+      - uses: ./.github/actions/setup-roc
       - run: blueprint run site
         shell: bash .github/retry-roc-downloads.sh {0}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
