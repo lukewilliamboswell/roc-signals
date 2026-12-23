@@ -9417,8 +9417,9 @@ answers_due = |tx| {
 	if (answers.due) tx else with_answers(tx, { ..answers, due: True })
 }
 
-## Ask the children that read something in `hit`, until one says that the
-## answer needs its refresh.
+## Ask the children that read something in `hit`, which the last answer wrote,
+## until one says that it has yet to see it. The refresh then comes before the
+## next answer fires.
 ask_kids : Block(ctx), ctx, Sig.Mask, Tx -> (Block(ctx), Tx)
 ask_kids = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, env, hit, tx| {
 	{ selection, steps: _ } = Readers.select(readers, hit)

@@ -343,6 +343,49 @@ axis_name = |axis| match axis {
 label : Op, Axis -> Str
 label = |op, axis| "effects-scaling ${op_name(op)}-${axis_name(axis)}"
 
+## A page whose requests each write a cell that an effect site watches through a
+## `map` whose value has the size of the page, as an app that maps a table does.
+## The site plans nothing.
+watching : U64 -> Engine.Program(_)
+watching = |size| Engine.program_store(
+	{ max_inflight: 8 },
+	|| store,
+	|| Engine.element(
+		"div",
+		[],
+		[
+			button("admit", [cells.asked.update(|a| a + 1)]),
+			Engine.text_s(cells.got.signal().map(U64.to_str)),
+			Engine.watch(Engine.const(0.U64), |_| [ask(Bool.False, Bool.False)], counted({})),
+			Engine.watch_changes(cells.got.signal().map(|got| names(size).append(got.to_str())), |_| [], Engine.ignore({})),
+		],
+	),
+)
+
+## One answer that shares its turn with no other costs what it does in a turn of
+## its own: the same evaluations, and at most 512 more bytes, whatever the size.
+## A question to the sites that no answer follows would evaluate the map again,
+## which only the bytes show: the engine does not count what a question reads.
+alone! : U64 => {}
+alone! = |size| {
+	aim = |shares| {
+		at = EngineTurn.mount(watching(size), { before: [], aimed: "admit" })
+		id = first(at)
+		if (shares) EngineTurn.answers(at, [id], answer(Bool.True)) else EngineTurn.result(at, id, answer(Bool.True))
+	}
+	own = EngineTurn.work(aim(Bool.False))
+	shared = EngineTurn.work(aim(Bool.True))
+	if own.evals == 0 or shared != own {
+		crash "effects-scaling alone: work differs at ${size.to_str()}: ${Str.inspect(shared)} for one collected answer, ${Str.inspect(own)} in a turn of its own"
+	}
+	own_bytes = measured!(aim(Bool.False)).requested_bytes
+	shared_bytes = measured!(aim(Bool.True)).requested_bytes
+	if shared_bytes > own_bytes + 512 {
+		crash "effects-scaling alone: bytes grew: one collected answer at ${size.to_str()} requested ${shared_bytes.to_str()} bytes, ${own_bytes.to_str()} in a turn of its own"
+	}
+	{}
+}
+
 test! : Input => Fuzz.Outcome
 test! = |{ op, axis: drawn, size }| {
 	# Only `watch_latest`, `resource` and `gather` give up what they wait for when
@@ -366,6 +409,10 @@ test! = |{ op, axis: drawn, size }| {
 	}
 	counts_hold(op, axis, size)
 	counts_hold(op, axis, 4 * size)
+	if op == Together and axis == Flight {
+		alone!(size)
+		alone!(4 * size)
+	}
 	if op == Oldest or op == Newest or op == Between or op == NextToLast or op == Last {
 		releases!(op, axis, { size: size.min(64), requests: 1 })
 	} else if (op == Remove or op == Supersede) and axis != Sites or op == Together {
