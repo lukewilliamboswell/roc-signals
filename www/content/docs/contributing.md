@@ -933,7 +933,8 @@ shown under Boxy (`--specialize=no`) and not in a specialized build, so
 `fuzz-smoke` also builds the suites in `Targets.lowered_suites` with
 `--opt=size`, `--opt=dev`, `--opt=speed --specialize=no` and
 `--opt=speed --specialize=yes`, and replays each selected member's fixed
-examples on every one of those builds, beside its own profile's replay.
+examples on every one of those builds. The profile's own build is one of them,
+and is not built again.
 
 `wire-encode-scaling` and `port-json-scaling` are the same kind of gate
 for worker payloads and port messages: each encodes and decodes n and 8n
@@ -1214,8 +1215,8 @@ regressions:
   commands at both sizes, no more retained, and requested bytes within a
   fixed slack (`Flat`) or below a ratio (`Below`). It catches a copy,
   which costs bytes in proportion to what it copies. It is a member of
-  a suite in `Scaling.gates`, so `fuzz-smoke` replays it in CI in its
-  own profile and in the four lowerings of `Targets.lowered_suites`.
+  a suite in `Scaling.gates`, so `fuzz-smoke` replays it in CI in the
+  four lowerings of `Targets.lowered_suites`.
 - **`bench` workloads** (`EngineTurn.workload`, roc-star's `Bench.in_place`),
   which sweep the turn over sizes a factor of 4 apart
   (`EngineTurn.sizes`), three runs a size, and fit its retired instructions against the

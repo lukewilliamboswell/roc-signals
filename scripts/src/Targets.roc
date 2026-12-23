@@ -542,7 +542,7 @@ Targets := [].{
 	}
 
 	## Suites whose fixed examples `fuzz-smoke` also replays on builds in
-	## these lowerings, beside its own profile. Their members are
+	## these lowerings, but for the one its own profile is. Their members are
 	## allocation-scaling gates: a lost hold on a column, the route list or
 	## a table's rows has shown under Boxy (`--specialize=no`, the default
 	## of the development and shipping builds) and not in a specialized
@@ -569,7 +569,11 @@ Targets := [].{
 			if fuzzes.any(|member| member.suite == entry.suite) {
 				suite_dir = "${o.build_dir}/fuzz-lowered/${entry.suite.drop_suffix(".roc")}"
 				for build in entry.builds {
-					if build.label == "speed" and Targets.fuzz_opt(o) != "speed" {
+					if build.label == Targets.fuzz_build(o, entry.suite).label {
+						# The suite's own build is this one, and is judged by
+						# `fuzz_smoke_all!`.
+						{}
+					} else if build.label == "speed" and Targets.fuzz_opt(o) != "speed" {
 						Proc.note!("SKIP ${entry.suite} (speed) on ${o.nightly}: native-fuzz profile substitutes --opt=${Targets.fuzz_opt(o)}")
 					} else {
 						SpecSuite.fresh_dir!("${suite_dir}/${build.label}")?
