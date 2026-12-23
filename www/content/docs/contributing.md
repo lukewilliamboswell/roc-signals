@@ -917,7 +917,9 @@ examples on every one of those builds, beside its own profile's replay.
 for worker payloads and port messages: each encodes and decodes n and 8n
 items of each container shape through `WireCodec` or `PortJson` and holds
 the 8n one below 24 times the bytes of the n one. Both are `FuzzScaling`
-members, so the shipping `--opt=size` lowering is measured. Under Boxy a
+members, so the shipping `--opt=size` lowering is measured.
+`wire-encode-scaling` also holds how many allocations one more plain row
+makes, with one, five and ten fields and up to 512 rows. Under Boxy a
 derived encode of refcounted items copies its output (design.md's compiler
 limitations): `Scaling.known_defects` lists the compilers, lowerings and
 subjects (`wire-encode-scaling <shape> encode`) where it shows, the replay

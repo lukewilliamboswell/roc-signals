@@ -4756,7 +4756,8 @@ know nothing of the platform.
   `fuzz/boot-scaling` holds boot row decoding, declaration encoding and
   saved storage decoding linear; `fuzz/port-json-scaling` and
   `fuzz/wire-encode-scaling` hold port JSON and wire codecs linear at n
-  and 8n items across every lowering; and `fuzz/each-turn-scaling`,
+  and 8n items across every lowering, and the second holds the allocations
+  of a plain row of one, five and ten fields to a limit; and `fuzz/each-turn-scaling`,
   `fuzz/dispose-scaling` and `fuzz/row-width-scaling` hold `each` list
   changes (append, change one value, swap, remove, reverse), scope and
   row disposal (including exact zero-leak mount/dispose cycles), and wide

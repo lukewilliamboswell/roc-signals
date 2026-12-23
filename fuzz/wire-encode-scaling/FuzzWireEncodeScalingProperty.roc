@@ -22,7 +22,10 @@ import engine.WireCodec
 ## compiler limitations), `Scaling.known_defects` names the compiler, the
 ## lowerings and the subjects (`wire-encode-scaling <shape> <step>`), so the
 ## replay expects the byte rule to fail there and fails once it passes.
-Shape : [Records, Tuples, Tags, Lists, Dict]
+##
+## `PlainWrite` and `PlainRead` hold what one plain row costs to cross, and not
+## only how a cost grows (see `most`).
+Shape : [Records, Tuples, Tags, Lists, Dict, PlainWrite, PlainRead]
 
 Input : { shape : Shape, count : U64 }
 
@@ -39,6 +42,8 @@ scaled! = |{ shape, count }| match shape {
 	Tuples => compared!(shape, count, |n| (0.U64).until(n).fold(List.with_capacity(n), |acc, i| acc.append((i, i.to_str()))))
 	Tags => compared!(shape, count, |n| (0.U64).until(n).fold(List.with_capacity(n), |acc, i| acc.append(if (i % 2 == 0) Named(i.to_str(), i) else Blank)))
 	Lists => compared!(shape, count, |n| (0.U64).until(n).fold(List.with_capacity(n), |acc, i| acc.append([i, i + 1])))
+	PlainWrite => plain!(Written)
+	PlainRead => plain!(Read)
 	Dict => compared!(shape, count, |n| (0.U64).until(n).fold(Dict.empty(), |acc, i| acc.insert(i, i.to_str())))
 }
 
@@ -97,6 +102,76 @@ bounded = |small, large, step, label|
 		{}
 	}
 
+## Which way rows cross.
+Way : [Written, Read]
+
+## The most allocations that each added row may make, with one, five and ten
+## fields. They are what a build that is not specialized makes with Roc 0.1.0,
+## in the dearer of `--opt=dev` and `--opt=size`; a specialized build makes
+## fewer. Most of a write is roc-cbor putting the keys in canonical order.
+## A rise is a cost that the codec added: remove it, don't raise the limit.
+most : Way -> { one : U64, five : U64, ten : U64 }
+most = |way| match way {
+	Written => { one: 19, five: 141, ten: 256 }
+	Read => { one: 5, five: 22, ten: 42 }
+}
+
+## Hold what a plain row costs to cross. A row has a limit of its own for each
+## number of fields, and the same one from 8 rows to 64 as from 64 to 512, so
+## neither the fields nor the rows can come to cost more the more there are.
+plain! : Way => {}
+plain! = |way| {
+	limits = most(way)
+	rows_within!(way, "one field", limits.one, |_| { a: "x" })
+	rows_within!(way, "five fields", limits.five, |n| { a: "x", b: "y", c: n, d: n, e: True })
+	rows_within!(way, "ten fields", limits.ten, |n| { a: "x", b: "y", c: n, d: n, e: True, f: "x", g: "y", h: n, i: n, j: True })
+}
+
+rows_within! : Way, Str, U64, (U64 -> a) => {}
+	where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), [])), a.parser_for : WireCodec.Format -> (WireCodec.State({}) -> Try({ value : a, rest : WireCodec.State({}) }, WireCodec.Error)), a.is_eq : a, a -> Bool]
+rows_within! = |way, fields, limit, make| {
+	few = crossing!(way, 8, make)
+	some = crossing!(way, 64, make)
+	many = crossing!(way, 512, make)
+	within("${Str.inspect(way)} ${fields}, 8 rows to 64", few, some, 56, limit)
+	within("${Str.inspect(way)} ${fields}, 64 rows to 512", some, many, 448, limit)
+}
+
+within : Str, U64, U64, U64, U64 -> {}
+within = |label, before, after, added, limit|
+	if after > before + limit * added {
+		crash "wire-encode-scaling plain rows: ${label}: ${added.to_str()} more rows took ${before.to_str()} allocations to ${after.to_str()}, more than ${limit.to_str()} each"
+	} else {
+		{}
+	}
+
+## The allocations of `count` rows crossing one way. They are compared outside
+## the region, so the count is the codec's alone.
+crossing! : Way, U64, (U64 -> a) => U64
+	where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), [])), a.parser_for : WireCodec.Format -> (WireCodec.State({}) -> Try({ value : a, rest : WireCodec.State({}) }, WireCodec.Error)), a.is_eq : a, a -> Bool]
+crossing! = |way, count, make| {
+	rows = (0.U64).until(count).fold(List.with_capacity(count), |acc, i| acc.append(make(i)))
+	bytes = WireCodec.encode(rows)
+	(same, crossed) = match way {
+		Written => {
+			region = Star.start_measure!("write ${count.to_str()} rows")
+			written = WireCodec.encode(rows)
+			stats = region.finish!()
+			(written == bytes, stats)
+		}
+		Read => {
+			region = Star.start_measure!("read ${count.to_str()} rows")
+			back = WireCodec.decode(bytes)
+			stats = region.finish!()
+			(back == Ok(rows), stats)
+		}
+	}
+	if !same {
+		crash "wire-encode-scaling plain rows: ${Str.inspect(way)}: ${count.to_str()} rows changed on the way"
+	}
+	crossed.allocs
+}
+
 test! : Input => Fuzz.Outcome
 test! = |input| {
 	scaled!(input)
@@ -106,9 +181,14 @@ test! = |input| {
 shapes : List(Shape)
 shapes = [Records, Tuples, Tags, Lists, Dict]
 
+## Their sizes are fixed, so their `count` is not read, and no generated input
+## has these shapes.
+plain_shapes : List(Shape)
+plain_shapes = [PlainWrite, PlainRead]
+
 fuzz_target = Fuzz.target_with!({
 	name: "wire-encode-scaling",
-	examples: shapes.map(|shape| [64.U64, 300].map(|count| Fuzz.example({ name: "${Str.inspect(shape)}-${count.to_str()}", revision: "1", make: || { shape, count } }))).join(),
+	examples: shapes.map(|shape| [64.U64, 300].map(|count| Fuzz.example({ name: "${Str.inspect(shape)}-${count.to_str()}", revision: "1", make: || { shape, count } }))).join().concat(plain_shapes.map(|shape| Fuzz.example({ name: Str.inspect(shape), revision: "1", make: || { shape, count: 0 } }))),
 	generator: {
 		shape: Fuzz.map(
 			Fuzz.u8,
