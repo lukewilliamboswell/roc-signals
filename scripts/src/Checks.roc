@@ -907,7 +907,9 @@ crash_prefix_problems = |files| {
 	$problems
 }
 
-## Each local of a source whose name the module defines at its top level.
+## Each local of a source whose name the module defines at its top level. It reads a
+## line at a time, so it misses a `match` within one line, a pattern over several
+## lines or with a text in it, and a tag that a `for` takes apart.
 hidden_name_problems : Str, Str -> List(Str)
 hidden_name_problems = |path, text| {
 	lines = text.split_on("\n")
@@ -917,7 +919,7 @@ hidden_name_problems = |path, text| {
 	for line in lines {
 		code = line.trim_start().drop_prefix("var ")
 		own = if (line.starts_with("\t")) assigned(code) else []
-		for name in own.concat(parameters(code)) {
+		for name in own.concat(parameters(code)).concat(looped(code)).concat(matched(code)) {
 			if !code.starts_with("#") and module_names.contains(name) {
 				$problems = $problems.append("${path}:${$line_no.to_str()}: the local ${name} has the name of a definition of its module; give one of them another name")
 			}
@@ -938,6 +940,25 @@ assigned = |code| match code.split_on(" = ").first() {
 ## between two bars, so they are every second piece.
 parameters : Str -> List(Str)
 parameters = |code| code.split_on("|").map_with_index(|piece, index| if (index % 2 == 1) bound(piece) else []).join()
+
+## The name that a `for` gives each item.
+looped : Str -> List(Str)
+looped = |code| match code.drop_prefix("for ").split_on(" in ").first() {
+	Ok(pattern) if code.starts_with("for ") => bound(pattern)
+	_ => []
+}
+
+## The names that a branch of a `match` binds, when it begins its line. A name
+## before a colon is a field's.
+matched : Str -> List(Str)
+matched = |code| match code.split_on(" => ").first() {
+	Ok(before) if before != code and !["match ", " : ", "\"", "'", "#", "\\"].any(|other| before.contains(other)) => {
+		pattern = before.split_on(" if ").first() ?? ""
+		words = Str.from_utf8_lossy(pattern.to_utf8().map(|byte| if ((byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or (byte >= '0' and byte <= '9') or byte == '_' or byte == ':') byte else ' ')).split_on(" ")
+		words.drop_if(|word| word.is_empty() or word.ends_with(":"))
+	}
+	_ => []
+}
 
 ## The names that a pattern binds, or none for text that is no pattern.
 bound : Str -> List(Str)
@@ -1069,6 +1090,6 @@ expect {
 
 expect hidden_name_problems("A.roc", "opened = |out| out\n\tkept = 1\n") == []
 expect {
-	source = "opened = |out| out\nread = |text| {\n\topened = 1\n\t{ value: read, rest } = f(text)\n\tg(|opened, _| 2)\n\t# opened = 3\n\tf({ opened: 4 })\n}\n"
-	hidden_name_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:3", "A.roc:4", "A.roc:5"]
+	source = "opened = |out| out\nread = |text| {\n\topened = 1\n\t{ value: read, rest } = f(text)\n\tg(|opened, _| 2)\n\t# opened = 3\n\tf({ opened: 4 })\n\tfor opened in text {\n\tmatch text {\n\t\tOk({ opened: 4, kept: read }) if kept => 1\n\t\tErr(opened) => 2\n\t\tErr(_) => opened # opened => 3\n\tf(opened) # opened => 4\n}\n"
+	hidden_name_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:3", "A.roc:4", "A.roc:5", "A.roc:8", "A.roc:10", "A.roc:11"]
 }
