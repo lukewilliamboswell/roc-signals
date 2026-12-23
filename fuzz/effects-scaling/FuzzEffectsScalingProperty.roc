@@ -455,9 +455,12 @@ ended_cases : List((Op, Axis))
 ended_cases = [Watched, Latest, Kept, Resource, Gathered].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Supersede, Latest), (Supersede, Resource), (Supersede, Gathered), (NextToLast, Gathered), (Last, Gathered)]).concat([Flight, Layers, Watched, Resource, Gathered].map(|axis| (Together, axis)))
 
 ## Example sizes: small along `Flight`, where every holder is a site that
-## mounts and a request in flight, and larger along `Sites`.
-example_size : Axis -> U64
-example_size = |axis| match axis {
+## mounts and a request in flight, and larger along `Sites`. `together` takes
+## more answers, because the bytes of each hide a small copy for every
+## earlier one until there are many.
+example_size : Op, Axis -> U64
+example_size = |op, axis| match axis {
+	_ if op == Together => 256
 	Flight | Layers | Watched | Latest | Kept | Resource | Gathered | Adopted => 64
 	Sites => 256
 }
@@ -469,7 +472,7 @@ ends = [16, 62, 1024].fold([], |all, size| all.concat(owned_cases.map(|(op, axis
 
 fuzz_target = Fuzz.target_with!({
 	name: "effects-scaling",
-	examples: cases.map(|(op, axis)| Fuzz.example({ name: "${op_name(op)}-${axis_name(axis)}", revision: "1", make: || { op, axis, size: example_size(axis) } })).concat(ends.map(|input| Fuzz.example({ name: "${op_name(input.op)}-${axis_name(input.axis)}-${input.size.to_str()}", revision: "1", make: || input }))),
+	examples: cases.map(|(op, axis)| Fuzz.example({ name: "${op_name(op)}-${axis_name(axis)}", revision: "1", make: || { op, axis, size: example_size(op, axis) } })).concat(ends.map(|input| Fuzz.example({ name: "${op_name(input.op)}-${axis_name(input.axis)}-${input.size.to_str()}", revision: "1", make: || input }))),
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
