@@ -8,14 +8,15 @@ import harness.EngineTurn
 ## text in the block of that state, which the write doesn't change. A row of a
 ## table has both, so a turn that changes many rows pays them for each row.
 ## And what a turn in one row of a list, or of a table view, pays for each other
-## row that is drawn.
+## row that is drawn, and one in the body of a `remount_on` for each other state
+## there.
 ##
 ## Each example takes the same turns on two pages that differ in the number of
 ## one part, in the regions `mount <part> <count>`. `Scaling.mount_limits` keeps
 ## the limits and judges the difference, as it does for `mount-cost`. That gate
 ## is in another suite, because in a specialized build the types of one
 ## example change what another one costs.
-Example : [Layers, Beside, Listed, Viewed]
+Example : [Layers, Beside, Listed, Viewed, Remounted]
 
 Passage := [Passage]
 
@@ -101,6 +102,14 @@ viewed! = |count| paged!(
 	|| Engine.element("ul", [], [Engine.table_view(shelves.rows, { query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const({ start: 0, count }) }, |_, _| counted())]),
 )
 
+## A turn in one of `count` states in the body of a `remount_on`.
+remounted! = |count| paged!(
+	{ part: "turn-remounted", count },
+	"own",
+	|| shelf.with_initial(shelves.other, 0),
+	|| Engine.remount_on(shelves.other.signal(), || Engine.element("ul", [], List.repeat(counted(), count))),
+)
+
 test! : Example => Fuzz.Outcome
 test! = |example| match example {
 	Layers => {
@@ -121,6 +130,11 @@ test! = |example| match example {
 		listed!(256)
 		Fuzz.keep
 	}
+	Remounted => {
+		remounted!(64)
+		remounted!(256)
+		Fuzz.keep
+	}
 	Viewed => {
 		viewed!(64)
 		viewed!(256)
@@ -135,6 +149,7 @@ fuzz_target = Fuzz.target_with!({
 		Fuzz.example({ name: "turn-beside", revision: "1", make: || Beside }),
 		Fuzz.example({ name: "turn-listed", revision: "1", make: || Listed }),
 		Fuzz.example({ name: "turn-viewed", revision: "1", make: || Viewed }),
+		Fuzz.example({ name: "turn-remounted", revision: "1", make: || Remounted }),
 	],
 	generator: Fuzz.map(Fuzz.u8, |byte| if (byte % 2 == 0) Layers else Beside),
 	test!,

@@ -1810,7 +1810,8 @@ turn pays for a feature that its app does not use. `fuzz/row-cost` holds a row o
 a list, the same row with a branch, and that branch outside a row in the same way. `fuzz/turn-cost` holds what
 a state on the way to the changed text adds to a turn, and what another text beside
 it adds, which is nothing. It holds the same of another drawn row, beside a turn in
-one row of a list or of a view. A limit is not a known defect: a
+one row of a list or of a view, and of another state in the body of a
+`remount_on`. A limit is not a known defect: a
 change that lands below one lowers it. The gate prints each cost beside its
 limit.
 

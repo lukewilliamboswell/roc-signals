@@ -1743,7 +1743,7 @@ Core := [].{
 				w = { key, body, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Remount, depth: args.depth, reads: Sig.mask_or(eff_mask(key), block.reads), static: Sig.mask_or(eff_mask(key), elem_reads(body(), args.depth)) })) else tx3
-				(remount_inst(w, k, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(key))))
+				(remount_inst(w, Box.box(k), no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(key))))
 			},
 		),
 		|d| Sig.mask_or(eff_mask(key), elem_reads(body(), d)),
@@ -9936,7 +9936,10 @@ Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32
 ## admitted requests behind; `fresh` is as for a site of branches
 ## ([branches_inst]). Like it, every case returns a rebuilt site
 ## directly (roc-lang/roc#12846).
-remount_inst : Remount(ctx, k), k, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
+## TODO compiler: a Boxy build copies the lists of the block on each write unless
+## the key is in a box, because its type is open here (design.md, compiler
+## limitations: a record with an open type, Roc 0.1.0 only).
+remount_inst : Remount(ctx, k), Box(k), Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool]
 remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
@@ -9947,14 +9950,14 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 				Changed(pass) => {
 					if Sig.meets(pass, eff_mask(w.key)) {
 						k = (w.key.read)(env)
-						t1 = probe_note(count_evals(tx, 1), Chose({ kept: k == cur }))
-						if k == cur {
+						t1 = probe_note(count_evals(tx, 1), Chose({ kept: k == Box.unbox(cur) }))
+						if k == Box.unbox(cur) {
 							(b2, t2) = refresh(block, env, pass, t1)
 							(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
 							(b3, t3) = mount_block(env, (w.body)(), w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(remount_inst(w, k, adopts(adopted, orph), True, b3), Done, t3)
+							(remount_inst(w, Box.box(k), adopts(adopted, orph), True, b3), Done, t3)
 						}
 					} else {
 						(b2, t2) = refresh(block, env, pass, tx)
@@ -9988,7 +9991,7 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 				Asks(hit) => {
 					reads = Sig.intersects(hit, eff_mask(w.key))
 					asked = count_asked(tx, reads)
-					if reads and (w.key.read)(env) != cur {
+					if reads and (w.key.read)(env) != Box.unbox(cur) {
 						(remount_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
 					} else {
 						(b2, t2) = ask_kids(block, env, hit, asked)
