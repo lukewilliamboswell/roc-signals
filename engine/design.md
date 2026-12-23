@@ -1979,7 +1979,10 @@ issued-for value with the owning scope. A kept request reparents with both.
 ### Admission and result delivery
 
 A service declares disposal, supersession, eligibility for `keep_current`,
-delivery and an optional exclusive key. A one-shot with `OneShotWithProgress`
+delivery and an optional exclusive key. A request with `Parts` delivery has any
+number of answers, of which the last ends it. It has a slot like a one-shot and
+waits for one when it is posted, where a `Subscription`, which can go on for
+good, has a slot of its own kind and never waits. A one-shot with `OneShotWithProgress`
 delivery may produce non-final service frames (`Services.Update`, carrying the
 platform's tag, payload bytes and owned handles, beside `Answered` in
 `Services.Outcome`) until its terminal result. A non-final frame keeps its
@@ -1999,7 +2002,7 @@ layer, so each is only counted as skipped. A subscription retains its route thro
 Cancelling a route releases the engine’s ownership immediately.
 
 The engine checks site restrictions before admission, including the ban on
-subscriptions in `keep_current`. It then checks local and deployment refusal,
+subscriptions and requests answered in parts in `keep_current`. It then checks local and deployment refusal,
 exclusive-key collisions and the in-flight bound, in that order. Each refusal
 takes a request id and queues its answer as an ordinary follow-up without
 publishing the request. At the bound a posted request waits for a slot instead

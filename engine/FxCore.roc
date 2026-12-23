@@ -29,18 +29,23 @@
 ## one up is an expected O(1) lookup whatever the queue holds.
 FxCore :: [].{
 
+	## How often a request is answered: once, in parts of which the last says that
+	## it ends, or as a subscription, which can go on for good. Only a subscription
+	## has a slot apart from the other requests.
+	Answers : [Once, Parts, Endless]
+
 	## An admitted request in flight: its id, the site path its results
-	## route to (an orphan's adopter once it is adopted), whether it is a
-	## subscription (a result does not retire it) and whether it asked for
+	## route to (an orphan's adopter once it is adopted), how often it is
+	## answered and whether it asked for
 	## transfer progress. A nonzero exclusive key is held until this entry
 	## leaves the table, including across adoption. `owner` is what its site
 	## knows it by: its id, or its ticket when it waited before it was sent.
-	Live : { id : U64, owner : U64, path : List(U32), sub : Bool, progress : Bool, exclusive : U64 }
+	Live : { id : U64, owner : U64, path : List(U32), answers : Answers, progress : Bool, exclusive : U64 }
 
 	## A request that waits for a slot. `held` is what
 	## the engine needs to send it, until the host has it. `before` and `after`
 	## are the tickets beside it, 0 for none.
-	Waiting(req) : { path : List(U32), progress : Bool, exclusive : U64, held : [Here(req), WithHost(req)], before : U64, after : U64 }
+	Waiting(req) : { path : List(U32), answers : Answers, progress : Bool, exclusive : U64, held : [Here(req), WithHost(req)], before : U64, after : U64 }
 
 	## The requests that wait, by ticket, and the first and last of them. `fresh`
 	## is the first that the host hasn't heard of: all after it are new too,
@@ -205,17 +210,17 @@ FxCore :: [].{
 	## that may wait goes behind them. With a cap of 0 no slot is ever free, so
 	## nothing waits. A post that was held has a `ticket`, by which its site knows it
 	## whatever is decided. It is 0 for any other request.
-	admit : Life(req, res), { ticket : U64, path : List(U32), sub : Bool, progress : Bool, exclusive : U64, wait : [No, Hold(req)], local : [None, Refuse(res)], busy : res, full : res } -> (Admission, Life(req, res))
+	admit : Life(req, res), { ticket : U64, path : List(U32), answers : Answers, progress : Bool, exclusive : U64, wait : [No, Hold(req)], local : [None, Refuse(res)], busy : res, full : res } -> (Admission, Life(req, res))
 	admit = |life, req| match life {
 		{ next: id, inner, live, used, waits, queue, max, counts } => {
-			{ ticket, path, sub, progress, exclusive, wait, local, busy, full } = req
+			{ ticket, path, answers, progress, exclusive, wait, local, busy, full } = req
 			waiting = waits.entries.len()
 			taken = live.len() - used.subs
 			decided = match local {
 				Refuse(res) => Refuse(res)
 				None => if exclusive != 0 and used.keys.contains(exclusive) {
 					Refuse(busy)
-				} else if sub {
+				} else if answers == Endless {
 					if (used.subs < max) Take else if (used.crowded) Refuse(full) else Crowd
 				} else match wait {
 					No => if (taken + waiting < max) Take else Refuse(full)
@@ -241,8 +246,8 @@ FxCore :: [].{
 					(Crowded(refused), rest)
 				}
 				Stop => (TooMany, { next: id, inner, live, used, waits, queue, max, counts })
-				Take => (Admitted(id), { next: id + 1, inner, live: live.insert(id, { id, owner: if (ticket == 0) id else ticket, path, sub, progress, exclusive }), used: claim(used, { sub, exclusive }), waits: if (ticket == 0) waits else sent_as(waits, ticket, id), queue, max, counts: { ..counts, issued: counts.issued + 1 } })
-				Queue(held) => (Waits(if (ticket == 0) inner else ticket), { next: id, inner: if (ticket == 0) inner + 1 else inner, live, used: claim(used, { sub, exclusive }), waits: join_waits(waits, if (ticket == 0) inner else ticket, { path, progress, exclusive, held }), queue, max, counts: { ..counts, waited: counts.waited + 1 } })
+				Take => (Admitted(id), { next: id + 1, inner, live: live.insert(id, { id, owner: if (ticket == 0) id else ticket, path, answers, progress, exclusive }), used: claim(used, { answers, exclusive }), waits: if (ticket == 0) waits else sent_as(waits, ticket, id), queue, max, counts: { ..counts, issued: counts.issued + 1 } })
+				Queue(held) => (Waits(if (ticket == 0) inner else ticket), { next: id, inner: if (ticket == 0) inner + 1 else inner, live, used: claim(used, { answers, exclusive }), waits: join_waits(waits, if (ticket == 0) inner else ticket, { path, answers, progress, exclusive, held }), queue, max, counts: { ..counts, waited: counts.waited + 1 } })
 			}
 		}
 	}
@@ -262,14 +267,14 @@ FxCore :: [].{
 			if live.len() - used.subs < max {
 				ticket = waits.first
 				(entry, rest) = leave_waits(waits, ticket)
-				{ path, progress, exclusive, held, before: _, after: _ } = entry
+				{ path, answers, progress, exclusive, held, before: _, after: _ } = entry
 				{ entries, first, last, fresh, sent } = rest
 				return (
 					Send({ id, ticket, held }),
 					{
 						next: id + 1,
 						inner,
-						live: live.insert(id, { id, owner: ticket, path, sub: False, progress, exclusive }),
+						live: live.insert(id, { id, owner: ticket, path, answers, progress, exclusive }),
 						used,
 						waits: { entries, first, last, fresh, sent: sent.insert(ticket, id) },
 						queue,
@@ -282,7 +287,7 @@ FxCore :: [].{
 				return (Served, { next: id, inner, live, used, waits, queue, max, counts })
 			}
 			{ entries, first, last, fresh, sent } = waits
-			{ path, progress, exclusive, held, before, after } = entries.get(fresh) ?? crash "internal: FxCore.serve: fresh"
+			{ path, answers, progress, exclusive, held, before, after } = entries.get(fresh) ?? crash "internal: FxCore.serve: fresh"
 			request = match held {
 				Here(req) => req
 				WithHost(_) => crash "internal: FxCore.serve: told"
@@ -294,7 +299,7 @@ FxCore :: [].{
 					inner,
 					live,
 					used,
-					waits: { entries: entries.insert(fresh, { path, progress, exclusive, held: WithHost(keep(request)), before, after }), first, last, fresh: after, sent },
+					waits: { entries: entries.insert(fresh, { path, answers, progress, exclusive, held: WithHost(keep(request)), before, after }), first, last, fresh: after, sent },
 					queue,
 					max,
 					counts,
@@ -447,7 +452,7 @@ FxCore :: [].{
 		{ next: upcoming, inner, live, used, waits, queue, max, counts } => {
 			id = request_id(waits, owner)
 			match live.get(id) {
-				Ok({ sub, exclusive, .. }) => (Cancelled(id), { next: upcoming, inner, live: drop_live(live, id), used: unclaim(used, { sub, exclusive }), waits: forget_sent(waits, owner), queue, max, counts: { ..counts, cancelled: counts.cancelled + 1 } })
+				Ok({ answers, exclusive, .. }) => (Cancelled(id), { next: upcoming, inner, live: drop_live(live, id), used: unclaim(used, { answers, exclusive }), waits: forget_sent(waits, owner), queue, max, counts: { ..counts, cancelled: counts.cancelled + 1 } })
 				Err(_) => if waits.entries.contains(owner) {
 					(entry, rest) = leave_waits(waits, owner)
 					(
@@ -457,7 +462,7 @@ FxCore :: [].{
 								WithHost(_) => True
 							},
 						}),
-						{ next: upcoming, inner, live, used: unclaim(used, { sub: False, exclusive: entry.exclusive }), waits: rest, queue, max, counts: { ..counts, dropped: counts.dropped + 1 } },
+						{ next: upcoming, inner, live, used: unclaim(used, { answers: entry.answers, exclusive: entry.exclusive }), waits: rest, queue, max, counts: { ..counts, dropped: counts.dropped + 1 } },
 					)
 				} else if queue.waiting.contains(owner) {
 					match queue {
@@ -509,7 +514,7 @@ FxCore :: [].{
 
 	## A result or a report arrives for `id`. One whose id is not in flight
 	## is counted stale here, before any state is touched. A final result
-	## retires its id unless it is a subscription's message that does not
+	## retires its id unless it is one of several that does not
 	## end it; a report never retires it. The site that receives it counts
 	## it delivered (or stale, when it does not hold the id) with [count].
 	arrive : Life(req, res), U64, Arrival -> (Route, Life(req, res))
@@ -519,12 +524,12 @@ FxCore :: [].{
 				Err(_) => (Stale, { next: upcoming, inner, live, used, waits, queue, max, counts: { ..counts, stale: counts.stale + 1 } })
 				Ok(entry) => match arrival {
 					Final({ ends }) => {
-						stays = entry.sub and !ends
+						stays = entry.answers != Once and !ends
 						answer = Deliver({ path: entry.path, owner: entry.owner, live: stays })
 						if stays {
 							(answer, { next: upcoming, inner, live, used, waits, queue, max, counts })
 						} else {
-							(answer, { next: upcoming, inner, live: drop_live(live, id), used: unclaim(used, { sub: entry.sub, exclusive: entry.exclusive }), waits: forget_sent(waits, entry.owner), queue, max, counts })
+							(answer, { next: upcoming, inner, live: drop_live(live, id), used: unclaim(used, { answers: entry.answers, exclusive: entry.exclusive }), waits: forget_sent(waits, entry.owner), queue, max, counts })
 						}
 					}
 					Report => (if (entry.progress) Deliver({ path: entry.path, owner: entry.owner, live: True }) else Unasked(entry.path), { next: upcoming, inner, live, used, waits, queue, max, counts })
@@ -723,28 +728,28 @@ held_at = |posts, ticket| match posts {
 }
 
 ## A request holds a slot of its kind and its exclusive key.
-claim : FxCore.Used(req), { sub : Bool, exclusive : U64 } -> FxCore.Used(req)
-claim = |{ subs, keys, crowded, posts }, { sub, exclusive }| {
-	subs: if (sub) subs + 1 else subs,
+claim : FxCore.Used(req), { answers : FxCore.Answers, exclusive : U64 } -> FxCore.Used(req)
+claim = |{ subs, keys, crowded, posts }, { answers, exclusive }| {
+	subs: if (answers == Endless) subs + 1 else subs,
 	keys: if (exclusive == 0) keys else keys.insert(exclusive, {}),
 	crowded,
 	posts,
 }
 
-unclaim : FxCore.Used(req), { sub : Bool, exclusive : U64 } -> FxCore.Used(req)
-unclaim = |{ subs, keys, crowded, posts }, { sub, exclusive }| {
-	subs: if (sub) subs - 1 else subs,
+unclaim : FxCore.Used(req), { answers : FxCore.Answers, exclusive : U64 } -> FxCore.Used(req)
+unclaim = |{ subs, keys, crowded, posts }, { answers, exclusive }| {
+	subs: if (answers == Endless) subs - 1 else subs,
 	keys: if (exclusive == 0) keys else keys.update(exclusive, |_| Err(Missing)),
 	crowded,
 	posts,
 }
 
 ## Add a request behind all that wait.
-join_waits : FxCore.Waits(req), U64, { path : List(U32), progress : Bool, exclusive : U64, held : req } -> FxCore.Waits(req)
-join_waits = |{ entries, first, last, fresh, sent }, ticket, { path, progress, exclusive, held }| {
+join_waits : FxCore.Waits(req), U64, { path : List(U32), answers : FxCore.Answers, progress : Bool, exclusive : U64, held : req } -> FxCore.Waits(req)
+join_waits = |{ entries, first, last, fresh, sent }, ticket, { path, answers, progress, exclusive, held }| {
 	linked = if (last == 0) entries else relinked(entries, last, |{ before, .. }| { before, after: ticket })
 	{
-		entries: linked.insert(ticket, { path, progress, exclusive, held: Here(held), before: last, after: 0 }),
+		entries: linked.insert(ticket, { path, answers, progress, exclusive, held: Here(held), before: last, after: 0 }),
 		first: if (first == 0) ticket else first,
 		last: ticket,
 		fresh: if (fresh == 0) ticket else fresh,
@@ -778,9 +783,9 @@ leave_waits = |{ entries, first, last, fresh, sent }, ticket| {
 
 relinked : Dict(U64, FxCore.Waiting(req)), U64, ({ before : U64, after : U64 } -> { before : U64, after : U64 }) -> Dict(U64, FxCore.Waiting(req))
 relinked = |entries, ticket, links| {
-	{ path, progress, exclusive, held, before, after } = entries.get(ticket) ?? crash "internal: FxCore.relinked: ticket"
+	{ path, answers, progress, exclusive, held, before, after } = entries.get(ticket) ?? crash "internal: FxCore.relinked: ticket"
 	linked = links({ before, after })
-	entries.insert(ticket, { path, progress, exclusive, held, before: linked.before, after: linked.after })
+	entries.insert(ticket, { path, answers, progress, exclusive, held, before: linked.before, after: linked.after })
 }
 
 ## Held posts are taken in the order in which they were made, whichever outbox was
@@ -805,8 +810,8 @@ expect {
 ## at it the id is taken with no slot and the refusal queued.
 expect {
 	life = { ..FxCore.empty({}), max: 1 }
-	(first, l1) = FxCore.admit(life, { ticket: 0, path: [0], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
-	(second, l2) = FxCore.admit(l1, { ticket: 0, path: [1], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
+	(first, l1) = FxCore.admit(life, { ticket: 0, path: [0], answers: Once, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
+	(second, l2) = FxCore.admit(l1, { ticket: 0, path: [1], answers: Once, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
 	first == Admitted(1) and second == Refused(2) and FxCore.live_ids(l2) == [1] and l2.queue.entries.map(|q| q.id) == [2] and l2.counts.issued == 1 and l2.counts.refused == 1 and l2.next == 3
 }
 
@@ -814,8 +819,8 @@ expect {
 ## nothing; each is counted once.
 expect {
 	life = { ..FxCore.empty({}), max: 1 }
-	(_, l1) = FxCore.admit(life, { ticket: 0, path: [0], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
-	(_, l2) = FxCore.admit(l1, { ticket: 0, path: [0], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
+	(_, l1) = FxCore.admit(life, { ticket: 0, path: [0], answers: Once, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
+	(_, l2) = FxCore.admit(l1, { ticket: 0, path: [0], answers: Once, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
 	(a, l3) = FxCore.give_up(l2, 1)
 	(b, l4) = FxCore.give_up(l3, 2)
 	(c, l5) = FxCore.give_up(l4, 1)
@@ -825,7 +830,7 @@ expect {
 ## A subscription's message keeps its id; a message that ends it, or a
 ## one-shot result, retires it; a later result is stale.
 expect {
-	(_, l1) = FxCore.admit(FxCore.empty({}), { ticket: 0, path: [3], sub: True, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
+	(_, l1) = FxCore.admit(FxCore.empty({}), { ticket: 0, path: [3], answers: Endless, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
 	(r1, l2) = FxCore.arrive(l1, 1, Final({ ends: False }))
 	(r2, l3) = FxCore.arrive(l2, 1, Final({ ends: True }))
 	(r3, l4) = FxCore.arrive(l3, 1, Final({ ends: False }))
@@ -861,20 +866,24 @@ expect {
 
 ## What the tests below admit: a post, a request that can't wait, or a
 ## subscription. Its path is `[at]`, and it is what is held.
-asked_for : [Post, Ask, Sub], U32, U64 -> { ticket : U64, path : List(U32), sub : Bool, progress : Bool, exclusive : U64, wait : [No, Hold(U32)], local : [None, Refuse(Str)], busy : Str, full : Str }
+asked_for : [Post, PartsPost, Ask, Sub], U32, U64 -> { ticket : U64, path : List(U32), answers : FxCore.Answers, progress : Bool, exclusive : U64, wait : [No, Hold(U32)], local : [None, Refuse(Str)], busy : Str, full : Str }
 asked_for = |kind, at, exclusive| {
 	ticket: 0,
 	path: [at],
-	sub: kind == Sub,
+	answers: match kind {
+		Sub => Endless
+		PartsPost => Parts
+		_ => Once
+	},
 	progress: False,
 	exclusive,
-	wait: if (kind == Post) Hold(at) else No,
+	wait: if (kind == Post or kind == PartsPost) Hold(at) else No,
 	local: None,
 	busy: "busy",
 	full: "full",
 }
 
-admit_all : FxCore.Life(U32, Str), List(([Post, Ask, Sub], U32)) -> (List(FxCore.Admission), FxCore.Life(U32, Str))
+admit_all : FxCore.Life(U32, Str), List(([Post, PartsPost, Ask, Sub], U32)) -> (List(FxCore.Admission), FxCore.Life(U32, Str))
 admit_all = |life, asks| {
 	var $life = life
 	var $answers = []
@@ -1022,6 +1031,24 @@ expect {
 		served == { sent: [], told: [7] } and
 			again == [Admitted(7), Admitted(8), Refused(9)] and
 				l4.used.subs == 0
+}
+
+## A request that is answered in parts has a slot like any other: a post of one
+## waits, and it keeps the slot that it is sent with until the part that ends it.
+expect {
+	(answers, l1) = admit_all(slots(1), [(PartsPost, 1), (PartsPost, 2), (PartsPost, 3)])
+	(first, l2) = FxCore.arrive(l1, 1, Final({ ends: False }))
+	(held, l3) = serve_all(l2)
+	(_, l4) = FxCore.arrive(l3, 1, Final({ ends: True }))
+	(served, l5) = serve_all(l4)
+	(part, l6) = FxCore.arrive(l5, 2, Final({ ends: False }))
+	second = FxCore.inner_base
+	answers == [Admitted(1), Waits(second), Waits(second + 1)] and
+		first == Deliver({ path: [1], owner: 1, live: True }) and
+			held.sent == [] and
+				served.sent.len() == 1 and
+					part == Deliver({ path: [2], owner: second, live: True }) and
+						(l6.used.subs, l6.live.len(), l6.waits.entries.len()) == (0, 1, 1)
 }
 
 ## Without a single slot nothing could ever be sent, so nothing waits.

@@ -44,7 +44,7 @@ Fate : [Live, Held, Waiting, Retired, Cancelled, Dropped, Ran]
 ## the path its results route to (`[holder]`). `id` is what its site knows it
 ## by, and `req` its request id, 0 while it waits for a slot. `told` says
 ## whether the host has heard of it as waiting, and `waited` whether it ever did.
-Known : { id : U64, req : U64, told : Bool, waited : Bool, nonce : U32, sub : Bool, progress : Bool, exclusive : U64, holder : U32, fate : Fate }
+Known : { id : U64, req : U64, told : Bool, waited : Bool, nonce : U32, answers : FxCore.Answers, progress : Bool, exclusive : U64, holder : U32, fate : Fate }
 
 ## A queued follow-up with the depth the model gave it when it was queued.
 Waiting : { id : U64, depth : U64, nonce : U32, holder : U32, kind : [Full, Busy, Local, Again] }
@@ -166,7 +166,7 @@ holds_key = |k| k.fate == Live or k.fate == Held
 ## How many subscriptions and how many other requests are in flight.
 in_flight_of : M -> (U64, U64)
 in_flight_of = |m| {
-	subs = m.live.count_if(|id| find_request(m, id).map_ok(|k| k.sub) ?? False)
+	subs = m.live.count_if(|id| find_request(m, id).map_ok(|k| k.answers == Endless) ?? False)
 	(subs, m.live.len() - subs)
 }
 
@@ -247,7 +247,8 @@ check_law = |{ life, m }, what| {
 }
 
 ## Decode the admission separately from the model's decision. Low bits
-## retain the existing delivery shape, middle bits choose a key, bit 5 says
+## retain the existing delivery shape, middle bits choose a key, bit 4 that it
+## is answered in parts, bit 5 says
 ## that it may wait, bit 6 that it is a post which was held until the end of its turn,
 ## and the top bit asks for a local refusal. A held post keeps its ticket as the id
 ## that its site knows, whatever is decided.
@@ -256,7 +257,8 @@ admit = |{ life, m }, { encoded, depth }| {
 	holder = m.nonce
 	sub = encoded % 2 == 1
 	progress = encoded % 4 >= 2
-	exclusive = ((encoded // 4) % 3).to_u64()
+	exclusive = (((encoded // 4) % 4) % 3).to_u64()
+	answers = if (sub) Endless else if ((encoded // 16) % 2 == 1) Parts else Once
 	local = encoded >= 128
 	may_wait = (encoded // 32) % 2 == 1
 	posted = may_wait and (encoded // 64) % 2 == 1
@@ -279,7 +281,7 @@ admit = |{ life, m }, { encoded, depth }| {
 		{
 			ticket,
 			path: [holder],
-			sub,
+			answers,
 			progress,
 			exclusive,
 			wait: if (may_wait) Hold(holder) else No,
@@ -316,7 +318,7 @@ admit = |{ life, m }, { encoded, depth }| {
 	if got != want {
 		fail("admit: ${Str.inspect(got)}, model ${Str.inspect(want)} with reason ${Str.inspect(reason)}")
 	}
-	fresh = { id, req, told: False, waited: False, nonce: holder, sub, progress, exclusive, holder, fate: Live }
+	fresh = { id, req, told: False, waited: False, nonce: holder, answers, progress, exclusive, holder, fate: Live }
 	m2 = { ..m, inner, nonce: holder + 1 }
 	m3 = match reason {
 		Turned(kind) => { ..m2, next: req + 1, crowded: m2.crowded or (kind == Full and sub), known: m2.known.insert(id, { ..fresh, req: 0, fate: Waiting }), refused: m2.refused + 1, queue: m2.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind }) }
@@ -375,7 +377,7 @@ refuse = |{ life, m }, depth| {
 		fail("refuse: id ${got.to_str()}, model ${m.next.to_str()}")
 	}
 	id = m.next
-	{ life: life2, m: { ..m, next: id + 1, nonce: holder + 1, refused: m.refused + 1, known: m.known.insert(id, { id, req: 0, told: False, waited: False, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Local }) } }
+	{ life: life2, m: { ..m, next: id + 1, nonce: holder + 1, refused: m.refused + 1, known: m.known.insert(id, { id, req: 0, told: False, waited: False, nonce: holder, answers: Once, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Local }) } }
 }
 
 follow : S, U64 -> S
@@ -386,7 +388,7 @@ follow = |{ life, m }, depth| {
 		fail("follow: id ${got.to_str()}, model ${m.inner.to_str()}")
 	}
 	id = m.inner
-	{ life: life2, m: { ..m, inner: id + 1, nonce: holder + 1, known: m.known.insert(id, { id, req: 0, told: False, waited: False, nonce: holder, sub: False, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Again }) } }
+	{ life: life2, m: { ..m, inner: id + 1, nonce: holder + 1, known: m.known.insert(id, { id, req: 0, told: False, waited: False, nonce: holder, answers: Once, progress: False, exclusive: 0, holder, fate: Waiting }), queue: m.queue.append({ id, depth: depth + 1, nonce: holder, holder, kind: Again }) } }
 }
 
 ## Pick an id for a give-up: one in flight, a queued follow-up, one that waits
@@ -497,7 +499,7 @@ arrive = |{ life, m }, id, arrival| {
 				if (k.progress) Going({ life: life2, m }) else Poisoned
 			}
 			Final({ ends }) => {
-				stays = k.sub and !ends
+				stays = k.answers != Once and !ends
 				want = Deliver({ path: [k.holder], owner: k.id, live: stays })
 				if got != want {
 					fail("result for ${id.to_str()}: ${Str.inspect(got)}, model ${Str.inspect(want)}")
@@ -680,7 +682,7 @@ run = |{ cap, ops }| {
 			4 => {
 				$s = adopt(s, arg)
 			}
-			5 => match arrive(s, pick_arriving(s.m, arg), Final({ ends: arg % 8 == 7 })) {
+			5 => match arrive(s, pick_arriving(s.m, arg), Final({ ends: arg >= 128 })) {
 				Going(t) => {
 					$s = t
 				}
@@ -742,7 +744,7 @@ fuzz_target = Fuzz.target_with({
 		# Give up a request in flight, a queued refusal and an answered id.
 		example("give-up-each-fate", { cap: 1, ops: [0, 0, 0, 0, 3, 0, 3, 1, 3, 2, 7, 0] }),
 		# A subscription's messages keep its id; one that ends it retires it.
-		example("subscription-ends", { cap: 3, ops: [0, 1, 5, 0, 5, 0, 5, 7, 5, 0] }),
+		example("subscription-ends", { cap: 3, ops: [0, 1, 5, 0, 5, 0, 5, 128, 5, 1] }),
 		# Adopt two requests, then answer them at their adopter's path.
 		example("adopt-then-answer", { cap: 4, ops: [0, 0, 0, 0, 0, 2, 4, 3, 5, 0, 5, 4, 6, 8] }),
 		# A report for a request that asked for none poisons.
@@ -755,16 +757,19 @@ fuzz_target = Fuzz.target_with({
 		example("nested-turns", { cap: 2, ops: [0, 0, 2, 0, 1, 0, 7, 10, 0, 0, 1, 0, 3, 1, 2, 0, 0, 1, 5, 0] }),
 		# Full table and identical key: local wins first, then Busy. Adoption
 		# preserves the lease and final delivery frees it.
-		example("exclusive-across-adoption", { cap: 1, ops: [0, 4, 4, 1, 0, 136, 0, 4, 7, 0, 5, 0, 0, 4] }),
+		example("exclusive-across-adoption", { cap: 1, ops: [0, 4, 4, 1, 0, 132, 0, 4, 7, 0, 5, 0, 0, 4] }),
 		# Four posts at cap 1: three wait and the host hears of them, the
 		# middle one is given up, and an answer sends the first, whose own
 		# answer sends the last.
-		example("posts-wait", { cap: 1, ops: [0, 36, 0, 36, 0, 36, 0, 36, 9, 0, 3, 7, 5, 0, 9, 0, 5, 0, 9, 0] }),
+		example("posts-wait", { cap: 1, ops: [0, 32, 0, 32, 0, 32, 0, 32, 9, 0, 3, 7, 5, 0, 9, 0, 5, 0, 9, 0] }),
 		# A post holds its key while it waits, is adopted there, and is then
 		# cancelled in flight.
-		example("post-with-a-key", { cap: 1, ops: [0, 0, 0, 32, 0, 32, 4, 2, 9, 0, 5, 0, 9, 0, 3, 0, 0, 32, 7, 0] }),
+		example("post-with-a-key", { cap: 1, ops: [0, 0, 0, 36, 0, 36, 4, 2, 9, 0, 5, 0, 9, 0, 3, 0, 0, 36, 7, 0] }),
 		# Subscriptions fill their own slots and leave the others to a post.
-		example("subscriptions-apart", { cap: 1, ops: [0, 1, 0, 1, 0, 1, 0, 36, 0, 36, 9, 0, 7, 0] }),
+		example("subscriptions-apart", { cap: 1, ops: [0, 1, 0, 1, 0, 1, 0, 32, 0, 32, 9, 0, 7, 0] }),
+		# Two posts that are answered in parts at cap 1: the second waits until the
+		# part that ends the first, and keeps its own slot after a part.
+		example("posts-in-parts", { cap: 1, ops: [0, 48, 0, 48, 9, 0, 5, 0, 9, 0, 5, 128, 9, 0, 5, 0, 5, 128] }),
 		# Cap 0: every admission is refused and its follow-up runs.
 		example("cap-zero", { cap: 0, ops: [0, 0, 0, 1, 7, 0, 5, 1, 5, 5] }),
 	],
@@ -785,6 +790,14 @@ expect {
 expect run({ cap: 4, ops: [0, 0, 0, 0, 0, 2, 4, 3, 5, 0, 5, 4, 6, 8] }).reparented == 2
 expect run({ cap: 2, ops: [0, 0, 6, 0] }).ended == Unasked
 expect {
+	r = run({ cap: 3, ops: [0, 1, 5, 0, 5, 0, 5, 128, 5, 1] })
+	r.retired == 1 and r.stale == 1
+}
+expect {
+	r = run({ cap: 1, ops: [0, 48, 0, 48, 9, 0, 5, 0, 9, 0, 5, 128, 9, 0, 5, 0, 5, 128] })
+	r.waited == 1 and r.waiting == 0 and r.retired == 2 and r.stale == 0
+}
+expect {
 	r = run({ cap: 0, ops: [2, 0, 7, 253] })
 	r.ended == Deep and r.deepest == 64
 }
@@ -794,14 +807,14 @@ expect {
 }
 expect run({ cap: 2, ops: [0, 0, 2, 0, 1, 0, 7, 10, 0, 0, 1, 0, 3, 1, 2, 0, 0, 1, 5, 0] }).deepest >= 3
 expect {
-	r = run({ cap: 1, ops: [0, 36, 0, 36, 0, 36, 0, 36, 9, 0, 3, 7, 5, 0, 9, 0, 5, 0, 9, 0] })
+	r = run({ cap: 1, ops: [0, 32, 0, 32, 0, 32, 0, 32, 9, 0, 3, 7, 5, 0, 9, 0, 5, 0, 9, 0] })
 	r.waited == 3 and r.dropped == 1 and r.waiting == 0 and r.retired == 2 and r.refused == 0
 }
 expect {
-	r = run({ cap: 1, ops: [0, 0, 0, 32, 0, 32, 4, 2, 9, 0, 5, 0, 9, 0, 3, 0, 0, 32, 7, 0] })
+	r = run({ cap: 1, ops: [0, 0, 0, 36, 0, 36, 4, 2, 9, 0, 5, 0, 9, 0, 3, 0, 0, 36, 7, 0] })
 	r.waited == 1 and r.refused == 1 and r.reparented == 1 and r.cancelled == 1
 }
 expect {
-	r = run({ cap: 1, ops: [0, 1, 0, 1, 0, 1, 0, 36, 0, 36, 9, 0, 7, 0] })
+	r = run({ cap: 1, ops: [0, 1, 0, 1, 0, 1, 0, 32, 0, 32, 9, 0, 7, 0] })
 	r.refused == 2 and r.waiting == 1
 }

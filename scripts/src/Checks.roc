@@ -337,7 +337,7 @@ Checks := [].{
 			{ name: "media-undeclared", rejection: "missing-media", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "table-order-same", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "signal-text-manual-arity", rejection: "Signal.from_interpolation", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "keep-current-subscription", rejection: "keep_current cannot issue a subscription", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "keep-current-subscription", rejection: "keep_current cannot issue a request that is answered more than once", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-latest", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-current", rejection: "service request forbids keep_current at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-resource", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },

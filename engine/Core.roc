@@ -10789,10 +10789,9 @@ fx_node : U32
 fx_node = 4294967295
 
 ## A request the site owns: its id (its ticket when it waited for a slot), whether
-## it is a subscription, whether it is kept on disposal, its held snapshot, its
-## position in the plan and the step that issued it (counted for `keep_current`
+## it is kept on disposal, its held snapshot, its position in the plan and the step that issued it (counted for `keep_current`
 ## only). Typed asks keep the issued-for value and reader together in that snapshot.
-Owned(a) : { id : U64, sub : Bool, keep : Bool, a : a, at : U64, step : U64 }
+Owned(a) : { id : U64, keep : Bool, a : a, at : U64, step : U64 }
 
 ## The requests that one site waits for, by id. An answer takes its own out and
 ## with it the value it was asked for, so a handle in it is released then.
@@ -10868,7 +10867,7 @@ deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, 
 	match Services.read_answer(record, handles) {
 		Ok({ ended, answer }) => {
 			is_update = match tx.fx.life.live.get(id) {
-				Ok(entry) => !ended and !entry.sub and entry.progress
+				Ok(entry) => !ended and entry.answers == Once and entry.progress
 				Err(_) => False
 			}
 			instance = Core.App.(AppBody.{ store, root, tx, programs })
@@ -11137,13 +11136,13 @@ check_site_plan = |planned, { site, path }| {
 	for ask in planned {
 		problem = match ask.request {
 			ServiceRequest(sent) => Services.site_problem(site, Services.request_data(sent).policy)
-			_ => if (site == Current and is_sub(ask.request)) CurrentSubscription else Allowed
+			_ => if (site == Current and answered_as(ask.request) != Once) CurrentRepeated else Allowed
 		}
 		match problem {
 			Allowed => {}
 			SupersedeForbidden => crash "contract: service request forbids supersession at site ${show_path(path)}"
 			CurrentForbidden => crash "contract: service request forbids keep_current at site ${show_path(path)}"
-			CurrentSubscription => crash "contract: keep_current cannot issue a subscription at site ${show_path(path)}; use watch_latest to stop an older subscription"
+			CurrentRepeated => crash "contract: keep_current cannot issue a request that is answered more than once at site ${show_path(path)}; use watch_latest to stop an older one"
 		}
 	}
 	planned
@@ -11182,16 +11181,20 @@ fx_count = |tx, k| with_life(
 	},
 )
 
-is_sub : Request -> Bool
-is_sub = |req| match req {
-	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == Subscription
-	_ => False
+answered_as : Request -> FxCore.Answers
+answered_as = |req| match req {
+	ServiceRequest(sent) => match Services.request_data(sent).policy.delivery {
+		Subscription => Endless
+		Parts => Parts
+		OneShot | OneShotWithProgress => Once
+	}
+	_ => Once
 }
 
 ## A subscription is identified by its declared policy. A one-shot service
 ## and a same-turn follow-up may both be used from keep_current.
 expect {
-	is_sub((test_ask(Subscription)).sent()) and !is_sub((test_ask(OneShot)).sent()) and !is_sub(Self)
+	[test_ask(Subscription).sent(), test_ask(Parts).sent(), test_ask(OneShot).sent(), Self].map(answered_as) == [Endless, Parts, Once, Once]
 }
 
 expect {
@@ -11262,7 +11265,7 @@ fx_admit_progress = |tx, path, req, { ticket: known, progress_ms, may_wait }| {
 		_ => { exclusive: 0, local: None, busy: Refused }
 	}
 	check_request_ids(tx)
-	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { ticket: known, path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, wait: if (may_wait) Hold({ request: req, progress_ms }) else No, local, busy, full: Refused }))
+	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { ticket: known, path, answers: answered_as(req), progress: progress_ms > 0 and supports_progress(req), exclusive, wait: if (may_wait) Hold({ request: req, progress_ms }) else No, local, busy, full: Refused }))
 	# Only an admitted request contributes an effect record to the batch.
 	match admission {
 		Refused(id) => (id, turn_end_later(t1, path, req))
@@ -11408,7 +11411,7 @@ issue_step = |tx, path, reqs, owned, { progress_ms, step }| {
 		$tx = match issue_one($tx, path, req, { ticket: 0, progress_ms, may_wait: False }) {
 			(id, t1) => {
 				if is_owned(req) {
-					$issued = $issued.append(by_id({ id, sub: is_sub(req), keep: is_kept(req), a, at, step }))
+					$issued = $issued.append(by_id({ id, keep: is_kept(req), a, at, step }))
 				}
 				t1
 			}
@@ -11881,7 +11884,7 @@ send_posts = |cfg, env, owned, tx| {
 			while $nth < planned.len() {
 				{ request, held: a } = planned.get($nth) ?? crash "internal: Core.send_posts: request"
 				if is_owned(request) {
-					$issued = $issued.append(by_id({ id: first + $reqs.len(), sub: is_sub(request), keep: is_kept(request), a, at: $nth, step: 0 }))
+					$issued = $issued.append(by_id({ id: first + $reqs.len(), keep: is_kept(request), a, at: $nth, step: 0 }))
 				}
 				$reqs = $reqs.append({ request, progress_ms })
 				$nth = $nth + 1
@@ -14825,7 +14828,7 @@ expect {
 	{ same: request == ask.sent(), answers: [read(ok), read(Refused)] } == { same: True, answers: [Ok(4), Err("Refused")] }
 }
 
-test_ask : [OneShot, Subscription, OneShotWithProgress] -> Core.Ask({}, [Refused])
+test_ask : [OneShot, Parts, Subscription, OneShotWithProgress] -> Core.Ask({}, [Refused])
 test_ask = |delivery| Core.make_ask(
 	ServiceRequest(Services.request({ kind: 1, payload: [], handles: [], policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery, exclusive: 0 }, local_refusal: None })),
 	|result| match result {

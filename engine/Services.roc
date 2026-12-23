@@ -23,12 +23,15 @@ Services := [].{
 	into_box = |HostHandle.(held)| held
 
 	## How a request lives in the effect channel. A nonzero exclusive key is
-	## an instance-wide lease held while the request is in flight.
+	## an instance-wide lease held while the request is in flight. A request with
+	## `Parts` has any number of answers and ends by itself with the last, such as
+	## one for the digests of many files, so it has a slot like any other and waits
+	## for one when it is posted. A `Subscription` can go on for good.
 	Policy : {
 		dispose : [Cancel, Keep],
 		supersede : [Cancel, Forbid],
 		keep_current : [Allow, Forbid],
-		delivery : [OneShot, Subscription, OneShotWithProgress],
+		delivery : [OneShot, Parts, Subscription, OneShotWithProgress],
 		exclusive : U64,
 	}
 
@@ -121,11 +124,11 @@ Services := [].{
 	}
 
 	## Check a site's delivery policy before testing any admission bound.
-	site_problem : [Latest, Current], Policy -> [Allowed, SupersedeForbidden, CurrentForbidden, CurrentSubscription]
+	site_problem : [Latest, Current], Policy -> [Allowed, SupersedeForbidden, CurrentForbidden, CurrentRepeated]
 	site_problem = |site, policy| match site {
 		Latest if policy.supersede == Forbid => SupersedeForbidden
 		Current if policy.keep_current == Forbid => CurrentForbidden
-		Current if policy.delivery == Subscription => CurrentSubscription
+		Current if policy.delivery == Subscription or policy.delivery == Parts => CurrentRepeated
 		_ => Allowed
 	}
 }

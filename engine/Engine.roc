@@ -1575,7 +1575,8 @@ Engine := [].{
 	## neither their retained reader nor their reaction. After disposal, a kept
 	## request must also still match this signal in its surviving ancestor.
 	## A changed value with an empty plan invalidates the older step too.
-	## Subscriptions are a contract error here; use watch_latest to stop them.
+	## Subscriptions and requests that are answered in parts are a contract error
+	## here; use watch_latest to stop them.
 	keep_current : Signal(ctx, a), (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool]
 	keep_current = |value, plan, reaction| Core.keep_current(core_signal(value), plan, reaction)

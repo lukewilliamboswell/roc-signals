@@ -1403,7 +1403,7 @@ A resource retains its reader too: receiving a result never recomputes its plan.
 
 Disposal reparents a kept request's issued-for value and reader together.
 Cancellation, supersession, terminal results and refusal drop that reader;
-progress and nonterminal subscription messages retain it. The in-flight
+progress and an answer that others follow retain it. The in-flight
 table's existing terminal/liveness decision is authoritative, carried on
 internal delivery without another table search. Progress uses the original
 issued-for value without invoking its result reader. This adds no host-held
@@ -1808,7 +1808,9 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
 - **In-flight cap.** The in-flight table holds at most 32 subscriptions and 32
   other awaited requests by default (one setting per program, for both). The
   two are counted apart because a subscription can go on for good, and would
-  keep its slot from every other request. A request beyond its cap is not
+  keep its slot from every other request. A request that is answered in parts,
+  such as one for the digests of many files, ends by itself. So it counts with the
+  others until its last part. A request beyond its cap is not
   issued: it is refused, counted, and its owner receives a typed `Refused`
   result in a follow-up turn. Only a request that `on_post` or `on_post_by`
   sends waits instead (below). The first subscription that is refused at the
@@ -1971,9 +1973,9 @@ inference:
   latest issuing step. Every request of that step is eligible. An empty or
   commands-only plan also replaces the eligible step; an equal value does not.
   Older results and progress still count as delivered to their site, but run
-  neither their retained typed reader nor their reaction. Subscriptions are a
-  contract error before admission, even at an in-flight bound of zero; use
-  `watch_latest` for them. A one-shot `Timer(0)` is legal.
+  neither their retained typed reader nor their reaction. Subscriptions and
+  requests that are answered in parts are a contract error before admission, even
+  at an in-flight bound of zero; use `watch_latest` for them. A one-shot `Timer(0)` is legal.
   On disposal, eligibility freezes for each admitted request. An eligible
   orphan also requires its declared signal, read from the surviving ancestor's
   passed environment, to equal its issued-for value. The check captures no
