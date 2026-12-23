@@ -6386,7 +6386,7 @@ store_settle = |block, tables, before, out, tx, ingress| match out {
 	# Answers that share a turn end their tables together.
 	Pending(env, named) => {
 		open = answers_of(tx).open
-		if !Sig.intersects(Sig.mask_of(named), tables.following) {
+		if !Sig.any_bit(tables.following) or !Sig.intersects(Sig.mask_of(named), tables.following) {
 			(store_inst(tables, if (open) Sig.union(before, named) else named, block, ingress), Pending(env, named), tx)
 		} else match env {
 			Root.({ store: boxed }) => {
