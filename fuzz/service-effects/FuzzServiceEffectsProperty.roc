@@ -102,7 +102,7 @@ view = |keep| {
 	)
 }
 
-Stats : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64 }
+Stats : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64, waited : U64, dropped : U64, waiting : U64 }
 
 Lease : [Vacant, Occupied({ id : U64, orphan : Bool, generation : U8 })]
 
@@ -191,7 +191,7 @@ machine = |keep| {
 			page,
 			command_ok: True,
 			model: {
-				stats: { issued: 1, live: 1, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0 },
+				stats: { issued: 1, live: 1, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0, waited: 0, dropped: 0, waiting: 0 },
 				progress: 0,
 				shown: True,
 				keep,
@@ -640,7 +640,7 @@ updates_machine = |keep| {
 			page,
 			commands_ok: True,
 			model: {
-				stats: { issued: 3, live: 3, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0 },
+				stats: { issued: 3, live: 3, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0, waited: 0, dropped: 0, waiting: 0 },
 				progress: 0,
 				shown: True,
 				keep,

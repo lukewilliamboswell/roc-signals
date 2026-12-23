@@ -960,6 +960,8 @@ does not fail your spec.
 | `effects_cancelled` | Requests stopped because their site was disposed or superseded |
 | `effects_reparented` | Admitted requests handed to a surviving ancestor when their site was disposed |
 | `effects_skipped` | Writes a reparented result or progress report made to state that no longer exists |
+| `effects_waited` | Posted requests that waited because the in-flight table was full |
+| `effects_dropped` | Posted requests given up while they waited, because their site was disposed |
 
 Any other metric name is a parse error. Two more steps measure work on one
 element or service:

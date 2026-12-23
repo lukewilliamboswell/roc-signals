@@ -67,7 +67,7 @@ try {
     const text = value => { const bytes = [...new TextEncoder().encode(value)]; return [...word(bytes.length), ...bytes]; };
     const section = (tag, body) => [tag, ...word(body.length), ...body];
     const prefix = [section(2, word(0)), section(5, word(0)), section(6, word(0)), section(10, [110, 1]), section(11, word(0))].flat();
-    const make = (declarations, version = 27, complete = true) => {
+    const make = (declarations, version = 28, complete = true) => {
       const memory = new WebAssembly.Memory({ initial: 2 }); let length = 0, initCalls = 0;
       const root = document.createElement("div"); document.body.append(root);
       const x = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => version,
@@ -85,14 +85,14 @@ try {
     };
     const checks = [], check = (name, ok) => { checks.push([name, !!ok]); };
     const reject = (name, item, detail = null) => {
-      const fixture = make(Uint8Array.from([...prefix, ...item]), 27, !name.startsWith("truncated facts"));
+      const fixture = make(Uint8Array.from([...prefix, ...item]), 28, !name.startsWith("truncated facts"));
       let refused = false; try { fixture.runtime.mount(); } catch (error) { refused = error.message.includes("declaration section 12 (protocol)") && (detail === null || error.message.includes(detail)); }
       check(name, refused && fixture.initCalls === 0); fixture.root.remove();
     };
     for (const [name, item, detail] of cases) reject(name, item, detail ?? null);
     const oldModule = make(Uint8Array.from([...prefix, ...fixture]), 26);
     let oldRefused = false;
-    try { oldModule.runtime.mount(); } catch (error) { oldRefused = error.message.includes("protocol 26 is not the protocol 27"); }
+    try { oldModule.runtime.mount(); } catch (error) { oldRefused = error.message.includes("protocol 27 is not the protocol 28"); }
     check("the previous transport version refuses before init", oldRefused && oldModule.initCalls === 0);
     oldModule.root.remove();
     const workerMismatch = await new Promise((resolve, reject) => {
@@ -104,7 +104,7 @@ try {
       // Init intentionally has no failure reply until a job awaits its promise.
       worker.postMessage({ type: "job", mode: "work", payload: new ArrayBuffer(0) });
     });
-    check("the worker rejects the previous version before instantiation", workerMismatch.type === "fault" && workerMismatch.code === 0 && workerMismatch.message === "worker could not start: page runtime protocol 26 is not the protocol 27 this worker implements");
+    check("the worker rejects the previous version before instantiation", workerMismatch.type === "fault" && workerMismatch.code === 0 && workerMismatch.message === "worker could not start: page runtime protocol 27 is not the protocol 28 this worker implements");
     const metadataOnly = make(Uint8Array.from([...prefix, ...fixture]));
     const factories = new Map(["createElement", "createElementNS", "createTextNode", "createComment", "createDocumentFragment"].map(name => [name, document[name]]));
     const objectKinds = ["Blob", "File", "Worker", "MutationObserver", "ResizeObserver", "IntersectionObserver"];

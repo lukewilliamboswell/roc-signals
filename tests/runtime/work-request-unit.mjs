@@ -91,3 +91,29 @@ check("an onWorkerFault observer that throws changes nothing", () => {
   try { assert.equal(runtime.reportLost({ id: 1, task: "sum" }, 4, "app_crash: boom"), "app_crash"); }
   finally { console.error = error; }
 });
+
+// A posted request without a slot (design.md, "Posts that wait") is held as it
+// was decoded and starts under the id that SERVICE_SEND gives it.
+const code = name => protocolFixtureFacts.ops.find(row => row.name === name).code;
+const waiting = ticket => [code("SERVICE_WAIT"), ...natural(ticket), ...work().slice(10)];
+const send = (ticket, id) => [code("SERVICE_SEND"), ...natural(ticket), ...natural(id)];
+const drop = ticket => [code("SERVICE_DROP"), ...natural(ticket)];
+check("a waiting request starts under its id once it is sent, and a dropped one never does", () => {
+  const held = runtimeWith([0, ...waiting(1), ...waiting(2), ...waiting(3)]);
+  assert.equal(held.poisoned, null);
+  assert.equal(held.pendingEffects().length, 0);
+  assert.equal(held.waiting.size, 3);
+  const runtime = runtimeWith([0, ...waiting(1), ...waiting(2), ...waiting(3), ...drop(1), ...send(2, 7)]);
+  assert.equal(runtime.poisoned, null);
+  assert.deepEqual([...runtime.waiting.keys()], [3]);
+  assert.deepEqual([...runtime.live.keys()], [7]);
+  assert.equal(runtime.live.get(7).req.id, 7);
+  assert.deepEqual([...runtime.live.get(7).req.input], [1, 2, 3]);
+});
+contract("sending a ticket that nothing holds is a contract fault", [0, ...send(1, 1)], /no request waits under ticket 1/);
+contract("a request can't wait twice under one ticket", [0, ...waiting(1), ...waiting(1)], /ticket 1 already waits/);
+check("a notice goes to the log and changes nothing", () => {
+  const said = []; const warn = console.warn; console.warn = text => said.push(text);
+  try { assert.equal(runtimeWith([0, code("NOTICE"), ...text("Too many.")]).poisoned, null); } finally { console.warn = warn; }
+  assert.deepEqual(said, ["roc engine: Too many."]);
+});

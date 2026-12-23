@@ -1404,6 +1404,10 @@ Engine := [].{
 	## follows `watch` (an HTTP request or a port call is delivered to the
 	## nearest surviving ancestor).
 	##
+	## When as many requests are in flight as the app may have, the request waits
+	## and is sent as soon as another is answered, in the order of the posts. It
+	## is never answered `Refused` for that. A subscription doesn't wait.
+	##
 	## Use it for a request the user's action asks for: a save, an add, a
 	## write to a store. The reducer that changes the state posts in the
 	## same step, so an `expect` sees both.

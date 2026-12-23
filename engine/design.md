@@ -1865,7 +1865,7 @@ keys a turn wrote in a table.
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |
-| Admit, deliver, cancel or refuse one request; a stale result | An expected O(1) lookup in the in-flight table, keyed by request id, and O(log owned) forks of the index of the requests one owner waits for, of which taking one out rebuilds the same path; what the request held is released in that turn; an exclusive key's check passes over the table, bounded by the cap | a pass over the in-flight table per request; unbounded tables |
+| Admit, deliver, cancel or refuse one request; let one wait, send it or drop it; a stale result | An expected O(1) lookup in the in-flight table, keyed by request id, and O(log owned) forks of the index of the requests one owner waits for, of which taking one out rebuilds the same path; what the request held is released in that turn; an exclusive key is one lookup among those in use | a pass over the in-flight table or the requests that wait; unbounded tables |
 | Issue the requests of a step; dispose a scope that owns requests | O(requests issued) and O(log owned) to join them to the index; O(requests it owns) to cancel or reparent them | O(owned × in-flight) |
 | Mount, rename, dispose or resolve a reference | One map lookup per affected name; duplicate checks visit only names touched by the turn | scanning all references |
 
@@ -1994,7 +1994,9 @@ The engine checks site restrictions before admission, including the ban on
 subscriptions in `keep_current`. It then checks local and deployment refusal,
 exclusive-key collisions and the in-flight bound, in that order. Each refusal
 takes a request id and queues its answer as an ordinary follow-up without
-publishing the request. Exclusivity checks the bounded in-flight table.
+publishing the request. At the bound a posted request waits for a slot instead
+(design.md, "Bounds"). The exclusive keys of requests in flight and of those
+that wait are an index, so a check never passes over either.
 Admission, retained result readers, pruning and disposal use the ordinary
 effect machinery for every platform.
 

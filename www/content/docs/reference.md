@@ -456,7 +456,8 @@ shown after a batch, never in markup, so a picture shows it closed.
 
 | Resource | Bound | At the bound |
 |---|---|---|
-| Awaited requests in flight | 32 (`max_inflight`) | The reaction receives `Refused` |
+| Awaited requests in flight | 32 subscriptions and 32 others (`max_inflight`) | The reaction receives `Refused`; a request of `on_post` waits |
+| Posted requests that wait | 65,536 | Resource limit |
 | Follow-up chain depth per event | 64 | Contract error |
 | Follow-up turns per event that follow-ups led to (those the event's own turn queued are not counted) | 64 per in-flight slot, at least 4096 | Resource limit |
 | HTTP timeout | 600 s | Capped |

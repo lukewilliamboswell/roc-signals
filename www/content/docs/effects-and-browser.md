@@ -70,6 +70,9 @@ post:
 - Nothing is sent at mount, and nothing is ever cancelled for a later post,
   as with `watch_changes`. Disposing the site follows the usual rules: an HTTP
   request or a port call still completes, in the nearest surviving owner.
+- When too many requests are in flight ([Bounds](#bounds)), a posted one waits
+  and is sent when another is answered, in the order of the posts. It is never
+  answered `Refused` for that. Its reaction just runs later.
 - The reducer that changes the state posts in the same step, so an `expect`
   sees both: `box.last()` is `Unposted` or `Posted(item)`.
 - Post at most once per turn to one outbox. A change that sends several
@@ -916,9 +919,13 @@ click on its timeline names this way.
 
 ## Bounds
 
-- At most 32 awaited requests are in flight per app (set `max_inflight` in
-  `program_boot` or `program_store` to change it). A request beyond the bound is not sent: its
-  reaction receives `Refused` in a follow-up turn.
+- At most 32 subscriptions and 32 other awaited requests are in flight per app
+  (set `max_inflight` in `program_boot` or `program_store` to change both). A
+  request beyond the bound is not sent: its reaction receives `Refused` in a
+  follow-up turn. A request that `on_post` sends waits for its turn instead. The
+  first subscription refused is also named in the browser's console.
+- At most 65,536 posted requests may wait. More is a resource limit, because
+  only a loop that posts for each answer gets there.
 - Follow-up turns (`Self` and refusals) may chain at most 64 deep per event:
   a follow-up whose reaction leads to another follow-up, and so on. A deeper
   chain is a feedback loop, such as retrying a refused request while the

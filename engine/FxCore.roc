@@ -8,11 +8,12 @@
 ## issued-for values and readers, the orphans that carry them to an
 ## ancestor, the encoding of a request as `FX` and of a stop as `CANCEL`,
 ## and the crash text of a bound. It asks this module every lifecycle
-## decision that needs no site: whether a request is admitted or refused at
-## the cap and which id it takes, whether an id given up was in flight or
-## queued, which path a result is routed to and whether it retires its id,
-## and which follow-up runs next at what chain depth. Each answer is
-## returned once, so no caller recomputes it.
+## decision that needs no site: whether a request is admitted, waits or is
+## refused at the cap and which id it takes, which of those that wait is sent
+## next, whether an id given up was in flight, waiting or queued, which path a
+## result is routed to and whether it retires its id, and which follow-up runs
+## next at what chain depth. Each answer is returned once, so no caller
+## recomputes it.
 ##
 ## Everything here is pure and shares nothing with the sites, so the
 ## `fuzz/fx-core` target checks it directly against a model of the
@@ -21,8 +22,10 @@
 ## Cost: the in-flight table is a dictionary by request id, so admitting,
 ## finding, retiring or giving up one request is an expected O(1) lookup
 ## whatever the table holds, and adopting a disposed scope's orphans is
-## O(orphans); only an exclusive key's check passes over the table, bounded
-## by the cap. The follow-ups waiting are a set beside the queue, so giving
+## O(orphans). An exclusive key is found in a dictionary of those in use. The
+## requests that wait are a dictionary too, and each names the ones beside it,
+## so adding one, sending the first and dropping any is an expected O(1)
+## however many wait. The follow-ups waiting are a set beside the queue, so giving
 ## one up is an expected O(1) lookup whatever the queue holds.
 FxCore :: [].{
 
@@ -30,8 +33,25 @@ FxCore :: [].{
 	## route to (an orphan's adopter once it is adopted), whether it is a
 	## subscription (a result does not retire it) and whether it asked for
 	## transfer progress. A nonzero exclusive key is held until this entry
-	## leaves the table, including across adoption.
-	Live : { id : U64, path : List(U32), sub : Bool, progress : Bool, exclusive : U64 }
+	## leaves the table, including across adoption. `owner` is what its site
+	## knows it by: its id, or its ticket when it waited before it was sent.
+	Live : { id : U64, owner : U64, path : List(U32), sub : Bool, progress : Bool, exclusive : U64 }
+
+	## A request that waits for a slot. `held` is what
+	## the engine needs to send it, until the host has it. `before` and `after`
+	## are the tickets beside it, 0 for none.
+	Waiting(req) : { path : List(U32), progress : Bool, exclusive : U64, held : [Here(req), WithHost(req)], before : U64, after : U64 }
+
+	## The requests that wait, by ticket, and the first and last of them. `fresh`
+	## is the first that the host hasn't heard of: all after it are new too,
+	## because one is only ever added at the end. `sent` has the request id of
+	## each ticket that is in flight.
+	Waits(req) : { entries : Dict(U64, Waiting(req)), first : U64, last : U64, fresh : U64, sent : Dict(U64, U64) }
+
+	## What the entries of the table and of `Waits` use together: the number of
+	## subscriptions in the table, the exclusive keys, and whether a subscription
+	## has been refused at its limit.
+	Used : { subs : U64, keys : Dict(U64, {}), crowded : Bool }
 
 	## A follow-up waiting for its turn: a refusal (a request's id) or a `Self`
 	## (a follow-up's id), the path it is
@@ -47,14 +67,17 @@ FxCore :: [].{
 	FollowUps(res) : { entries : List(Queued(res)), waiting : Dict(U64, {}) }
 
 	## The effect counters (design.md, "Counters", which states the law they
-	## keep). The work record carries them at indices 32-38, the live gauge
-	## (`live.len()`) at 39.
-	Counts : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, reparented : U64, skipped : U64 }
+	## keep). The work record carries them at indices 32-38 and 59-60, the live
+	## gauge (`live.len()`) at 39 and the gauge of those that wait at 61.
+	Counts : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, reparented : U64, skipped : U64, waited : U64, dropped : U64 }
 
 	## The lifecycle of one instance's requests. `next` is the id the next
 	## request takes (admitted or refused), `inner` the id the next `Self`
-	## follow-up takes, `live` the in-flight table by id, `queue` the
-	## follow-ups waiting and `max` the in-flight cap.
+	## follow-up or ticket takes, `live` the in-flight table by id, `waits` the
+	## requests without a slot, `queue` the follow-ups waiting and `max` the
+	## in-flight cap. Subscriptions are counted apart, each kind up to `max`,
+	## because one can go on for good and would keep its slot from every other
+	## request.
 	##
 	## The table is keyed by id rather than kept as a list in issue order:
 	## disposing a scope that owns k requests gives up or adopts each, and
@@ -62,17 +85,25 @@ FxCore :: [].{
 	## cap raised per program makes quadratic in what the scope owns
 	## (`fuzz/effects-scaling`'s `dispose` gate). Ids are minted in
 	## increasing order, so issue order is id order ([live_ids]).
-	Life(res) : { next : U64, inner : U64, live : Dict(U64, Live), queue : FollowUps(res), max : U64, counts : Counts }
+	Life(req, res) : { next : U64, inner : U64, live : Dict(U64, Live), used : Used, waits : Waits(req), queue : FollowUps(res), max : U64, counts : Counts }
 
-	## What admitting a request decided: it took a slot and the id, or it
-	## was refused at the cap, took the id but no slot, and its refusal is
-	## queued as a follow-up.
-	Admission : [Admitted(U64), Refused(U64)]
+	## What admitting a request decided: it took a slot and the id; it waits for
+	## a slot under a ticket; it was refused, took the id but no slot, and its
+	## refusal is queued as a follow-up; it was the first subscription refused
+	## at the limit, which the caller reports; or too many wait already.
+	Admission : [Admitted(U64), Waits(U64), Refused(U64), Crowded(U64), TooMany]
 
 	## What giving up an id found: a request in flight, now cancelled (the
-	## caller emits its `CANCEL`); a follow-up still queued, now dropped and
-	## counted stale; or nothing, because the id was already answered.
-	Gave : [Cancelled, Dropped, Gone]
+	## caller emits a `CANCEL` for the request id); one that waited, now dropped
+	## (the caller says so if the host had heard of it); a follow-up still
+	## queued, now dropped and counted stale; or nothing, because the id was
+	## already answered.
+	Gave : [Cancelled(U64), Withdrawn({ with_host : Bool }), Dropped, Gone]
+
+	## What the end of a turn does next about the requests that wait: send one,
+	## which now has a request id, tell the host of one that goes on waiting, or
+	## nothing.
+	Serve(req) : [Send({ id : U64, ticket : U64, held : [Here(req), WithHost(req)] }), Tell({ ticket : U64, held : req }), Served]
 
 	## How a result arrives: a final result or subscription message, with
 	## whether it ends a subscription (a port's `Closed` or `Threw`), or a
@@ -80,11 +111,11 @@ FxCore :: [].{
 	Arrival : [Final({ ends : Bool }), Report]
 
 	## Where an arriving result goes: nowhere, since its id is not in flight
-	## (counted stale); to `path`, with whether the id stays live after it
-	## (a subscription's message or a progress report); or nowhere because a
-	## report reached a request that never asked for progress, a contract
-	## error the caller raises at `path`.
-	Route : [Stale, Deliver({ path : List(U32), live : Bool }), Unasked(List(U32))]
+	## (counted stale); to `path` and the `owner` there, with whether the id
+	## stays live after it (a subscription's message or a progress report); or
+	## nowhere because a report reached a request that never asked for progress,
+	## a contract error the caller raises at `path`.
+	Route : [Stale, Deliver({ path : List(U32), owner : U64, live : Bool }), Unasked(List(U32))]
 
 	## The drain's position in one host call: the depth of the follow-ups now
 	## running, how many turns of depth 2 or more have run, the id
@@ -97,7 +128,7 @@ FxCore :: [].{
 	## turn at `depth`; or refuse to, because the chain is deeper than
 	## [max_turns] or the turns of depth 2 or more passed `breadth` (each
 	## naming the follow-up's path).
-	Step(res) : [Idle(Life(res)), Skipped(Life(res), Drain), Run({ entry : Queued(res), depth : U64 }, Life(res), Drain), TooDeep(List(U32)), TooBroad(List(U32))]
+	Step(req, res) : [Idle(Life(req, res)), Skipped(Life(req, res), Drain), Run({ entry : Queued(res), depth : U64 }, Life(req, res), Drain), TooDeep(List(U32)), TooBroad(List(U32))]
 
 	## The last id a request can have, and so the most requests that one instance
 	## can issue. No id is given twice, so an answer that comes late never
@@ -111,8 +142,8 @@ FxCore :: [].{
 	has_request : U64 -> Bool
 	has_request = |id| id <= FxCore.last_request
 
-	## The first `Self` follow-up id. Follow-ups count for themselves, from
-	## above every request id, and no host sees their ids.
+	## The first `Self` follow-up id. Follow-ups and tickets count for
+	## themselves, from above every request id.
 	inner_base : U64
 	inner_base = 9223372036854775808
 
@@ -121,13 +152,24 @@ FxCore :: [].{
 	max_turns = 64
 
 	## The most follow-up turns of depth 2 or more one host call may run: 64
-	## for each in-flight slot, and at least 64 x 64.
+	## for each in-flight slot, and at least 64 x 64. The slots of subscriptions
+	## don't add to it, because only a refusal and a `Self` queue a follow-up.
 	max_breadth : U64 -> U64
 	max_breadth = |inflight| FxCore.max_turns * (if (inflight > FxCore.max_turns) inflight else FxCore.max_turns)
 
+	## The number that a host knows a ticket by. It counts from 1, so it is
+	## exact in a JavaScript number, as a request id is.
+	ticket_number : U64 -> U64
+	ticket_number = |ticket| ticket - FxCore.inner_base + 1
+
+	## The most requests that may wait. A person can't reach it, so an instance
+	## that does is in a loop.
+	max_waiting : U64
+	max_waiting = 65536
+
 	## No request yet, the default cap of 32.
-	empty : {} -> Life(res)
-	empty = |{}| { next: 1, inner: FxCore.inner_base, live: Dict.empty(), queue: { entries: [], waiting: Dict.empty() }, max: 32, counts: { issued: 0, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0 } }
+	empty : {} -> Life(req, res)
+	empty = |{}| { next: 1, inner: FxCore.inner_base, live: Dict.empty(), used: { subs: 0, keys: Dict.empty(), crowded: False }, waits: { entries: Dict.empty(), first: 0, last: 0, fresh: 0, sent: Dict.empty() }, queue: { entries: [], waiting: Dict.empty() }, max: 32, counts: { issued: 0, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0, waited: 0, dropped: 0 } }
 
 	## Append a follow-up at the end of the queue and mark its id waiting.
 	## Appending only at the end is what lets the drain derive each entry's
@@ -135,99 +177,218 @@ FxCore :: [].{
 	follow_up : FollowUps(res), Queued(res) -> FollowUps(res)
 	follow_up = |{ entries, waiting }, entry| { entries: entries.append(entry), waiting: waiting.insert(entry.id, {}) }
 
-	## Admit a request unless it has a local refusal, a live request holds
-	## its nonzero exclusive key, or the in-flight table is full, in that
-	## order. Every refusal takes an id and queues its result without a slot.
+	## Admit a request unless it has a local refusal, a request in flight or
+	## waiting holds its nonzero exclusive key, or no slot is free, in that
+	## order. Without a slot, one that may wait does (`wait`), and any other is
+	## refused. Every refusal takes an id and queues its result without a slot.
 	## The site has already checked its policy before calling this function.
-	admit : Life(res), { path : List(U32), sub : Bool, progress : Bool, exclusive : U64, local : [None, Refuse(res)], busy : res, full : res } -> (Admission, Life(res))
+	##
+	## A slot that is free is owed to those that wait. So a request that can't
+	## wait takes one only while there is one for each of them as well, and one
+	## that may wait goes behind them. With a cap of 0 no slot is ever free, so
+	## nothing waits.
+	admit : Life(req, res), { path : List(U32), sub : Bool, progress : Bool, exclusive : U64, wait : [No, Hold(req)], local : [None, Refuse(res)], busy : res, full : res } -> (Admission, Life(req, res))
 	admit = |life, req| match life {
-		{ next: id, inner, live, queue, max, counts } => {
-			{ path, sub, progress, exclusive, local, busy, full } = req
-			refusal = match local {
-				Refuse(_) => local
-				None => if exclusive != 0 and live.fold(Bool.False, |held, _, entry| held or entry.exclusive == exclusive) {
+		{ next: id, inner, live, used, waits, queue, max, counts } => {
+			{ path, sub, progress, exclusive, wait, local, busy, full } = req
+			waiting = waits.entries.len()
+			taken = live.len() - used.subs
+			decided = match local {
+				Refuse(res) => Refuse(res)
+				None => if exclusive != 0 and used.keys.contains(exclusive) {
 					Refuse(busy)
-				} else if live.len() >= max {
-					Refuse(full)
-				} else {
-					None
+				} else if sub {
+					if (used.subs < max) Take else if (used.crowded) Refuse(full) else Crowd
+				} else match wait {
+					No => if (taken + waiting < max) Take else Refuse(full)
+					Hold(held) => if waiting == 0 and taken < max {
+						Take
+					} else if max == 0 {
+						Refuse(full)
+					} else if waiting >= FxCore.max_waiting {
+						Stop
+					} else {
+						Queue(held)
+					}
 				}
 			}
-			match refusal {
+			match decided {
 				Refuse(res) => {
-					(refused, rest) = FxCore.refuse({ next: id, inner, live, queue, max, counts }, path, res)
+					(refused, rest) = FxCore.refuse({ next: id, inner, live, used, waits, queue, max, counts }, path, res)
 					(Refused(refused), rest)
 				}
-				None => (Admitted(id), { next: id + 1, inner, live: live.insert(id, { id, path, sub, progress, exclusive }), queue, max, counts: { ..counts, issued: counts.issued + 1 } })
+				Crowd => {
+					{ subs, keys, crowded: _ } = used
+					(refused, rest) = FxCore.refuse({ next: id, inner, live, used: { subs, keys, crowded: True }, waits, queue, max, counts }, path, full)
+					(Crowded(refused), rest)
+				}
+				Stop => (TooMany, { next: id, inner, live, used, waits, queue, max, counts })
+				Take => (Admitted(id), { next: id + 1, inner, live: live.insert(id, { id, owner: id, path, sub, progress, exclusive }), used: claim(used, { sub, exclusive }), waits, queue, max, counts: { ..counts, issued: counts.issued + 1 } })
+				Queue(held) => (Waits(inner), { next: id, inner: inner + 1, live, used: claim(used, { sub, exclusive }), waits: join_waits(waits, inner, { path, progress, exclusive, held }), queue, max, counts: { ..counts, waited: counts.waited + 1 } })
 			}
+		}
+	}
+
+	## What the end of a turn does next about the requests that wait. Ask again
+	## until it answers `Served`: first each that a slot is free for is sent, in
+	## the order in which they came, and then each that is new is given to the
+	## host, which holds it from there on. So one that a slot was free for by the
+	## end of its turn is only sent. Once the host has it, only `keep` of it stays
+	## here: what a host may let go of when the instance does.
+	serve : Life(req, res), (req -> req) -> (Serve(req), Life(req, res))
+	serve = |life, keep| match life {
+		{ next: id, inner, live, used, waits, queue, max, counts } => {
+			if waits.first == 0 {
+				return (Served, { next: id, inner, live, used, waits, queue, max, counts })
+			}
+			if live.len() - used.subs < max {
+				ticket = waits.first
+				(entry, rest) = leave_waits(waits, ticket)
+				{ path, progress, exclusive, held, before: _, after: _ } = entry
+				{ entries, first, last, fresh, sent } = rest
+				return (
+					Send({ id, ticket, held }),
+					{
+						next: id + 1,
+						inner,
+						live: live.insert(id, { id, owner: ticket, path, sub: False, progress, exclusive }),
+						used,
+						waits: { entries, first, last, fresh, sent: sent.insert(ticket, id) },
+						queue,
+						max,
+						counts: { ..counts, issued: counts.issued + 1 },
+					},
+				)
+			}
+			if waits.fresh == 0 {
+				return (Served, { next: id, inner, live, used, waits, queue, max, counts })
+			}
+			{ entries, first, last, fresh, sent } = waits
+			{ path, progress, exclusive, held, before, after } = entries.get(fresh) ?? crash "internal: FxCore.serve: fresh"
+			request = match held {
+				Here(req) => req
+				WithHost(_) => crash "internal: FxCore.serve: told"
+			}
+			(
+				Tell({ ticket: fresh, held: request }),
+				{
+					next: id,
+					inner,
+					live,
+					used,
+					waits: { entries: entries.insert(fresh, { path, progress, exclusive, held: WithHost(keep(request)), before, after }), first, last, fresh: after, sent },
+					queue,
+					max,
+					counts,
+				},
+			)
 		}
 	}
 
 	## Refuse a request without admitting it (a payload the engine will not
 	## write): it takes the next id but no slot, counts `refused`, and `res`
 	## is queued as its follow-up, as the cap's refusal is.
-	refuse : Life(res), List(U32), res -> (U64, Life(res))
-	refuse = |{ next: id, inner, live, queue, max, counts }, path, res| {
-		(id, { next: id + 1, inner, live, queue: FxCore.follow_up(queue, { id, path, res }), max, counts: { ..counts, refused: counts.refused + 1 } })
+	refuse : Life(req, res), List(U32), res -> (U64, Life(req, res))
+	refuse = |{ next: id, inner, live, used, waits, queue, max, counts }, path, res| {
+		(id, { next: id + 1, inner, live, used, waits, queue: FxCore.follow_up(queue, { id, path, res }), max, counts: { ..counts, refused: counts.refused + 1 } })
 	}
 
 	## Queue a `Self` follow-up for `path` with result `res`, with an id of
 	## the follow-up space. It counts nothing until it is delivered.
-	follow : Life(res), List(U32), res -> (U64, Life(res))
-	follow = |{ next: upcoming, inner: id, live, queue, max, counts }, path, res| {
-		(id, { next: upcoming, inner: id + 1, live, queue: FxCore.follow_up(queue, { id, path, res }), max, counts })
+	follow : Life(req, res), List(U32), res -> (U64, Life(req, res))
+	follow = |{ next: upcoming, inner: id, live, used, waits, queue, max, counts }, path, res| {
+		(id, { next: upcoming, inner: id + 1, live, used, waits, queue: FxCore.follow_up(queue, { id, path, res }), max, counts })
 	}
 
-	## Whether `id` is in the in-flight table: an expected O(1) lookup.
-	in_flight : Life(res), U64 -> Bool
-	in_flight = |life, id| life.live.contains(id)
+	## Whether a request that its site knows by `owner` is still to be answered:
+	## it is in flight, or waits for a slot. An expected O(1) lookup.
+	outstanding : Life(req, res), U64 -> Bool
+	outstanding = |life, owner| life.live.contains(request_id(life.waits, owner)) or life.waits.entries.contains(owner)
 
 	## The ids in flight in issue order (ids are minted in increasing
 	## order), for harnesses and the probe: O(in-flight log in-flight).
-	live_ids : Life(res) -> List(U64)
+	live_ids : Life(req, res) -> List(U64)
 	live_ids = |life| life.live.keys().sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
 
-	## The number of requests in flight.
-	live_count : Life(res) -> U64
-	live_count = |life| life.live.len()
-
-	## Give up `id` for its owner (supersession, or disposal of a scoped
-	## request or a queued follow-up): a request in flight leaves the table
-	## and counts `cancelled`; a follow-up still waiting is dropped and
-	## counts `stale`; an id already answered costs nothing.
-	give_up : Life(res), U64 -> (Gave, Life(res))
-	give_up = |life, id| match life {
-		{ next: upcoming, inner, live, queue, max, counts } =>
-			if live.contains(id) {
-				(Cancelled, { next: upcoming, inner, live: drop_live(live, id), queue, max, counts: { ..counts, cancelled: counts.cancelled + 1 } })
-			} else if queue.waiting.contains(id) {
-				match queue {
-					{ entries, waiting } => (Dropped, { next: upcoming, inner, live, queue: { entries, waiting: drop_waiting(waiting, id) }, max, counts: { ..counts, stale: counts.stale + 1 } })
-				}
-			} else {
-				(Gone, { next: upcoming, inner, live, queue, max, counts })
-			}
+	## The tickets of the requests that wait, in order, for harnesses.
+	waiting_tickets : Life(req, res) -> List(U64)
+	waiting_tickets = |life| {
+		var $tickets = []
+		var $at = life.waits.first
+		while $at != 0 {
+			$tickets = $tickets.append($at)
+			$at = life.waits.entries.get($at).map_ok(|entry| entry.after) ?? crash "internal: FxCore.waiting_tickets: link"
+		}
+		$tickets
 	}
 
-	## A surviving site at `path` takes over the orphans `ids`: their results
-	## now route to it. Each adoption counts `reparented`, so an orphan whose
-	## adopter is disposed in turn counts again when it is adopted again.
-	adopt : Life(res), List(U32), List(U64) -> Life(res)
-	adopt = |life, path, ids| match life {
-		{ next: upcoming, inner, live, queue, max, counts } =>
-			if ids.is_empty() {
-				{ next: upcoming, inner, live, queue, max, counts }
+	## The number of requests in flight.
+	live_count : Life(req, res) -> U64
+	live_count = |life| life.live.len()
+
+	## Give up `owner` for its site (supersession, or disposal of a scoped
+	## request or a queued follow-up): a request in flight leaves the table
+	## and counts `cancelled`; one that waits is dropped and counts `dropped`,
+	## since it was never sent; a follow-up still waiting is dropped and
+	## counts `stale`; an id already answered costs nothing.
+	give_up : Life(req, res), U64 -> (Gave, Life(req, res))
+	give_up = |life, owner| match life {
+		{ next: upcoming, inner, live, used, waits, queue, max, counts } => {
+			id = request_id(waits, owner)
+			match live.get(id) {
+				Ok({ sub, exclusive, .. }) => (Cancelled(id), { next: upcoming, inner, live: drop_live(live, id), used: unclaim(used, { sub, exclusive }), waits: forget_sent(waits, owner), queue, max, counts: { ..counts, cancelled: counts.cancelled + 1 } })
+				Err(_) => if waits.entries.contains(owner) {
+					(entry, rest) = leave_waits(waits, owner)
+					(
+						Withdrawn({
+							with_host: match entry.held {
+								Here(_) => False
+								WithHost(_) => True
+							},
+						}),
+						{ next: upcoming, inner, live, used: unclaim(used, { sub: False, exclusive: entry.exclusive }), waits: rest, queue, max, counts: { ..counts, dropped: counts.dropped + 1 } },
+					)
+				} else if queue.waiting.contains(owner) {
+					match queue {
+						{ entries, waiting } => (Dropped, { next: upcoming, inner, live, used, waits, queue: { entries, waiting: drop_waiting(waiting, owner) }, max, counts: { ..counts, stale: counts.stale + 1 } })
+					}
+				} else {
+					(Gone, { next: upcoming, inner, live, used, waits, queue, max, counts })
+				}
+			}
+		}
+	}
+
+	## A surviving site at `path` takes over the orphans `owners`, in flight or
+	## waiting: their results now route to it. Each adoption counts
+	## `reparented`, so an orphan whose adopter is disposed in turn counts again
+	## when it is adopted again.
+	adopt : Life(req, res), List(U32), List(U64) -> Life(req, res)
+	adopt = |life, path, owners| match life {
+		{ next: upcoming, inner, live, used, waits, queue, max, counts } =>
+			if owners.is_empty() {
+				{ next: upcoming, inner, live, used, waits, queue, max, counts }
 			} else {
 				# Loop directly over the dictionary rather than folding through
 				# a closure (roc-lang/roc#13624).
+				{ entries, first, last, fresh, sent } = waits
 				var $table = live
-				for id in ids {
-					$table = match $table.get(id) {
-						Ok(entry) => $table.insert(id, { ..entry, path })
-						Err(_) => $table
+				var $entries = entries
+				for owner in owners {
+					id = sent_id(sent, owner)
+					match $table.get(id) {
+						Ok(entry) => {
+							$table = $table.insert(id, { ..entry, path })
+						}
+						Err(_) => match $entries.get(owner) {
+							Ok(entry) => {
+								$entries = $entries.insert(owner, { ..entry, path })
+							}
+							Err(_) => {}
+						}
 					}
 				}
-				{ next: upcoming, inner, live: $table, queue, max, counts: { ..counts, reparented: counts.reparented + ids.len() } }
+				{ next: upcoming, inner, live: $table, used, waits: { entries: $entries, first, last, fresh, sent }, queue, max, counts: { ..counts, reparented: counts.reparented + owners.len() } }
 			}
 	}
 
@@ -236,17 +397,22 @@ FxCore :: [].{
 	## retires its id unless it is a subscription's message that does not
 	## end it; a report never retires it. The site that receives it counts
 	## it delivered (or stale, when it does not hold the id) with [count].
-	arrive : Life(res), U64, Arrival -> (Route, Life(res))
+	arrive : Life(req, res), U64, Arrival -> (Route, Life(req, res))
 	arrive = |life, id, arrival| match life {
-		{ next: upcoming, inner, live, queue, max, counts } =>
+		{ next: upcoming, inner, live, used, waits, queue, max, counts } =>
 			match live.get(id) {
-				Err(_) => (Stale, { next: upcoming, inner, live, queue, max, counts: { ..counts, stale: counts.stale + 1 } })
+				Err(_) => (Stale, { next: upcoming, inner, live, used, waits, queue, max, counts: { ..counts, stale: counts.stale + 1 } })
 				Ok(entry) => match arrival {
 					Final({ ends }) => {
 						stays = entry.sub and !ends
-						(Deliver({ path: entry.path, live: stays }), { next: upcoming, inner, live: if (stays) live else drop_live(live, id), queue, max, counts })
+						answer = Deliver({ path: entry.path, owner: entry.owner, live: stays })
+						if stays {
+							(answer, { next: upcoming, inner, live, used, waits, queue, max, counts })
+						} else {
+							(answer, { next: upcoming, inner, live: drop_live(live, id), used: unclaim(used, { sub: entry.sub, exclusive: entry.exclusive }), waits: forget_sent(waits, entry.owner), queue, max, counts })
+						}
 					}
-					Report => (if (entry.progress) Deliver({ path: entry.path, live: True }) else Unasked(entry.path), { next: upcoming, inner, live, queue, max, counts })
+					Report => (if (entry.progress) Deliver({ path: entry.path, owner: entry.owner, live: True }) else Unasked(entry.path), { next: upcoming, inner, live, used, waits, queue, max, counts })
 				}
 			}
 	}
@@ -254,14 +420,14 @@ FxCore :: [].{
 	## Count an arrival at a site: delivered to a site that holds its id,
 	## stale at one that does not (or a reference command that names no live
 	## element), and the writes an orphan's reaction made to retired state.
-	count : Life(res), [Delivered, Stale, Skipped(U64)] -> Life(res)
-	count = |{ next: upcoming, inner, live, queue, max, counts }, what| {
+	count : Life(req, res), [Delivered, Stale, Skipped(U64)] -> Life(req, res)
+	count = |{ next: upcoming, inner, live, used, waits, queue, max, counts }, what| {
 		counted = match what {
 			Delivered => { ..counts, delivered: counts.delivered + 1 }
 			Stale => { ..counts, stale: counts.stale + 1 }
 			Skipped(n) => { ..counts, skipped: counts.skipped + n }
 		}
-		{ next: upcoming, inner, live, queue, max, counts: counted }
+		{ next: upcoming, inner, live, used, waits, queue, max, counts: counted }
 	}
 
 	## The drain of one host call, begun after the external turn.
@@ -270,12 +436,14 @@ FxCore :: [].{
 	## end, so entries sit in the order they were queued and turns run in
 	## non-decreasing depth. Ids are minted in increasing order, refusals
 	## from the request space and `Self` from the follow-up space, and only
-	## follow-ups are queued. So when the turns of depth d begin, the
-	## counters of both spaces are a threshold: the entry run next has depth
+	## follow-ups are queued. A ticket is of the follow-up space too, but a
+	## request that waits is never refused, so no ticket is in the queue. So when
+	## the turns of depth d begin, the counters of both spaces are a threshold: the
+	## entry run next has depth
 	## d if its id is below the threshold of its space, and otherwise was
 	## queued by a depth-d turn and opens depth d + 1, whose threshold is the
 	## counters at that moment. O(1) per turn.
-	drain_start : Life(res) -> Drain
+	drain_start : Life(req, res) -> Drain
 	drain_start = |life| { depth: 1, deep: 0, below_next: life.next, below_inner: life.inner, breadth: FxCore.max_breadth(life.max) }
 
 	## The drain's next step: take the head of the queue and decide it. An
@@ -284,14 +452,14 @@ FxCore :: [].{
 	## [max_turns] or the turns of depth 2 or more of this call pass the
 	## breadth bound. Turns of depth 1 are not counted: the external turn
 	## queued them itself, so their number follows what it issued.
-	next : Life(res), Drain -> Step(res)
-	next = |{ next: upcoming, inner, live, queue, max, counts }, drain| {
+	next : Life(req, res), Drain -> Step(req, res)
+	next = |{ next: upcoming, inner, live, used, waits, queue, max, counts }, drain| {
 		{ entries, waiting } = queue
 		match entries.first() {
-			Err(_) => Idle({ next: upcoming, inner, live, queue: { entries, waiting }, max, counts })
+			Err(_) => Idle({ next: upcoming, inner, live, used, waits, queue: { entries, waiting }, max, counts })
 			Ok(q) => {
 				if !waiting.contains(q.id) {
-					Skipped({ next: upcoming, inner, live, queue: { entries: entries.drop_first(1), waiting }, max, counts }, drain)
+					Skipped({ next: upcoming, inner, live, used, waits, queue: { entries: entries.drop_first(1), waiting }, max, counts }, drain)
 				} else {
 					deeper = if (q.id >= FxCore.inner_base) q.id >= drain.below_inner else q.id >= drain.below_next
 					d1 = if (deeper) { ..drain, depth: drain.depth + 1, below_next: upcoming, below_inner: inner } else drain
@@ -301,7 +469,7 @@ FxCore :: [].{
 						TooBroad(q.path)
 					} else {
 						d2 = if (d1.depth > 1) { ..d1, deep: d1.deep + 1 } else d1
-						Run({ entry: q, depth: d2.depth }, { next: upcoming, inner, live, queue: { entries: entries.drop_first(1), waiting: drop_waiting(waiting, q.id) }, max, counts }, d2)
+						Run({ entry: q, depth: d2.depth }, { next: upcoming, inner, live, used, waits, queue: { entries: entries.drop_first(1), waiting: drop_waiting(waiting, q.id) }, max, counts }, d2)
 					}
 				}
 			}
@@ -319,12 +487,87 @@ drop_live = |live, id| live.update(id, |_| Err(Missing))
 drop_waiting : Dict(U64, {}), U64 -> Dict(U64, {})
 drop_waiting = |waiting, id| waiting.update(id, |_| Err(Missing))
 
+## The request id of what a site knows by `owner`.
+request_id : FxCore.Waits(req), U64 -> U64
+request_id = |waits, owner| sent_id(waits.sent, owner)
+
+## Every id below the follow-up space is a request's own.
+sent_id : Dict(U64, U64), U64 -> U64
+sent_id = |sent, owner| if (owner < FxCore.inner_base) owner else sent.get(owner) ?? owner
+
+## A request that waited has left the table.
+forget_sent : FxCore.Waits(req), U64 -> FxCore.Waits(req)
+forget_sent = |waits, owner| if owner < FxCore.inner_base {
+	waits
+} else match waits {
+	{ entries, first, last, fresh, sent } => { entries, first, last, fresh, sent: sent.update(owner, |_| Err(Missing)) }
+}
+
+## A request holds a slot of its kind and its exclusive key.
+claim : FxCore.Used, { sub : Bool, exclusive : U64 } -> FxCore.Used
+claim = |{ subs, keys, crowded }, { sub, exclusive }| {
+	subs: if (sub) subs + 1 else subs,
+	keys: if (exclusive == 0) keys else keys.insert(exclusive, {}),
+	crowded,
+}
+
+unclaim : FxCore.Used, { sub : Bool, exclusive : U64 } -> FxCore.Used
+unclaim = |{ subs, keys, crowded }, { sub, exclusive }| {
+	subs: if (sub) subs - 1 else subs,
+	keys: if (exclusive == 0) keys else keys.update(exclusive, |_| Err(Missing)),
+	crowded,
+}
+
+## Add a request behind all that wait.
+join_waits : FxCore.Waits(req), U64, { path : List(U32), progress : Bool, exclusive : U64, held : req } -> FxCore.Waits(req)
+join_waits = |{ entries, first, last, fresh, sent }, ticket, { path, progress, exclusive, held }| {
+	linked = if (last == 0) entries else relinked(entries, last, |{ before, .. }| { before, after: ticket })
+	{
+		entries: linked.insert(ticket, { path, progress, exclusive, held: Here(held), before: last, after: 0 }),
+		first: if (first == 0) ticket else first,
+		last: ticket,
+		fresh: if (fresh == 0) ticket else fresh,
+		sent,
+	}
+}
+
+## Take a request out, wherever it is, and join the ones beside it.
+leave_waits : FxCore.Waits(req), U64 -> (FxCore.Waiting(req), FxCore.Waits(req))
+leave_waits = |{ entries, first, last, fresh, sent }, ticket| {
+	entry = entries.get(ticket) ?? crash "internal: FxCore.leave_waits: ticket"
+	{ before: previous, after: following, .. } = entry
+	var $entries = entries.update(ticket, |_| Err(Missing))
+	if previous != 0 {
+		$entries = relinked($entries, previous, |{ before, .. }| { before, after: following })
+	}
+	if following != 0 {
+		$entries = relinked($entries, following, |{ after, .. }| { before: previous, after })
+	}
+	(
+		entry,
+		{
+			entries: $entries,
+			first: if (first == ticket) following else first,
+			last: if (last == ticket) previous else last,
+			fresh: if (fresh == ticket) following else fresh,
+			sent,
+		},
+	)
+}
+
+relinked : Dict(U64, FxCore.Waiting(req)), U64, ({ before : U64, after : U64 } -> { before : U64, after : U64 }) -> Dict(U64, FxCore.Waiting(req))
+relinked = |entries, ticket, links| {
+	{ path, progress, exclusive, held, before, after } = entries.get(ticket) ?? crash "internal: FxCore.relinked: ticket"
+	linked = links({ before, after })
+	entries.insert(ticket, { path, progress, exclusive, held, before: linked.before, after: linked.after })
+}
+
 ## The cap decides admission: below it a request takes a slot and its id,
 ## at it the id is taken with no slot and the refusal queued.
 expect {
 	life = { ..FxCore.empty({}), max: 1 }
-	(first, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
-	(second, l2) = FxCore.admit(l1, { path: [1], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
+	(first, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
+	(second, l2) = FxCore.admit(l1, { path: [1], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
 	first == Admitted(1) and second == Refused(2) and FxCore.live_ids(l2) == [1] and l2.queue.entries.map(|q| q.id) == [2] and l2.counts.issued == 1 and l2.counts.refused == 1 and l2.next == 3
 }
 
@@ -332,22 +575,22 @@ expect {
 ## nothing; each is counted once.
 expect {
 	life = { ..FxCore.empty({}), max: 1 }
-	(_, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
-	(_, l2) = FxCore.admit(l1, { path: [0], sub: False, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
+	(_, l1) = FxCore.admit(life, { path: [0], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
+	(_, l2) = FxCore.admit(l1, { path: [0], sub: False, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
 	(a, l3) = FxCore.give_up(l2, 1)
 	(b, l4) = FxCore.give_up(l3, 2)
 	(c, l5) = FxCore.give_up(l4, 1)
-	(a, b, c) == (Cancelled, Dropped, Gone) and l5.live.len() == 0 and l5.queue.waiting.len() == 0 and l5.counts.cancelled == 1 and l5.counts.stale == 1
+	(a, b, c) == (Cancelled(1), Dropped, Gone) and l5.live.len() == 0 and l5.queue.waiting.len() == 0 and l5.counts.cancelled == 1 and l5.counts.stale == 1
 }
 
 ## A subscription's message keeps its id; a message that ends it, or a
 ## one-shot result, retires it; a later result is stale.
 expect {
-	(_, l1) = FxCore.admit(FxCore.empty({}), { path: [3], sub: True, progress: False, exclusive: 0, local: None, busy: "busy", full: "refused" })
+	(_, l1) = FxCore.admit(FxCore.empty({}), { path: [3], sub: True, progress: False, exclusive: 0, wait: No, local: None, busy: "busy", full: "refused" })
 	(r1, l2) = FxCore.arrive(l1, 1, Final({ ends: False }))
 	(r2, l3) = FxCore.arrive(l2, 1, Final({ ends: True }))
 	(r3, l4) = FxCore.arrive(l3, 1, Final({ ends: False }))
-	r1 == Deliver({ path: [3], live: True }) and r2 == Deliver({ path: [3], live: False }) and r3 == Stale and l4.live.len() == 0 and l4.counts.stale == 1
+	r1 == Deliver({ path: [3], owner: 1, live: True }) and r2 == Deliver({ path: [3], owner: 1, live: False }) and r3 == Stale and l4.live.len() == 0 and l4.counts.stale == 1
 }
 
 ## A follow-up queued while a follow-up of depth d runs has depth d + 1;
@@ -372,9 +615,254 @@ expect {
 	}
 }
 
+## What the tests below admit: a post, a request that can't wait, or a
+## subscription. Its path is `[at]`, and it is what is held.
+asked_for : [Post, Ask, Sub], U32, U64 -> { path : List(U32), sub : Bool, progress : Bool, exclusive : U64, wait : [No, Hold(U32)], local : [None, Refuse(Str)], busy : Str, full : Str }
+asked_for = |kind, at, exclusive| {
+	path: [at],
+	sub: kind == Sub,
+	progress: False,
+	exclusive,
+	wait: if (kind == Post) Hold(at) else No,
+	local: None,
+	busy: "busy",
+	full: "full",
+}
+
+admit_all : FxCore.Life(U32, Str), List(([Post, Ask, Sub], U32)) -> (List(FxCore.Admission), FxCore.Life(U32, Str))
+admit_all = |life, asks| {
+	var $life = life
+	var $answers = []
+	for (kind, at) in asks {
+		(answer, next) = FxCore.admit($life, asked_for(kind, at, 0))
+		$answers = $answers.append(answer)
+		$life = next
+	}
+	($answers, $life)
+}
+
+## Everything that the end of a turn does, in order: `sent` has the paths, and
+## `told` those that the host hears of as waiting.
+serve_all : FxCore.Life(U32, Str) -> ({ sent : List(U32), told : List(U32) }, FxCore.Life(U32, Str))
+serve_all = |life| {
+	var $life = life
+	var $sent = []
+	var $told = []
+	var $more = True
+	while $more {
+		(served, next) = FxCore.serve($life, |req| req)
+		$life = next
+		match served {
+			Send({ id, .. }) => {
+				$sent = $sent.append((next.live.get(id).map_ok(|entry| entry.path) ?? []).first() ?? 0)
+			}
+			Tell({ held, .. }) => {
+				$told = $told.append(held)
+			}
+			Served => {
+				$more = False
+			}
+		}
+	}
+	({ sent: $sent, told: $told }, $life)
+}
+
+## The two laws of the counters. `sent` is the number of requests that were
+## sent after they waited, which no counter has.
+lawful : FxCore.Life(req, res), U64 -> Bool
+lawful = |life, sent| life.next == life.counts.issued + life.counts.refused + 1 and life.counts.waited == life.waits.entries.len() + life.counts.dropped + sent
+
+slots : U64 -> FxCore.Life(U32, Str)
+slots = |max| { ..FxCore.empty({}), max }
+
+## Posts wait when no slot is free and are sent in the order they came, one
+## for each slot that an answer frees. A request that can't wait is refused
+## while one waits, and the host hears once of each that waits.
+expect {
+	(answers, l1) = admit_all(slots(2), [(Post, 1), (Post, 2), (Post, 3), (Post, 4), (Ask, 5), (Post, 6)])
+	(first, l2) = serve_all(l1)
+	(_, l3) = FxCore.arrive(l2, 2, Final({ ends: False }))
+	(late, l4) = admit_all(l3, [(Post, 7), (Ask, 8)])
+	(second, l5) = serve_all(l4)
+	(_, l6) = FxCore.arrive(l5, 1, Final({ ends: False }))
+	(third, l7) = serve_all(l6)
+	base = FxCore.inner_base
+	answers == [Admitted(1), Admitted(2), Waits(base), Waits(base + 1), Refused(3), Waits(base + 2)] and
+		first == { sent: [], told: [3, 4, 6] } and
+			late == [Waits(base + 3), Refused(4)] and
+				second == { sent: [3], told: [7] } and
+					third == { sent: [4], told: [] } and
+						FxCore.waiting_tickets(l7) == [base + 2, base + 3] and
+							lawful(l7, 2)
+}
+
+## One that a slot is free for by the end of its turn is sent, and the host
+## never hears that it waited. Its answer reaches its site under the ticket.
+expect {
+	(_, l1) = admit_all(slots(1), [(Post, 1), (Post, 2)])
+	(_, l2) = FxCore.give_up(l1, 1)
+	(served, l3) = serve_all(l2)
+	(route, l4) = FxCore.arrive(l3, 2, Final({ ends: False }))
+	served == { sent: [2], told: [] } and
+		route == Deliver({ path: [2], owner: FxCore.inner_base, live: False }) and
+			l4.waits.sent.is_empty() and
+				lawful(l4, 1)
+}
+
+## Those that wait can be dropped at the front, in the middle and at the end.
+## The others keep their order.
+expect {
+	(_, l0) = admit_all(slots(1), [(Ask, 0), (Post, 1), (Post, 2), (Post, 3)])
+	(_, told) = serve_all(l0)
+	(_, l1) = admit_all(told, [(Post, 4), (Post, 5)])
+	base = FxCore.inner_base
+	dropped = [base + 1, base, base + 3].fold(
+		{ life: l1, gave: [] },
+		|{ life, gave }, ticket| {
+			(answer, rest) = FxCore.give_up(life, ticket)
+			{ life: rest, gave: gave.append(answer) }
+		},
+	)
+	(_, freed) = FxCore.arrive(dropped.life, 1, Final({ ends: False }))
+	(served, l2) = serve_all(freed)
+	(gone, _) = FxCore.give_up(l2, base)
+	dropped.gave == [Withdrawn({ with_host: True }), Withdrawn({ with_host: True }), Withdrawn({ with_host: False })] and
+		FxCore.waiting_tickets(dropped.life) == [base + 2, base + 4] and
+			served == { sent: [3], told: [5] } and
+				gone == Gone and
+					l2.counts.cancelled == 0 and
+						lawful(l2, 1)
+}
+
+## A waiting request that a surviving site takes over is answered there, and
+## one that was sent is cancelled by its request id.
+expect {
+	(_, l1) = admit_all(slots(1), [(Ask, 0), (Post, 1), (Post, 2)])
+	base = FxCore.inner_base
+	l2 = FxCore.adopt(l1, [9], [base, base + 1])
+	(_, l3) = FxCore.arrive(l2, 1, Final({ ends: False }))
+	(_, l4) = serve_all(l3)
+	kept = FxCore.outstanding(l4, base) and FxCore.outstanding(l4, base + 1)
+	l5 = FxCore.adopt(l4, [8], [base])
+	path = l5.live.get(2).map_ok(|entry| entry.path)
+	(gave, l6) = FxCore.give_up(l5, base)
+	(served, _) = serve_all(l6)
+	kept and path == Ok([8]) and gave == Cancelled(2) and served.sent == [9] and l5.counts.reparented == 3 and !FxCore.outstanding(l6, base)
+}
+
+## An exclusive key is held from the moment a request waits until its answer.
+expect {
+	(_, l1) = admit_all(slots(1), [(Ask, 0)])
+	(first, l2) = FxCore.admit(l1, asked_for(Post, 1, 7))
+	(second, l3) = FxCore.admit(l2, asked_for(Post, 2, 7))
+	(_, l4) = FxCore.arrive(l3, 1, Final({ ends: False }))
+	(_, l5) = serve_all(l4)
+	(third, l6) = FxCore.admit(l5, asked_for(Post, 3, 7))
+	(_, l7) = FxCore.arrive(l6, 3, Final({ ends: False }))
+	(fourth, l8) = FxCore.admit(l7, asked_for(Post, 4, 7))
+	(_, l9) = FxCore.give_up(l8, 5)
+	first == Waits(FxCore.inner_base) and second == Refused(2) and third == Refused(4) and fourth == Admitted(5) and l9.used.keys.is_empty()
+}
+
+## Subscriptions have slots of their own. A full set leaves every other slot
+## to posts, and one that ends or is cancelled frees none. The first over the
+## limit is reported.
+expect {
+	(answers, l1) = admit_all(slots(2), [(Sub, 1), (Sub, 2), (Sub, 3), (Sub, 4), (Post, 5), (Post, 6), (Post, 7)])
+	(_, l2) = FxCore.arrive(l1, 1, Final({ ends: True }))
+	(_, l3) = FxCore.give_up(l2, 2)
+	(served, l4) = serve_all(l3)
+	(again, _) = admit_all(l4, [(Sub, 8), (Sub, 9), (Sub, 10)])
+	answers == [Admitted(1), Admitted(2), Crowded(3), Refused(4), Admitted(5), Admitted(6), Waits(FxCore.inner_base)] and
+		served == { sent: [], told: [7] } and
+			again == [Admitted(7), Admitted(8), Refused(9)] and
+				l4.used.subs == 0
+}
+
+## Without a single slot nothing could ever be sent, so nothing waits.
+expect admit_all(slots(0), [(Post, 1)]).0 == [Refused(1)]
+
+## No more may wait at the bound, and nothing is dropped to make room.
+expect {
+	(_, l1) = admit_all(slots(1), [(Ask, 0), (Post, 1)])
+	entry = l1.waits.entries.get(FxCore.inner_base) ?? crash "the post waits"
+	entries = (0.U64).until(FxCore.max_waiting).fold(Dict.empty(), |held, at| held.insert(at, entry))
+	full = { ..l1, waits: { ..l1.waits, entries } }
+	(answer, after) = FxCore.admit(full, asked_for(Post, 2, 0))
+	answer == TooMany and after.counts == full.counts
+}
+
+## Every short order of posting, asking, answering, giving up and ending a
+## turn keeps both laws, and what is sent is what was posted, in order,
+## without what was given up.
+expect {
+	var $holds = True
+	for word in (0.U64).until(4096) {
+		var $life = slots(1)
+		var $rest = word
+		var $at = 1.U32
+		var $posted = []
+		var $sent = []
+		for _ in (0.U64).until(6) {
+			step = $rest % 4
+			$rest = $rest // 4
+			if step == 0 {
+				(answer, next) = FxCore.admit($life, asked_for(Post, $at, 0))
+				$life = next
+				if answer == Waits(FxCore.inner_base + next.counts.waited - 1) {
+					$posted = $posted.append($at)
+				}
+				$at = $at + 1
+			} else if step == 1 {
+				id = FxCore.live_ids($life).first() ?? 0
+				(_, next) = FxCore.arrive($life, id, Final({ ends: False }))
+				$life = next
+			} else if step == 2 {
+				tickets = FxCore.waiting_tickets($life)
+				ticket = tickets.last() ?? 0
+				gone = $life.waits.entries.get(ticket).map_ok(|entry| entry.path) ?? []
+				(_, next) = FxCore.give_up($life, ticket)
+				$life = next
+				$posted = $posted.drop_if(|at| gone == [at])
+			} else {
+				(served, next) = serve_all($life)
+				$life = next
+				$sent = $sent.concat(served.sent)
+			}
+			$holds = $holds and lawful($life, $sent.len())
+		}
+		$holds = $holds and $sent == $posted.take_first($sent.len()) and $posted.len() == $sent.len() + $life.waits.entries.len()
+	}
+	$holds
+}
+
+## A site that asks again at each refusal is one chain, also when requests
+## wait and take tickets among the follow-ups: it ends at depth 64.
+expect {
+	(_, l0) = admit_all(slots(1), [(Post, 0), (Post, 1), (Ask, 2)])
+	var $life = l0
+	var $drain = FxCore.drain_start(l0)
+	var $deepest = 0.U64
+	var $ended = False
+	while !$ended {
+		match FxCore.next($life, $drain) {
+			Run({ depth, .. }, next, drain) => {
+				(_, again) = admit_all(next, [(Post, 3), (Ask, 2), (Post, 4)])
+				$life = again
+				$drain = drain
+				$deepest = depth
+			}
+			_ => {
+				$ended = True
+			}
+		}
+	}
+	$deepest == FxCore.max_turns
+}
+
 ## The last id can be given, and none after it.
 expect {
-	last : FxCore.Life({})
+	last : FxCore.Life({}, {})
 	last = { ..FxCore.empty({}), next: FxCore.last_request }
 	(id, spent) = FxCore.refuse(last, [], {})
 	id == 9007199254740991 and FxCore.has_request(last.next) and !FxCore.has_request(spent.next)

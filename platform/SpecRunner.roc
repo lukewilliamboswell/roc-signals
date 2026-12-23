@@ -250,6 +250,9 @@ SpecRunner := [].{
 		## never searches the full subscription set.
 		report_sources : Dict(U64, {}),
 		service_routes : Dict(U64, U16),
+
+		## Posted requests that wait for a slot, by ticket.
+		waiting : Dict(U64, Dom.ServiceAsk),
 		handoffs : Handoff.Declared,
 		initial_handoff : [Delivered, Pending([Empty, Files(Scm.FileHandoff)])],
 
@@ -1162,6 +1165,7 @@ SpecRunner := [].{
 		scroll_error: "",
 		report_sources: Dict.empty(),
 		service_routes: Dict.empty(),
+		waiting: Dict.empty(),
 		handoffs: { instances: Single, kinds: [] },
 		initial_handoff: Delivered,
 		network: Dict.empty(),
@@ -1192,10 +1196,17 @@ SpecRunner := [].{
 			{ b, command } = match c {
 				ServiceAsk(request) => { b: { ..$b, service_routes: $b.service_routes.insert(request.id, request.kind) }, command: Dom.web_service_ask(request) }
 				ServiceCommand(request) => { b: $b, command: Dom.web_service_command(request) }
+				ServiceWait(request) => { b: { ..$b, waiting: $b.waiting.insert(request.id, request) }, command: c }
+				ServiceDrop(ticket) if $b.waiting.contains(ticket) => { b: { ..$b, waiting: $b.waiting.remove(ticket) }, command: c }
+				ServiceDrop(ticket) => { b: { ..$b, deferred_error: "no request waits under ticket ${ticket.to_str()}" }, command: c }
+				ServiceSend({ ticket, id }) => match $b.waiting.get(ticket) {
+					Ok(request) => { b: { ..$b, waiting: $b.waiting.remove(ticket), service_routes: $b.service_routes.insert(id, request.kind) }, command: Dom.web_service_ask({ ..request, id }) }
+					Err(_) => { b: { ..$b, deferred_error: "no request waits under ticket ${ticket.to_str()}" }, command: c }
+				}
 				_ => { b: $b, command: c }
 			}
 			$b = match command {
-				Startup(_) | StartupComplete => b
+				Startup(_) | StartupComplete | ServiceWait(_) | ServiceSend(_) | ServiceDrop(_) | Notice(_) => b
 				StartupAck => crash "internal: startup acknowledgement must enter the driver after cold effects"
 				Opportunity({ action, generation }) => match (action, b.opportunity) {
 					(1, None) if generation > b.opportunity_generation => { ..b, opportunity: Some(generation), opportunity_generation: generation }
@@ -3461,21 +3472,25 @@ SpecRunner := [].{
 			branches = if ($op == 1) s.work.counters.get(58) ?? 0 else 0
 			engine = (s.work.counters.get($op) ?? 0) + branches
 			wire_op = if ($op == 13) 32 else $op
-			oracle = s.ops.get(wire_op) ?? 0
+			oracle = (s.ops.get(wire_op) ?? 0) + (if (wire_op == 32) s.ops.get(35) ?? 0 else 0)
 			if engine != oracle {
 				return Err("the engine counted ${engine.to_str()} ${Dom.op_name(wire_op.to_u8_wrap())} commands but emitted ${oracle.to_str()}")
 			}
 			$op = $op + 1
 		}
-		# Every issued request is one SERVICE_FX command and every cancelled one a
-		# CANCEL (design.md, "Counters"), so the effect counters must agree
+		# Every issued request is one SERVICE_FX command, or a SERVICE_SEND when
+		# the host already holds it, and every cancelled one a CANCEL (design.md, "Counters"), so the effect counters must agree
 		# with the commands too.
 		for (counter, op, what) in [(32.U64, 32.U64, "issued"), (36, 14, "cancelled"), (40, 33, "service commands sent"), (41, 21, "properties set"), (42, 22, "row properties set"), (43, 23, "registrations released"), (45, 24, "view transitions"), (46, 25, "leave guard commands"), (48, 26, "comments created"), (49, 28, "startup frames"), (50, 29, "startup acknowledgements"), (51, 30, "startup completions"), (52, 31, "opportunity commands")] {
 			engine = s.work.counters.get(counter) ?? 0
-			oracle = s.ops.get(op) ?? 0
+			oracle = (s.ops.get(op) ?? 0) + (if (op == 32) s.ops.get(35) ?? 0 else 0)
 			if engine != oracle {
 				return Err("the engine counted ${engine.to_str()} effects ${what} but emitted ${oracle.to_str()} ${Dom.op_name(op.to_u8_wrap())} commands")
 			}
+		}
+		waiting = s.work.counters.get(61) ?? 0
+		if waiting != s.browser.waiting.len() {
+			return Err("the engine counted ${waiting.to_str()} requests that wait, but the host holds ${s.browser.waiting.len().to_str()}")
 		}
 		observed = s.work.counters.get(44) ?? 0
 		if observed != s.dom.observed_count {
@@ -6407,7 +6422,7 @@ SpecRunner := [].{
 	## round-trip counters after the latest call, from which the next
 	## call's work is measured, and the oracle's model of the page, from
 	## which the next call's place is read.
-	Recorded(state) : { inst : state, calls : List(Call), counted : List(U64), dom : Dom.Model, crypto_recipes : Dict(U64, List(U8)) }
+	Recorded(state) : { inst : state, calls : List(Call), counted : List(U64), dom : Dom.Model, crypto_recipes : Dict(U64, List(U8)), waiting : Dict(U64, Dom.ServiceAsk) }
 
 	## The counters of a work record that say what a call did to the app,
 	## whatever ids it did it under: rows created (`INST`), rows removed,
@@ -6458,7 +6473,7 @@ SpecRunner := [].{
 			keys: program.keys,
 			init: |boot| {
 				(inst, cmds, wbuf) = init(boot)
-				recorded = { inst, calls: [], counted: SpecRunner.round_trip_work(wbuf), dom: Dom.new({}), crypto_recipes: Dict.empty() }
+				recorded = { inst, calls: [], counted: SpecRunner.round_trip_work(wbuf), dom: Dom.new({}), crypto_recipes: Dict.empty(), waiting: Dict.empty() }
 				(SpecRunner.recorded_commands(recorded, cmds), cmds, wbuf)
 			},
 			event: |recorded, buf, wbuf, node, h, payload| {
@@ -6512,20 +6527,27 @@ SpecRunner := [].{
 	recorded_commands : Recorded(state), List(U8) -> Recorded(state)
 	recorded_commands = |recorded, commands| {
 		decoded = Dom.apply_full(recorded.dom, commands)
-		recipes = decoded.fx.fold(
-			recorded.crypto_recipes,
-			|prior, effect| match (
-				match effect {
-					ServiceAsk(request) => Dom.web_service_ask(request)
-					_ => effect
+		(recipes, waiting) = decoded.fx.fold(
+			(recorded.crypto_recipes, recorded.waiting),
+			|(prior, held), effect| {
+				(command, waits) = match effect {
+					ServiceAsk(request) => (Dom.web_service_ask(request), held)
+					ServiceWait(request) => (effect, held.insert(request.id, request))
+					ServiceSend({ ticket, id }) => match held.get(ticket) {
+						Ok(request) => (Dom.web_service_ask({ ..request, id }), held.remove(ticket))
+						Err(_) => crash "contract: no request waits under ticket ${ticket.to_str()}"
+					}
+					ServiceDrop(ticket) => (effect, held.remove(ticket))
+					_ => (effect, held)
 				}
-			) {
-				Crypto(id, request) if Dom.byte(request, 0) == 2 => prior.insert(id, request)
-				Cancel(id) => prior.remove(id)
-				_ => prior
+				match command {
+					Crypto(id, request) if Dom.byte(request, 0) == 2 => (prior.insert(id, request), waits)
+					Cancel(id) => (prior.remove(id), waits)
+					_ => (prior, waits)
+				}
 			},
 		)
-		{ ..recorded, dom: decoded.dom, crypto_recipes: recipes }
+		{ ..recorded, dom: decoded.dom, crypto_recipes: recipes, waiting }
 	}
 
 	## How a soak names the listener an event went to: by its place in the

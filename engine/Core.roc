@@ -2404,9 +2404,11 @@ Core := [].{
 	## outbox `v`, issue `plan(item)`; each result reaches `react` with the
 	## item. Nothing is issued at mount and nothing is cancelled, as with
 	## `watch_changes`. Two posts to one outbox in one turn are a contract
-	## error, since the first would never be sent.
+	## error, since the first would never be sent. When every slot is taken, a
+	## request waits for one and is sent in the order of the posts, where other
+	## sites are answered `Refused`. A subscription never waits.
 	on_post : Signal(ctx, Outbox(item)), (item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
-	on_post = |v, plan, react| effect(v, False, |_| [], posted_step(plan), posted_reaction(react), Every)
+	on_post = |v, plan, react| effect(v, False, |_| [], posted_step(plan), posted_reaction(react), Posts)
 
 	## Issue a small posted intent using a reading sampled only when it is sent.
 	## Both signals declare reads, but the site's retained value and each result's
@@ -2414,7 +2416,7 @@ Core := [].{
 	on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
 	on_post_by = |box, reading, plan, react| {
 		watched = { ..box, mask: Sig.mask_or(eff_mask(box), eff_mask(reading)), sel: NoSel }
-		effect_reading(watched, False, |_, _| [], |env, before, value, path| posted_step(|item| plan((reading.read)(env), item))(before, value, path), posted_reaction(react), Every)
+		effect_reading(watched, False, |_, _| [], |env, before, value, path| posted_step(|item| plan((reading.read)(env), item))(before, value, path), posted_reaction(react), Posts)
 	}
 
 	## The `resource` configuration of a layer that follows the answer to one
@@ -2488,12 +2490,12 @@ Core := [].{
 	}
 
 	## For test platforms and harnesses: the instance's effect counters (issued,
-	## delivered, stale, refused, cancelled, reparented, skipped) and the number
-	## of requests in flight.
-	fx_stats : App(st) -> { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64 }
+	## delivered, stale, refused, cancelled, reparented, skipped, waited, dropped) and the
+	## numbers of requests in flight and of those that wait.
+	fx_stats : App(st) -> { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64, waited : U64, dropped : U64, waiting : U64 }
 	fx_stats = |App.(AppBody.({ tx, .. }))| {
-		{ counts, live, .. } = tx.fx.life
-		{ issued: counts.issued, delivered: counts.delivered, stale: counts.stale, refused: counts.refused, cancelled: counts.cancelled, live: live.len(), reparented: counts.reparented, skipped: counts.skipped }
+		{ counts, live, waits, .. } = tx.fx.life
+		{ issued: counts.issued, delivered: counts.delivered, stale: counts.stale, refused: counts.refused, cancelled: counts.cancelled, live: live.len(), reparented: counts.reparented, skipped: counts.skipped, waited: counts.waited, dropped: counts.dropped, waiting: waits.entries.len() }
 	}
 
 	## For test platforms and harnesses: the ids of the requests in flight, in issue order.
@@ -3274,7 +3276,7 @@ Core := [].{
 			$out = $out.append(work_get(tx.work, $i))
 			$i = $i + 1
 		}
-		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.registered.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested), work_get(tx.work, w_branches_filled)])
+		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.registered.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested), work_get(tx.work, w_branches_filled), tx.fx.life.counts.waited, tx.fx.life.counts.dropped, tx.fx.life.waits.entries.len()])
 	}
 
 	# ------------------------------------------------------------------
@@ -3438,7 +3440,7 @@ Core := [].{
 	## host exports it, and the runtime refuses an instance whose version it does
 	## not implement.
 	protocol_version : U32
-	protocol_version = 27
+	protocol_version = 28
 
 	## What the host drives: the protocol version, the declaration sections (read
 	## before mount), mount once with the boot bytes, then one turn per
@@ -4831,10 +4833,11 @@ w_branches_filled = 58
 ## effect counters, platform service commands (40), property commands (41–42), and
 ## released registrations (43), live observations (44), marked batches (45),
 ## guard commands (46), accepted transfer progress turns (47), comments (48),
-## startup and opportunity commands (49–56), readers tested (57) and branches
-## filled in (58).
+## startup and opportunity commands (49–56), readers tested (57), branches
+## filled in (58), requests that waited (59) or were dropped while they waited
+## (60), and those that wait now (61).
 w_record_count : U64
-w_record_count = w_count + 27
+w_record_count = w_count + 30
 
 ## The work counters as plain fields (`c01` is counter 1): bumping one
 ## updates a value in the accumulator and never allocates, so counting
@@ -5014,7 +5017,7 @@ put_presence = |bytes, presence| match presence {
 ## opcode is counted in the work counters; property commands use the
 ## dedicated PROP and HPROP slots (design.md, "Work assertions").
 emit_op : Tx, U8, (List(U8) -> List(U8)) -> Tx
-emit_op = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, op, write| { cmds: write(cmds.append(op)), next, free, routes, work: add_work(work, if (op == 21) 41 else if (op == 22) 42 else if (op == 23) 43 else if (op == 25) 46 else if (op == 26) 48 else if (op >= 28 and op <= 31) op.to_u64() + 21 else op.to_u64(), 1), paths, site_free, observations, fx, probe }
+emit_op = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, op, write| { cmds: write(cmds.append(op)), next, free, routes, work: add_work(work, if (op == 21) 41 else if (op == 22) 42 else if (op == 23) 43 else if (op == 25) 46 else if (op == 26) 48 else if (op >= 28 and op <= 31) op.to_u64() + 21 else if (op >= 34) 0 else op.to_u64(), 1), paths, site_free, observations, fx, probe }
 
 ## The commands that an element, an attribute, a text node and a listener are made of.
 ## See engine/design.md, "Cost of a mounted view".
@@ -10276,12 +10279,15 @@ StartupState : { pending : Bool, adopting : Bool, next : U64, head : U64, tail :
 startup_empty : StartupState
 startup_empty = { pending: False, adopting: False, next: 1, head: 0, tail: 0, ready: IdIndex.IdIndex.empty(), armed: None, generation: 0 }
 
+## A request that waits for a slot, as the end of a turn encodes it.
+HeldRequest : { request : Request, progress_ms : U32 }
+
 Fx : {
-	## Request ids, the in-flight table, the follow-up queue and the effect
-	## counters: the lifecycle state machine every lifecycle decision is
+	## Request ids, the in-flight table, the requests that wait, the follow-up
+	## queue and the effect counters: the lifecycle state machine every lifecycle decision is
 	## asked of (see `FxCore`). One field, so a site that rebuilds `Fx`
 	## carries one value for all of it.
-	life : FxCore.Life(Result),
+	life : FxCore.Life(HeldRequest, Result),
 
 	## A deployment bound decided once from the platform's mount facts.
 	budget : Services.Budget,
@@ -10436,10 +10442,10 @@ collect_transition = |{ life, budget, registered, refs, focus, ref_pos, cleanups
 fx_node : U32
 fx_node = 4294967295
 
-## A request the site owns: its id, whether it is a subscription, whether
-## it is kept on disposal, its held snapshot, its position in the plan and the
-## step that issued it (counted for `keep_current` only). Typed
-## asks keep the issued-for value and reader together in that snapshot.
+## A request the site owns: its id (its ticket when it waited for a slot), whether
+## it is a subscription, whether it is kept on disposal, its held snapshot, its
+## position in the plan and the step that issued it (counted for `keep_current`
+## only). Typed asks keep the issued-for value and reader together in that snapshot.
 Owned(a) : { id : U64, sub : Bool, keep : Bool, a : a, at : U64, step : U64 }
 
 ## The requests that one site waits for, by id. An answer takes its own out and
@@ -10495,7 +10501,7 @@ final_result : App(st), Sharing, { id : U64, res : Result, ended : Bool } -> App
 final_result = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { id, res, ended }| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Final({ ends: ended })))
 	match route {
-		Deliver({ path, live }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id, input: Final(res, live) })
+		Deliver({ path, owner, live }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id: owner, input: Final(res, live) })
 		Stale | Unasked(_) => Core.App.(AppBody.{ store, root, tx: tx1, programs })
 	}
 }
@@ -10505,7 +10511,7 @@ deliver_update : App(st), Sharing, U64, Services.Frame -> App(st)
 deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, id, frame| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Report))
 	match route {
-		Deliver({ path, .. }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id, input: ServiceUpdate(frame) })
+		Deliver({ path, owner, .. }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id: owner, input: ServiceUpdate(frame) })
 		Stale => Core.App.(AppBody.{ store, root, tx: tx1, programs })
 		Unasked(path) => crash "contract: service update was not requested for effect ${id.to_str()} at site ${show_path(path)}"
 	}
@@ -10756,13 +10762,15 @@ combine_updates = |first, second| match (first, second) {
 ## which checks the change).
 EffectCfg(ctx, a, h) : { v : Signal(ctx, a), plan : (ctx, a -> List(Planned(h))), step : (ctx, a, a, List(U32) -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32), only : Delivery(ctx, h) }
 
+## Only the requests of posts may wait for a slot, because each stands for
+## something that the user did once. The others follow a value and ask again.
 ## `step` is the last step, which each request carries. The question reads the environment
 ## supplied to an orphan's eventual turn, never a captured store or context.
-Delivery(ctx, h) : [Every, Current({ step : U64, question : (ctx, h -> Bool) })]
+Delivery(ctx, h) : [Every, Posts, Current({ step : U64, question : (ctx, h -> Bool) })]
 
 accepts_result : Delivery(ctx, h), Owned(h) -> Bool
 accepts_result = |only, entry| match only {
-	Every => True
+	Every | Posts => True
 	Current({ step, .. }) => entry.step == step
 }
 
@@ -10770,11 +10778,12 @@ accepts_result = |only, entry| match only {
 ## counts them.
 issue_effect : EffectCfg(ctx, a, h), { tx : Tx, planned : List(Planned(h)), owned : Waits(h) } -> (EffectCfg(ctx, a, h), Tx, Waits(h))
 issue_effect = |cfg, { tx, planned, owned }| {
-	(only, approved, now) = match cfg.only {
-		Every => (Every, planned, 0)
-		Current({ step, question }) => (Current({ step: step + 1, question }), check_site_plan(planned, { site: Current, path: cfg.path }), step + 1)
+	(only, approved, now, may_wait) = match cfg.only {
+		Every => (Every, planned, 0, False)
+		Posts => (Posts, planned, 0, True)
+		Current({ step, question }) => (Current({ step: step + 1, question }), check_site_plan(planned, { site: Current, path: cfg.path }), step + 1, False)
 	}
-	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now })
+	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now, may_wait })
 	({ ..cfg, only }, next, issued)
 }
 
@@ -10805,7 +10814,7 @@ with_fx : Tx, (Fx -> Fx) -> Tx
 with_fx = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| { cmds, next, free, routes, work, paths, site_free, observations, fx: f(fx), probe }
 
 ## Change the request lifecycle (see `FxCore`) and nothing else of the turn.
-with_life : Tx, (FxCore.Life(Result) -> FxCore.Life(Result)) -> Tx
+with_life : Tx, (FxCore.Life(HeldRequest, Result) -> FxCore.Life(HeldRequest, Result)) -> Tx
 with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
 	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
 	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe }
@@ -10814,7 +10823,7 @@ with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, f
 ## Ask the request lifecycle a decision that changes it, and take the
 ## answer out. The turn and the effect record are taken apart and put back
 ## together so the lifecycle is handed over uniquely and updated in place.
-life_step : Tx, (FxCore.Life(Result) -> (a, FxCore.Life(Result))) -> (a, Tx)
+life_step : Tx, (FxCore.Life(HeldRequest, Result) -> (a, FxCore.Life(HeldRequest, Result))) -> (a, Tx)
 life_step = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
 	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
 	(answer, life2) = f(life)
@@ -10846,7 +10855,7 @@ expect {
 	ask = test_ask(OneShot)
 	page = Core.keep_current(Core.const({}), |_| [ask], Core.ignore({}))
 	(mounted, bytes) = Core.take_cmds(Core.mount(page), [])
-	answer = put_req([], 1, ask.sent(), 0)
+	answer = put_req([32], 1, ask.sent(), 0)
 	Core.fx_live(mounted) == [1] and bytes.drop_first(bytes.len() - answer.len()) == answer and Core.settled(mounted).is_ok()
 }
 
@@ -10860,12 +10869,13 @@ is_kept = |req| match req {
 	_ => False
 }
 
-## An admitted request's effect command (design.md, Appendix B).
+## The operands of a request (design.md, Appendix B), sent or waiting. `id` is
+## its request id or its ticket's number.
 put_req : List(U8), U64, Request, U32 -> List(U8)
 put_req = |c, id, req, progress_ms| match req {
 	ServiceRequest(sent) => {
 		{ kind, payload, handles, policy, .. } = Services.request_data(sent)
-		header = put_u32(put_u16(put_u64(c.append(32), id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
+		header = put_u32(put_u16(put_u64(c, id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
 		put_service_body(header, { payload, handles })
 	}
 	_ => crash "contract: an unawaited command cannot issue a request"
@@ -10883,12 +10893,13 @@ put_service_body = |head, { payload, handles }| {
 	if (payload.is_empty()) body else body.concat(payload)
 }
 
-## Admit an awaited request (or refuse it when the table is full).
+## Admit an awaited request. When the table is full, one that a post asked for
+## waits and any other is refused.
 fx_admit : Tx, List(U32), Request -> (U64, Tx)
-fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, 0)
+fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, { progress_ms: 0, may_wait: False })
 
-fx_admit_progress : Tx, List(U32), Request, U32 -> (U64, Tx)
-fx_admit_progress = |tx, path, req, progress_ms| {
+fx_admit_progress : Tx, List(U32), Request, { progress_ms : U32, may_wait : Bool } -> (U64, Tx)
+fx_admit_progress = |tx, path, req, { progress_ms, may_wait }| {
 	{ exclusive, local, busy } = match req {
 		ServiceRequest(sent) => {
 			{ kind, payload, policy, local_refusal, .. } = Services.request_data(sent)
@@ -10908,14 +10919,87 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 		_ => { exclusive: 0, local: None, busy: Refused }
 	}
 	check_request_ids(tx)
-	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, local, busy, full: Refused }))
+	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, wait: if (may_wait) Hold({ request: req, progress_ms }) else No, local, busy, full: Refused }))
 	# Only an admitted request contributes an effect record to the batch.
 	match admission {
 		Refused(id) => (id, turn_end_later(t1, path, req))
-		Admitted(id) => {
-			{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = turn_end_later(t1, path, req)
-			(id, { cmds: put_req(cmds, id, req, progress_ms), next, free, routes, work: add_work(work, 13, 1), paths, site_free, observations, fx, probe })
+		Waits(ticket) => (ticket, turn_end_later(t1, path, req))
+		# The limit is read from the turn that goes on. Reading it from `tx` would hold
+		# the tables of requests a second time through the step above, and copy them.
+		Crowded(id) => {
+			most = t1.fx.life.max.to_str()
+			(id, emit_op(turn_end_later(t1, path, req), 37, |c| put_str(c, "The app has ${most} subscriptions open, which is the most it may have. The next one, at site ${show_path(path)}, was refused, and so is any other until one ends.")))
 		}
+		TooMany => crash "resource_limit: ${FxCore.max_waiting.to_str()} requests wait for a slot at site ${show_path(path)}: the app posts without end, such as a handler that posts more than once for each answer"
+		Admitted(id) => {
+			(id, send_request(turn_end_later(t1, path, req), id, { request: req, progress_ms }))
+		}
+	}
+}
+
+send_request : Tx, U64, HeldRequest -> Tx
+send_request = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, id, { request, progress_ms }| {
+	cmds: put_req(cmds.append(32), id, request, progress_ms),
+	next,
+	free,
+	routes,
+	work: add_work(work, 13, 1),
+	paths,
+	site_free,
+	observations,
+	fx,
+	probe,
+}
+
+## Send what waits, as far as slots are free, and give the host the requests
+## that go on waiting. Each request is encoded once, by one or the other.
+##
+## Of a request that the host holds, the handles stay here until it is sent or
+## dropped. A host lets go of a file when the instance does, so without them a
+## post could name a file that the app no longer holds when its turn comes. The
+## turn that sends it lets go of them, as the turn of a post that never waited
+## does, and a host drains releases after it has performed the batch.
+serve_waiting : Tx -> Tx
+serve_waiting = |tx| {
+	var $tx = tx
+	var $serving = $tx.fx.life.waits.first != 0
+	while $serving {
+		check_request_ids($tx)
+		(served, t1) = life_step($tx, |life| FxCore.serve(life, kept_of))
+		$tx = match served {
+			Send({ id, held: Here(request), .. }) => send_request(t1, id, request)
+			Send({ id, ticket, held: WithHost(_) }) => {
+				sent = emit_op(t1, 35, |c| put_u64(put_u64(c, FxCore.ticket_number(ticket)), id))
+				{ ..sent, work: add_work(sent.work, 13, 1) }
+			}
+			Tell({ ticket, held }) => emit_op(t1, 34, |c| put_req(c, FxCore.ticket_number(ticket), held.request, held.progress_ms))
+			Served => {
+				$serving = False
+				t1
+			}
+		}
+	}
+	$tx
+}
+
+## What the engine keeps of a request that the host holds.
+kept_of : HeldRequest -> HeldRequest
+kept_of = |{ request, .. }| match request {
+	ServiceRequest(sent) => {
+		{ kind, payload: _, handles, policy, local_refusal } = Services.request_data(sent)
+		{ request: if (handles.is_empty()) Self else ServiceRequest(Services.request({ kind, payload: [], handles, policy, local_refusal })), progress_ms: 0 }
+	}
+	_ => { request: Self, progress_ms: 0 }
+}
+
+## Give up a request of a site and say so to the host, if it has it.
+fx_give_up : Tx, U64 -> Tx
+fx_give_up = |tx, owner| {
+	(gave, t1) = life_step(tx, |life| FxCore.give_up(life, owner))
+	match gave {
+		Cancelled(id) => emit_op(t1, 14, |c| put_u64(c, id))
+		Withdrawn({ with_host }) => if (with_host) emit_op(t1, 36, |c| put_u64(c, FxCore.ticket_number(owner))) else t1
+		Dropped | Gone => t1
 	}
 }
 
@@ -10966,10 +11050,10 @@ issue : Tx, List(U32), List(Planned(h)), Waits(h) -> (Tx, Waits(h))
 issue = |tx, path, reqs, owned| issue_progress(tx, path, reqs, owned, 0)
 
 issue_progress : Tx, List(U32), List(Planned(h)), Waits(h), U32 -> (Tx, Waits(h))
-issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0 })
+issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0, may_wait: False })
 
-issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64 } -> (Tx, Waits(h))
-issue_step = |tx, path, reqs, owned, { progress_ms, step }| {
+issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64, may_wait : Bool } -> (Tx, Waits(h))
+issue_step = |tx, path, reqs, owned, { progress_ms, step, may_wait }| {
 	var $tx = tx
 	var $issued = []
 	var $at = 0
@@ -11008,7 +11092,7 @@ issue_step = |tx, path, reqs, owned, { progress_ms, step }| {
 				}
 			}
 			_ => {
-				(id, t1) = fx_admit_progress($tx, path, req, progress_ms)
+				(id, t1) = fx_admit_progress($tx, path, req, { progress_ms, may_wait })
 				$tx = t1
 				$issued = $issued.append(by_id({ id, sub: is_sub(req), keep: is_kept(req), a, at, step }))
 			}
@@ -11018,7 +11102,7 @@ issue_step = |tx, path, reqs, owned, { progress_ms, step }| {
 }
 
 ## A disposed site's requests (design.md, "Disposal and reparenting"):
-## admitted requests with a keep policy reparent to a surviving ancestor;
+## requests with a keep policy, sent or waiting, reparent to a surviving ancestor;
 ## subscriptions and scoped requests are stopped (CANCEL) and forgotten;
 ## queued follow-ups it would have received are dropped and counted stale.
 fx_dispose : Tx, Reaction(ctx, a, Result), Waits(a), List(U32) -> (List(Orphan(ctx)), Tx)
@@ -11051,11 +11135,10 @@ fx_dispose_by = |tx, { owned, orphan }| {
 	for boxed in owned.values() {
 		o = Box.unbox(boxed)
 		id = o.id
-		if o.keep and FxCore.in_flight($tx.fx.life, id) {
+		if o.keep and FxCore.outstanding($tx.fx.life, id) {
 			$orph = $orph.append(orphan(o))
 		} else {
-			(gave, t1) = life_step($tx, |life| FxCore.give_up(life, id))
-			$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u64(c, id)) else t1
+			$tx = fx_give_up($tx, id)
 		}
 	}
 	($orph, $tx)
@@ -11065,7 +11148,7 @@ fx_dispose_by = |tx, { owned, orphan }| {
 ## question code. Older orphans need neither snapshot nor reader.
 effect_dispose : EffectCfg(ctx, a, h), { tx : Tx, owned : Waits(h) } -> (List(Orphan(ctx)), Tx)
 effect_dispose = |cfg, { tx, owned }| match cfg.only {
-	Every => fx_dispose(tx, cfg.react, owned, cfg.path)
+	Every | Posts => fx_dispose(tx, cfg.react, owned, cfg.path)
 	Current({ step, question }) => {
 		react = cfg.react
 		path = cfg.path
@@ -11240,13 +11323,13 @@ take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 }
 
 ## An effect site. `initial`: also issue for the value at mount.
-effect : Signal(ctx, a), Bool, (a -> List(Core.Ask(output, error))), (a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Current] -> Elem(ctx)
+effect : Signal(ctx, a), Bool, (a -> List(Core.Ask(output, error))), (a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Posts, Current] -> Elem(ctx)
 	where [a.is_eq : a, a -> Bool]
 effect = |v, initial, plan, step, react, delivery| effect_reading(v, initial, |_, value| plan(value), |_, before, value, path| step(before, value, path), react, delivery)
 
 ## The plan borrows the current environment only while issuing. The site
 ## retains its watched value, never a reading used to construct the requests.
-effect_reading : Signal(ctx, a), Bool, (ctx, a -> List(Core.Ask(output, error))), (ctx, a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Current] -> Elem(ctx)
+effect_reading : Signal(ctx, a), Bool, (ctx, a -> List(Core.Ask(output, error))), (ctx, a, a, List(U32) -> List(Core.Ask(output, error))), Reaction(ctx, a, Try(output, error)), [Every, Posts, Current] -> Elem(ctx)
 	where [a.is_eq : a, a -> Bool]
 effect_reading = |v, initial, plan, step, react, delivery| Site(
 	Mount(
@@ -11261,6 +11344,7 @@ effect_reading = |v, initial, plan, step, react, delivery| Site(
 				path: args.path,
 				only: match delivery {
 					Every => Every
+					Posts => Posts
 					Current => Current({ step: 0, question: |current, held| question(current) == held.value })
 				},
 			}
@@ -11399,18 +11483,17 @@ effect_deliver = |cfg, last, owned, env, { id, input: res }, tx| {
 # site has issued for a newer value. The effect-channel target's nested
 # model holds both rules (`supersededNeverRuns`, `latestOwnsOnlyCurrent`)
 # against the owned ids the probe reads (`Owns`). The work is
-# O(owned x in-flight) in the in-flight table, bounded by the in-flight
-# cap, and an expected O(1) lookup per owned id in the follow-ups waiting
-# (`FollowUps`), whose number follows the app's data instead.
+# an expected O(1) lookup per owned id in the in-flight table, bounded by
+# its caps, and in the follow-ups waiting
+# (`FollowUps`) and those without a slot (`FxCore.Waits`), whose numbers
+# follow the app's data instead.
 
 ## Give up every request a superseding site owns (it then owns none).
 fx_supersede : Tx, Waits(a) -> Tx
 fx_supersede = |tx, owned| {
 	var $tx = tx
 	for boxed in owned.values() {
-		id = Box.unbox(boxed).id
-		(gave, t1) = life_step($tx, |life| FxCore.give_up(life, id))
-		$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u64(c, id)) else t1
+		$tx = fx_give_up($tx, Box.unbox(boxed).id)
 	}
 	$tx
 }
@@ -11994,8 +12077,14 @@ end_written_turn = |root, env, tx, { path, h, waiting, force }, programs| {
 
 ## The end of a turn (see [TurnEnd]): command 18 REF for each focus or
 ## scroll request and checks against the instance's declarations, in issue order.
+##
+## The requests that wait are served last, once for the turn, when every
+## request that it gave up has left its slot.
 flush_turn : Tx, Catalogue -> Tx
-flush_turn = |incoming, programs| {
+flush_turn = |incoming, programs| serve_waiting(flush_checks(incoming, programs))
+
+flush_checks : Tx, Catalogue -> Tx
+flush_checks = |incoming, programs| {
 	guard = incoming.fx.guard
 	on = guard.live > 0
 	tx = if (on == guard.emitted) incoming else emit_op(with_fx(incoming, |fx| { ..fx, guard: { live: guard.live, emitted: on } }), 25, |bytes| bytes.append(if (on) 1 else 0))
@@ -12170,7 +12259,7 @@ work_bytes = |Core.App.(AppBody.({ tx, .. })), buf| {
 		$i = $i + 1
 	}
 	fx = tx.fx
-	{ counts, live, .. } = fx.life
+	{ counts, live, waits, .. } = fx.life
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.issued), counts.delivered), counts.stale), counts.refused)
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.cancelled), counts.reparented), counts.skipped), live.len())
 	$b = put_u64(put_u64(put_u64($b, work_get(counters, w_service_commands)), work_get(counters, 41)), work_get(counters, 42))
@@ -12183,6 +12272,7 @@ work_bytes = |Core.App.(AppBody.({ tx, .. })), buf| {
 		$b = put_u64($b, work_get(counters, $startup_counter))
 		$startup_counter = $startup_counter + 1
 	}
+	$b = put_u64(put_u64(put_u64($b, counts.waited), counts.dropped), waits.entries.len())
 	runs = tx.fx.cleanups
 	$b = put_u32($b, runs.len().to_u32_wrap())
 	for (name, k) in runs {
@@ -12212,6 +12302,7 @@ settle_note = |a, b| {
 		("stale", a.life.counts.stale, b.life.counts.stale),
 		("cancelled", a.life.counts.cancelled, b.life.counts.cancelled),
 		("in flight", FxCore.live_count(a.life), FxCore.live_count(b.life)),
+		("waiting", a.life.waits.entries.len(), b.life.waits.entries.len()),
 		("queued follow-ups", a.life.queue.waiting.len(), b.life.queue.waiting.len()),
 		("end-of-turn focus requests and platform checks", a.focus.len(), b.focus.len() - drifts.len()),
 	]
@@ -12989,7 +13080,7 @@ expect {
 }
 
 ## Serialized work retains RELEASE at counter 43 and starts the cleanup table
-## after all 59 counters, including a multibyte cleanup name and its run count.
+## after all 62 counters, including a multibyte cleanup name and its run count.
 expect {
 	mounted = Core.mount(
 		Core.state(
@@ -13019,7 +13110,7 @@ expect {
 	(name, after_name) = get_str(bytes, cleanup_at + 4, "cleanup name")
 	runs = get_u64(bytes, after_name, "cleanup runs")
 	{ count, counters_match: $decoded == counters, released: $decoded.get(43), names, name, runs, consumed: after_name + 8 == bytes.len() } == {
-		count: 59,
+		count: 62,
 		counters_match: True,
 		released: Ok(1),
 		names: 1,
@@ -13760,6 +13851,119 @@ expect {
 		reports: Ok(1),
 		final: 0,
 	}
+}
+
+## What the tests below post: a request that is stopped with its site, or kept.
+post_ask : [Keep, Cancel] -> Core.Ask({}, [Refused])
+post_ask = |dispose| Core.make_ask(
+	ServiceRequest(Services.request({ kind: 9, payload: [], handles: [], policy: { dispose, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }, local_refusal: None })),
+	|result| match result {
+		ServiceResult(_) => Ok({})
+		_ => Err(Refused)
+	},
+)
+
+## Run steps on a page whose node 2 posts the next number and whose node 3
+## hides the part that sends. It gives the commands of each step, the numbers
+## whose answers came and the counters.
+posting : [Keep, Cancel], U64, List([Post, Hide, Answer(U64)]) -> { steps : List(List(U8)), log : List(U64), stats : { issued : U64, refused : U64, cancelled : U64, live : U64, waited : U64, dropped : U64, waiting : U64 }, settled : Bool }
+posting = |dispose, max, steps| {
+	store = Core.store_of({}, { log: Core.cell([]), shown: Core.cell(True) }.Core.Cells)
+	cells = store.cells()
+	view = Core.state(
+		{ box: Core.outbox({}), next: 1.U64 },
+		|state| Core.element(
+			"main",
+			[],
+			[
+				Core.element("button", [Core.on("click", state.update(|value| { box: value.box.post(value.next), next: value.next + 1 }))], []),
+				Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.shown.set(False)]))], []),
+				Core.when(
+					cells.shown.signal(),
+					|| Core.on_post(state.signal().map(|value| value.box), |_| [post_ask(dispose)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])),
+					|| Core.text(""),
+				),
+			],
+		),
+	)
+	(clean, _) = Core.take_cmds(Core.mount_store(max, store.initial(), view), [])
+	var $page = clean
+	var $commands = []
+	for step in steps {
+		after = match step {
+			Post => Core.event($page, 2, 0, "")
+			Hide => Core.event($page, 3, 1, "")
+			Answer(id) => Core.result($page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+		}
+		(taken, bytes) = Core.take_cmds(after, [])
+		$page = taken
+		$commands = $commands.append(bytes)
+	}
+	(st, _) = Core.split($page)
+	{ issued, refused, cancelled, live, waited, dropped, waiting, .. } = Core.fx_stats($page)
+	{ steps: $commands, log: (cells.log.get)(st), stats: { issued, refused, cancelled, live, waited, dropped, waiting }, settled: Core.settled($page).is_ok() }
+}
+
+## A post that waits keeps the handles that it names, and not its payload, until
+## the turn that sends it. The app may let go of the file meanwhile.
+expect {
+	ask = |handles| Core.make_ask(ServiceRequest(Services.request({ kind: 9, payload: [1, 2, 3], handles, policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }, local_refusal: None })), |_| Ok({}))
+	served = |tx| serve_waiting(tx)
+	held = |tx| tx.fx.life.waits.entries.values().map(
+		|entry| match entry.held {
+			WithHost({ request: ServiceRequest(sent), .. }) => {
+				{ payload, handles, .. } = Services.request_data(sent)
+				{ payload, tokens: handles.map(|handle| handle.token()) }
+			}
+			_ => { payload: [], tokens: [] }
+		},
+	)
+	fresh = with_life(new_tx([]), |life| { ..life, max: 1 })
+	(first, t1) = fx_admit_progress(fresh, [0], ask([]).sent(), { progress_ms: 0, may_wait: True })
+	(_, t2) = fx_admit_progress(t1, [0], ask([Services.from_box(Box.box(7.U64))]).sent(), { progress_ms: 0, may_wait: True })
+	(_, t3) = fx_admit_progress(t2, [0], ask([]).sent(), { progress_ms: 0, may_wait: True })
+	waiting = served(t3)
+	(_, t4) = life_step(waiting, |life| FxCore.arrive(life, first, Final({ ends: True })))
+	(held(waiting), held(served(t4))) == ([{ payload: [], tokens: [7] }, { payload: [], tokens: [] }], [{ payload: [], tokens: [] }])
+}
+
+## A post that finds no slot goes to the host once, waits, and is sent by its
+## ticket when an answer frees a slot. Every post is answered, in order.
+expect {
+	seen = posting(Keep, 1, [Post, Post, Post, Answer(1), Answer(2), Answer(3)])
+	request = |op, id| put_req([0, op], id, post_ask(Keep).sent(), 0)
+	send = |ticket, id| put_u64(put_u64([0, 35], ticket), id)
+	seen == {
+		steps: [request(32, 1), request(34, 1), request(34, 2), send(1, 2), send(2, 3), []],
+		log: [1, 2, 3],
+		stats: { issued: 3, refused: 0, cancelled: 0, live: 0, waited: 2, dropped: 0, waiting: 0 },
+		settled: True,
+	}
+}
+
+## When the part of the page that posted goes away, a kept request goes on
+## waiting and is answered where a part remains.
+expect {
+	seen = posting(Keep, 1, [Post, Post, Hide, Answer(1), Answer(2)])
+	seen.log == [1, 2] and seen.stats == { issued: 2, refused: 0, cancelled: 0, live: 0, waited: 1, dropped: 0, waiting: 0 } and seen.settled
+}
+
+## A request that isn't kept is dropped, and the host hears of it. The slot
+## that the same turn frees goes to nobody.
+expect {
+	seen = posting(Cancel, 1, [Post, Post, Hide])
+	bytes = seen.steps.last() ?? []
+	seen.log == [] and seen.stats == { issued: 1, refused: 0, cancelled: 1, live: 0, waited: 1, dropped: 1, waiting: 0 } and seen.settled and Str.inspect(bytes).contains("14, 1, 0, 0, 0, 0, 0, 0, 0, 36, 1, 0, 0, 0, 0, 0, 0, 0")
+}
+
+## The first subscription over the limit is refused with a sentence that names
+## its site, and later ones without.
+expect {
+	page = Core.element("main", [], (0.U64).until(4).map(|_| Core.watch(Core.const({}), |_| [test_ask(Subscription)], Core.ignore({}))).fold([], |all, one| all.append(one)))
+	(taken, bytes) = Core.take_cmds(Core.mount_with(2, page), [])
+	text = Str.from_utf8_lossy(bytes)
+	stats = Core.fx_stats(taken)
+	(stats.live, stats.refused) == (2, 2) and text.split_on("subscriptions open").len() == 2 and text.contains("The app has 2 subscriptions open")
 }
 
 ## Composed progress handlers write the same local state in operand order and

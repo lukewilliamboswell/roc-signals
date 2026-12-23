@@ -1141,6 +1141,15 @@ Dom := [].{
 		Environment(U64),
 		ServiceAsk(ServiceAsk),
 		ServiceCommand(ServiceCommand),
+
+		## A posted request without a slot, whose `id` is its ticket, and what
+		## becomes of it: it is sent under a request id, or dropped.
+		ServiceWait(ServiceAsk),
+		ServiceSend({ ticket : U64, id : U64 }),
+		ServiceDrop(U64),
+
+		## A sentence for the app's developer.
+		Notice(Str),
 		Http(U64, Str, Str, List((Str, Str)), Str, U32, HttpOptions, U64),
 		Get(U64, Str),
 		SessionGet(U64, Str),
@@ -1836,8 +1845,8 @@ Dom := [].{
 				}
 				$at = $at + 9
 				$fx = $fx.append(Opportunity({ action, generation }))
-			} else if op == 32 or op == 33 {
-				requested = op == 32
+			} else if op >= 32 and op <= 34 {
+				requested = op != 33
 				id = if (requested) Dom.u64(b, $at) else 0
 				$at = $at + (if (requested) 8 else 0)
 				kind = Dom.byte(b, $at).to_u16() + Dom.byte(b, $at + 1).to_u16().shl_wrap(8)
@@ -1861,7 +1870,17 @@ Dom := [].{
 				}
 				(payload, end) = Dom.raw(b, $at)
 				$at = end
-				$fx = $fx.append(if (requested) ServiceAsk({ id, kind, progress_ms, tokens: $tokens, payload }) else ServiceCommand({ kind, tokens: $tokens, payload }))
+				$fx = $fx.append(if (op == 32) ServiceAsk({ id, kind, progress_ms, tokens: $tokens, payload }) else if (op == 34) ServiceWait({ id, kind, progress_ms, tokens: $tokens, payload }) else ServiceCommand({ kind, tokens: $tokens, payload }))
+			} else if op == 35 {
+				$fx = $fx.append(ServiceSend({ ticket: Dom.u64(b, $at), id: Dom.u64(b, $at + 8) }))
+				$at = $at + 16
+			} else if op == 36 {
+				$fx = $fx.append(ServiceDrop(Dom.u64(b, $at)))
+				$at = $at + 8
+			} else if op == 37 {
+				(text, next) = Dom.str(b, $at)
+				$fx = $fx.append(Notice(text))
+				$at = next
 			} else if op == 25 {
 				on = Dom.byte(b, $at)
 				if on > 1 {

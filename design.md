@@ -1747,8 +1747,12 @@ are all of that kind.
 ### Ids, results and staleness
 
 - Awaited ids are instance-wide, issued in order from 1, and a refused
-  request takes the next one too. `Self` follow-up ids are a separate
-  internal space and never appear on the wire. Neither is reused; what
+  request takes the next one too. A posted request that waits for a slot has a
+  *ticket* and takes its id when it is sent, so ids go up in the order of
+  sending. Its site knows it by the ticket until its answer. `Self` follow-up
+  ids and tickets are a separate internal space. A follow-up's id never
+  appears on the wire, and a ticket does as its number in that space, from 1.
+  None is reused; what
   happens when they run out is in [Boundedness](#boundedness).
 - A result enters by its request's id and becomes one turn, as a DOM event
   does, firing down the owning site's path, where the reaction runs with the issued-for value, followed by
@@ -1792,10 +1796,32 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
 (`maxWorkers`, `maxWorkerBytes`, `maxFileBytes`, `maxOutputBytes`,
 `maxPortBytes`), which caps what any request asks for.
 
-- **In-flight cap.** The in-flight table holds at most 32 awaited requests by
-  default (configurable per program). A request beyond it is not issued: it is
-  refused, counted, and its owner receives a typed `Refused` result in a
-  follow-up turn.
+- **In-flight cap.** The in-flight table holds at most 32 subscriptions and 32
+  other awaited requests by default (one setting per program, for both). The
+  two are counted apart because a subscription can go on for good, and would
+  keep its slot from every other request. A request beyond its cap is not
+  issued: it is refused, counted, and its owner receives a typed `Refused`
+  result in a follow-up turn. Only a request that `on_post` or `on_post_by`
+  sends waits instead (below). The first subscription that is refused at the
+  cap also sends a sentence with its site to the host's log (`NOTICE`).
+- **Posts that wait.** A post stands for something that the user did once, and
+  nothing asks for it again, so it is never refused for a full table. The plan
+  runs in the turn of the post, and each of its requests without a slot joins
+  one queue for the instance, in the order they were issued. At the end of each
+  turn, after what the turn cancelled has left the table, the queue is served
+  once: requests are sent from its front while a slot is free, and the host is
+  then given each new one that still waits (`SERVICE_WAIT`). It holds them
+  until they are sent (`SERVICE_SEND`) or dropped (`SERVICE_DROP`), so each
+  request is encoded once. The engine keeps only the handles that it names, because
+  a host lets go of a file when the instance does, and lets go of them in the
+  turn that sends it. A slot is owed to those that wait: any other request is
+  admitted only while there is a slot for it and for each of them. A request
+  that waits holds its exclusive key, so a second one is answered `Busy`. A
+  subscription never waits. The queue is a dictionary by ticket whose entries
+  name the ones beside them, so joining it, being sent and being dropped are
+  each an expected O(1), and a turn that frees one slot touches one entry. At
+  most 65,536 may wait, far above what a person can cause: one more is a
+  `resource_limit` error naming the site, because only a loop posts so many.
 - **Follow-up depth.** What is bounded is a chain of follow-ups, not their
   number. A follow-up queued by an external turn (a DOM event, an effect
   result, the mount) has depth 1; one queued by a follow-up of depth d has
@@ -1807,7 +1833,8 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
 - **Follow-up breadth.** A loop in which each follow-up queues two or more
   would grow exponentially before it reached depth 64, so one host call runs
   at most 64 follow-up turns of depth 2 or more per in-flight slot, and at
-  least 4096; one more is a `resource_limit` error naming the site. The
+  least 4096 (`max_inflight` slots, though subscriptions have as many again:
+  only refusals and `Self` queue follow-ups); one more is a `resource_limit` error naming the site. The
   follow-ups of depth 1 are not counted. The external turn queued them
   itself, one for each request it issued past the in-flight bound and one
   for each `Self`, and nothing adds to them once that turn has returned, so
@@ -1870,7 +1897,10 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
 ### Disposal and reparenting
 
 An admitted effect belongs to the intent that started it, not to the scope that
-rendered the control:
+rendered the control. One that waits for a slot does so just as one in flight:
+where a request in flight is cancelled below, one that waits is dropped, and
+where one in flight reparents, one that waits does, goes on waiting and is
+answered there.
 
 - **Subscriptions (port subscriptions included), intervals, timers,
   operations on files on the page (reading one into the page, a digest, an
@@ -2007,10 +2037,12 @@ according to whether it has an external effect worth preserving.
 ### Counters
 
 The engine counts `issued`, `delivered`, `stale`, `refused`, `cancelled`
-(stopped by disposal or supersession), `reparented` and `skipped`, and exposes
-the live ids. They are part of the work record (Appendix B, indices 32–39),
+(stopped by disposal or supersession), `reparented`, `skipped`, `waited`
+(posted requests that found no slot) and `dropped` (those given up before they
+were sent), and exposes the live ids and the number that waits now. They are
+part of the work record (Appendix B, indices 32–39 and 59–61),
 so both spec runners read them: specs assert the cumulative ones as the
-`effects_*` metrics; the live gauge is not a metric, and specs assert what is
+`effects_*` metrics; the two gauges are not metrics, and specs assert what is
 outstanding with `expect-pending-effects` and `expect-interval` instead. The
 effect-channel fuzz model asserts all of them exactly after every step.
 `effects_progress` separately counts delivered transfer reports (index 47),
@@ -2021,13 +2053,18 @@ The counters keep one law, true after every host call, when the follow-up
 queue is empty:
 
 - **Every request id is issued or refused.** A request either takes a slot
-  in the in-flight table, with one `SERVICE_FX`, and counts `issued`, or is refused
+  in the in-flight table, with one `SERVICE_FX` or `SERVICE_SEND`, and counts `issued`, or is refused
   without being admitted and counts `refused`: at the in-flight cap, and
   the engine-local refusals (`WorkRefused`, `PortRefused`, a crypto request
   the engine rejects before any work). A refused request takes an id but no
   slot, sends nothing and has its result queued as a follow-up. So the id
   the next request takes is `issued + refused + 1`. A `Self` follow-up
-  takes an id of the follow-up space and counts in neither.
+  takes an id of the follow-up space and counts in neither, and so does a
+  ticket.
+- **Every request that waited still waits, was dropped or was sent.** `waited =
+  waiting + dropped + sent after waiting`, where the last has no counter of its
+  own. One that is dropped was never sent, so it has no `CANCEL` and isn't
+  `cancelled`.
 - **Every issued request is live, cancelled or retired.** `issued = live +
   cancelled + retired`, where `live` is the gauge and *retired* is the
   number of results that took an id out of the table: the final result of
@@ -2062,12 +2099,14 @@ as a stated rule beside that equality, after every call, by the
 effect-channel target's nested-scope model and by `fuzz/fx-core`.
 
 Which of these a request's life decides without a site is one state
-machine, `FxCore`: the id a request takes, whether the cap admits or
-refuses it, which path a result is routed to and whether it retires its
+machine, `FxCore`: the id a request takes, whether the cap admits it, makes it
+wait or refuses it, which of those that wait is sent next, which path a result is routed to and whether it retires its
 id, what giving up an id found (a request in flight, now cancelled, or a
 queued follow-up, now dropped), an adoption, and which follow-up the drain
 runs next at what depth, or that a bound stops it. Each decision is
-returned once, so no caller recomputes it. The typed parts stay with the
+returned once, so no caller recomputes it. A property test in that module holds
+the laws of `waited` and of the next id for every short order of posting,
+answering, giving up and ending a turn. The typed parts stay with the
 sites in `Core`: the issued-for values and readers, the orphans and their
 lowering through retired layers, whether a kind is kept or scoped, the
 `SERVICE_FX` and `CANCEL` bytes, and the crash text of a bound.
@@ -3660,9 +3699,10 @@ bound and a declared behaviour at the bound:
 
 | Resource | Bound | At the bound |
 |---|---|---|
-| Awaited requests in flight | 32 (per-program setting) | Typed `Refused` follow-up |
+| Awaited requests in flight | 32 subscriptions and 32 others (one per-program setting) | Typed `Refused` follow-up; a request of a post waits for a slot |
+| Posted requests that wait for a slot | 65,536; the host holds the bytes of each and its handles, as for one in flight | `resource_limit` poison naming the site |
 | An admitted request kept past its owner, with no timeout (an `Http` or port call with `Unlimited`, a kept job without one) | Its in-flight slot, until its result arrives or the instance is torn down | Nothing retires it: it holds the slot, and its orphan's snapshot, for as long as no result comes |
-| Request ids, issued and refused together | U64, from 1 to 2⁵³ − 1, which a JavaScript number holds exactly, and never reused. `Self` follow-ups count for themselves from 2⁶³, and no host sees their ids | `resource_limit` poison |
+| Request ids, issued and refused together | U64, from 1 to 2⁵³ − 1, which a JavaScript number holds exactly, and never reused. `Self` follow-ups and the tickets of posts that wait count for themselves from 2⁶³. A host sees only the number of a ticket, from 1 | `resource_limit` poison |
 | Follow-up chain depth per host call | 64 | `contract` poison |
 | Follow-up turns of depth 1 per host call | One for each request the external turn issued past the in-flight cap, and one for each `Self` it asked for | All run |
 | Follow-up turns of depth 2 or more per host call | 64 per in-flight slot, at least 4096 | `resource_limit` poison |
@@ -4394,7 +4434,7 @@ metric: soak plateaus assert it.
 | `dirty_source_roots` | What a turn wrote: one for each cell, and one for each layer when its readers are refreshed, whether its site started the pass, joined it or was reached by the walk after it (a layer disposed before then counts none; a `resource` answer that folds to an equal value writes none, and a decision that returns no write counts nothing) |
 | `each_key_hashes` / `each_key_compares` | Keys hashed and full-key comparisons made by keyed reconciliation (lookups and inserts; a key hashed for a lookup is not hashed again to insert it, and a removal uses the stored hash) |
 | `effects_progress` | Delivered transfer reports, including those withheld by `keep_current`, excluding replacements; the request remains in flight and the final-delivery counter is unchanged |
-| `effects_issued`, `effects_delivered`, `effects_stale`, `effects_refused`, `effects_cancelled`, `effects_reparented`, `effects_skipped` | The engine's effect counters (The Effect Channel, "Counters", which states the law they keep): awaited requests issued (one `SERVICE_FX` each); results, subscription messages and follow-ups delivered to a site that holds their id (including withheld keep_current results); stale results, dropped follow-ups and unresolved reference commands; requests refused without being admitted (at the in-flight cap, and the engine-local refusals); requests cancelled (one `CANCEL` each); adoptions of an orphan by a surviving ancestor; and reparented writes skipped because their state was retired |
+| `effects_issued`, `effects_delivered`, `effects_stale`, `effects_refused`, `effects_cancelled`, `effects_reparented`, `effects_skipped`, `effects_waited`, `effects_dropped` | The engine's effect counters (The Effect Channel, "Counters", which states the law they keep): awaited requests issued (one `SERVICE_FX` or `SERVICE_SEND` each); results, subscription messages and follow-ups delivered to a site that holds their id (including withheld keep_current results); stale results, dropped follow-ups and unresolved reference commands; requests refused without being admitted (at the in-flight cap, and the engine-local refusals); requests cancelled (one `CANCEL` each); adoptions of an orphan by a surviving ancestor; reparented writes skipped because their state was retired; and posted requests that waited for a slot, and those given up while they waited |
 | `expect-updates loc n` | The located element's creation plus every later `ATTR`, `HATTR`, `SETTEXT` or `TEXT` that wrote it or a text node directly inside it, and `PROP`/`HPROP` whose row claims an attribute; natively from the oracle, in Chrome from a MutationObserver of the mirrored attributes |
 | `expect-interval ms n` | Live `INTERVAL` subscriptions with period `ms` |
 | `tick-interval ms` | Deliver `Fired(current_clock)` to every live interval with period `ms`; a step with none live fails. `tick-interval-if-active` is a no-op when none is live |
@@ -5836,7 +5876,7 @@ a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **27**. The engine declares it
+This appendix is protocol version **28**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5863,7 +5903,7 @@ roc-lang/roc#12953 workaround (see [Compiler Limitations](#compiler-limitations)
 
 | Symbol | Signature | Meaning |
 |---|---|---|
-| `roc_engine_version` | `() -> u32` | The protocol version (27) |
+| `roc_engine_version` | `() -> u32` | The protocol version (28) |
 | `roc_engine_keys` | `() -> List(U8)` | The program's declaration sections, described under Boot below. An invalid port catalogue is a `contract` crash |
 | `roc_engine_init` | `List(U8) -> { cmds, state, work }` | Mount with the boot bytes |
 | `roc_engine_event` | `Handle, List(U8), List(U8), u32, u32, List(U8) -> { cmds, state, work }` | One turn: state, recycled command buffer, recycled work buffer, node, handler, payload |
@@ -6202,7 +6242,7 @@ that has run, in first-run order, with its run count.
 
 | Index | Counter |
 |---|---|
-| 1–18 | Commands emitted by opcode, except slot 13 counts `SERVICE_FX` (opcode 32) and retired slots 15–17 are reserved |
+| 1–18 | Commands emitted by opcode, except slot 13 counts requests sent (`SERVICE_FX`, opcode 32, and `SERVICE_SEND`, opcode 35) and retired slots 15–17 are reserved |
 | 19 | `set_value`: control values set (`PROP`/`HPROP` for property 1, and `INST` value property holes) |
 | 20 | `set_checked`: the same for `checked` |
 | 21 | Signal reads made to propagate (`derived_calls_into_roc`, defined in [Work assertions](#work-assertions)) |
@@ -6230,8 +6270,10 @@ that has run, in first-run order, with its run count.
 | 55, 56 | `opportunity_delivered`, `opportunity_stale`: valid occurrences and cancelled/old generations |
 | 57 | Readers a pass went over (`readers_tested`, defined in [Work assertions](#work-assertions)) |
 | 58 | `branches_filled`: branches of rows filled in from their template |
+| 59, 60 | `effects_waited`, `effects_dropped`: posted requests that waited for a slot, and those given up while they waited |
+| 61 | Requests that wait for a slot now, a gauge |
 
-Index 0 is unused; the record has 59 entries, indices 0 through 58. The metric
+Index 0 is unused; the record has 62 entries, indices 0 through 61. The metric
 names the spec language accepts map onto these indices (`platform/Scm.roc`, `metric_names`).
 
 ### Event records
@@ -6403,6 +6445,10 @@ command batches and have no header.
 | 31 | `OPPORTUNITY` | `action:u8 generation:u64`, action `0` cancel or `1` request; nonzero monotonic generation, one registration per instance |
 | 32 | `SERVICE_FX` | `id:u64 kind:u16 progress_ms:u32 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
 | 33 | `SERVICE_CMD` | `kind:u16 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
+| 34 | `SERVICE_WAIT` | `ticket:u64`, then the operands of `SERVICE_FX` after its id — a posted request without a slot. The host decodes it, holds it with its handles and doesn't start it |
+| 35 | `SERVICE_SEND` | `ticket:u64 id:u64` — perform the request held under `ticket` as `SERVICE_FX` with `id`. The ticket is done |
+| 36 | `SERVICE_DROP` | `ticket:u64` — forget the request held under `ticket`. It has no answer |
+| 37 | `NOTICE` | `text:str` — a sentence for the app's developer, for the host's log |
 
 The startup cold plan contains the same ordinary construction commands in
 fresh and bind modes. Binding asserts and attaches the whole annotated frame;
@@ -6418,8 +6464,8 @@ MessageChannel task (setTimeout(0) fallback); manual runners hold it until an
 explicit `(run-opportunity)`.
 
 `before = 0` appends to the parent's selected child container. A nonzero
-`before` names a sibling. Service requests, service commands, cancel,
-guard and opportunity are collected during application and performed after
+`before` names a sibling. Service requests, waiting requests, service commands,
+cancel, guard, notice and opportunity are collected during application and performed after
 it. A marked batch performs these effects when the call returns, before its
 deferred DOM update. Reference commands and shown-property work follow the
 DOM. Each class retains stream order. See

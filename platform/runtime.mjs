@@ -33,7 +33,9 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // entries, bounding a one-event-per-turn feedback loop.
 //
 // Effects: the engine emits SERVICE_FX requests with ids, SERVICE_CMD
-// commands and CANCEL commands. The runtime collects them while applying a
+// commands and CANCEL commands. A posted request without a slot comes as
+// SERVICE_WAIT and is held here by its ticket until SERVICE_SEND gives it an
+// id, and is performed then, or SERVICE_DROP forgets it. The runtime collects them while applying a
 // batch and performs them after its DOM changes. A marked transition
 // performs commands naming no node before waiting for its update callback;
 // node commands and shown properties wait until its DOM changes are applied.
@@ -185,7 +187,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // text is never interpreted as absence, including empty or false text.
 
 // The wire protocol version this runtime implements (design.md, Appendix B).
-export const PROTOCOL_VERSION = 27;
+export const PROTOCOL_VERSION = 28;
 
 // Each of the ingress queue's two budgets, and its drain budget (see
 // "Ingress" above).
@@ -814,7 +816,9 @@ function requestId(dv, at) {
   return Number(id);
 }
 
-function readServiceCommand(runtime, reader, requested) {
+// `requested` says whether the operands start with a number and a progress
+// interval. The number is a request id, or a ticket's, which has the same range.
+function readServiceCommand(runtime, reader, requested, wrap = (_, effect) => effect) {
   const { dv, u8 } = reader;
   let at = reader.at;
   const need = size => {
@@ -846,13 +850,30 @@ function readServiceCommand(runtime, reader, requested) {
   // A queued effect can outlive the command buffer. Preflight never retains it.
   const payload = u8.subarray(at, at + length);
   const effect = runtime.decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens, preflight });
-  queueEffect(runtime, reader, effect);
+  queueEffect(runtime, reader, wrap(id, effect));
   return at + length;
 }
 
 const COMMAND_APPLIERS = {
   SERVICE_FX(reader) { return readServiceCommand(this, reader, true); },
   SERVICE_CMD(reader) { return readServiceCommand(this, reader, false); },
+  SERVICE_WAIT(reader) { return readServiceCommand(this, reader, true, (ticket, effect) => ({ op: "wait", ticket, effect })); },
+  SERVICE_SEND(reader) {
+    const { dv, at } = reader;
+    queueEffect(this, reader, { op: "send", ticket: requestId(dv, at), id: requestId(dv, at + 8) });
+    return at + 16;
+  },
+  SERVICE_DROP(reader) {
+    const { dv, at } = reader;
+    queueEffect(this, reader, { op: "drop", ticket: requestId(dv, at) });
+    return at + 8;
+  },
+  NOTICE(reader) {
+    const { dv, u8, at } = reader;
+    const n = dv.getUint32(at, true);
+    queueEffect(this, reader, { op: "notice", text: readStr(u8, at + 4, n) });
+    return at + 4 + n;
+  },
   INST(reader) {
     const { dv, u8 } = reader;
     let at = reader.at;
@@ -3476,6 +3497,8 @@ export class RocEngineRuntime {
     this.fxOut = [];
     // id -> { kind, req, cancel } for every effect this runtime holds.
     this.live = new Map();
+    // ticket -> effect for each posted request that waits for a slot.
+    this.waiting = new Map();
     this.serviceRoutes = new Map();
     // Manual mode: awaited non-subscription requests in issue order.
     this.issued = [];
@@ -4119,6 +4142,7 @@ export class RocEngineRuntime {
     this.clearIngress();
     this.clearStorageFailures();
     this.live.clear();
+    this.waiting.clear();
     this.serviceRoutes.clear();
     this.pushSubs.clear();
     this.stopWorkers();
@@ -4198,6 +4222,7 @@ export class RocEngineRuntime {
     this.templates = [];
     this.clearIngress();
     this.live = new Map();
+    this.waiting = new Map();
     this.serviceRoutes = new Map();
     this.files = new Map();
     this.keys = new Map();
@@ -6081,6 +6106,14 @@ export class RocEngineRuntime {
     return this.scrollLog.at(BigInt(ordinal));
   }
 
+  // The posted request that `ticket` names, which stops waiting.
+  stopWaiting(ticket) {
+    const effect = this.waiting.get(ticket);
+    if (!effect) throw new ContractFault(`contract: no request waits under ticket ${ticket}`);
+    this.waiting.delete(ticket);
+    return effect;
+  }
+
   perform(fx) {
     const w = this.win;
     if (fx.serviceKind !== undefined) this.serviceRoutes.set(fx.id, fx.serviceKind);
@@ -6094,6 +6127,19 @@ export class RocEngineRuntime {
         } else this.runFileService(fx, entry);
         return;
       }
+      case "wait":
+        if (this.waiting.has(fx.ticket)) throw new ContractFault(`contract: ticket ${fx.ticket} already waits`);
+        this.waiting.set(fx.ticket, fx.effect);
+        return;
+      case "send":
+        this.perform({ ...this.stopWaiting(fx.ticket), id: fx.id });
+        return;
+      case "drop":
+        this.stopWaiting(fx.ticket);
+        return;
+      case "notice":
+        console.warn(`roc engine: ${fx.text}`);
+        return;
       case "opportunity":
         this.requestOpportunity(fx.action, fx.generation);
         return;

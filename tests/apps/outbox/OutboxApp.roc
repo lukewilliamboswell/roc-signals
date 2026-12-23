@@ -12,6 +12,7 @@ import pf.Html
 ## - "Send twice" posts twice in one turn, a contract error the browser
 ##   contract test (`tests/browser/outbox-browser.mjs`) observes; a native
 ##   spec cannot, since the spec runner shares the page's process.
+## - Two requests may be in flight, so a third waits.
 ## - "Send both" posts one list of two notes, the way to send several
 ##   things in one turn.
 OutboxApp := [].{
@@ -81,7 +82,7 @@ OutboxApp := [].{
 	)
 
 	program : Engine.Program
-	program = Engine.program(|| Engine.state(OutboxApp.initial, OutboxApp.view))
+	program = Engine.program_boot({ storage_keys: [], max_inflight: 2 }, |_| Engine.state(OutboxApp.initial, OutboxApp.view))
 }
 
 ## A post is never equal to the outbox before it, even with an equal item,
