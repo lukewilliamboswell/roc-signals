@@ -24,11 +24,15 @@ import star.Star
 ## which rows are selected, the two numbers, the answer to the gesture and the
 ## row it opened. An app that lets at most three rows be selected is checked
 ## on the same page.
+##
+## A session with no event is the directed one: short sessions whose results
+## are written out, one for each rule (`sessions`), two lists on one table, an
+## app that bars what is selected, and gestures made in an old order.
 
 Row : { name : U64, heading : Bool }
 
 ## A step takes a row by its key or, as `at`, by its place in the list.
-Op : [Gesture([Only, Toggle, ToggleAlone, ToggleFocus, Extend, Everything, Nothing]), Open([AtPlace, AtFocus]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Turn, Rename, Move, Query]
+Op : [Gesture([Only, Toggle, ToggleAlone, ToggleFocus, Extend, Everything, Nothing]), Open([AtPlace, AtFocus]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Refresh, SetAgain, Turn, Rename, Move, Query]
 
 Event : { kind : U8, a : U64, b : U64 }
 
@@ -51,7 +55,7 @@ op_of = |{ kind, a, b }| match kind % 24 {
 	16 => if (b % 2 == 0) Choose(Add) else Choose(Remove)
 	17 => Insert
 	18 => Delete
-	19 => Return
+	19 => if (b % 3 == 0) Refresh else if (b % 3 == 1) SetAgain else Return
 	20 => Turn
 	21 => Rename
 	22 => Move
@@ -67,10 +71,10 @@ hides = |query| |key, _| query == 0 or key % (query + 1) != 0
 ## `stands` says that nothing but gestures has changed the selection since the
 ## anchor and the focus were set. A range then goes on from the one before:
 ## a heading in it that an edit made an ordinary row stays unselected.
-Model : { chosen : List(U64), anchor : Try(U64, [None]), focus : Try({ key : U64, serial : U64, place : U64, picked : Bool }, [None]), order : U64, stands : Bool }
+Model : { chosen : List(U64), anchor : Try(U64, [None]), focus : Try({ key : U64, place : U64, picked : Bool }, [None]), order : U64, stands : Bool }
 
 ## What a list shows: its keys in order, and which can't be selected.
-Shown : { keys : List(U64), headings : List(U64), serial : (U64 -> Try(U64, [Missing])) }
+Shown : { keys : List(U64), headings : List(U64) }
 
 place_in : List(U64), U64 -> Try(U64, [NotFound])
 place_in = |keys, key| keys.find_first_index(|other| other == key)
@@ -113,11 +117,8 @@ last_block = |shown, chosen| {
 key_at : Shown, U64 -> U64
 key_at = |{ keys, .. }, place| keys.get(place) ?? crash "selection-gestures: no row at ${place.to_str()}"
 
-focus_at : Shown, U64, Bool -> Try({ key : U64, serial : U64, place : U64, picked : Bool }, [None])
-focus_at = |shown, place, picked| {
-	key = key_at(shown, place)
-	Ok({ key, serial: (shown.serial)(key) ?? crash "selection-gestures: a shown key without a serial", place, picked })
-}
+focus_at : Shown, U64, Bool -> Try({ key : U64, place : U64, picked : Bool }, [None])
+focus_at = |shown, place, picked| Ok({ key: key_at(shown, place), place, picked })
 
 extend_to : Model, Shown, U64, U64 -> { model : Model, place : [At(U64), NoPlace] }
 extend_to = |model, shown, order, place| {
@@ -172,9 +173,10 @@ step_from = |model, shown, order, extend| {
 	block_or = |otherwise| last_block(shown, model.chosen).map_ok(|{ last, .. }| Row(last)) ?? otherwise
 	match model.focus {
 		Err(None) => block_or(Edge)
-		Ok({ key, serial, place, picked }) => {
-			now = if ((shown.serial)(key) == Ok(serial)) place_in(shown.keys, key) else Err(NotFound)
-			match now {
+		# The user knows a row by what it says, so a row that the app set again
+		# is the same row, and one that is gone leaves its place.
+		Ok({ key, place, picked }) => {
+			match place_in(shown.keys, key) {
 				Err(_) => if (extend) block_or(Gap(place)) else Gap(place)
 				Ok(at) => if shown.headings.contains(key) {
 					Gap(at)
@@ -196,12 +198,15 @@ gestured = |model, gesture, shown, order| {
 	can = |place| place < shown.keys.len() and !shown.headings.contains(key_at(shown, place))
 	match gesture {
 		Nothing => { model: { chosen: [], anchor: Err(None), focus: Err(None), order, stands: True }, place: NoPlace }
-		Everything => { model: { ..model, stands: False, chosen: model.chosen.drop_if(|key| shown.keys.contains(key)).concat(shown.keys.drop_if(|key| shown.headings.contains(key))) }, place: NoPlace }
+		Everything => {
+			chosen = model.chosen.drop_if(|key| shown.keys.contains(key)).concat(shown.keys.drop_if(|key| shown.headings.contains(key)))
+			{ model: { ..model, stands: model.stands and chosen.len() == model.chosen.len(), chosen }, place: NoPlace }
+		}
 		Activate(Focus) => still
 		Only(place) | Activate(At(place)) => if (can(place)) only_at(model, shown, order, place) else still
 		ToggleFocus => {
 			at_focus = match model.focus {
-				Ok({ key, serial, picked, .. }) if (shown.serial)(key) == Ok(serial) and (!picked or model.chosen.contains(key)) => place_in(shown.keys, key).map_err(|_| None)
+				Ok({ key, picked, .. }) if (!picked or model.chosen.contains(key)) => place_in(shown.keys, key).map_err(|_| None)
 				_ => Err(None)
 			}
 			place = match at_focus {
@@ -250,7 +255,8 @@ Kind(tb, vw) : {
 	rows_of : (tb -> Table(U64, Row)),
 	begin : (tb -> tb),
 	close : (tb -> tb),
-	write : (tb, [Insert(U64), Delete(U64), Return(U64), Turn(U64), Rename(U64, U64), Move(U64, U64)] -> tb),
+	start : (List({ key : U64, row : Row }) -> { table : tb, view : vw }),
+	write : (tb, Change -> tb),
 	follow : (vw, tb, [Same, New(U64)] -> { view : vw, moved : Bool }),
 	keys : (vw, tb -> List(U64)),
 }
@@ -260,6 +266,10 @@ window = { start: 0, count: 5 }
 
 sorted : Kind(Table(U64, Row), View.View(U64, Row, U64))
 sorted = {
+	start: |rows| {
+		table = TableCore.with_id(TableCore.watch(by_key(rows)), 1)
+		{ table, view: View.build(table, { query: { keep: hides(0), sort: |_, row| row.name }, window, limit: 4, site: "gestures" }) }
+	},
 	list: |view, table| Sorted(view, table),
 	rows_of: |table| table,
 	begin: |table| TableCore.begin_changes(table),
@@ -271,6 +281,8 @@ sorted = {
 			Ok(row) => table.remove(key).insert(key, row)
 			Err(_) => table
 		}
+		Refresh(key) => table.replace_all(by_key(refreshed(in_key_order(table.to_list()), key)))
+		SetAgain => table.replace_all(by_key(in_key_order(table.to_list())))
 		Turn(key) => table.update(key, |row| { ..row, heading: !row.heading })
 		Rename(key, name) | Move(key, name) => table.update(key, |row| { ..row, name: name % 7 })
 	},
@@ -287,6 +299,10 @@ sorted = {
 
 ordered : Kind(OrderedTable(U64, Row), OrderedView.OrderedView(U64, Row))
 ordered = {
+	start: |rows| {
+		table = OrderedTableCore.with_id(OrderedTableCore.watch(OrderedTableCore.from_list_limit(rows, 4) ?? OrderedTable.empty({})), 2)
+		{ table, view: OrderedView.build(table, { filter: Every, window, limit: 4, site: "gestures" }).view }
+	},
 	list: |view, table| Placed(view, table),
 	rows_of: |table| OrderedTableCore.rows_of(table),
 	begin: |table| OrderedTableCore.begin_changes(table),
@@ -298,6 +314,8 @@ ordered = {
 			Ok(row) => table.remove(key).insert_at(key, row, First)
 			Err(_) => table
 		}
+		Refresh(key) => table.replace_all(OrderedTable.from_list(refreshed(table.to_list(), key)) ?? OrderedTable.empty({}))
+		SetAgain => table.replace_all(OrderedTable.from_list(table.to_list()) ?? OrderedTable.empty({}))
 		Turn(key) => table.update(key, |row| { ..row, heading: !row.heading })
 		Rename(key, name) => table.update(key, |row| { ..row, name: name % 7 })
 		Move(key, other) => table.move(key, if (other % 3 == 0) First else if (other % 3 == 1) Last else After(other))
@@ -313,6 +331,16 @@ ordered = {
 	keys: |view, table| view.keys(table),
 }
 
+## The rows of a table set again: one more at the top, or one less.
+refreshed : List({ key : U64, row : Row }), U64 -> List({ key : U64, row : Row })
+refreshed = |rows, key| if (rows.any(|{ key: held, .. }| held == key)) rows.drop_if(|{ key: held, .. }| held == key) else [{ key, row: { name: 0, heading: False } }].concat(rows)
+
+in_key_order : List({ key : U64, row : Row }) -> List({ key : U64, row : Row })
+in_key_order = |rows| rows.sort_with(|a, b| a.key.order_relative_to(b.key))
+
+by_key : List({ key : U64, row : Row }) -> Table(U64, Row)
+by_key = |rows| Table.from_list(rows) ?? Table.empty({})
+
 start_rows : List({ key : U64, row : Row })
 start_rows = (0.U64).until(12).fold([], |out, key| out.append({ key, row: { name: key % 7, heading: key % 6 == 5 } }))
 
@@ -320,7 +348,7 @@ shown_of : Kind(tb, vw), tb, vw -> Shown
 shown_of = |kind, table, view| {
 	rows = (kind.rows_of)(table)
 	keys = (kind.keys)(view, table)
-	{ keys, headings: rows.to_list().keep_if(|{ row, .. }| row.heading).map(|{ key, .. }| key), serial: |key| TableCore.serial_of(rows, key) }
+	{ keys, headings: rows.to_list().keep_if(|{ row, .. }| row.heading).map(|{ key, .. }| key) }
 }
 
 agree : Kind(tb, vw), List_(tb, vw), Str -> {}
@@ -348,9 +376,14 @@ chosen_after = |left, asked, can| asked.fold(
 	},
 )
 
+## What the app does to its rows. `Refresh` sets the whole table again, with
+## a row more at its top, or without that row if it is there. `SetAgain` sets
+## the same rows.
+Change : [Insert(U64), Delete(U64), Return(U64), Refresh(U64), SetAgain, Turn(U64), Rename(U64, U64), Move(U64, U64)]
+
 ## What an event does: a gesture, the app's own choice of rows, a write, or
 ## another query.
-Act : [Send(Gestures.Gesture), Ask(SelectionCore.Ask(U64)), Write([Insert(U64), Delete(U64), Return(U64), Turn(U64), Rename(U64, U64), Move(U64, U64)]), Query(U64)]
+Act : [Send(Gestures.Gesture), Ask(SelectionCore.Ask(U64)), Write(Change), Query(U64)]
 
 act_of : Event, U64 -> Act
 act_of = |event, shown| {
@@ -375,6 +408,8 @@ act_of = |event, shown| {
 		Insert => Write(Insert(key))
 		Delete => Write(Delete(key))
 		Return => Write(Return(key))
+		Refresh => Write(Refresh(key))
+		SetAgain => Write(SetAgain)
 		Turn => Write(Turn(key))
 		Rename => Write(Rename(key, other))
 		Move => Write(Move(key, other))
@@ -386,8 +421,7 @@ step : Kind(tb, vw), List_(tb, vw), Act -> { list : List_(tb, vw), did : [Did({ 
 step = |kind, list, act| {
 	{ table, view, order, query, picks, model } = list
 	gesture = |wanted| {
-		where_ = { list: [3, 1], order }
-		{ picks: after, place, opens } = Gestures.apply(picks, wanted, where_, (kind.list)(view, table), selectable)
+		{ picks: after, place, opens } = Gestures.apply(picks, wanted, { list: [3, 1], order, saw: order }, (kind.list)(view, table), selectable) ?? crash "selection-gestures: a gesture in the present order is refused"
 		expected = gestured(model, wanted, shown_of(kind, table, view), order)
 		opened = opened_by(model, wanted, shown_of(kind, table, view))
 		if opens != opened {
@@ -409,6 +443,7 @@ step = |kind, list, act| {
 		# A row taken out and put back is another row to the selection.
 		back = match act {
 			Write(Return(key)) => model.chosen.contains(key)
+			Write(Refresh(_)) | Write(SetAgain) => !model.chosen.is_empty()
 			_ => False
 		}
 		next = { table: closed, view: followed.view, order: if (followed.moved) order + 1 else order, query: next_query, picks: settled, model: { ..model, chosen, stands: model.stands and asked.is_empty() and chosen.len() == model.chosen.len() and !back } }
@@ -436,10 +471,11 @@ store = Engine.store(
 		query: Engine.cell(0.U64),
 		most: Engine.cell(1000.U64),
 		opened: Engine.cell(""),
+		changes: Engine.cell(0.U64),
 	}.Engine.Cells,
 )
 
-cells : { sorted : Engine.SelectableTable(_, U64, Row), ordered : Engine.SelectableOrderedTable(_, U64, Row), query : Engine.Cell(_, U64), most : Engine.Cell(_, U64), opened : Engine.Cell(_, Str) }
+cells : { sorted : Engine.SelectableTable(_, U64, Row), ordered : Engine.SelectableOrderedTable(_, U64, Row), query : Engine.Cell(_, U64), most : Engine.Cell(_, U64), opened : Engine.Cell(_, Str), changes : Engine.Cell(_, U64) }
 cells = store.cells()
 
 ## An act of the app as the control's text, and back into writes: a code and
@@ -458,6 +494,8 @@ coded = |act| {
 		Write(Turn(key)) => (6, key, 0)
 		Write(Rename(key, name)) => (7, key, name)
 		Write(Move(key, other)) => (8, key, other)
+		Write(Refresh(key)) => (12, key, 0)
+		Write(SetAgain) => (13, 0, 0)
 		Query(query) => (9.U64, query, 0.U64)
 	}
 	"${code.to_str()} ${a.to_str()} ${b.to_str()}"
@@ -504,6 +542,10 @@ decided = |which, text| match (numbers_of(text), which) {
 	([8, key, other], OfOrdered) => [cells.ordered.rows.update(|t| t.move(key, if (other % 3 == 0) First else if (other % 3 == 1) Last else After(other)))]
 	([9, query, _], _) => [cells.query.set(query)]
 	([10, most, _], _) => [cells.most.set(most)]
+	([12, key, _], OfSorted) => [cells.sorted.rows.update(|t| t.replace_all(Engine.Table.from_list(refreshed(in_key_order(t.to_list()), key)) ?? Engine.Table.empty({})))]
+	([12, key, _], OfOrdered) => [cells.ordered.rows.update(|t| t.replace_all(Engine.OrderedTable.from_list(refreshed(t.to_list(), key)) ?? Engine.OrderedTable.empty({})))]
+	([13, _, _], OfSorted) => [cells.sorted.rows.update(|t| t.replace_all(Engine.Table.from_list(in_key_order(t.to_list())) ?? Engine.Table.empty({})))]
+	([13, _, _], OfOrdered) => [cells.ordered.rows.update(|t| t.replace_all(Engine.OrderedTable.from_list(t.to_list()) ?? Engine.OrderedTable.empty({})))]
 	_ => crash "selection-gestures: ${text} says nothing"
 }
 
@@ -560,14 +602,17 @@ page = |which| {
 		read: read_sent,
 	}
 	opens = Runs(Engine.handle(|key| [cells.opened.update(|before| "${before} ${key.to_str()}")]))
-	# At most so many rows: the first ones by key.
+	# The app counts the times it hears of a change. It allows at most so many
+	# rows, the first ones by key, and if it allows none it makes the rows
+	# that are chosen headings.
+	heard = [cells.changes.update(|n| n + 1)]
 	limited = |chosen, most| if (chosen.len_with_hidden() <= most) Err(Fits) else Ok(chosen.keys_with_hidden().sort_with(|a, b| a.order_relative_to(b)).take_first(most))
-	changes = |selection| Runs(
+	changes = |selection, bar| Runs(
 		Engine.handle_by(
 			cells.most.signal(),
-			|most, chosen| match limited(chosen, most) {
-				Ok(keys) => [selection.select(keys)]
-				Err(Fits) => []
+			|most, chosen| if (most == 0) heard.concat([bar(chosen.keys_with_hidden())]) else match limited(chosen, most) {
+				Ok(keys) => heard.concat([selection.select(keys)])
+				Err(Fits) => heard
 			},
 		),
 	)
@@ -577,7 +622,7 @@ page = |which| {
 			[
 				Engine.selected_in(cells.sorted, view, |{ count, .. }| label("shown", count)),
 				label("all", cells.sorted.selection.len_with_hidden()),
-				Engine.element("ul", [Engine.test_id("list")], [Engine.table_view(cells.sorted.rows, { query, plan: view.plan, window: all, ranges: Selecting(Engine.row_gestures(cells.sorted, { event: props.event, order: props.order, answer: props.answer, read: props.read, on_change: changes(cells.sorted.selection), on_activate: opens })) }, row_view(cells.sorted.selection.rows()))]),
+				Engine.element("ul", [Engine.test_id("list")], [Engine.table_view(cells.sorted.rows, { query, plan: view.plan, window: all, ranges: Selecting(Engine.row_gestures(cells.sorted, { event: props.event, order: props.order, answer: props.answer, read: props.read, on_change: changes(cells.sorted.selection, |keys| cells.sorted.rows.update(|t| keys.fold(t, |held, key| held.update(key, turned)))), on_activate: opens })) }, row_view(cells.sorted.selection.rows()))]),
 			]
 		}
 		OfOrdered => {
@@ -585,7 +630,7 @@ page = |which| {
 			[
 				Engine.selected_in_ordered(cells.ordered, view, |{ count, .. }| label("shown", count)),
 				label("all", cells.ordered.selection.len_with_hidden()),
-				Engine.element("ul", [Engine.test_id("list")], [Engine.ordered_view_where(cells.ordered.rows, { query, keep: hides, window: all, ranges: Selecting(Engine.row_gestures(cells.ordered, { event: props.event, order: props.order, answer: props.answer, read: props.read, on_change: changes(cells.ordered.selection), on_activate: opens })) }, row_view(cells.ordered.selection.rows()))]),
+				Engine.element("ul", [Engine.test_id("list")], [Engine.ordered_view_where(cells.ordered.rows, { query, keep: hides, window: all, ranges: Selecting(Engine.row_gestures(cells.ordered, { event: props.event, order: props.order, answer: props.answer, read: props.read, on_change: changes(cells.ordered.selection, |keys| cells.ordered.rows.update(|t| keys.fold(t, |held, key| held.update(key, turned)))), on_activate: opens })) }, row_view(cells.ordered.selection.rows()))]),
 			]
 		}
 	}
@@ -595,6 +640,7 @@ page = |which| {
 		[
 			Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(|text| decided(which, text)))], []),
 			Engine.element("p", [Engine.test_id("opened"), Engine.attr_s("title", cells.opened.signal())], []),
+			label("changes", cells.changes.signal()),
 		].concat(body),
 	)
 }
@@ -607,9 +653,10 @@ node_of = |dom, id| Dom.by_attr(dom, "data-testid", id) ?? crash "selection-gest
 text_of : Dom.Model, Str, Str -> Str
 text_of = |dom, id, name| Dom.attr_of(Dom.node(dom, node_of(dom, id)), name)
 
-open_page : [OfSorted, OfOrdered] -> Page(_)
-open_page = |which| {
-	program = Engine.program_store({ max_inflight: 8 }, || store, || page(which))
+open_page : [OfSorted, OfOrdered], List({ key : U64, row : Row }) -> Page(_)
+open_page = |which, rows| {
+	started = store.with_initial(cells.sorted.rows, Engine.Table.from_list(rows) ?? Engine.Table.empty({})).with_initial(cells.ordered.rows, Engine.OrderedTable.from_list(rows) ?? Engine.OrderedTable.empty({}))
+	program = Engine.program_store({ max_inflight: 8 }, || started, || page(which))
 	(eng, cmds, _) = (Core.driver(program).init)([])
 	{ eng, dom: Dom.apply(Dom.new({}), cmds), sent: 0 }
 }
@@ -664,58 +711,182 @@ mark! = |tally| {
 	}
 }
 
-run_list : Kind(tb, vw), [OfSorted, OfOrdered], tb, vw, List(Event), Tally -> Tally
-run_list = |kind, which, table, view, events, before| {
-	begun = { table, view, order: 1, query: 0, picks: SelectionCore.Picks.none((kind.rows_of)(table)), model: { chosen: [], anchor: Err(None), focus: Err(None), order: 0, stands: True } }
-	var $list = begun
-	var $page = open_page(which)
-	var $answer = ""
-	var $opened = ""
-	var $tally = before
+## One list and its page, and what the page must show beside the rows.
+Session(tb, vw, st) : { list : List_(tb, vw), page : Page(st), answer : Str, opened : Str, changes : U64, tally : Tally }
+
+opened_on : Kind(tb, vw), [OfSorted, OfOrdered], List({ key : U64, row : Row }), Tally -> Session(tb, vw, _)
+opened_on = |kind, which, rows, tally| {
+	{ table, view } = (kind.start)(rows)
+	list = { table, view, order: 1, query: 0, picks: SelectionCore.Picks.none((kind.rows_of)(table)), model: { chosen: [], anchor: Err(None), focus: Err(None), order: 0, stands: True } }
+	{ list, page: open_page(which, rows), answer: "", opened: "", changes: 0, tally }
+}
+
+## One act, on the list and on its page, which must then show the same.
+does : Kind(tb, vw), Session(tb, vw, st), Act -> Session(tb, vw, st)
+does = |kind, before, act| {
+	{ list, did } = step(kind, before.list, act)
+	page_after = played(before.page, act)
+	was = before.list.model.chosen
+	now = list.model.chosen
+	tally = { ..before.tally, most: U64.max(before.tally.most, now.len()) }
+	after = match did {
+		NoGesture => {
+			lost = match act {
+				Write(_) if now.len() < was.len() => 1
+				_ => 0
+			}
+			{ ..before, list, page: page_after, tally: { ..tally, lost: tally.lost + lost } }
+		}
+		Did({ place, opens }) => {
+			list,
+			page: page_after,
+			answer: match place {
+				At(at) => "${page_after.sent.to_str()} ${at.to_str()}"
+				NoPlace => page_after.sent.to_str()
+			},
+			opened: match opens {
+				Row(key) => "${before.opened} ${key.to_str()}"
+				NoRow => before.opened
+			},
+			# The app hears of a gesture only if it changed the chosen rows.
+			changes: if (now.len() != was.len() or now.any(|key| !was.contains(key))) before.changes + 1 else before.changes,
+			tally: { ..tally, gestures: tally.gestures + 1, opened: tally.opened + (if (opens == NoRow) 0 else 1) },
+		}
+	}
+	keys = (kind.keys)(list.view, list.table)
+	chosen = keys.keep_if(|key| now.contains(key))
+	dom = page_after.dom
+	got = (drawn(dom), text_of(dom, "shown", "title"), text_of(dom, "all", "title"), (text_of(dom, "list", "data-answer"), text_of(dom, "opened", "title"), text_of(dom, "changes", "title")))
+	wanted = ({ rows: keys, chosen }, chosen.len().to_str(), now.len().to_str(), (after.answer, after.opened, after.changes.to_str()))
+	if got != wanted {
+		crash "selection-gestures: after ${Str.inspect(act)} the page shows ${Str.inspect(got)}, and the rules give ${Str.inspect(wanted)}"
+	}
+	after
+}
+
+run_list : Kind(tb, vw), [OfSorted, OfOrdered], List(Event), Tally -> Tally
+run_list = |kind, which, events, before| {
+	var $session = opened_on(kind, which, start_rows, before)
 	for event in events {
-		act = act_of(event, (kind.keys)($list.view, $list.table).len())
-		{ list, did } = step(kind, $list, act)
-		$page = played($page, act)
-		match did {
-			NoGesture => {
-				lost = match act {
-					Write(_) if list.model.chosen.len() < $list.model.chosen.len() => 1
-					_ => 0
-				}
-				$tally = { ..$tally, lost: $tally.lost + lost }
-			}
-			Did({ place, opens }) => {
-				$tally = { ..$tally, gestures: $tally.gestures + 1, opened: $tally.opened + (if (opens == NoRow) 0 else 1) }
-				$answer = match place {
-					At(at) => "${$page.sent.to_str()} ${at.to_str()}"
-					NoPlace => $page.sent.to_str()
-				}
-				$opened = match opens {
-					Row(key) => "${$opened} ${key.to_str()}"
-					NoRow => $opened
-				}
-			}
-		}
-		keys = (kind.keys)(list.view, list.table)
-		chosen = keys.keep_if(|key| list.model.chosen.contains(key))
-		dom = $page.dom
-		got = (drawn(dom), text_of(dom, "shown", "title"), text_of(dom, "all", "title"), text_of(dom, "list", "data-answer"), text_of(dom, "opened", "title"))
-		wanted = ({ rows: keys, chosen }, chosen.len().to_str(), list.model.chosen.len().to_str(), $answer, $opened)
-		if got != wanted {
-			crash "selection-gestures: after ${Str.inspect(act)} the page shows ${Str.inspect(got)}, and the rules give ${Str.inspect(wanted)}"
-		}
-		$tally = { ..$tally, most: U64.max($tally.most, list.model.chosen.len()) }
-		$list = list
+		{ view, table, .. } = $session.list
+		$session = does(kind, $session, act_of(event, (kind.keys)(view, table).len()))
 	}
 	limited(which)
-	$tally
+	$session.tally
+}
+
+## `count` rows whose places are their keys. Those from `from` on, `headings`
+## of them, can't be selected.
+numbered : U64, { from : U64, headings : U64 } -> List({ key : U64, row : Row })
+numbered = |count, { from, headings }| (0.U64).until(count).fold([], |out, key| out.append({ key, row: { name: key, heading: key >= from and key < from + headings } }))
+
+no_headings : { from : U64, headings : U64 }
+no_headings = { from: 0, headings: 0 }
+
+go : I64 -> Act
+go = |by| Send(Step({ by, extend: False }))
+
+stretch : I64 -> Act
+stretch = |by| Send(Step({ by, extend: True }))
+
+from_to : U64, U64 -> List(U64)
+from_to = |first, last| first.until(last + 1).fold([], |out, key| out.append(key))
+
+## Short sessions, each with the rows that a person expects to be selected at
+## its end, written out rather than taken from the model. Each fails if one
+## rule is left out, which its name says.
+sessions : List({ name : Str, rows : List({ key : U64, row : Row }), acts : List(Act), chosen : List(U64) })
+sessions = {
+	short = numbered(12, no_headings)
+	long = numbered(60, no_headings)
+	[
+		{ name: "down from a row that was set again below a new one", rows: short, acts: [Send(Only(2)), Write(Refresh(50)), go(1)], chosen: [3] },
+		{ name: "up from a row that was set again", rows: short, acts: [Send(Only(2)), Write(SetAgain), go(-1)], chosen: [1] },
+		{ name: "a range over rows that were set again", rows: short, acts: [Send(Only(2)), Send(Extend(4)), Write(SetAgain), stretch(1)], chosen: from_to(2, 5) },
+		{ name: "down from where a row was", rows: short, acts: [Send(Only(4)), Write(Refresh(4)), go(1)], chosen: [5] },
+		{ name: "the focus toggles a row that was set again", rows: short, acts: [Send(Only(6)), Send(Toggle(2)), Write(SetAgain), Send(ToggleFocus)], chosen: [6] },
+		{ name: "a range takes the block below its anchor", rows: short, acts: [Send(Only(3)), Send(Toggle(4)), Send(Extend(5))], chosen: [4, 5] },
+		{ name: "a range takes the block above its anchor", rows: short, acts: [Send(Only(5)), Send(Toggle(4)), Send(Extend(3))], chosen: [3, 4] },
+		{ name: "a range takes the block at its new end", rows: short, acts: [Send(Only(6)), Send(Toggle(7)), Send(Toggle(2)), Send(Extend(6))], chosen: from_to(2, 6) },
+		{ name: "a range takes the block at its new end, upward", rows: short, acts: [Send(Only(2)), Send(Toggle(3)), Send(Toggle(7)), Send(Extend(3))], chosen: from_to(3, 7) },
+		{ name: "a range beside a row that the app chose", rows: short, acts: [Send(Only(5)), Ask(Add([4])), Send(Extend(6))], chosen: [5, 6] },
+		{ name: "a range over a row that the app let go", rows: short, acts: [Send(Only(2)), Send(Extend(5)), Ask(Remove([4])), Send(Extend(6))], chosen: from_to(2, 6) },
+		{ name: "a range after its end is gone", rows: short, acts: [Send(Only(6)), Send(Toggle(2)), Write(Delete(2)), stretch(1)], chosen: [6, 7] },
+		{ name: "a range ends beside a chosen row and goes back", rows: short, acts: [Send(Toggle(6)), Send(Toggle(2)), Send(Extend(5)), Send(Extend(4))], chosen: from_to(2, 4) },
+		{ name: "a range beside a row that became a heading", rows: short, acts: [Send(Toggle(6)), Send(Toggle(2)), Send(Extend(4)), Send(Extend(3)), Write(Turn(5)), Send(Extend(4)), Send(Extend(3))], chosen: [2, 3] },
+		{ name: "a range goes on past a heading that became a row", rows: numbered(12, { from: 2, headings: 1 }), acts: [Send(Only(0)), Send(Extend(4)), Write(Turn(2)), Send(Extend(5))], chosen: [0, 1, 3, 4, 5] },
+		{ name: "a range in a list that has another order", rows: short, acts: [Send(Only(6)), Write(Refresh(50)), Send(Extend(5))], chosen: from_to(4, 6) },
+		{ name: "Return opens no hidden row", rows: short, acts: [Send(Only(4)), Query(1), Send(Activate(Focus))], chosen: [4] },
+		{ name: "a long block below the anchor", rows: long, acts: [Send(Only(5)), Send(Extend(45)), Send(Toggle(46)), Send(Extend(47))], chosen: [46, 47] },
+		{ name: "a long block above the anchor", rows: long, acts: [Send(Only(15)), Send(Extend(55)), Send(Toggle(14)), Send(Extend(13))], chosen: [13, 14] },
+		{ name: "a long step down", rows: long, acts: [Send(Only(5)), go(30)], chosen: [35] },
+		{ name: "a long step up", rows: long, acts: [Send(Only(55)), go(-30)], chosen: [25] },
+		{ name: "down past many headings", rows: numbered(60, { from: 6, headings: 40 }), acts: [Send(Only(5)), go(1)], chosen: [46] },
+		{ name: "up past many headings", rows: numbered(60, { from: 6, headings: 40 }), acts: [Send(Only(46)), go(-1)], chosen: [5] },
+		{ name: "many rows, and a new order", rows: long, acts: [Send(Only(5)), Send(Extend(45)), Write(Refresh(99)), stretch(1), stretch(-3)], chosen: from_to(5, 43) },
+		{ name: "nothing, twice, and everything, twice", rows: short, acts: [Send(Nothing), Send(Everything), Send(Everything), Send(Nothing), Send(Nothing)], chosen: [] },
+		{ name: "a range over the rows that are chosen already", rows: short, acts: [Send(Only(3)), Send(Extend(5)), Ask(Add([5])), Send(Extend(5))], chosen: from_to(3, 5) },
+	]
+}
+
+directed : Kind(tb, vw), [OfSorted, OfOrdered] -> {}
+directed = |kind, which| for { name, rows, acts, chosen } in sessions {
+	{ list, .. } = acts.fold(opened_on(kind, which, rows, no_tally), |session, act| does(kind, session, act))
+	got = list.model.chosen.sort_with(|a, b| a.order_relative_to(b))
+	if got != chosen {
+		crash "selection-gestures: ${name}: selected are ${Str.inspect(got)}, and a person expects ${Str.inspect(chosen)}"
+	}
+}
+
+## Two lists of one table share its selection. Each has its own ends: the one
+## that the user comes to starts from the last block it shows, whichever row
+## the user went to in the other.
+two_lists : Kind(tb, vw) -> {}
+two_lists = |kind| {
+	{ table, view } = (kind.start)(numbered(12, no_headings))
+	rows = (kind.rows_of)(table)
+	in_list = |picks, name, gesture| Gestures.apply(picks, gesture, { list: [name], order: 1, saw: 1 }, (kind.list)(view, table), selectable) ?? crash "selection-gestures: a gesture in the present order is refused"
+	begun = in_list(in_list(SelectionCore.Picks.none(rows), 1, Toggle(6)).picks.rest(), 1, Toggle(2)).picks.rest()
+	after = |gesture| {
+		{ picks, opens, .. } = in_list(begun, 2, gesture)
+		(picks.keys_in(rows).sort_with(|a, b| a.order_relative_to(b)), opens)
+	}
+	got = [Step({ by: 1, extend: False }), Extend(8), Activate(Focus), ToggleFocus].map(after)
+	want = [([7], NoRow), ([2, 6, 7, 8], NoRow), ([2, 6], Row(6)), ([2], NoRow)]
+	if got != want {
+		crash "selection-gestures: the second list of a table gives ${Str.inspect(got)}, and must give ${Str.inspect(want)}"
+	}
+}
+
+## An app that makes the rows a gesture selected headings. They leave the
+## selection in the same turn, so the list is told no place to scroll to.
+barred : [OfSorted, OfOrdered] -> {}
+barred = |which| {
+	begun = fire(open_page(which, numbered(12, no_headings)), "control", "input", "10 0 0")
+	after = played(begun, Send(Only(3)))
+	got = (drawn(after.dom), text_of(after.dom, "list", "data-answer"))
+	want = ({ rows: from_to(0, 11), chosen: [] }, after.sent.to_str())
+	if got != want {
+		crash "selection-gestures: an app that bars the selected row shows ${Str.inspect(got)}, and must show ${Str.inspect(want)}"
+	}
+}
+
+## A gesture that names a place means no row in a list of another order.
+old_order : Kind(tb, vw) -> {}
+old_order = |kind| {
+	{ table, view } = (kind.start)(start_rows)
+	refused = |gesture| Gestures.apply(SelectionCore.Picks.none((kind.rows_of)(table)), gesture, { list: [1], order: 2, saw: 1 }, (kind.list)(view, table), selectable).is_err()
+	got = [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Activate(At(0)), Everything, Nothing, ToggleFocus, Step({ by: 1, extend: False }), Activate(Focus)].map(refused)
+	if got != [True, True, True, True, True, False, False, False, False, False] {
+		crash "selection-gestures: of the gestures made in an old order, these are refused: ${Str.inspect(got)}"
+	}
 }
 
 ## An app that allows three rows. A range of five leaves three, the page never
 ## draws a fourth, and the next range starts at a selected row.
 limited : [OfSorted, OfOrdered] -> {}
 limited = |which| {
-	begun = fire(open_page(which), "control", "input", "10 3 0")
+	begun = fire(open_page(which, start_rows), "control", "input", "10 3 0")
 	first = played(begun, Send(Only(0)))
 	range = played(first, Send(Extend(4)))
 	one = drawn(range.dom).chosen
@@ -737,12 +908,7 @@ limited = |which| {
 }
 
 run : List(Event) -> Tally
-run = |events| {
-	rows = TableCore.with_id(TableCore.watch(Table.from_list(start_rows) ?? Table.empty({})), 1)
-	one = run_list(sorted, OfSorted, rows, View.build(rows, { query: { keep: hides(0), sort: |_, row| row.name }, window, limit: 4, site: "gestures" }), events, no_tally)
-	steps = OrderedTableCore.with_id(OrderedTableCore.watch(OrderedTableCore.from_list_limit(start_rows, 4) ?? OrderedTable.empty({})), 2)
-	run_list(ordered, OfOrdered, steps, OrderedView.build(steps, { filter: Every, window, limit: 4, site: "gestures" }).view, events, one)
-}
+run = |events| run_list(ordered, OfOrdered, events, run_list(sorted, OfSorted, events, no_tally))
 
 ## The `length` events that a seed gives, the same in every run.
 walk : U64, U8 -> List(Event)
@@ -761,6 +927,17 @@ walk = |seed, length| {
 
 test! : Input => Fuzz.Outcome
 test! = |{ events, seed, length }| {
+	# A session with no event is the one that tries what each rule is for.
+	if events.is_empty() and length == 0 {
+		directed(sorted, OfSorted)
+		directed(ordered, OfOrdered)
+		two_lists(sorted)
+		two_lists(ordered)
+		barred(OfSorted)
+		barred(OfOrdered)
+		old_order(sorted)
+		old_order(ordered)
+	}
 	Star.expect_no_leaks!(|| mark!(run(events.concat(walk(seed, length)))))
 	Fuzz.keep
 }
@@ -773,7 +950,8 @@ fuzz_target = Fuzz.target_with!({
 		Fuzz.example({ name: "a-click-that-selects-nothing-new", revision: "1", make: || { events: [{ kind: 2, a: 3, b: 0 }, { kind: 2, a: 0, b: 0 }, { kind: 2, a: 0, b: 0 }, { kind: 0, a: 3, b: 0 }, { kind: 8, a: 0, b: 0 }], seed: 0, length: 0 } }),
 		Fuzz.example({ name: "one-row-at-a-time", revision: "1", make: || { events: [{ kind: 2, a: 3, b: 0 }, { kind: 2, a: 0, b: 0 }, { kind: 2, a: 1, b: 3 }, { kind: 2, a: 1, b: 3 }, { kind: 2, a: 2, b: 3 }], seed: 0, length: 0 } }),
 		Fuzz.example({ name: "out-and-in-at-the-focus", revision: "1", make: || { events: [{ kind: 2, a: 3, b: 0 }, { kind: 2, a: 0, b: 2 }, { kind: 2, a: 0, b: 2 }, { kind: 8, a: 0, b: 0 }, { kind: 2, a: 0, b: 2 }], seed: 0, length: 0 } }),
-		Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 7919317, length: 200 } }),
+		Fuzz.example({ name: "each-rule", revision: "1", make: || { events: [], seed: 0, length: 0 } }),
+		Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 31678268, length: 200 } }),
 	],
 	generator: {
 		seed: Fuzz.u64_in(0, 2_147_483_647),

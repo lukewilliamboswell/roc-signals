@@ -234,6 +234,7 @@ Checks := [].{
 			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a held view at site /0"] }) },
 			{ name: "row-gestures", expectation: Compiles },
 			{ name: "row-gestures-one-attribute", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a list's order and its answers cannot both be the attribute \"data-order\""] }) },
+			{ name: "row-gestures-other-table", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view shows the rows of one table, and its gestures select rows of another"] }) },
 			{ name: "view-ranges", expectation: Compiles },
 			{ name: "view-ranges-second-handler", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },
 			{ name: "view-ranges-two-views-one-event", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },

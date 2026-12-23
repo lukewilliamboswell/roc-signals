@@ -23,7 +23,9 @@ import harness.EngineTurn
 ## Its commands name the place of the new row, so they are not compared.
 ## `key-press-scrolled` is the same with 40 rows drawn, as a long list has them,
 ## and the range ends outside them. Here T is the table alone, so this case also
-## holds in a build that is not specialized.
+## holds in a build that is not specialized. `key-press-headings` is that with
+## the range beside headings, half the table of them: the press before has read
+## them to find where the range ends, and this one doesn't again.
 ##
 ## The property measures each case at T = n and 4n: exactly 2 evaluations
 ## for a selection that moves (the row it leaves and the row it selects)
@@ -31,7 +33,7 @@ import harness.EngineTurn
 ## commands, no more retained and at most a fixed 64 more bytes requested.
 ## The workloads fit retired instructions over T from 1,536 to 12,288 rows
 ## drawn against `Constant`.
-Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled]
+Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled, KeyPressHeadings]
 
 Input : { op : Op, rows : U64 }
 
@@ -40,7 +42,7 @@ ViewSelection := [ViewSelection]
 store = Engine.store(
 	ViewSelection.ViewSelection,
 	{
-		items: Engine.selectable_table({ rows: Engine.Table.empty({}), selectable: |_, _| True }),
+		items: Engine.selectable_table({ rows: Engine.Table.empty({}), selectable: |_, row| row != heading }),
 		picked: Engine.table(Engine.Table.empty({})),
 		selected: Engine.cell(3.U64),
 		focus: Engine.cell(Selected(3.U64)),
@@ -49,8 +51,13 @@ store = Engine.store(
 
 cells = store.cells()
 
-rows : U64 -> Engine.Table(U64, U64)
-rows = |n| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, key| acc.append({ key, row: key }))) ?? crash "view-selection-scaling: distinct keys refused"
+## The value of a row that can't be selected.
+heading : U64
+heading = U64.highest
+
+## `n` rows, the first `headings` of them headings.
+rows : U64, U64 -> Engine.Table(U64, U64)
+rows = |n, headings| Engine.Table.from_list((0.U64).until(n).fold(List.with_capacity(n), |acc, key| acc.append({ key, row: if (key < headings) heading else key }))) ?? crash "view-selection-scaling: distinct keys refused"
 
 ## The measured turn's writes.
 writes : Op -> List(Engine.Write(_))
@@ -60,7 +67,7 @@ writes = |op| match op {
 	KeyedTable => [cells.picked.update(|table| table.insert(7, {}))]
 	SelectRow => [cells.items.selection.select([7])]
 	AddRow => [cells.items.selection.add([7])]
-	KeyPress | KeyPressScrolled => []
+	KeyPress | KeyPressScrolled | KeyPressHeadings => []
 }
 
 program : Input -> Engine.Program(_)
@@ -71,20 +78,20 @@ program = |{ op, rows: n }| {
 	in_rows = cells.items.selection.rows()
 	Engine.program_store(
 		{},
-		|| store.with_initial(cells.items.rows, rows(n)),
+		|| store.with_initial(cells.items.rows, rows(n, if (op == KeyPressHeadings) n // 2 else 0)),
 		|| Engine.element(
 			"div",
 			[],
 			[
 				Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does(writes(op)))], []),
-				Engine.element("button", [Engine.test_id("half"), Engine.on("click", Engine.does([cells.items.selection.select((0.U64).until(n // 2).fold([], |acc, key| acc.append(key)))]))], []),
+				Engine.element("button", [Engine.test_id("half"), Engine.on("click", Engine.does([cells.items.selection.select(if (op == KeyPressHeadings) [n // 2] else (0.U64).until(n // 2).fold([], |acc, key| acc.append(key)))]))], []),
 				Engine.element(
 					"ul",
 					[Engine.test_id("list")],
 					[
 						Engine.table_view(
 							cells.items.rows,
-							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(if (op == KeyPressScrolled) { start: 0, count: 40 } else Engine.every_row), ranges: Selecting(Engine.row_gestures(cells.items, { event: "click", order: "data-order", answer: "data-answer", read: |_| { number: 1, order: 0, gesture: Step({ by: 1, extend: True }) } })) },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(if (op == KeyPressScrolled or op == KeyPressHeadings) { start: 0, count: 40 } else Engine.every_row), ranges: Selecting(Engine.row_gestures(cells.items, { event: "click", order: "data-order", answer: "data-answer", read: |_| { number: 1, order: 0, gesture: Step({ by: 1, extend: True }) } })) },
 							|_key, _row| Engine.element("li", [Engine.class_s(selected.select()), Engine.attr_s("data-focus", focused.select()), Engine.attr_s("data-picked", picked.select()), Engine.attr_s("data-row", in_rows.select().map(|is| if (is) "selected" else ""))], []),
 						),
 					],
@@ -94,9 +101,15 @@ program = |{ op, rows: n }| {
 	)
 }
 
+is_press : Op -> Bool
+is_press = |op| match op {
+	KeyPress | KeyPressScrolled | KeyPressHeadings => True
+	_ => False
+}
+
 ## A page of `n` rows, aimed at the measured turn.
 mounted : Op -> (U64 -> EngineTurn.Mounted(_))
-mounted = |op| |n| EngineTurn.mount(program({ op, rows: n }), if (op == KeyPress or op == KeyPressScrolled) { before: ["half", "list"], aimed: "list" } else { before: [], aimed: "turn" })
+mounted = |op| |n| EngineTurn.mount(program({ op, rows: n }), if (is_press(op)) { before: ["half", "list"], aimed: "list" } else { before: [], aimed: "turn" })
 
 name_of : Op -> Str
 name_of = |op| match op {
@@ -107,6 +120,7 @@ name_of = |op| match op {
 	AddRow => "add-row"
 	KeyPress => "key-press"
 	KeyPressScrolled => "key-press-scrolled"
+	KeyPressHeadings => "key-press-headings"
 }
 
 ## The rows a case's selection names.
@@ -114,7 +128,7 @@ evaluations : Op -> U64
 evaluations = |op| match op {
 	Keyed | KeyedMaybe => 2
 	KeyedTable | SelectRow | AddRow | KeyPress => 1
-	KeyPressScrolled => 0
+	KeyPressScrolled | KeyPressHeadings => 0
 }
 
 test! : Input => Fuzz.Outcome
@@ -128,11 +142,11 @@ test! = |{ op, rows: n }| {
 			crash "${name}: work: a turn at ${at.to_str()} rows drawn did ${Str.inspect(got)}, but the selection names ${Str.inspect(want)}"
 		}
 	}
-	EngineTurn.gate!({ name, n, setup: mounted(op), bytes: Flat(64), commands: if (op == KeyPress or op == KeyPressScrolled) Any else Same })
+	EngineTurn.gate!({ name, n, setup: mounted(op), bytes: Flat(64), commands: if (is_press(op)) Any else Same })
 }
 
 ops : List(Op)
-ops = [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled]
+ops = [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled, KeyPressHeadings]
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-selection-scaling",

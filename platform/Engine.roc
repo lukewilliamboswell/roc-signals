@@ -330,6 +330,9 @@ Engine := [].{
 	## `on_change` runs when a gesture changed the selection, before the page
 	## sees it, so it can refuse rows by selecting others. `on_activate` gets
 	## the key of a row that the user opens.
+	##
+	## The table must be the one that the view shows. If it is another, the
+	## page stops when it is built.
 	row_gestures : Selectable(st, tb, k, v), RowGesturesProps(ctx, k) -> RowGestures(ctx, k, v)
 		where [ctx.store : () -> Reach(ctx, st)]
 	row_gestures = SharedEngine.row_gestures

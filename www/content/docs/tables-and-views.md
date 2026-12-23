@@ -396,7 +396,12 @@ A place counts from 0 in the view's order. Places mean other rows once the
 order has changed, so the page must send a gesture before it takes the
 next turn; a gesture that names a place in another order stops the app. `Step`,
 `ToggleFocus` and `Activate(Focus)` name no place, and go on from the row itself wherever
-it is now.
+it is now. A row is known by its key: if the app sets the whole table again,
+Down still goes on from the row with the same key. If that row is gone, it
+goes on from where the row was.
+
+The gestures must be those of the table that the view shows. With another
+table's, the page stops when it is built.
 
 `on_change` runs when a gesture has changed the selection. It gets the
 number of selected rows, and their keys if it asks, and its writes are part of

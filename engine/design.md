@@ -497,21 +497,34 @@ table. `selectable_ordered_table` is the same for an ordered table.
   order of the view, the rows with `selectable`, and the selection, and only
   the site has all three, so no page or host keeps a copy of any.
   - *Two ends.* The selection remembers the row a range starts from (the
-    anchor), and the one the user went to last (the focus). Both are rows, by
-    key and serial, with the place each had and the order it was in.
-    When the order is the same the place serves; otherwise the row is looked
-    up in the view. They are kept in the selection's cell, also when a gesture
+    anchor), and the one the user went to last (the focus). Both are known by
+    key, with the place each had and the order it was in. A row that an app
+    sets again with the same key is the same row to the user, though it has a
+    new serial. When the order is the same the place serves; otherwise the row
+    is looked up in the view. They are kept in the selection's cell, also when a gesture
     changes no row, and no reader sees them.
   - *One event, one turn.* Events aren't joined, so each starts from what
     the one before left. A key held down therefore depends on the cost of
     a step: two lookups and the rows it adds, never the range or the table.
     Only the first step after the order changed, or after the app selected
     rows, reads the selected rows around it, to find where they end.
+  - *What lies beside a range.* A block of selected rows goes on past headings,
+    so finding where one ends can mean reading many of them. The selection
+    keeps how far around the range nothing else is selected (`clear`), until
+    the selection, the order or the table changes, so a run of headings is read
+    once and not at every step.
+  - *No change.* A gesture that leaves the same rows selected, such as
+    `Everything` for the second time, keeps the selection's version: it wakes
+    no reader, and `on_change` doesn't run.
   - *An old order is a contract error.* A gesture names a place in the order
     that its page shows. The page takes a turn's commands before it sends
     another event, so the two orders are always the same, and a page that
-    breaks this would select other rows than the user clicked. `Step` and
+    breaks this would select other rows than the user clicked. `apply` gives
+    no selection for such a gesture, so the site can't miss it. `Step` and
     `Activate(Focus)` name no place.
+  - *One table.* The site compares the cell of its rows with the one that the
+    gestures select in when it is built. The types can't: two tables can hold
+    the same types.
   - *The answer.* The site sets the attribute `answer` to the gesture's
     number and the place of its row, and no other turn writes it. It is the
     order for the page to scroll there, so an order, a query or a write by
@@ -1711,7 +1724,7 @@ keys a turn wrote in a table.
 | Change an `ordered_view_where`'s query, rewrite its table, mount it | O(T) with `keep`, in order, no sort | — |
 | Change a table view's window | O(old window + new window), plus the chunk count to find the position | touching the ordered keys or the table |
 | Read the keys at windows of a view's order (`view_ranges`) | O(keys returned), plus one pass over the chunks of the order for windows in ascending order; one evaluation, of the page's handler | reading the table; evaluating, creating or moving a row; an array of the whole order |
-| A gesture on a view that selects rows (`row_gestures`) | O(keys selected or taken out), plus a lookup of each end of the range, O(log T), when the order changed; looking for the next row that can be selected reads the keys it passes over; `Everything` is O(T) | reading the range or the table, except the selected rows around the focus at the first extending step after the order or the selection was changed otherwise; evaluating a row that did not change |
+| A gesture on a view that selects rows (`row_gestures`) | O(keys selected or taken out), plus a lookup of each end of the range, O(log T), when the order changed; looking for the next row that can be selected reads the keys it passes over; `Everything` is O(T) | reading the range or the table, except the selected rows and the headings around the range at the first extending step after the order, the table or the selection was changed otherwise, or at a new end; evaluating a row that did not change |
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |

@@ -41,9 +41,15 @@ SelectionCore := [].{
 	## the gesture: as long as it stands, every row of the range that can be
 	## selected is.
 	##
-	## The serials tell a row from a later one with its key. `picked` is
-	## whether the gesture left the row at the focus selected.
-	Ends(k) : [NoEnds, Ends({ list : List(U32), order : U64, version : U64, anchor : [NoAnchor, Anchor({ key : k, serial : U64, place : U64 })], focus : { key : k, serial : U64, place : U64, picked : Bool } })]
+	## Both rows are known by their keys: a row that an app sets again with
+	## the same key is the same row. `picked` is whether the gesture left the
+	## row at the focus selected.
+	##
+	## `clear` says how far around the range the gesture found or left no other
+	## selected row: from the place `from` up to `to`, while the table is at
+	## `table`. The rows at its ends can be selected and aren't, or the list
+	## ends there. An end that the range itself has reached says nothing.
+	Ends(k) : [NoEnds, Ends({ list : List(U32), order : U64, version : U64, clear : { from : U64, to : U64, table : U64 }, anchor : [NoAnchor, Anchor({ key : k, place : U64 })], focus : { key : k, place : U64, picked : Bool } })]
 
 	## What the cell of a selection holds: the selected rows, what was asked
 	## and waits for the end of the turn, newest first, and what the turn

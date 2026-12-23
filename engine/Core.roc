@@ -1369,8 +1369,8 @@ Core := [].{
 	## applies it to the selection `picks` finds (`Gestures.apply`) and
 	## `answered` writes what it did, and says to which place the list should
 	## scroll. The attribute `answer` of the parent then holds the gesture's
-	## number and that place.
-	RowGestures(ctx, k, v) : { order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k), HandlerAt -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
+	## number and that place. `cell` is the table's, which must be the view's.
+	RowGestures(ctx, k, v) : { cell : U64, order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k), HandlerAt -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
 
 	## What a gesture leaves selected: how many rows, and their keys when they
 	## are asked for.
@@ -1386,6 +1386,7 @@ Core := [].{
 		Ctx : ctx
 		{ get: store_get, over: store_over } = Ctx.store()
 		{
+			cell: rows.cell,
 			order,
 			answer,
 			event: heard,
@@ -1508,7 +1509,7 @@ Core := [].{
 			{
 				query: props.query,
 				window: props.window,
-				report: view_report(props.count, props.ranges),
+				report: view_report(props.count, props.ranges, source.cell),
 				kind: "held view",
 				name: "table_view",
 				orphan_stamp: |held, key| TableCore.orphan_stamp(held, key),
@@ -1569,7 +1570,7 @@ Core := [].{
 	## key and a [State] of its row.
 	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view = |source, props, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window: props.window }, view_report(props.count, props.ranges), template)
+	ordered_view = |source, props, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window: props.window }, view_report(props.count, props.ranges, source.cell), template)
 
 	## `ordered_view_where(table, { query, keep, window }, template)` draws
 	## the rows of an ordered table that `keep(query)` lets through, in the
@@ -1582,7 +1583,7 @@ Core := [].{
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	ordered_view_where = |source, props, template| {
 		keep = props.keep
-		Core.ordered_view_site(source, { query: props.query, filter: |q| Kept(keep(q)), window: props.window }, view_report(props.count, props.ranges), template)
+		Core.ordered_view_site(source, { query: props.query, filter: |q| Kept(keep(q)), window: props.window }, view_report(props.count, props.ranges, source.cell), template)
 	}
 
 	## The site of an ordered view, filtered or not: the
@@ -1755,13 +1756,15 @@ Core := [].{
 	## places. Values from the enclosing context enter `body` with `lift`.
 	derive : Signal(ctx, a), (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool]
-	derive = |input, body| kept_reading({ mask: eff_mask(input), next: |e, _| (input.read)(e) }, body)
+	derive = |input, body| kept_reading({ mask: eff_mask(input), next: |e, _| (input.read)(e), equal: Old }, body)
 
 	## A `derive` whose reading is made from the one before, which its site
 	## keeps: `next` is given the context and, after the first time, the value
-	## it gave last. A new value that equals the last replaces it and wakes
-	## nothing.
-	kept_reading : { mask : Sig.Mask, next : (ctx, [First, After(a)] -> a) }, (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
+	## it gave last. A new value that equals the last wakes nothing. `equal`
+	## says which of the two the site then keeps: the old one, so that every
+	## reader has the same value also if `is_eq` leaves a part of it out, or
+	## the new one, if the readers can see no such part.
+	kept_reading : KeptReading(ctx, a), (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool]
 	kept_reading = |input, body| Site(
 		Mount(
@@ -1807,6 +1810,8 @@ Core := [].{
 					}
 					{ query: asked, tally: (selection.get)(st).tally(rows_of((rows.get)(st)), keep(asked), seen) }
 				},
+				# The readers get the count and the key, which `is_eq` compares.
+				equal: New,
 			},
 			|kept| body({
 				count: kept.map(|{ tally, .. }| SelectionCore.Tally.count_of(tally)),
@@ -3901,6 +3906,42 @@ fires = |payload| match payload {
 ## mark of its own.
 walk_stops : Payload, Bool -> Bool
 walk_stops = |payload, fresh| fresh and !fires(payload)
+
+## Every reader of a derived value has the same version of it, also when its
+## equality leaves out a part (`Loose` compares only `a`). A change of `b`
+## alone keeps the old value, so a reader that wakes later for its own cell
+## must not find a newer `b` than the reader beside it shows.
+expect {
+	text = |id, signal| Core.element("p", [Core.attr("id", id), Core.attr_s("title", signal)], [])
+	view = Core.state(
+		{ a: 1.U64, b: 1.U64 },
+		|pair| Core.derive(
+			pair.signal().map(|{ a, b }| Loose.{ a, b }),
+			|loose| Core.state(
+				0.U64,
+				|own| Core.element(
+					"main",
+					[],
+					[
+						Core.element("button", [Core.on("click", pair.update(|{ a, b }| { a, b: b + 1 }).lift().lift())], []),
+						Core.element("button", [Core.on("click", own.update(|n| n + 1))], []),
+						text("one", loose.lift().map(|{ b, .. }| b.to_str())),
+						text("both", loose.lift().map2(own.signal(), |{ b, .. }, n| "${b.to_str()} ${n.to_str()}")),
+					],
+				),
+			),
+		),
+	)
+	(clean, _) = Core.take_cmds(Core.mount(view), [])
+	(first, _) = Core.take_cmds(Core.event(clean, 2, 0, ""), [])
+	(second, commands) = Core.take_cmds(Core.event(first, 3, 1, ""), [])
+	Core.settled(first).is_ok() and Core.settled(second).is_ok() and commands.len() > 1
+}
+
+Loose := { a : U64, b : U64 }.{
+	is_eq : Loose, Loose -> Bool
+	is_eq = |x, y| x.a == y.a
+}
 
 ## The branch a click left, three layers deep: the click writes the outer
 ## state and the inner one together, the outer state's pass switches the
@@ -8274,7 +8315,7 @@ ViewParts(ctx, q, k, v, tb, vw) : {
 	window_of : (vw -> Core.Window),
 	shown : (vw -> List(k)),
 	keys_at : (vw, tb, List(Core.Window) -> List(List(k))),
-	gesture : (vw, tb, { picks : SelectionCore.Picks(k), gesture : Gestures.Gesture, at : { list : List(U32), order : U64 }, lets : (k, v -> Bool) } -> Gestures.Done(k)),
+	gesture : (vw, tb, { picks : SelectionCore.Picks(k), gesture : Gestures.Gesture, at : { list : List(U32), order : U64, saw : U64 }, lets : (k, v -> Bool) } -> Try(Gestures.Done(k), [OldOrder])),
 	drift : (vw, tb, q, Core.Window -> Str),
 }
 
@@ -8361,10 +8402,11 @@ ViewReport(ctx, k, v) : [Silent, Counting(Web.AttrName), Ranging(Box({ count : C
 ## What the parent element's checks need of a view's report.
 Reported : { count : Core.RowCount, ranges : [Unheard, Heard({ event : Str, names : List(Web.AttrName) })] }
 
-## A view's report from its props, with its attribute names checked where the
-## view is described.
-view_report : Core.RowCount, Core.RowRanges(ctx, k, v) -> ViewReport(ctx, k, v)
-view_report = |count, ranges| {
+## A view's report from its props, with its attribute names, and the table
+## of its gestures, checked where the view is described. `cell` is the
+## table's.
+view_report : Core.RowCount, Core.RowRanges(ctx, k, v), U64 -> ViewReport(ctx, k, v)
+view_report = |count, ranges, cell| {
 	reserved = |name| if Core.attribute_reserved(name) {
 		crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
 	} else {}
@@ -8381,6 +8423,9 @@ view_report = |count, ranges| {
 		Selecting(asked) => {
 			if asked.order == asked.answer {
 				crash "contract: a list's order and its answers cannot both be the attribute ${Str.inspect(asked.order.text())}"
+			}
+			if asked.cell != cell {
+				crash "contract: a view shows the rows of one table, and its gestures select rows of another: give `row_gestures` the table that the view shows"
 			}
 			ranging(count, asked.order, asked.event, Rows(asked), [asked.order, asked.answer])
 		}
@@ -8796,10 +8841,12 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 									}
 									Rows(gestures) => {
 										{ number, order, gesture } = (gestures.read)(payload, cfg.path)
-										if !Gestures.fits(gesture, { saw: order, now: revision }) {
-											crash "contract: a gesture at site ${show_path(cfg.path)} names a place in order ${order.to_str()}, and the list has order ${revision.to_str()}: the page must send a gesture before it takes the next turn"
+										did = match (shows.parts.gesture)(view, (shows.get)(env), { picks: (gestures.picks)(env), gesture, at: { list: cfg.path, order: revision, saw: order }, lets: gestures.lets }) {
+											Ok(done) => done
+											Err(OldOrder) => {
+												crash "contract: a gesture at site ${show_path(cfg.path)} names a place in order ${order.to_str()}, and the list has order ${revision.to_str()}: the page must send a gesture before it takes the next turn"
+											}
 										}
-										did = (shows.parts.gesture)(view, (shows.get)(env), { picks: (gestures.picks)(env), gesture, at: { list: cfg.path, order: revision }, lets: gestures.lets })
 										{ env: env2, wrote, place } = (gestures.answered)(env, did, Site(cfg.path))
 										scroll = match place {
 											At(at) => " ${at.to_str()}"
@@ -9071,7 +9118,7 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 }
 
 ## What a derived site evaluates, given what it gave last.
-KeptReading(ctx, a) : { mask : Sig.Mask, next : (ctx, [First, After(a)] -> a) }
+KeptReading(ctx, a) : { mask : Sig.Mask, next : (ctx, [First, After(a)] -> a), equal : [Old, New] }
 
 derive_inst : KeptReading(ctx, a), a, Block(In(ctx, a)), U64 -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
@@ -9086,8 +9133,9 @@ derive_inst = |input0, v0, block0, depth0| {
 						v2 = (input.next)(env, After(v))
 						t1 = probe_note(count_evals(tx, 1), Derived({ depth, kept: v2 == v }))
 						if v2 == v {
-							(b2, t2) = refresh(block, In.{ outer: env, value: v2 }, pass, t1)
-							(derive_inst(input, v2, b2, depth), Done, t2)
+							same = if (input.equal == Old) v else v2
+							(b2, t2) = refresh(block, In.{ outer: env, value: same }, pass, t1)
+							(derive_inst(input, same, b2, depth), Done, t2)
 						} else {
 							(b2, t2) = refresh(block, In.{ outer: env, value: v2 }, Sig.joined(pass, Sig.bit(depth)), t1)
 							(derive_inst(input, v2, b2, depth), Done, t2)
