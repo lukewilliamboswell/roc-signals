@@ -102,123 +102,213 @@ WireCodec := [].{
 
 		## Write one Str item while moving the accompanying handles unchanged.
 		encode_str : Str, Enc(scope) -> Try(Enc(scope), [])
-		encode_str = |value, { writer: output, held }| Cbor.encode_str(value, output).map_ok(|writer| { writer, held: held })
+		encode_str = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_str(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one Str using the checked cursor and this payload's strict rules.
 		parse_str : Format, State(scope) -> Try({ value : Str, rest : State(scope) }, Error)
-		parse_str = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_str(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_str = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_str(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one Bool item while moving the accompanying handles unchanged.
 		encode_bool : Bool, Enc(scope) -> Try(Enc(scope), [])
-		encode_bool = |value, { writer: output, held }| Cbor.encode_bool(value, output).map_ok(|writer| { writer, held: held })
+		encode_bool = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_bool(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one Bool using the checked cursor and this payload's strict rules.
 		parse_bool : Format, State(scope) -> Try({ value : Bool, rest : State(scope) }, Error)
-		parse_bool = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_bool(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_bool = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_bool(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one U8 item while moving the accompanying handles unchanged.
 		encode_u8 : U8, Enc(scope) -> Try(Enc(scope), [])
-		encode_u8 = |value, { writer: output, held }| Cbor.encode_u8(value, output).map_ok(|writer| { writer, held: held })
+		encode_u8 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u8(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one U8 using the checked cursor and this payload's strict rules.
 		parse_u8 : Format, State(scope) -> Try({ value : U8, rest : State(scope) }, Error)
-		parse_u8 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_u8(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_u8 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_u8(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one I8 item while moving the accompanying handles unchanged.
 		encode_i8 : I8, Enc(scope) -> Try(Enc(scope), [])
-		encode_i8 = |value, { writer: output, held }| Cbor.encode_i8(value, output).map_ok(|writer| { writer, held: held })
+		encode_i8 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i8(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one I8 using the checked cursor and this payload's strict rules.
 		parse_i8 : Format, State(scope) -> Try({ value : I8, rest : State(scope) }, Error)
-		parse_i8 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_i8(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_i8 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_i8(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one U16 item while moving the accompanying handles unchanged.
 		encode_u16 : U16, Enc(scope) -> Try(Enc(scope), [])
-		encode_u16 = |value, { writer: output, held }| Cbor.encode_u16(value, output).map_ok(|writer| { writer, held: held })
+		encode_u16 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u16(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one U16 using the checked cursor and this payload's strict rules.
 		parse_u16 : Format, State(scope) -> Try({ value : U16, rest : State(scope) }, Error)
-		parse_u16 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_u16(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_u16 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_u16(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one I16 item while moving the accompanying handles unchanged.
 		encode_i16 : I16, Enc(scope) -> Try(Enc(scope), [])
-		encode_i16 = |value, { writer: output, held }| Cbor.encode_i16(value, output).map_ok(|writer| { writer, held: held })
+		encode_i16 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i16(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one I16 using the checked cursor and this payload's strict rules.
 		parse_i16 : Format, State(scope) -> Try({ value : I16, rest : State(scope) }, Error)
-		parse_i16 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_i16(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_i16 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_i16(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one U32 item while moving the accompanying handles unchanged.
 		encode_u32 : U32, Enc(scope) -> Try(Enc(scope), [])
-		encode_u32 = |value, { writer: output, held }| Cbor.encode_u32(value, output).map_ok(|writer| { writer, held: held })
+		encode_u32 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u32(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one U32 using the checked cursor and this payload's strict rules.
 		parse_u32 : Format, State(scope) -> Try({ value : U32, rest : State(scope) }, Error)
-		parse_u32 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_u32(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_u32 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_u32(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one I32 item while moving the accompanying handles unchanged.
 		encode_i32 : I32, Enc(scope) -> Try(Enc(scope), [])
-		encode_i32 = |value, { writer: output, held }| Cbor.encode_i32(value, output).map_ok(|writer| { writer, held: held })
+		encode_i32 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i32(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one I32 using the checked cursor and this payload's strict rules.
 		parse_i32 : Format, State(scope) -> Try({ value : I32, rest : State(scope) }, Error)
-		parse_i32 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_i32(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_i32 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_i32(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one U64 item while moving the accompanying handles unchanged.
 		encode_u64 : U64, Enc(scope) -> Try(Enc(scope), [])
-		encode_u64 = |value, { writer: output, held }| Cbor.encode_u64(value, output).map_ok(|writer| { writer, held: held })
+		encode_u64 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u64(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one U64 using the checked cursor and this payload's strict rules.
 		parse_u64 : Format, State(scope) -> Try({ value : U64, rest : State(scope) }, Error)
-		parse_u64 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_u64(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_u64 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_u64(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one I64 item while moving the accompanying handles unchanged.
 		encode_i64 : I64, Enc(scope) -> Try(Enc(scope), [])
-		encode_i64 = |value, { writer: output, held }| Cbor.encode_i64(value, output).map_ok(|writer| { writer, held: held })
+		encode_i64 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i64(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one I64 using the checked cursor and this payload's strict rules.
 		parse_i64 : Format, State(scope) -> Try({ value : I64, rest : State(scope) }, Error)
-		parse_i64 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_i64(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_i64 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_i64(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one U128 item while moving the accompanying handles unchanged.
 		encode_u128 : U128, Enc(scope) -> Try(Enc(scope), [])
-		encode_u128 = |value, { writer: output, held }| Cbor.encode_u128(value, output).map_ok(|writer| { writer, held: held })
+		encode_u128 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u128(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one U128 using the checked cursor and this payload's strict rules.
 		parse_u128 : Format, State(scope) -> Try({ value : U128, rest : State(scope) }, Error)
-		parse_u128 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_u128(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_u128 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_u128(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one I128 item while moving the accompanying handles unchanged.
 		encode_i128 : I128, Enc(scope) -> Try(Enc(scope), [])
-		encode_i128 = |value, { writer: output, held }| Cbor.encode_i128(value, output).map_ok(|writer| { writer, held: held })
+		encode_i128 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i128(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one I128 using the checked cursor and this payload's strict rules.
 		parse_i128 : Format, State(scope) -> Try({ value : I128, rest : State(scope) }, Error)
-		parse_i128 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_i128(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_i128 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_i128(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one F32 item while moving the accompanying handles unchanged.
 		encode_f32 : F32, Enc(scope) -> Try(Enc(scope), [])
-		encode_f32 = |value, { writer: output, held }| Cbor.encode_f32(value, output).map_ok(|writer| { writer, held: held })
+		encode_f32 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_f32(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one F32 using the checked cursor and this payload's strict rules.
 		parse_f32 : Format, State(scope) -> Try({ value : F32, rest : State(scope) }, Error)
-		parse_f32 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_f32(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_f32 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_f32(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one F64 item while moving the accompanying handles unchanged.
 		encode_f64 : F64, Enc(scope) -> Try(Enc(scope), [])
-		encode_f64 = |value, { writer: output, held }| Cbor.encode_f64(value, output).map_ok(|writer| { writer, held: held })
+		encode_f64 = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_f64(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one F64 using the checked cursor and this payload's strict rules.
 		parse_f64 : Format, State(scope) -> Try({ value : F64, rest : State(scope) }, Error)
-		parse_f64 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_f64(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_f64 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_f64(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Write one Dec item while moving the accompanying handles unchanged.
 		encode_dec : Dec, Enc(scope) -> Try(Enc(scope), [])
-		encode_dec = |value, { writer: output, held }| Cbor.encode_dec(value, output).map_ok(|writer| { writer, held: held })
+		encode_dec = |value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_dec(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read one Dec using the checked cursor and this payload's strict rules.
 		parse_dec : Format, State(scope) -> Try({ value : Dec, rest : State(scope) }, Error)
-		parse_dec = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_dec(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_dec = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_dec(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Let CBOR open a list and count each callback item. The attachment list moves
 		## through each callback with its writer, including nested containers.
@@ -381,24 +471,39 @@ WireCodec := [].{
 
 		## Delegate the checked cursor transition without reading bytes here.
 		skip_record_field : Format, State(scope) -> Try(State(scope), Error)
-		skip_record_field = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.skip_record_field(config, cursor).map_ok(|reader| { cbor: config, reader, handles: handles, dicts: dicts })
+		skip_record_field = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.skip_record_field(config, cursor) {
+			Ok(reader) => Ok({ cbor: config, reader, handles: handles, dicts: dicts })
+			Err(problem) => Err(problem)
+		}
 
 		## Delegate the checked cursor transition without reading bytes here,
 		## and count the key against the innermost open dictionary.
 		parse_dict_after_key : Format, State(scope) -> Try(State(scope), Error)
-		parse_dict_after_key = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_dict_after_key(config, cursor).map_ok(|reader| { cbor: config, reader, handles: handles, dicts: read_key(dicts) })
+		parse_dict_after_key = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_dict_after_key(config, cursor) {
+			Ok(reader) => Ok({ cbor: config, reader, handles: handles, dicts: read_key(dicts) })
+			Err(problem) => Err(problem)
+		}
 
 		## Delegate the checked cursor transition without reading bytes here.
 		parse_tuple_start : Format, State(scope), U64 -> Try(State(scope), Error)
-		parse_tuple_start = |_, { cbor: config, reader: cursor, handles, dicts }, count| Cbor.parse_tuple_start(config, cursor, count).map_ok(|reader| { cbor: config, reader, handles: handles, dicts: dicts })
+		parse_tuple_start = |_, { cbor: config, reader: cursor, handles, dicts }, count| match Cbor.parse_tuple_start(config, cursor, count) {
+			Ok(reader) => Ok({ cbor: config, reader, handles: handles, dicts: dicts })
+			Err(problem) => Err(problem)
+		}
 
 		## Delegate the checked cursor transition without reading bytes here.
 		parse_tuple_next : Format, State(scope), U64, U64 -> Try(State(scope), Error)
-		parse_tuple_next = |_, { cbor: config, reader: cursor, handles, dicts }, index, count| Cbor.parse_tuple_next(config, cursor, index, count).map_ok(|reader| { cbor: config, reader, handles: handles, dicts: dicts })
+		parse_tuple_next = |_, { cbor: config, reader: cursor, handles, dicts }, index, count| match Cbor.parse_tuple_next(config, cursor, index, count) {
+			Ok(reader) => Ok({ cbor: config, reader, handles: handles, dicts: dicts })
+			Err(problem) => Err(problem)
+		}
 
 		## Delegate the checked cursor transition without reading bytes here.
 		parse_tuple_end : Format, State(scope), U64 -> Try(State(scope), Error)
-		parse_tuple_end = |_, { cbor: config, reader: cursor, handles, dicts }, count| Cbor.parse_tuple_end(config, cursor, count).map_ok(|reader| { cbor: config, reader, handles: handles, dicts: dicts })
+		parse_tuple_end = |_, { cbor: config, reader: cursor, handles, dicts }, count| match Cbor.parse_tuple_end(config, cursor, count) {
+			Ok(reader) => Ok({ cbor: config, reader, handles: handles, dicts: dicts })
+			Err(problem) => Err(problem)
+		}
 
 		## Read the external union through CBOR tokens and checked containers;
 		## the caller's spec keeps the typed payload parsers.
@@ -460,104 +565,179 @@ WireCodec := [].{
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_str : Format, Str, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_str = |_, value, { writer: output, held }| Cbor.encode_str(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_str = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_str(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_str : Format, State(scope) -> Try({ value : Str, rest : State(scope) }, Error)
-		parse_key_str = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_str(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_str = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_str(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_bool : Format, Bool, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_bool = |_, value, { writer: output, held }| Cbor.encode_bool(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_bool = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_bool(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_bool : Format, State(scope) -> Try({ value : Bool, rest : State(scope) }, Error)
-		parse_key_bool = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_bool(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_bool = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_bool(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_u8 : Format, U8, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_u8 = |_, value, { writer: output, held }| Cbor.encode_u8(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_u8 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u8(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_u8 : Format, State(scope) -> Try({ value : U8, rest : State(scope) }, Error)
-		parse_key_u8 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_u8(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_u8 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_u8(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_i8 : Format, I8, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_i8 = |_, value, { writer: output, held }| Cbor.encode_i8(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_i8 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i8(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_i8 : Format, State(scope) -> Try({ value : I8, rest : State(scope) }, Error)
-		parse_key_i8 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_i8(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_i8 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_i8(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_u16 : Format, U16, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_u16 = |_, value, { writer: output, held }| Cbor.encode_u16(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_u16 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u16(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_u16 : Format, State(scope) -> Try({ value : U16, rest : State(scope) }, Error)
-		parse_key_u16 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_u16(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_u16 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_u16(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_i16 : Format, I16, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_i16 = |_, value, { writer: output, held }| Cbor.encode_i16(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_i16 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i16(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_i16 : Format, State(scope) -> Try({ value : I16, rest : State(scope) }, Error)
-		parse_key_i16 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_i16(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_i16 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_i16(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_u32 : Format, U32, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_u32 = |_, value, { writer: output, held }| Cbor.encode_u32(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_u32 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u32(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_u32 : Format, State(scope) -> Try({ value : U32, rest : State(scope) }, Error)
-		parse_key_u32 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_u32(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_u32 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_u32(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_i32 : Format, I32, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_i32 = |_, value, { writer: output, held }| Cbor.encode_i32(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_i32 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i32(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_i32 : Format, State(scope) -> Try({ value : I32, rest : State(scope) }, Error)
-		parse_key_i32 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_i32(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_i32 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_i32(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_u64 : Format, U64, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_u64 = |_, value, { writer: output, held }| Cbor.encode_u64(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_u64 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u64(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_u64 : Format, State(scope) -> Try({ value : U64, rest : State(scope) }, Error)
-		parse_key_u64 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_u64(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_u64 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_u64(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_i64 : Format, I64, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_i64 = |_, value, { writer: output, held }| Cbor.encode_i64(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_i64 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i64(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_i64 : Format, State(scope) -> Try({ value : I64, rest : State(scope) }, Error)
-		parse_key_i64 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_i64(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_i64 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_i64(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_u128 : Format, U128, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_u128 = |_, value, { writer: output, held }| Cbor.encode_u128(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_u128 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_u128(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_u128 : Format, State(scope) -> Try({ value : U128, rest : State(scope) }, Error)
-		parse_key_u128 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_u128(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_u128 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_u128(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_i128 : Format, I128, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_i128 = |_, value, { writer: output, held }| Cbor.encode_i128(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_i128 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_i128(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_i128 : Format, State(scope) -> Try({ value : I128, rest : State(scope) }, Error)
-		parse_key_i128 = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_i128(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_i128 = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_i128(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## The same CBOR scalar form at a dictionary key position, noting a
 		## NaN key in its dictionary (see `encode_key_f64`).
 		encode_key_f32 : Format, F32, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_f32 = |_, value, { writer: output, held }| Cbor.encode_f32(value, output).map_ok(|writer| { writer, held: nan_noted(held, value.is_nan()) })
+		encode_key_f32 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_f32(value, output)
+			Ok({ writer, held: nan_noted(held, value.is_nan()) })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor, and refuse
 		## a zero whose other sign this dictionary already has as a key.
@@ -576,7 +756,10 @@ WireCodec := [].{
 		## two equal CBOR keys, and the encode is refused with `NanKeys`
 		## instead. One NaN key crosses and is read back as a NaN key.
 		encode_key_f64 : Format, F64, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_f64 = |_, value, { writer: output, held }| Cbor.encode_f64(value, output).map_ok(|writer| { writer, held: nan_noted(held, value.is_nan()) })
+		encode_key_f64 = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_f64(value, output)
+			Ok({ writer, held: nan_noted(held, value.is_nan()) })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor, and refuse
 		## a zero whose other sign this dictionary already has as a key.
@@ -590,15 +773,24 @@ WireCodec := [].{
 
 		## The same CBOR scalar form at a dictionary key position.
 		encode_key_dec : Format, Dec, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_dec = |_, value, { writer: output, held }| Cbor.encode_dec(value, output).map_ok(|writer| { writer, held: held })
+		encode_key_dec = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_dec(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor.
 		parse_key_dec : Format, State(scope) -> Try({ value : Dec, rest : State(scope) }, Error)
-		parse_key_dec = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_key_dec(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_key_dec = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_key_dec(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## A payload-free tag key uses the library's bare-text form.
 		encode_key_tag : Format, Enc(scope), Str -> Try(Enc(scope), [])
-		encode_key_tag = |_, { writer: output, held }, name| Cbor.encode_str(name, output).map_ok(|writer| { writer, held: held })
+		encode_key_tag = |_, { writer: output, held }, name| {
+			Ok(writer) = Cbor.encode_str(name, output)
+			Ok({ writer, held: held })
+		}
 
 		## A typed tag key uses the same external-union bridge as a value.
 		parse_key_tag_union : Format, Encoding.ParseTagUnionSpec(a, Format, State(scope), Error), State(scope) -> Try({ value : a, rest : State(scope) }, Error)
@@ -606,11 +798,17 @@ WireCodec := [].{
 
 		## Write a bulk byte string without exposing the writer's representation.
 		encode_bytes : Format, List(U8), Enc(scope) -> Try(Enc(scope), [])
-		encode_bytes = |_, value, { writer: output, held }| Cbor.encode_bytes(value, output).map_ok(|writer| { writer, held: held })
+		encode_bytes = |_, value, { writer: output, held }| {
+			Ok(writer) = Cbor.encode_bytes(value, output)
+			Ok({ writer, held: held })
+		}
 
 		## Read a bulk byte string, which may share the checked input buffer.
 		parse_bytes : Format, State(scope) -> Try({ value : List(U8), rest : State(scope) }, Error)
-		parse_bytes = |_, { cbor: config, reader: cursor, handles, dicts }| Cbor.parse_bytes(config, cursor).map_ok(|parsed| { value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+		parse_bytes = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.parse_bytes(config, cursor) {
+			Ok(parsed) => Ok({ value: parsed.value, rest: { cbor: config, reader: parsed.rest, handles: handles, dicts: dicts } })
+			Err(problem) => Err(problem)
+		}
 
 		## Associate a platform handle with metadata. The tuple of the
 		## attachment index and those fields counts as one container.
