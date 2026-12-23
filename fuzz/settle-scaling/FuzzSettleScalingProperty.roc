@@ -35,6 +35,8 @@ import engine.View
 ## - `SelectAll` selects every row where one was, and then a reader that draws
 ##   40 rows asks which keys changed. It may make a list of the keys and one of
 ##   their serials, and nothing else in proportion to the rows.
+## - `DragOver` drags over the last `changed` rows, the first of which is a
+##   heading. It costs in proportion to those rows, however long the list is.
 ## - `Answers` and `AnswersAll` are `changed` answers that share a turn, each
 ##   of which makes one row a heading and lets the selection follow. The second
 ##   kind comes after an `update_all` that makes every second row a heading.
@@ -45,7 +47,7 @@ import engine.View
 ## Boxy copied all the rows for a closure that captured the table, and a chunk
 ## of the set for each row written in a loop. Every result was right, and it
 ## showed only here.
-Op : [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Answers, AnswersAll, Counted, Listed, ListedOrdered, StepOn, StepBack, StepPlaced, ClickIn, SelectAll]
+Op : [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Answers, AnswersAll, Counted, Listed, ListedOrdered, StepOn, StepBack, StepPlaced, ClickIn, SelectAll, DragOver]
 
 Input : { op : Op, count : U64, changed : U64 }
 
@@ -154,7 +156,7 @@ measured! = |input| {
 			{ found: found.len(), wanted: changed, stats }
 		}
 		# The range is every row but the last `changed`, and a heading follows it.
-		StepOn | StepBack | StepPlaced | ClickIn | SelectAll => {
+		StepOn | StepBack | StepPlaced | ClickIn | SelectAll | DragOver => {
 			table = full(count).update(count - changed, |row| { ..row, heading: True })
 			view = View.build(table, { query: { keep: |_, _| True, sort: |key, _| key }, window: { start: 0, count: 20 }, limit: 512, site: "settle-scaling" })
 			ordered = OrderedTable.from_list(upto(count).map(|key| { key, row: { ..plain, heading: key == count - changed } })) ?? crash "settle-scaling: distinct keys refused"
@@ -162,12 +164,13 @@ measured! = |input| {
 			where_ = { list: [], order: 1, saw: 1 }
 			made = |picks, gesture| (Gestures.apply(picks, gesture, where_, list_, selectable) ?? crash "settle-scaling: a gesture in the present order is refused").picks.rest()
 			first = made(SelectionCore.Picks.none(if (op == StepPlaced) OrderedTableCore.rows_of(ordered) else table), Only(0))
-			range = if (op == SelectAll) first else made(first, Extend(count - changed - 1))
+			range = if (op == SelectAll or op == DragOver) first else made(first, Extend(count - changed - 1))
 			gesture = match op {
 				StepOn => Step({ by: 1, extend: True })
 				StepBack => Step({ by: -1, extend: True })
 				StepPlaced => Step({ by: 1, extend: True })
 				SelectAll => Everything
+				DragOver => Drag({ from: count - changed, to: count - 1 })
 				_ => Toggle(count // 4)
 			}
 			m = Star.start_measure!("gesture")
@@ -177,11 +180,13 @@ measured! = |input| {
 			wanted = match op {
 				StepOn | StepPlaced => count - changed + 1
 				SelectAll => count - 1
+				# Over the heading alone, the row selected before stays.
+				DragOver => if (changed == 1) U64.min(count - 1, 1) else changed - 1
 				_ => count - changed - 1
 			}
 			known = match news {
 				Keys(named) => named.len() <= 39
-				Many => op == SelectAll
+				Many => op == SelectAll or (op == DragOver and changed > 39)
 			}
 			{ found: if (known) after.picks.selected().len() else count + 1, wanted, stats }
 		}
@@ -234,6 +239,7 @@ bound = |{ op, count, changed }| match op {
 	Counted => { bytes: changed * 128 + 2048, allocs: 24 }
 	StepOn | StepBack | StepPlaced | ClickIn => { bytes: count // 32 + 6144, allocs: 80 }
 	SelectAll => { bytes: count * 16 + count // 4 + 6144, allocs: count // 2048 + 80 }
+	DragOver => { bytes: changed * 32 + count // 32 + 6144, allocs: changed // 2048 + 80 }
 	Listed => { bytes: changed * 128 + 2048, allocs: 24 }
 	ListedOrdered => { bytes: changed * 128 + count + 2048, allocs: count // 128 + 24 }
 	Answers => { bytes: changed * 2400, allocs: changed * 24 }
@@ -261,7 +267,7 @@ test! = |input| if (input.count == 0 or input.count > most_rows or input.changed
 }
 
 ops : List(Op)
-ops = [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Counted, Listed, ListedOrdered, StepOn, StepBack, StepPlaced, ClickIn, SelectAll]
+ops = [Remove, Return, Update, Head, UpdateAll, HeadAll, Replace, ReplaceLeft, Range, Apart, Keys, Shown, Counted, Listed, ListedOrdered, StepOn, StepBack, StepPlaced, ClickIn, SelectAll, DragOver]
 
 ## The answers of one turn, at two counts.
 shared : List(Op)

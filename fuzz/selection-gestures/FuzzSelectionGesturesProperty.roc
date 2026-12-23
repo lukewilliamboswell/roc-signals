@@ -33,7 +33,7 @@ import star.Star
 Row : { name : U64, heading : Bool }
 
 ## A step takes a row by its key or, as `at`, by its place in the list.
-Op : [Gesture([Only, Toggle, ToggleAlone, ToggleFocus, Extend, Everything, Nothing]), Open([AtPlace, AtFocus]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Refresh, SetAgain, Turn, Rename, Move, Query]
+Op : [Gesture([Only, Toggle, ToggleAlone, ToggleFocus, Extend, Drag, Everything, Nothing]), Open([AtPlace, AtFocus]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Refresh, SetAgain, Turn, Rename, Move, Query]
 
 Event : { kind : U8, a : U64, b : U64 }
 
@@ -44,7 +44,7 @@ key_space = 24
 
 op_of : Event -> Op
 op_of = |{ kind, a, b }| match kind % 24 {
-	0 => Gesture(Only)
+	0 => if (b % 4 == 1) Gesture(Drag) else Gesture(Only)
 	1 => Open(AtPlace)
 	2 | 3 => if (b % 4 == 3) Gesture(ToggleAlone) else if (b % 4 == 2) Gesture(ToggleFocus) else Gesture(Toggle)
 	4 | 5 | 6 => Gesture(Extend)
@@ -364,6 +364,14 @@ gestured = |model, gesture, shown, order| {
 		}
 		ToggleAlone(place) => if (can(place) and !model.chosen.contains(key_at(shown, place))) only_at(model, shown, order, place) else gestured(model, Toggle(place), shown, order)
 		Extend(place) => if (can(place)) extend_to(model, shown, order, place) else still
+		Drag({ from, to }) => {
+			rows = (U64.min(from, to)).until(U64.max(from, to) + 1).fold([], |out, at| if (can(at)) out.append(at) else out)
+			(first, last) = if (from <= to) (rows.first(), rows.last()) else (rows.last(), rows.first())
+			match (first, last) {
+				(Ok(start), Ok(end)) => { model: { chosen: rows.map(|at| key_at(shown, at)), anchor: at_row(shown, start), focus: focus_at(shown, end, At), order, stands: True }, place: At(end) }
+				_ => still
+			}
+		}
 		Toggle(place) => if (!can(place)) still else {
 			key = key_at(shown, place)
 			held = model.chosen.contains(key)
@@ -548,6 +556,7 @@ act_of = |event, shown| {
 		Gesture(ToggleFocus) => Send(ToggleFocus)
 		Gesture(ToggleAlone) => Send(ToggleAlone(at))
 		Gesture(Extend) => Send(Extend(at))
+		Gesture(Drag) => Send(Drag({ from: at, to: if (shown == 0) 0 else (b // 4) % (shown + 1) }))
 		Gesture(Everything) => Send(Everything)
 		Gesture(Nothing) => Send(Nothing)
 		Open(AtPlace) => Send(Activate(At(at)))
@@ -708,6 +717,7 @@ sent = |gesture| match gesture {
 	ToggleFocus => "toggle"
 	ToggleAlone(at) => "alone ${at.to_str()}"
 	Extend(at) => "extend ${at.to_str()}"
+	Drag({ from, to }) => "drag ${from.to_str()} ${to.to_str()}"
 	Everything => "everything"
 	Nothing => "nothing"
 	Step({ by, extend }) => "${if (extend) "stretch" else "step"} ${by.to_str()}"
@@ -726,6 +736,7 @@ read_sent = |text| match text.split_on(" ") {
 			["toggle"] => ToggleFocus
 			["alone", at] => ToggleAlone(place(at))
 			["extend", at] => Extend(place(at))
+			["drag", from, to] => Drag({ from: place(from), to: place(to) })
 			["everything"] => Everything
 			["nothing"] => Nothing
 			["step", n] => Step({ by: by(n), extend: False })
@@ -1007,6 +1018,14 @@ sessions = {
 		{ name: "a row taken out just above a block", rows: short, acts: [Send(Only(6)), Send(Extend(9)), Send(Toggle(4)), Send(ToggleFocus), stretch(1)], chosen: from_to(5, 9) },
 		{ name: "everything in a search without a match", rows: numbered(1, no_headings), acts: [Send(Only(0)), Query(1), Send(Everything)], chosen: [] },
 		{ name: "everything in a search leaves out what it hides", rows: short, acts: [Send(Only(4)), Query(1), Send(Everything)], chosen: [1, 3, 5, 7, 9, 11] },
+		{ name: "a drag takes the place of every other row", rows: short, acts: [Send(Only(8)), Send(Toggle(10)), Send(Drag({ from: 2, to: 4 }))], chosen: from_to(2, 4) },
+		{ name: "a range goes on from where a drag began", rows: short, acts: [Send(Drag({ from: 4, to: 2 })), Send(Extend(6))], chosen: from_to(4, 6) },
+		{ name: "a step goes on from where a drag ended", rows: short, acts: [Send(Drag({ from: 4, to: 2 })), stretch(-1)], chosen: from_to(1, 4) },
+		{ name: "a drag from a refused row forgets the range before it", rows: numbered(12, { from: 5, headings: 1 }), acts: [Send(Only(1)), Send(Drag({ from: 5, to: 7 }))], chosen: [6, 7] },
+		{ name: "a drag from a refused row starts at the next one", rows: numbered(12, { from: 5, headings: 1 }), acts: [Send(Drag({ from: 5, to: 7 })), Send(Extend(9))], chosen: from_to(6, 9) },
+		{ name: "a drag to a refused row ends before it", rows: numbered(12, { from: 5, headings: 1 }), acts: [Send(Drag({ from: 3, to: 5 })), stretch(-1)], chosen: [3] },
+		{ name: "a drag up from a refused row to a refused row", rows: numbered(12, { from: 5, headings: 1 }), acts: [Write(Turn(8)), Send(Drag({ from: 8, to: 5 })), stretch(-1)], chosen: [4, 6, 7] },
+		{ name: "a drag over refused rows only changes nothing", rows: numbered(12, { from: 5, headings: 3 }), acts: [Send(Only(1)), Send(Drag({ from: 5, to: 7 })), stretch(1)], chosen: [1, 2] },
 		{ name: "a range over the rows that are chosen already", rows: short, acts: [Send(Only(3)), Send(Extend(5)), Ask(Add([5])), Send(Extend(5))], chosen: from_to(3, 5) },
 	]
 }
@@ -1058,8 +1077,8 @@ old_order : Kind(tb, vw) -> {}
 old_order = |kind| {
 	{ table, view } = (kind.start)(start_rows)
 	refused = |gesture| Gestures.apply(SelectionCore.Picks.none((kind.rows_of)(table)), gesture, { list: [1], order: 2, saw: 1 }, (kind.list)(view, table), selectable).is_err()
-	got = [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Activate(At(0)), Everything, Nothing, ToggleFocus, Step({ by: 1, extend: False }), Activate(Focus)].map(refused)
-	if got != [True, True, True, True, True, False, False, False, False, False] {
+	got = [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0)), Everything, Nothing, ToggleFocus, Step({ by: 1, extend: False }), Activate(Focus)].map(refused)
+	if got != [True, True, True, True, True, True, False, False, False, False, False] {
 		crash "selection-gestures: of the gestures made in an old order, these are refused: ${Str.inspect(got)}"
 	}
 }

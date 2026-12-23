@@ -19,8 +19,9 @@ import View
 Gestures := [].{
 
 	## What a list sends. The places are of the order it saw. `by` counts the
-	## rows that can be selected, up if it is negative.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+	## rows that can be selected, up if it is negative. A drag goes from the row
+	## that the user pressed to the one at the release.
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
 
 	## A list on the page: a view of a table, sorted by the rows' values or in
 	## the table's own order. `s` is what the first sorts by.
@@ -31,7 +32,7 @@ Gestures := [].{
 	## does only in the same order.
 	fits : Gesture, { saw : U64, now : U64 } -> Bool
 	fits = |gesture, { saw, now }| match gesture {
-		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Activate(At(_)) => saw == now
+		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Drag(_) | Activate(At(_)) => saw == now
 		Everything | Nothing | Step(_) | ToggleFocus | Activate(Focus) => True
 	}
 
@@ -86,6 +87,7 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 		Ok(_) => clicked(picks, place, where_, list_, selectable)
 		Err(_) => { picks, place: NoPlace, opens: NoRow }
 	}
+	Drag({ from, to }) => dragged(picks, { from, to }, where_, list_, selectable)
 	Activate(At(place)) => match row_at(place, picks, list_, selectable) {
 		Ok({ key, state, .. }) if state != Heading => { ..only(picks, place, where_, list_, selectable), opens: Row(key) }
 		_ => { picks, place: NoPlace, opens: NoRow }
@@ -235,6 +237,43 @@ only = |picks, place, { list, order }, list_, selectable| match row_at(place, pi
 		ends = Ends({ list, order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, was: At } })
 		{ picks: after.with_ends(ends), place: At(place), opens: NoRow }
 	}
+}
+
+## The rows between two places that can be selected, and no others. The range
+## starts at the one nearest to `from` and ends at the one nearest to `to`.
+dragged : SelectionCore.Picks(k), { from : U64, to : U64 }, { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> Gestures.Done(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+dragged = |picks, { from, to }, { list, order }, list_, selectable| {
+	total = length(list_)
+	start = U64.min(from, to)
+	keys = if (start >= total) [] else keys_at(list_, [{ start, count: U64.min(U64.max(from, to), total - 1) - start + 1 }]).first() ?? []
+	table = rows_of(list_)
+	# A loop, because a function that reaches the table copies its rows.
+	refused = |index| match keys.get(index) {
+		Ok(key) => state_of(picks, table, selectable, key) == Heading
+		Err(_) => False
+	}
+	var $first = 0.U64
+	while refused($first) {
+		$first = $first + 1
+	}
+	if $first >= keys.len() {
+		return { picks, place: NoPlace, opens: NoRow }
+	}
+	var $last = keys.len() - 1
+	while refused($last) {
+		$last = $last - 1
+	}
+	before = picks.selected().len()
+	after = done(picks.ask(Select(keys)), list_, selectable)
+	# The same rows are selected if there are as many, and none is new.
+	same = after.selected().len() == before and done(picks.ask(Add(keys)), list_, selectable).selected().len() == before
+	next = if (same) picks else after
+	end_at = |index| { key: keys.get(index) ?? crash "internal: Gestures.dragged: index", place: start + index }
+	(anchor, focus) = if (from <= to) (end_at($first), end_at($last)) else (end_at($last), end_at($first))
+	clear = { from: 0, to: total, table: TableCore.version(table) }
+	ends = Ends({ list, order, version: next.version_of(), clear, anchor: Anchor(anchor), focus: { key: focus.key, place: focus.place, was: At } })
+	{ picks: next.with_ends(ends), place: At(focus.place), opens: NoRow }
 }
 
 ## Rows of a list in turn from a place, a window at a time: each window is
@@ -737,5 +776,5 @@ extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, o
 	{ picks: next.with_ends(ends), place: At(place), opens: NoRow }
 }
 
-expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Activate(At(0))].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
+expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0))].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
 expect [Everything, Nothing, Step({ by: 1, extend: False }), Activate(Focus)].all(|gesture| Gestures.fits(gesture, { saw: 1, now: 2 }))
