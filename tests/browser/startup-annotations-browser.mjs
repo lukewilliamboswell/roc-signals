@@ -290,8 +290,8 @@ try {
     runtime.requestOpportunity(1, 3n); runtime.busy = true; runtime.runOpportunity();
     runtime.requestOpportunity(0, 3n); runtime.busy = false; runtime.drainQueue();
     check('cancellation also invalidates an already queued opportunity', calls.length === beforeStale && runtime.queue.length === 0);
-    RocEngineRuntime.prototype.perform.call(runtime, { op: 'environment', id: 77 });
-    RocEngineRuntime.prototype.perform.call(runtime, { op: 'environment', id: 78 }); runtime.cancel(78);
+    RocEngineRuntime.prototype.perform.call(runtime, { op: 'environment', id: 77, serviceKind: 22 });
+    RocEngineRuntime.prototype.perform.call(runtime, { op: 'environment', id: 78, serviceKind: 22 }); runtime.cancel(78);
     await new Promise(resolve => setTimeout(resolve, 0));
     check('post-bootstrap environment snapshots use an ordinary cancellable result turn', calls.at(-1)[0] === 77 && calls.at(-1)[1] === 31 && !runtime.live.has(77) && !runtime.live.has(78));
     runtime.busy = true;
@@ -365,7 +365,7 @@ try {
     finally { document.createElementNS = createElementNS; }
     check('nested site shifts template paths without changing explicit hole targets', !rowRuntime.poisoned && rowRuntime.lookup(10) === row && rowRuntime.lookup(12) === tail && rowRuntime.lookup(13) === nested && row.__ht[0] === nested.nextSibling && row.__ht[1] === tail);
     check('cold template binding creates no detached resource-capable skeleton', coldFactories === 0);
-    rowRuntime.dispatch(0xffffffff, 99, new Uint8Array());
+    rowRuntime.dispatch(13, 99, new Uint8Array());
     check('a later fresh row lazily materializes the ordinary clone template', !rowRuntime.poisoned && rowRuntime.lookup(20) !== row && rowRuntime.lookup(22)?.textContent === 'tail');
     rowRuntime.unmount(); rowRoot.remove();
     // A native-state oracle must reject pause/restart/replacement mutants;
