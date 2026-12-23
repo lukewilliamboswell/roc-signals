@@ -18,13 +18,18 @@ import engine.WireCodec
 ## (https://github.com/roc-lang/roc/issues/13667): a 1 MB payload took
 ## seconds to encode
 ## (https://github.com/lukewilliamboswell/roc-signals/issues/325). The
-## writer keeps its output in pieces for that reason. The target is a member
-## of `FuzzScalingData`, which `Targets.lowered_suites` replays in every
+## writer's state is a list for that reason (`WireCodec.Enc`). The target is a
+## member of `FuzzScalingData`, which `Targets.lowered_suites` replays in every
 ## lowering an app may ship, `--opt=size` first.
 ##
 ## `PlainWrite` and `PlainRead` hold what one plain row costs to cross, and not
 ## only how a cost grows (see `most`).
-Shape : [Records, Tuples, Tags, Lists, Dict, PlainWrite, PlainRead]
+##
+## `Refused` holds what a read must not accept. That a record has an entry
+## which is none of its fields is told by code that the compiler generates, in
+## one way for a specialized build and in another for the rest, so it is
+## checked here, in every lowering.
+Shape : [Records, Tuples, Tags, Lists, Dict, PlainWrite, PlainRead, Refused, Mixed]
 
 Input : { shape : Shape, count : U64 }
 
@@ -43,6 +48,8 @@ scaled! = |{ shape, count }| match shape {
 	Lists => compared!(shape, count, |n| (0.U64).until(n).fold(List.with_capacity(n), |acc, i| acc.append([i, i + 1])))
 	PlainWrite => plain!(Written)
 	PlainRead => plain!(Read)
+	Refused => refused!({})
+	Mixed => mixed!(count)
 	Dict => compared!(shape, count, |n| (0.U64).until(n).fold(Dict.empty(), |acc, i| acc.insert(i, i.to_str())))
 }
 
@@ -80,6 +87,38 @@ measured! = |work, step, label| {
 	{ value, stats }
 }
 
+## A list that a handwritten encoder starts with a number of 8 bits and goes on
+## with a text. The writer takes the number for a byte string, and writes it
+## again as a list when the text comes.
+Half := [Small(U8), Word(Str)].{
+	encoder_for : WireCodec.Format -> (Half, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), []))
+	encoder_for = |_| |half, enc| match half {
+		Small(byte) => WireCodec.Format.encode_u8(byte, enc)
+		Word(word) => WireCodec.Format.encode_str(word, enc)
+	}
+}
+
+## The encode of `count` such lists and of 8 times as many, held to the same
+## bound: writing one again must not copy the lists before it.
+mixed! : U64 => {}
+mixed! = |count| {
+	label = "Mixed of ${count.to_str()}"
+	encoded! = |n| {
+		lists = List.repeat([Half.Small(7), Half.Word("a")], n)
+		first = WireCodec.encode(lists)
+		if first.take_last(4) != [0x82, 7, 0x61, 'a'] {
+			crash "${subject(label, "encode")}: a list of a number and a text has other bytes: ${Str.inspect(first.take_last(4))}"
+		}
+		measured!(|| WireCodec.encode(lists) == first, "encode", label)
+	}
+	small = encoded!(count)
+	large = encoded!(count * growth)
+	bounded(small.stats, large.stats, "encode", label)
+	if !small.value or !large.value {
+		crash "wire-encode-scaling: ${label}: an encode differed from the first"
+	}
+}
+
 ## The subject a failure names, as `Scaling.known_defects` would list it:
 ## `wire-encode-scaling <shape> <step>`, from a label `<shape> of <count>`.
 subject : Str, Str -> Str
@@ -108,13 +147,16 @@ Way : [Written, Read]
 ## fields. They are what a build that is not specialized makes with Roc 0.1.0,
 ## in the dearest of `--opt=dev`, `--opt=size` and the build that ships
 ## (`--opt=speed --specialize=no`). A specialized build makes fewer.
-## A write makes about four for each text: a copy of the last piece of the
-## output, and the encoder's state in each of its three steps.
+## A write makes one for each field, one for the row and one for its place in
+## the list, and one more for a row of many fields: the functions that a
+## derived encoder writes them with. A read makes one for the row and one for
+## its place in the list, however many fields it has: the compiler's list of
+## the field names, and what the list's parser holds.
 ## A rise is a cost that the codec added: remove it, don't raise the limit.
 most : Way -> { one : U64, five : U64, ten : U64 }
 most = |way| match way {
-	Written => { one: 9, five: 22, ten: 38 }
-	Read => { one: 3, five: 12, ten: 22 }
+	Written => { one: 3, five: 8, ten: 13 }
+	Read => { one: 2, five: 2, ten: 2 }
 }
 
 ## Hold what a plain row costs to cross. A row has a limit of its own for each
@@ -124,8 +166,8 @@ plain! : Way => {}
 plain! = |way| {
 	limits = most(way)
 	rows_within!(way, "one field", limits.one, |_| { a: "x" })
-	rows_within!(way, "five fields", limits.five, |n| { a: "x", b: "y", c: n, d: n, e: True })
-	rows_within!(way, "ten fields", limits.ten, |n| { a: "x", b: "y", c: n, d: n, e: True, f: "x", g: "y", h: n, i: n, j: True })
+	rows_within!(way, "five fields", limits.five, |n| { a: "x", b: "y", c: n, d: n, e: n % 2 == 0 })
+	rows_within!(way, "ten fields", limits.ten, |n| { a: "x", b: "y", c: n, d: n, e: n % 2 == 0, f: "x", g: "y", h: n, i: n, j: n % 2 == 1 })
 }
 
 rows_within! : Way, Str, U64, (U64 -> a) => {}
@@ -138,9 +180,13 @@ rows_within! = |way, fields, limit, make| {
 	within("${Str.inspect(way)} ${fields}, 64 rows to 512", some, many, 448, limit)
 }
 
+## A buffer that takes eight times as much doubles about three times.
+doublings : U64
+doublings = 4
+
 within : Str, U64, U64, U64, U64 -> {}
 within = |label, before, after, added, limit|
-	if after > before + limit * added {
+	if after > before + limit * added + doublings {
 		crash "wire-encode-scaling plain rows: ${label}: ${added.to_str()} more rows took ${before.to_str()} allocations to ${after.to_str()}, more than ${limit.to_str()} each"
 	} else {
 		{}
@@ -173,6 +219,85 @@ crossing! = |way, count, make| {
 	crossed.allocs
 }
 
+## A record with fields of its own, for the payloads that a read refuses.
+Sheet : { id : U64, name : Str, nick ?: Str }
+
+## A text item of fewer than 24 bytes, whatever the bytes are.
+text : List(U8) -> List(U8)
+text = |bytes| [0x60 + bytes.len().to_u8_wrap()].concat(bytes)
+
+named : Str, List(U8) -> List(U8)
+named = |name, value| text(name.to_utf8()).concat(value)
+
+## A map of fewer than 24 entries.
+map_of : List(List(U8)) -> List(U8)
+map_of = |entries| [0xa0 + entries.len().to_u8_wrap()].concat(entries.join())
+
+## Each payload is a record that is not a `Sheet`.
+no_sheets : List({ why : Str, bytes : List(U8) })
+no_sheets = {
+	id = named("id", [7])
+	name = named("name", text(['n']))
+	nick = named("nick", text(['k']))
+	other = named("other", [1])
+	[
+		{ why: "an unknown field first", bytes: map_of([other, id, name]) },
+		{ why: "an unknown field in the middle", bytes: map_of([id, other, name]) },
+		{ why: "an unknown field last", bytes: map_of([id, name, other]) },
+		{ why: "an unknown field alone", bytes: map_of([other]) },
+		{ why: "an unknown field beside all others", bytes: map_of([id, name, nick, other]) },
+		{ why: "an unknown field for a required one", bytes: map_of([id, other]) },
+		{ why: "a name in another case", bytes: map_of([id, name, named("Nick", text(['k']))]) },
+		{ why: "a name that is a letter short", bytes: map_of([id, name, named("nic", text(['k']))]) },
+		{ why: "a name that is a letter long", bytes: map_of([id, name, named("nicks", text(['k']))]) },
+		{ why: "a name of 300 bytes", bytes: map_of([id, name, [0x79, 1, 44].concat(List.repeat('n', 300)).append(1)]) },
+		{ why: "an empty name", bytes: map_of([id, name, named("", [1])]) },
+		{ why: "a name that is not UTF-8", bytes: map_of([id, name, text([0xff]).append(1)]) },
+		{ why: "a name that is a number", bytes: map_of([id, name, [1, 1]]) },
+		{ why: "a field twice", bytes: map_of([id, name, id]) },
+		{ why: "an unknown field twice", bytes: map_of([id, name, other, other]) },
+		{ why: "a required field missing", bytes: map_of([id]) },
+	]
+}
+
+## Every payload of `no_sheets` is refused, alone and wherever a record can be.
+## The same places take a `Sheet`, so that they are not refused themselves.
+refused! : {} => {}
+refused! = |_| {
+	sheet = map_of([named("name", text(['n'])), named("id", [7])])
+	if !read_in(sheet).all(|{ read, .. }| read) {
+		crash "wire-encode-scaling refused: a record is not read in ${Str.inspect(read_in(sheet).drop_if(|{ read, .. }| read))}"
+	}
+	for { why, bytes } in no_sheets {
+		taken = read_in(bytes).keep_if(|{ read, .. }| read)
+		if !taken.is_empty() {
+			crash "wire-encode-scaling refused: ${why} is read as a record in ${Str.inspect(taken)}"
+		}
+	}
+}
+
+## Where `bytes` are read as a `Sheet`.
+read_in : List(U8) -> List({ at : Str, read : Bool })
+read_in = |bytes| {
+	alone : Try(Sheet, WireCodec.Error)
+	alone = WireCodec.decode(bytes)
+	listed : Try(List(Sheet), WireCodec.Error)
+	listed = WireCodec.decode([0x81].concat(bytes))
+	keyed : Try(Dict(Str, Sheet), WireCodec.Error)
+	keyed = WireCodec.decode(map_of([named("k", bytes)]))
+	tagged : Try([Has(Sheet), Not], WireCodec.Error)
+	tagged = WireCodec.decode(map_of([named("Has", bytes)]))
+	nested : Try({ sheet : Sheet }, WireCodec.Error)
+	nested = WireCodec.decode(map_of([named("sheet", bytes)]))
+	[
+		{ at: "a payload", read: alone.is_ok() },
+		{ at: "a list", read: listed.is_ok() },
+		{ at: "a dictionary", read: keyed.is_ok() },
+		{ at: "a tag", read: tagged.is_ok() },
+		{ at: "a record", read: nested.is_ok() },
+	]
+}
+
 test! : Input => Fuzz.Outcome
 test! = |input| {
 	scaled!(input)
@@ -180,12 +305,12 @@ test! = |input| {
 }
 
 shapes : List(Shape)
-shapes = [Records, Tuples, Tags, Lists, Dict]
+shapes = [Records, Tuples, Tags, Lists, Dict, Mixed]
 
 ## Their sizes are fixed, so their `count` is not read, and no generated input
 ## has these shapes.
 plain_shapes : List(Shape)
-plain_shapes = [PlainWrite, PlainRead]
+plain_shapes = [PlainWrite, PlainRead, Refused]
 
 fuzz_target = Fuzz.target_with!({
 	name: "wire-encode-scaling",
@@ -193,11 +318,12 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		shape: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 5 {
+			|byte| match byte % 6 {
 				0 => Records
 				1 => Tuples
 				2 => Tags
 				3 => Lists
+				4 => Mixed
 				_ => Dict
 			},
 		),

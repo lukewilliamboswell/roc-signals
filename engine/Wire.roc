@@ -365,9 +365,9 @@ expect {
 text_of : U64 -> Str
 text_of = |count| Str.repeat("x", count)
 
-## The output is written in pieces, and its bytes are the ones that roc-cbor
-## writes in one list, for items that end just before, at and after the end
-## of a piece and for items longer than several.
+## The bytes are the ones that roc-cbor writes, for items that end just before,
+## at and after the end of the buffer's first room (256 bytes) and for items
+## longer than several times that.
 expect [0.U64, 1, 2, 3, 4, 5, 6, 7, 8].all(
 	|shift| {
 		lengths = [shift, 243, 244, 245, 255, 256, 257, 511, 512, 513, 5000]

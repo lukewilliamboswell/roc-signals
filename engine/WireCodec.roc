@@ -4,8 +4,9 @@ import cbor.Cbor
 ## The engine's payload codec for transfer between instances of one module.
 ## roc-cbor owns reading and its checks, the forms of floats, decimals and
 ## numbers past 64 bits, and the order of a payload that is looked up. The
-## writer here gives the same bytes as roc-cbor's, in pieces (see `Enc`). Attachments travel as opaque handles with platform-typed scope.
-## The CBOR item names their position and carries platform metadata.
+## writer here gives the same bytes as roc-cbor's, in one buffer (see `Enc`).
+## Attachments travel as opaque handles with platform-typed scope. The CBOR
+## item names their position and carries platform metadata.
 WireCodec := [].{
 
 	## A platform handle with the typed context the platform assigned.
@@ -45,42 +46,41 @@ WireCodec := [].{
 	## `Enc`, `Items` and `State` are opaque, so an application can name them
 	## and can neither build nor open them.
 	##
-	## Only the end of the bytes, `tail`, is ever appended to. When it is full
-	## it becomes a piece, and the pieces are joined once, at the end. A
-	## derived encoder of Roc 0.1.0 hands its state on shared, so an append
-	## can copy the list that it appends to. Here that is the tail, and never
-	## all that is written.
+	## The state is a list of one item, the writing. A derived encoder of Roc
+	## 0.1.0 hands on a record so that its fields are shared, and each append
+	## then copied all that was written. It hands on a list unshared, so the
+	## writing is taken out of it, changed in place and put back (`wrote`).
 	##
-	## TODO(https://github.com/roc-lang/roc/issues/13667): one list is enough
-	## when a derived encoder hands its state on unshared.
-	Enc(scope) :: { out : Output, handles : Handles(scope) }
+	## TODO(https://github.com/roc-lang/roc/issues/13667): the writing itself is
+	## the state when a derived encoder hands a record on unshared.
+	Enc(scope) :: List(Writing(scope))
 
 	## An open list, tuple or tag's accumulator. Its add callback creates an
 	## Enc for each value. These are different states: a container cannot be
 	## used where its next item writer is required.
-	Items(scope) :: { out : Output, handles : Handles(scope) }
+	Items(scope) :: List(Writing(scope))
 
-	## What is written, and the counts beside it. It has no type variable, and
+	## What is written, and the attachments met.
+	Writing(scope) : { bytes : List(U8), held : Held, handles : Handles(scope) }
+
+	## The bytes and the counts beside them. It has no type variable, and
 	## only the handles beside it do: a build that is not specialized moves a
 	## value of an unknown type field by field, with a description of its type,
 	## which made each item several times dearer.
-	Output : { tail : List(U8), pieces : Pieces, held : Held }
-
-	## The full pieces before the tail, the last one first.
-	Pieces := [Start, More(List(U8), Pieces)].{}
+	Output : { bytes : List(U8), held : Held }
 
 	## The attachments met so far, the last one first.
 	Handles(scope) := [NoHandle, One(WireCodec.Attachment(scope), Handles(scope))].{}
 
-	## The records with fewer fields than their head says, the last one first.
+	## The records whose head has another length than it was written with, the
+	## last one first (see `closed`).
 	ShortRecords := [NoShort, Short({ at : U64, said : U64, held : U64 }, ShortRecords)].{}
 
-	## What an encode carries beside its bytes: the length of its full pieces
-	## (`sealed`), how many handles were met, how many containers enclose the
-	## item being written, whether a container was met at the nesting bound
-	## (`max_nesting`), whether the innermost open dictionary already has a
-	## NaN key (`nan_key`), and whether one was met with a second
-	## (`nan_keys`, see `encode_key_f64`).
+	## What an encode carries beside its bytes: how many handles were met, how
+	## many containers enclose the item being written, whether a container was
+	## met at the nesting bound (`max_nesting`), whether the innermost open
+	## dictionary already has a NaN key (`nan_key`), and whether one was met
+	## with a second (`nan_keys`, see `encode_key_f64`).
 	##
 	## The rest counts the items. A container has `left` places. An add opens
 	## one (`owe`), and exactly one item takes it. `level` names the
@@ -89,7 +89,6 @@ WireCodec := [].{
 	## wrong number of items. `list` is how the head of the current list is
 	## written: a list of `U8` is a byte string, which its first item shows.
 	Held : {
-		sealed : U64,
 		short : ShortRecords,
 		handle_count : U64,
 		depth : U64,
@@ -101,8 +100,13 @@ WireCodec := [].{
 		list : [Plain, Pending(U64), Bytes({ start : U64, count : U64 })],
 		level : U64,
 		next : U64,
+		around : Around,
 		bad : Bool,
 	}
+
+	## What the output says again after a container: its counts from before,
+	## where the container's head is, how many places it has, and its number.
+	Around : { depth : U64, left : U64, level : U64, nan_key : Bool, at : U64, count : U64, own : U64 }
 
 	## The opaque accumulator supplied to a record's field callback.
 	Fields(scope) : Items(scope)
@@ -149,7 +153,7 @@ WireCodec := [].{
 
 		## Write one Str item.
 		encode_str : Str, Enc(scope) -> Try(Enc(scope), [])
-		encode_str = |value, { out, handles }| Ok({ out: write_str(out, value), handles })
+		encode_str = |value, Enc.(writing)| Ok(Enc.(wrote(writing, Text(value))))
 
 		## Read one Str using the checked cursor and this payload's strict rules.
 		parse_str : Format, State(scope) -> Try({ value : Str, rest : State(scope) }, Error)
@@ -160,7 +164,7 @@ WireCodec := [].{
 
 		## Write one Bool item.
 		encode_bool : Bool, Enc(scope) -> Try(Enc(scope), [])
-		encode_bool = |value, { out, handles }| Ok({ out: write_bool(out, value), handles })
+		encode_bool = |value, Enc.(writing)| Ok(Enc.(wrote(writing, Bool(value))))
 
 		## Read one Bool using the checked cursor and this payload's strict rules.
 		parse_bool : Format, State(scope) -> Try({ value : Bool, rest : State(scope) }, Error)
@@ -171,7 +175,7 @@ WireCodec := [].{
 
 		## Write one U8 item.
 		encode_u8 : U8, Enc(scope) -> Try(Enc(scope), [])
-		encode_u8 = |value, { out, handles }| Ok({ out: write_u8(out, value), handles })
+		encode_u8 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, Byte(value))))
 
 		## Read one U8 using the checked cursor and this payload's strict rules.
 		parse_u8 : Format, State(scope) -> Try({ value : U8, rest : State(scope) }, Error)
@@ -182,7 +186,7 @@ WireCodec := [].{
 
 		## Write one I8 item.
 		encode_i8 : I8, Enc(scope) -> Try(Enc(scope), [])
-		encode_i8 = |value, { out, handles }| Ok({ out: write_i8(out, value), handles })
+		encode_i8 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, I8(value))))
 
 		## Read one I8 using the checked cursor and this payload's strict rules.
 		parse_i8 : Format, State(scope) -> Try({ value : I8, rest : State(scope) }, Error)
@@ -193,7 +197,7 @@ WireCodec := [].{
 
 		## Write one U16 item.
 		encode_u16 : U16, Enc(scope) -> Try(Enc(scope), [])
-		encode_u16 = |value, { out, handles }| Ok({ out: write_u16(out, value), handles })
+		encode_u16 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, U16(value))))
 
 		## Read one U16 using the checked cursor and this payload's strict rules.
 		parse_u16 : Format, State(scope) -> Try({ value : U16, rest : State(scope) }, Error)
@@ -204,7 +208,7 @@ WireCodec := [].{
 
 		## Write one I16 item.
 		encode_i16 : I16, Enc(scope) -> Try(Enc(scope), [])
-		encode_i16 = |value, { out, handles }| Ok({ out: write_i16(out, value), handles })
+		encode_i16 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, I16(value))))
 
 		## Read one I16 using the checked cursor and this payload's strict rules.
 		parse_i16 : Format, State(scope) -> Try({ value : I16, rest : State(scope) }, Error)
@@ -215,7 +219,7 @@ WireCodec := [].{
 
 		## Write one U32 item.
 		encode_u32 : U32, Enc(scope) -> Try(Enc(scope), [])
-		encode_u32 = |value, { out, handles }| Ok({ out: write_u32(out, value), handles })
+		encode_u32 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, U32(value))))
 
 		## Read one U32 using the checked cursor and this payload's strict rules.
 		parse_u32 : Format, State(scope) -> Try({ value : U32, rest : State(scope) }, Error)
@@ -226,7 +230,7 @@ WireCodec := [].{
 
 		## Write one I32 item.
 		encode_i32 : I32, Enc(scope) -> Try(Enc(scope), [])
-		encode_i32 = |value, { out, handles }| Ok({ out: write_i32(out, value), handles })
+		encode_i32 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, I32(value))))
 
 		## Read one I32 using the checked cursor and this payload's strict rules.
 		parse_i32 : Format, State(scope) -> Try({ value : I32, rest : State(scope) }, Error)
@@ -237,7 +241,7 @@ WireCodec := [].{
 
 		## Write one U64 item.
 		encode_u64 : U64, Enc(scope) -> Try(Enc(scope), [])
-		encode_u64 = |value, { out, handles }| Ok({ out: write_u64(out, value), handles })
+		encode_u64 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, U64(value))))
 
 		## Read one U64 using the checked cursor and this payload's strict rules.
 		parse_u64 : Format, State(scope) -> Try({ value : U64, rest : State(scope) }, Error)
@@ -248,7 +252,7 @@ WireCodec := [].{
 
 		## Write one I64 item.
 		encode_i64 : I64, Enc(scope) -> Try(Enc(scope), [])
-		encode_i64 = |value, { out, handles }| Ok({ out: write_i64(out, value), handles })
+		encode_i64 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, I64(value))))
 
 		## Read one I64 using the checked cursor and this payload's strict rules.
 		parse_i64 : Format, State(scope) -> Try({ value : I64, rest : State(scope) }, Error)
@@ -259,7 +263,7 @@ WireCodec := [].{
 
 		## Write one U128 item.
 		encode_u128 : U128, Enc(scope) -> Try(Enc(scope), [])
-		encode_u128 = |value, { out, handles }| Ok({ out: write_u128(out, value), handles })
+		encode_u128 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, U128(value))))
 
 		## Read one U128 using the checked cursor and this payload's strict rules.
 		parse_u128 : Format, State(scope) -> Try({ value : U128, rest : State(scope) }, Error)
@@ -270,7 +274,7 @@ WireCodec := [].{
 
 		## Write one I128 item.
 		encode_i128 : I128, Enc(scope) -> Try(Enc(scope), [])
-		encode_i128 = |value, { out, handles }| Ok({ out: write_i128(out, value), handles })
+		encode_i128 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, I128(value))))
 
 		## Read one I128 using the checked cursor and this payload's strict rules.
 		parse_i128 : Format, State(scope) -> Try({ value : I128, rest : State(scope) }, Error)
@@ -281,7 +285,7 @@ WireCodec := [].{
 
 		## Write one F32 item.
 		encode_f32 : F32, Enc(scope) -> Try(Enc(scope), [])
-		encode_f32 = |value, { out, handles }| Ok({ out: write_f32(out, value), handles })
+		encode_f32 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, F32(value))))
 
 		## Read one F32 using the checked cursor and this payload's strict rules.
 		parse_f32 : Format, State(scope) -> Try({ value : F32, rest : State(scope) }, Error)
@@ -292,7 +296,7 @@ WireCodec := [].{
 
 		## Write one F64 item.
 		encode_f64 : F64, Enc(scope) -> Try(Enc(scope), [])
-		encode_f64 = |value, { out, handles }| Ok({ out: write_f64(out, value), handles })
+		encode_f64 = |value, Enc.(writing)| Ok(Enc.(wrote(writing, F64(value))))
 
 		## Read one F64 using the checked cursor and this payload's strict rules.
 		parse_f64 : Format, State(scope) -> Try({ value : F64, rest : State(scope) }, Error)
@@ -303,7 +307,7 @@ WireCodec := [].{
 
 		## Write one Dec item.
 		encode_dec : Dec, Enc(scope) -> Try(Enc(scope), [])
-		encode_dec = |value, { out, handles }| Ok({ out: write_dec(out, value), handles })
+		encode_dec = |value, Enc.(writing)| Ok(Enc.(wrote(writing, Dec(value))))
 
 		## Read one Dec using the checked cursor and this payload's strict rules.
 		parse_dec : Format, State(scope) -> Try({ value : Dec, rest : State(scope) }, Error)
@@ -323,8 +327,8 @@ WireCodec := [].{
 		## Write a tag, and count each item that the callback adds.
 		encode_tag : Enc(scope), Str, U64, (Items(scope), (Items(scope), (Enc(scope) -> Try(Enc(scope), err)) -> Try(Items(scope), err)) -> Try(Items(scope), err)) -> Try(Enc(scope), err)
 		encode_tag = |enc, name, count, write| if count == 0 {
-			{ out, handles } = enc
-			Ok({ out: write_str(out, name), handles })
+			Enc.(writing) = enc
+			Ok(Enc.(wrote(writing, Text(name))))
 		} else {
 			nest(enc, Keyed(name, count), Full, write, add_item)
 		}
@@ -409,12 +413,12 @@ WireCodec := [].{
 			Done(reader) => Ok(Done({ cbor: config, reader, handles: handles, dicts: dicts }))
 		}
 
-		## Delegate the checked cursor transition without reading bytes here.
+		## Refuse an entry whose name is no field of the record. A derived parser
+		## calls this for such an entry and for no other one. roc-cbor could
+		## refuse it (`unknown_fields: Reject`), but then it compares the names
+		## itself, with an iterator for each field.
 		skip_record_field : Format, State(scope) -> Try(State(scope), Error)
-		skip_record_field = |_, { cbor: config, reader: cursor, handles, dicts }| match Cbor.skip_record_field(config, cursor) {
-			Ok(reader) => Ok({ cbor: config, reader, handles: handles, dicts: dicts })
-			Err(problem) => Err(problem)
-		}
+		skip_record_field = |_, state| Err(invalid_at(state))
 
 		## Delegate the checked cursor transition without reading bytes here,
 		## and count the key against the innermost open dictionary.
@@ -459,9 +463,9 @@ WireCodec := [].{
 							tag: tag.value,
 							encoding,
 							state: tag.rest,
-							start_payloads: |current, count| if (count == 0) Ok(current) else Err(failure),
-							next_payload: |_, _, _| Err(failure),
-							finish_payloads: |current, _| Ok(current),
+							start_payloads: start_none,
+							next_payload: next_none,
+							finish_payloads: finish_none,
 							missing: failure,
 						},
 					)
@@ -480,13 +484,9 @@ WireCodec := [].{
 							tag: tag.value,
 							encoding,
 							state: tag.rest,
-							start_payloads: |cursor, count| if count == 1 {
-								Ok(cursor)
-							} else if count > 1 {
-								Format.parse_tuple_start(encoding, cursor, count)
-							} else Err(failure),
-							next_payload: |cursor, _, _| Ok(cursor),
-							finish_payloads: |cursor, count| if (count == 1) Ok(cursor) else Format.parse_tuple_end(encoding, cursor, count),
+							start_payloads: start_some,
+							next_payload: next_some,
+							finish_payloads: finish_some,
 							missing: failure,
 						},
 					)
@@ -638,7 +638,7 @@ WireCodec := [].{
 		## The same CBOR scalar form at a dictionary key position, noting a
 		## NaN key in its dictionary (see `encode_key_f64`).
 		encode_key_f32 : Format, F32, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_f32 = |_, value, { out, handles }| Ok({ out: write_f32(nan_noted(out, value.is_nan()), value), handles })
+		encode_key_f32 = |_, value, Enc.(writing)| Ok(Enc.(wrote(writing, KeyF32(value))))
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor, and refuse
 		## a zero whose other sign this dictionary already has as a key.
@@ -657,7 +657,7 @@ WireCodec := [].{
 		## two equal CBOR keys, and the encode is refused with `NanKeys`
 		## instead. One NaN key crosses and is read back as a NaN key.
 		encode_key_f64 : Format, F64, Enc(scope) -> Try(Enc(scope), [])
-		encode_key_f64 = |_, value, { out, handles }| Ok({ out: write_f64(nan_noted(out, value.is_nan()), value), handles })
+		encode_key_f64 = |_, value, Enc.(writing)| Ok(Enc.(wrote(writing, KeyF64(value))))
 
 		## Apply CBOR's exact scalar-key rule to the checked cursor, and refuse
 		## a zero whose other sign this dictionary already has as a key.
@@ -690,7 +690,7 @@ WireCodec := [].{
 
 		## Write a bulk byte string without exposing the writer's representation.
 		encode_bytes : Format, List(U8), Enc(scope) -> Try(Enc(scope), [])
-		encode_bytes = |_, value, { out, handles }| Ok({ out: write_bytes(out, value), handles })
+		encode_bytes = |_, value, Enc.(writing)| Ok(Enc.(wrote(writing, Bytes(value))))
 
 		## Read a bulk byte string, which may share the checked input buffer.
 		parse_bytes : Format, State(scope) -> Try({ value : List(U8), rest : State(scope) }, Error)
@@ -702,11 +702,11 @@ WireCodec := [].{
 		## Associate a platform handle with metadata. The tuple of the
 		## attachment index and those fields counts as one container.
 		encode_handle : Format, { attachment : Attachment(scope), metadata : List(Field) }, Enc(scope) -> Try(Enc(scope), [])
-		encode_handle = |format, { attachment, metadata }, { out: { tail, pieces, held }, handles }| {
-			index = held.handle_count
-			opened = { out: { tail, pieces, held: { ..held, handle_count: index + 1 } }, handles: One(attachment, handles) }
+		encode_handle = |format, { attachment, metadata }, Enc.(writing)| {
+			index = held_of(writing).handle_count
+			counted = Enc.(with_handle(writing, attachment))
 			Format.encode_tuple(
-				opened,
+				counted,
 				metadata.len() + 1,
 				|items, add| {
 					var $next = add(items, |entry| Format.encode_u64(index, entry))?
@@ -814,6 +814,34 @@ WireCodec := [].{
 
 }
 
+## The steps between the payloads of a tag, for a tag without any (`_none`) and
+## for one with some. They are functions of the module, which hold nothing, so
+## that a tag that is read allocates none of them.
+start_none : WireCodec.State(scope), U64 -> Try(WireCodec.State(scope), WireCodec.Error)
+start_none = |state, count| if (count == 0) Ok(state) else Err(invalid_at(state))
+
+next_none : WireCodec.State(scope), U64, U64 -> Try(WireCodec.State(scope), WireCodec.Error)
+next_none = |state, _, _| Err(invalid_at(state))
+
+finish_none : WireCodec.State(scope), U64 -> Try(WireCodec.State(scope), WireCodec.Error)
+finish_none = |state, _| Ok(state)
+
+start_some : WireCodec.State(scope), U64 -> Try(WireCodec.State(scope), WireCodec.Error)
+start_some = |state, count| match count {
+	0 => Err(invalid_at(state))
+	1 => Ok(state)
+	_ => WireCodec.Format.parse_tuple_start(WireCodec.Format.{}, state, count)
+}
+
+next_some : WireCodec.State(scope), U64, U64 -> Try(WireCodec.State(scope), WireCodec.Error)
+next_some = |state, _, _| Ok(state)
+
+finish_some : WireCodec.State(scope), U64 -> Try(WireCodec.State(scope), WireCodec.Error)
+finish_some = |state, count| if (count == 1) Ok(state) else WireCodec.Format.parse_tuple_end(WireCodec.Format.{}, state, count)
+
+invalid_at : WireCodec.State(scope) -> WireCodec.Error
+invalid_at = |state| Cbor.invalid_value(config_of(state), reader_of(state))
+
 ## The unexposed codec's writer entrypoint. The format types alone receive
 ## public aliases; applications cannot reach this module or its worker functions.
 ## A value past the nesting bound or with two NaN keys in one dictionary
@@ -823,7 +851,9 @@ encode_payload : a, WireCodec.KeyOrder -> Try([Sent({ bytes : List(U8), handles 
 encode_payload = |value, order| {
 	Shape : a
 	encoding = WireCodec.Format.{}
-	{ out: { tail, pieces, held }, handles: met } = Shape.encoder_for(encoding)(value, { out: { tail: List.with_capacity(tail_bytes), pieces: Start, held: nothing_held }, handles: NoHandle })?
+	start = [{ bytes: List.with_capacity(first_bytes), held: nothing_held, handles: NoHandle }]
+	WireCodec.Enc.(writing) = Shape.encoder_for(encoding)(value, WireCodec.Enc.(start))?
+	{ bytes: all, held, handles: met } = writing.first() ?? crash "internal: WireCodec: an encoder's state without its writing"
 	if held.over {
 		Ok(TooDeep)
 	} else if held.nan_keys {
@@ -831,8 +861,7 @@ encode_payload = |value, order| {
 	} else if held.bad or held.owe or held.level != 0 {
 		Err(CountMismatch)
 	} else {
-		joined = gathered({ tail, pieces, held }, 0)
-		bytes = with_short_heads(joined.tail, held.short)
+		bytes = with_short_heads(all, held.short)
 		handles = in_order(met, held.handle_count)
 		match order {
 			AsGiven => Ok(Sent({ bytes, handles }))
@@ -846,7 +875,7 @@ encode_payload = |value, order| {
 decode_payload : List(U8), List(WireCodec.Attachment(scope)) -> Try(a, WireCodec.Error) where [a.parser_for : WireCodec.Format -> (WireCodec.State(scope) -> Try({ value : a, rest : WireCodec.State(scope) }, WireCodec.Error))]
 decode_payload = |bytes, handles| {
 	Shape : a
-	opened = Cbor.Reader.new(bytes, { unknown_fields: Reject, max_depth: max_cbor_depth, forms: Encoder })?
+	opened = Cbor.Reader.new(bytes, { unknown_fields: Skip, max_depth: max_cbor_depth, forms: Encoder })?
 	encoding = WireCodec.Format.{}
 	{ value, rest } = Shape.parser_for(encoding)({ cbor: opened.cbor, reader: opened.reader, handles, dicts: no_dicts })?
 	Cbor.Reader.finish(reader_of(rest))?
@@ -909,8 +938,8 @@ deepest_leaf = 3
 ## encode is marked to be refused.
 too_deep : WireCodec.Output -> WireCodec.Output
 too_deep = |out| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: tail.append(0xf6), pieces, held: { ..held, over: Bool.True } }
+	{ bytes, held } = begin(out)
+	{ bytes: bytes.append(0xf6), held: { ..held, over: Bool.True } }
 }
 
 ## Note a dictionary key that is or is not NaN: the second NaN key of one
@@ -919,24 +948,102 @@ nan_noted : WireCodec.Output, Bool -> WireCodec.Output
 nan_noted = |out, nan| if !nan {
 	out
 } else {
-	{ tail, pieces, held } = out
-	{ tail, pieces, held: if (held.nan_key) { ..held, nan_keys: Bool.True } else { ..held, nan_key: Bool.True } }
+	{ bytes, held } = out
+	{ bytes, held: if (held.nan_key) { ..held, nan_keys: Bool.True } else { ..held, nan_key: Bool.True } }
 }
 
-## The length at which the tail becomes a piece. An append copies at most
-## one tail and its own bytes. A longer tail makes each copy dearer, and a
-## shorter one makes more pieces.
-piece_bytes : U64
-piece_bytes = 256
+## The room of a new buffer. A longer payload doubles it.
+first_bytes : U64
+first_bytes = 256
 
-## The room of a new tail: a full piece and the item that fills it.
-tail_bytes : U64
-tail_bytes = 2 * piece_bytes
+## One step of a write: an item, or the start or end of a container.
+Step : [
+	Text(Str),
+	Bool(Bool),
+	Byte(U8),
+	U16(U16),
+	U32(U32),
+	U64(U64),
+	I8(I8),
+	I16(I16),
+	I32(I32),
+	I64(I64),
+	U128(U128),
+	I128(I128),
+	F32(F32),
+	F64(F64),
+	Dec(Dec),
+	Bytes(List(U8)),
+	KeyF32(F32),
+	KeyF64(F64),
+	Deep,
+	Open(Heads),
+	Close(WireCodec.Around, [Full, Partial]),
+	Place(U64),
+	Name(Str),
+]
+
+## Take one step. Only this appends to the buffer. It takes the bytes out of
+## the state by themselves, so that they grow in place. In a build that is not
+## specialized, a function that hands on what the state holds, or a record
+## inside the state that holds the bytes, shares them, and then each append
+## copies the buffer.
+wrote : List(WireCodec.Writing(scope)), Step -> List(WireCodec.Writing(scope))
+wrote = |writing, step| match writing.replace(0, nothing_written({})) {
+	Ok({ list, prev: { bytes, held, handles } }) => {
+		after = stepped({ bytes, held }, step)
+		list.set(0, { bytes: after.bytes, held: after.held, handles }) ?? crash "internal: WireCodec: an encoder's state without its place"
+	}
+	Err(_) => crash "internal: WireCodec: an encoder's state without its writing"
+}
+
+stepped : WireCodec.Output, Step -> WireCodec.Output
+stepped = |out, step| match step {
+	Text(value) => write_str(out, value)
+	Bool(value) => write_bool(out, value)
+	Byte(value) => write_u8(out, value)
+	U16(value) => write_u16(out, value)
+	U32(value) => write_u32(out, value)
+	U64(value) => write_u64(out, value)
+	I8(value) => write_i8(out, value)
+	I16(value) => write_i16(out, value)
+	I32(value) => write_i32(out, value)
+	I64(value) => write_i64(out, value)
+	U128(value) => write_u128(out, value)
+	I128(value) => write_i128(out, value)
+	F32(value) => write_f32(out, value)
+	F64(value) => write_f64(out, value)
+	Dec(value) => write_dec(out, value)
+	Bytes(value) => write_bytes(out, value)
+	KeyF32(value) => write_f32(nan_noted(out, value.is_nan()), value)
+	KeyF64(value) => write_f64(nan_noted(out, value.is_nan()), value)
+	Deep => too_deep(out)
+	Open(heads) => open_container(out, heads)
+	Close(around, need) => closed(out, around, need)
+	Place(used) => opened_place(out, used)
+	Name(name) => named_place(out, name)
+}
+
+## The writing with one more attachment.
+with_handle : List(WireCodec.Writing(scope)), WireCodec.Attachment(scope) -> List(WireCodec.Writing(scope))
+with_handle = |writing, attachment| match writing.replace(0, nothing_written({})) {
+	Ok({ list, prev: { bytes, held, handles } }) => list.set(0, { bytes, held: { ..held, handle_count: held.handle_count + 1 }, handles: One(attachment, handles) }) ?? crash "internal: WireCodec: an encoder's state without its place"
+	Err(_) => crash "internal: WireCodec: an encoder's state without its writing"
+}
+
+## The counts beside the bytes, which hold no part of the buffer.
+held_of : List(WireCodec.Writing(scope)) -> WireCodec.Held
+held_of = |writing| match writing.first() {
+	Ok({ held, .. }) => held
+	Err(_) => crash "internal: WireCodec: an encoder's state without its writing"
+}
+
+nothing_written : {} -> WireCodec.Writing(scope)
+nothing_written = |_| { bytes: [], held: nothing_held, handles: NoHandle }
 
 ## The state of an encode before its one root item.
 nothing_held : WireCodec.Held
 nothing_held = {
-	sealed: 0,
 	short: NoShort,
 	handle_count: 0,
 	depth: 0,
@@ -948,65 +1055,32 @@ nothing_held = {
 	list: Plain,
 	level: 0,
 	next: 1,
+	around: { depth: 0, left: 0, level: 0, nan_key: Bool.False, at: 0, count: 0, own: 0 },
 	bad: Bool.False,
-}
-
-## A tail with room for the next item: a full one becomes a piece.
-roomy : WireCodec.Output -> WireCodec.Output
-roomy = |{ tail, pieces, held }| if tail.len() < piece_bytes {
-	{ tail, pieces, held }
-} else {
-	sealed = held.sealed + tail.len()
-	{ tail: List.with_capacity(tail_bytes), pieces: More(tail, pieces), held: { ..held, sealed } }
 }
 
 ## Start one item: it takes the open place, and writes the head of the list
 ## that it is the first item of. Without an open place it is one item too many.
 begin : WireCodec.Output -> WireCodec.Output
 begin = |out| {
-	{ tail, pieces, held } = roomy(out)
+	{ bytes, held } = out
 	taken = { ..held, owe: Bool.False, bad: held.bad or !held.owe }
 	match held.list {
-		Plain => { tail, pieces, held: taken }
-		Pending(count) => { tail: put_head(tail, 4, count), pieces, held: { ..taken, list: Plain } }
-		Bytes(string) => as_array({ tail, pieces, held: { ..taken, list: Plain } }, string)
+		Plain => { bytes, held: taken }
+		Pending(count) => { bytes: put_head(bytes, 4, count), held: { ..taken, list: Plain } }
+		Bytes(string) => { bytes: as_array(bytes, string), held: { ..taken, list: Plain } }
 	}
 }
 
 ## Write a byte string again as a list of numbers, for an item that is not a
-## `U8`. Only a handwritten encoder puts one after a `U8`.
-as_array : WireCodec.Output, { start : U64, count : U64 } -> WireCodec.Output
-as_array = |out, { start, count }| {
-	{ tail, pieces, held } = gathered(out, start)
-	at = start - held.sealed
-	bytes = tail.drop_first(at + head_bytes(count))
-	{ tail: bytes.fold(put_head(tail.take_first(at), 4, count), |bytes_out, byte| put_head(bytes_out, 0, byte.to_u64())), pieces, held }
-}
-
-## The same output with a tail that begins at `from` or before it.
-gathered : WireCodec.Output, U64 -> WireCodec.Output
-gathered = |{ tail, pieces, held }, from| if held.sealed <= from {
-	{ tail, pieces, held }
-} else {
-	var $parts = [tail]
-	var $pieces = pieces
-	var $sealed = held.sealed
-	while $sealed > from {
-		match $pieces {
-			More(piece, before) => {
-				$sealed = $sealed - piece.len()
-				$parts = $parts.append(piece)
-				$pieces = before
-			}
-			Start => crash "internal: WireCodec: the pieces are shorter than their length"
-		}
-	}
-	var $tail = List.with_capacity($parts.fold(0, |sum, part| sum + part.len()))
-	while !$parts.is_empty() {
-		$tail = $tail.concat($parts.last() ?? [])
-		$parts = $parts.drop_last(1)
-	}
-	{ tail: $tail, pieces: $pieces, held: { ..held, sealed: $sealed } }
+## `U8`. Only a handwritten encoder puts one after a `U8`. The numbers are
+## copied out of the buffer, because a part of it shares it, and then all that
+## comes before them is copied too.
+as_array : List(U8), { start : U64, count : U64 } -> List(U8)
+as_array = |bytes, { start, count }| {
+	first = start + head_bytes(count)
+	numbers = List.with_capacity(bytes.len() - first).concat(bytes.drop_first(first))
+	numbers.fold(put_head(bytes.take_first(start), 4, count), |out, byte| put_head(out, 0, byte.to_u64()))
 }
 
 ## The attachments in the order they were met, which their numbers name.
@@ -1029,9 +1103,8 @@ in_order = |handles, count| {
 	$last_first.rev()
 }
 
-## The bytes with the right head for each record that has fewer fields than
-## its head says. Its optional fields that are absent are known only at its
-## end, when the head can be in a full piece.
+## The bytes with the right head for each record whose head has another length
+## than was written, which moves all that comes after it.
 with_short_heads : List(U8), WireCodec.ShortRecords -> List(U8)
 with_short_heads = |bytes, short| match short {
 	NoShort => bytes
@@ -1077,12 +1150,13 @@ sorted_keys = |bytes| {
 ## places. A record can leave places empty (`Partial`), because an optional
 ## field that is absent is not added.
 nest : WireCodec.Enc(scope), Heads, [Full, Partial], (WireCodec.Items(scope), add -> Try(WireCodec.Items(scope), err)), add -> Try(WireCodec.Enc(scope), err)
-nest = |{ out, handles }, heads, need, write, add| if out.held.depth >= max_nesting {
-	Ok({ out: too_deep(out), handles })
+nest = |WireCodec.Enc.(writing), heads, need, write, add| if held_of(writing).depth >= max_nesting {
+	Ok(WireCodec.Enc.(wrote(writing, Deep)))
 } else {
-	{ inside, around } = open_container(out, heads)
-	match write({ out: inside, handles }, add) {
-		Ok({ out: written, handles: met }) => Ok({ out: closed(written, around, need), handles: met })
+	inside = wrote(writing, Open(heads))
+	around = held_of(inside).around
+	match write(WireCodec.Items.(inside), add) {
+		Ok(WireCodec.Items.(whole)) => Ok(WireCodec.Enc.(wrote(whole, Close(around, need))))
 		Err(problem) => Err(problem)
 	}
 }
@@ -1091,34 +1165,37 @@ nest = |{ out, handles }, heads, need, write, add| if out.held.depth >= max_nest
 ## array or a map, or a tag with its payloads.
 Heads : [Later(U64), Head(U8, U64), Keyed(Str, U64)]
 
-## What the output says again after a container: its counts from before, and
-## where the container's head is and how many places it has.
-Around : { depth : U64, left : U64, level : U64, nan_key : Bool, at : U64, count : U64, own : U64 }
-
-## The output inside a new container.
-open_container : WireCodec.Output, Heads -> { inside : WireCodec.Output, around : Around }
+## The output inside a new container. It says in `around` what `closed` needs,
+## until another container opens.
+open_container : WireCodec.Output, Heads -> WireCodec.Output
 open_container = |out, heads| {
-	{ tail, pieces, held } = begin(out)
-	{ depth, left, level, nan_key, next, sealed, .. } = held
-	at = sealed + tail.len()
+	{ bytes, held } = begin(out)
+	{ depth, left, level, nan_key, next, .. } = held
+	at = bytes.len()
 	(count, list) = match heads {
 		Later(n) => (n, Pending(n))
 		Head(_, n) | Keyed(_, n) => (n, Plain)
 	}
-	{
-		inside: { tail: put_heads(tail, heads), pieces, held: { ..held, depth: depth + 1, nan_key: Bool.False, left: count, owe: Bool.False, list, level: next, next: next + 1 } },
-		around: { depth, left, level, nan_key, at, count, own: next },
-	}
+	around = { depth, left, level, nan_key, at, count, own: next }
+	{ bytes: put_heads(bytes, heads), held: { ..held, around, depth: depth + 1, nan_key: Bool.False, left: count, owe: Bool.False, list, level: next, next: next + 1 } }
 }
 
 ## The output after a container, with its items counted.
-closed : WireCodec.Output, Around, [Full, Partial] -> WireCodec.Output
-closed = |{ tail, pieces, held }, { depth, left, level, nan_key, at, count, own }, need| {
+closed : WireCodec.Output, WireCodec.Around, [Full, Partial] -> WireCodec.Output
+closed = |{ bytes, held }, { depth, left, level, nan_key, at, count, own }, need| {
 	# A list with no item still has its head to write.
-	done = if (held.list == Pending(count)) put_head(tail, 4, count) else tail
+	done = if (held.list == Pending(count)) put_head(bytes, 4, count) else bytes
 	whole = held.level == own and !held.owe and (need == Partial or held.left == 0)
-	short = if (whole and held.left > 0) Short({ at, said: count, held: count - held.left }, held.short) else held.short
-	{ tail: done, pieces, held: { ..held, short, depth, nan_key, left, level, owe: Bool.False, list: Plain, bad: held.bad or !whole } }
+	# A record without some of its optional fields says so in its head.
+	fields = count - held.left
+	(headed, short) = if !whole or held.left == 0 {
+		(done, held.short)
+	} else if head_bytes(count) == 1 {
+		(done.set(at, one_byte_head(5, fields)) ?? crash "internal: WireCodec: a record without its head", held.short)
+	} else {
+		(done, Short({ at, said: count, held: fields }, held.short))
+	}
+	{ bytes: headed, held: { ..held, short, depth, nan_key, left, level, owe: Bool.False, list: Plain, bad: held.bad or !whole } }
 }
 
 ## The heads of a container. A list's comes with its first item (`Later`). A
@@ -1133,155 +1210,141 @@ put_heads = |out, heads| match heads {
 
 ## Add one item to a list, a tuple or a tag.
 add_item : WireCodec.Items(scope), (WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), err)) -> Try(WireCodec.Items(scope), err)
-add_item = |{ out, handles }, write_value| as_items(write_value({ out: opened_place(out, 1), handles }))
+add_item = |WireCodec.Items.(writing), write_value| as_items(write_value(WireCodec.Enc.(wrote(writing, Place(1)))))
 
 ## Add one field to a record: its name, then its value.
 add_field : WireCodec.Items(scope), Str, (WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), err)) -> Try(WireCodec.Items(scope), err)
-add_field = |{ out, handles }, name, write_value| as_items(write_value({ out: named_place(out, name), handles }))
+add_field = |WireCodec.Items.(writing), name, write_value| as_items(write_value(WireCodec.Enc.(wrote(writing, Name(name)))))
 
 ## Add one entry to a dictionary: its key, then its value in the same place.
 add_entry : WireCodec.Items(scope), (WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), err)), (WireCodec.Enc(scope) -> Try(WireCodec.Enc(scope), err)) -> Try(WireCodec.Items(scope), err)
-add_entry = |{ out, handles }, write_key, write_value| match write_key({ out: opened_place(out, 1), handles }) {
-	Ok({ out: keyed, handles: met }) => as_items(write_value({ out: opened_place(keyed, 0), handles: met }))
+add_entry = |WireCodec.Items.(writing), write_key, write_value| match write_key(WireCodec.Enc.(wrote(writing, Place(1)))) {
+	Ok(WireCodec.Enc.(keyed)) => as_items(write_value(WireCodec.Enc.(wrote(keyed, Place(0)))))
 	Err(problem) => Err(problem)
 }
 
 ## Open one place for an item. It uses up a place of the container, or is the
 ## value beside a key, which has used it. The place before must have its item.
 opened_place : WireCodec.Output, U64 -> WireCodec.Output
-opened_place = |{ tail, pieces, held }, used| {
+opened_place = |{ bytes, held }, used| {
 	bad = held.bad or held.owe or held.left < used
 	left = if (held.left < used) 0 else held.left - used
-	{ tail, pieces, held: { ..held, left, owe: Bool.True, bad } }
+	{ bytes, held: { ..held, left, owe: Bool.True, bad } }
 }
 
 ## Write a field's name and open a place for its value.
 named_place : WireCodec.Output, Str -> WireCodec.Output
-named_place = |{ tail, pieces, held }, name| opened_place({ tail: put_text(tail, name), pieces, held }, 1)
+named_place = |{ bytes, held }, name| opened_place({ bytes: put_text(bytes, name), held }, 1)
 
 ## The container again, after an item.
 as_items : Try(WireCodec.Enc(scope), err) -> Try(WireCodec.Items(scope), err)
-as_items = |written| match written {
-	Ok({ out, handles }) => Ok({ out, handles })
+as_items = |item| match item {
+	Ok(WireCodec.Enc.(whole)) => Ok(WireCodec.Items.(whole))
 	Err(problem) => Err(problem)
 }
 
 write_str : WireCodec.Output, Str -> WireCodec.Output
 write_str = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_text(tail, value), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_text(bytes, value), held }
 }
 
 write_bool : WireCodec.Output, Bool -> WireCodec.Output
 write_bool = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: tail.append(if (value) 0xf5 else 0xf4), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: bytes.append(if (value) 0xf5 else 0xf4), held }
 }
 
 ## A number of 8 bits. The first one of a list makes the list a byte string.
 write_u8 : WireCodec.Output, U8 -> WireCodec.Output
 write_u8 = |out, value| {
-	{ held, .. } = out
+	{ bytes, held } = out
 	match held.list {
-		Pending(count) if held.owe => {
-			{ tail, pieces, held: after } = roomy(out)
-			start = after.sealed + tail.len()
-			{ tail: put_head(tail, 2, count).append(value), pieces, held: { ..after, owe: Bool.False, list: Bytes({ start, count }) } }
-		}
-		Bytes(_) if held.owe => {
-			{ tail, pieces, held: after } = roomy(out)
-			{ tail: tail.append(value), pieces, held: { ..after, owe: Bool.False } }
-		}
+		Pending(count) if held.owe => { bytes: put_head(bytes, 2, count).append(value), held: { ..held, owe: Bool.False, list: Bytes({ start: bytes.len(), count }) } }
+		Bytes(_) if held.owe => { bytes: bytes.append(value), held: { ..held, owe: Bool.False } }
 		_ => {
-			{ tail, pieces, held: after } = begin(out)
-			{ tail: put_head(tail, 0, value.to_u64()), pieces, held: after }
+			begun = begin({ bytes, held })
+			{ bytes: put_head(begun.bytes, 0, value.to_u64()), held: begun.held }
 		}
 	}
 }
 
 write_u16 : WireCodec.Output, U16 -> WireCodec.Output
 write_u16 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_head(tail, 0, value.to_u64()), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_head(bytes, 0, value.to_u64()), held }
 }
 
 write_u32 : WireCodec.Output, U32 -> WireCodec.Output
 write_u32 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_head(tail, 0, value.to_u64()), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_head(bytes, 0, value.to_u64()), held }
 }
 
 write_u64 : WireCodec.Output, U64 -> WireCodec.Output
 write_u64 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_head(tail, 0, value), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_head(bytes, 0, value), held }
 }
 
 write_i8 : WireCodec.Output, I8 -> WireCodec.Output
 write_i8 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_int(tail, value.to_i64()), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_int(bytes, value.to_i64()), held }
 }
 
 write_i16 : WireCodec.Output, I16 -> WireCodec.Output
 write_i16 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_int(tail, value.to_i64()), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_int(bytes, value.to_i64()), held }
 }
 
 write_i32 : WireCodec.Output, I32 -> WireCodec.Output
 write_i32 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_int(tail, value.to_i64()), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_int(bytes, value.to_i64()), held }
 }
 
 write_i64 : WireCodec.Output, I64 -> WireCodec.Output
 write_i64 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: put_int(tail, value), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: put_int(bytes, value), held }
 }
 
 write_u128 : WireCodec.Output, U128 -> WireCodec.Output
 write_u128 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: tail.concat(finished(Cbor.encode_u128(value, Cbor.Writer.new({})))), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: bytes.concat(finished(Cbor.encode_u128(value, Cbor.Writer.new({})))), held }
 }
 
 write_i128 : WireCodec.Output, I128 -> WireCodec.Output
 write_i128 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: tail.concat(finished(Cbor.encode_i128(value, Cbor.Writer.new({})))), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: bytes.concat(finished(Cbor.encode_i128(value, Cbor.Writer.new({})))), held }
 }
 
 write_f32 : WireCodec.Output, F32 -> WireCodec.Output
 write_f32 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: tail.concat(finished(Cbor.encode_f32(value, Cbor.Writer.new({})))), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: bytes.concat(finished(Cbor.encode_f32(value, Cbor.Writer.new({})))), held }
 }
 
 write_f64 : WireCodec.Output, F64 -> WireCodec.Output
 write_f64 = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: tail.concat(finished(Cbor.encode_f64(value, Cbor.Writer.new({})))), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: bytes.concat(finished(Cbor.encode_f64(value, Cbor.Writer.new({})))), held }
 }
 
 write_dec : WireCodec.Output, Dec -> WireCodec.Output
 write_dec = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	{ tail: tail.concat(finished(Cbor.encode_dec(value, Cbor.Writer.new({})))), pieces, held }
+	{ bytes, held } = begin(out)
+	{ bytes: bytes.concat(finished(Cbor.encode_dec(value, Cbor.Writer.new({})))), held }
 }
 
 write_bytes : WireCodec.Output, List(U8) -> WireCodec.Output
 write_bytes = |out, value| {
-	{ tail, pieces, held } = begin(out)
-	headed = put_head(tail, 2, value.len())
-	if value.len() < piece_bytes {
-		{ tail: headed.concat(value), pieces, held }
-	} else {
-		# A long byte string is a piece by itself, with no copy.
-		sealed = held.sealed + headed.len() + value.len()
-		{ tail: List.with_capacity(tail_bytes), pieces: More(value, More(headed, pieces)), held: { ..held, sealed } }
-	}
+	{ bytes, held } = begin(out)
+	{ bytes: put_head(bytes, 2, value.len()).concat(value), held }
 }
 
 ## The shortest head of an item (RFC 8949 3): its major type and a number.
@@ -1289,7 +1352,7 @@ put_head : List(U8), U8, U64 -> List(U8)
 put_head = |out, major, n| {
 	kind = major.shl_wrap(5)
 	if n < 24 {
-		out.append(kind.bitwise_or(n.to_u8_wrap()))
+		out.append(one_byte_head(major, n))
 	} else if n < 0x100 {
 		out.append(kind.bitwise_or(24)).append(n.to_u8_wrap())
 	} else if n < 0x10000 {
@@ -1300,6 +1363,10 @@ put_head = |out, major, n| {
 		put_u32(put_u32(out.append(kind.bitwise_or(27)), n.shr_zf_wrap(32)), n)
 	}
 }
+
+## The head for a number below 24.
+one_byte_head : U8, U64 -> U8
+one_byte_head = |major, n| major.shl_wrap(5).bitwise_or(n.to_u8_wrap())
 
 ## One number as roc-cbor writes it. Its forms of a float, a decimal and a
 ## number past 64 bits are the ones that its reader accepts.
@@ -1418,9 +1485,10 @@ float_key = |dicts, key| {
 }
 
 ## What a handwritten encoder can do wrong with the items of a container, and
-## one thing that is allowed: `Mixed`, a list that starts with numbers of 8
-## bits and goes on with a text and a record that leaves a field out.
-Handwritten := [TooFew, TooMany, Twice, Nothing, Kept, SameKey, Mixed(U64)].{
+## two things that are allowed: `Mixed`, a list that starts with numbers of 8
+## bits and goes on with a text and a record that leaves a field out, and
+## `Sparse`, a record that leaves out all of its fields but one, twice in a list.
+Handwritten := [TooFew, TooMany, Twice, Nothing, Kept, SameKey, Mixed(U64), Sparse(U64)].{
 	encoder_for : WireCodec.Format -> (Handwritten, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), []))
 	encoder_for = |_| |shape, enc| {
 		one = |item| WireCodec.Format.encode_u16(1, item)
@@ -1431,6 +1499,10 @@ Handwritten := [TooFew, TooMany, Twice, Nothing, Kept, SameKey, Mixed(U64)].{
 			Nothing => WireCodec.Format.encode_list(enc, 1, |items, add| add(items, |item| Ok(item)))
 			Kept => WireCodec.Format.encode_list(enc, 1, |items, add| add(items, |_| one(enc)))
 			SameKey => WireCodec.Format.encode_dict(enc, 2, |entries, add| add(add(entries, one, one)?, one, one))
+			Sparse(count) => {
+				sparse = |item| WireCodec.Format.encode_record(item, count, |fields, field| field(fields, "a", one))
+				WireCodec.Format.encode_list(enc, 2, |items, add| add(add(items, sparse)?, sparse))
+			}
 			Mixed(bytes) =>
 				WireCodec.Format.encode_list(
 					enc,
@@ -1468,11 +1540,15 @@ expect {
 expect handwritten(Handwritten.SameKey, ForLookup) == DoubleKey
 
 ## A list is written again as numbers when an item is not a `U8`, whether its
-## start is in the tail or in a piece before it. A record after it still gets
-## the head for the fields that it has.
-expect [1.U64, 3, piece_bytes, 3 * piece_bytes].all(
+## head has one byte or more. A record after it still gets the head for the
+## fields that it has.
+expect [1.U64, 3, 30, 300].all(
 	|count| {
 		numbers = List.repeat(200.U8, count).fold(put_head([], 4, count + 2), |out, byte| put_head(out, 0, byte.to_u64()))
 		handwritten(Handwritten.Mixed(count), AsGiven) == Bytes(put_text(numbers, "end").concat([0xa1, 0x61, 'a', 1]))
 	},
 )
+
+## A record's head says how many fields it has, also when the head that it was
+## written with is longer than that.
+expect [2.U64, 23, 24, 300].all(|count| handwritten(Handwritten.Sparse(count), AsGiven) == Bytes([0x82, 0xa1, 0x61, 'a', 1, 0xa1, 0x61, 'a', 1]))

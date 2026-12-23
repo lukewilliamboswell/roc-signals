@@ -948,8 +948,9 @@ members, so the shipping `--opt=size` lowering is measured.
 `wire-encode-scaling` also holds how many allocations one more plain row
 makes, with one, five and ten fields and up to 512 rows. Under Boxy a
 derived encode of refcounted items copies the list that it appends to
-(design.md's compiler limitations). `WireCodec` writes in pieces, so that is
-one piece at most. Port JSON still copies its whole output:
+(design.md's compiler limitations). The state of `WireCodec` is a list, which
+is not copied. The gate also holds what a read refuses, because the compiler
+generates that code in two ways. Port JSON still copies its whole output:
 `Scaling.known_defects` lists the compilers, lowerings and subjects
 (`port-json-scaling <shape> encode`) where it shows, the replay prints
 `XFAIL` there, and an `XPASS` flags the fix.
