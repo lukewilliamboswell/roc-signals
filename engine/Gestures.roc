@@ -231,8 +231,8 @@ only : SelectionCore.Picks(k), U64, { list : List(U32), order : U64 }, Gestures.
 only = |picks, place, { list, order }, list_, selectable| match row_at(place, picks, list_, selectable) {
 	Ok({ state: Heading, .. }) | Err(_) => { picks, place: NoPlace, opens: NoRow }
 	Ok({ key, state }) => {
-		alone = state == Selected and picks.selected().len() == 1
-		after = if (alone) picks else done(picks.ask(Select([key])), list_, selectable)
+		already_alone = state == Selected and picks.selected().len() == 1
+		after = if (already_alone) picks else done(picks.ask(Select([key])), list_, selectable)
 		clear = { from: 0, to: length(list_), table: TableCore.version(rows_of(list_)) }
 		ends = Ends({ list, order, version: after.version_of(), clear, anchor: Anchor({ key, place }), focus: { key, place, was: At } })
 		{ picks: after.with_ends(ends), place: At(place), opens: NoRow }

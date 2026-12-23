@@ -589,7 +589,7 @@ Core := [].{
 		first_of = |get| |w| pair_first(get(w))
 		change_first = |modify| |w, f| modify(w, |(a, b)| (f(a), b))
 		# The first row that is selected starts the table's record.
-		recording = |t, picks| if (picks.selected().len() > 0 and !TableCore.is_recorded(rows_of(t))) next(t, True) else t
+		with_record = |t, picks| if (picks.selected().len() > 0 and !TableCore.is_recorded(rows_of(t))) next(t, True) else t
 		{
 			init: (next(table_cells.init, False), SelectionCore.Picks.none(rows_of(table_cells.init))),
 			count: 2,
@@ -601,7 +601,7 @@ Core := [].{
 					modify: |w, f| modify(w, |(a, b)| (a, f(b))),
 					# A gesture has worked out its rows on the table as it is now,
 					# and what the app then writes must be followed.
-					put: |w, value| modify(w, |(a, _)| (recording(a, value), value)),
+					put: |w, value| modify(w, |(a, _)| (with_record(a, value), value)),
 				},
 				lets,
 				keys_of: |held, picks| picks.keys_in(rows_of(held)),
@@ -662,7 +662,7 @@ Core := [].{
 					follow: stepped(
 						|(t, picks)| {
 							answered = SelectionCore.Picks.answer(picks, rows_of(t), lets)
-							(recording(t, answered), answered)
+							(with_record(t, answered), answered)
 						},
 					),
 				})
