@@ -1725,7 +1725,7 @@ Dom := [].{
 				# recycled): rows of an earlier site that was disposed with an
 				# ancestor are forgotten, as the runtime does, or its next CLEAR
 				# would unbind node ids reused since.
-				$d = { nodes, statics, rows: $r.set(tpl, Dict.empty()) ?? $r, tpls: $t.set(tpl, t) ?? $t, root, documents, observed_count, transitions, policies }
+				$d = { nodes, statics, rows: $r.set(tpl, Dict.empty()) ?? crash "internal: Dom.apply: template rows", tpls: $t.set(tpl, t) ?? crash "internal: Dom.apply: template", root, documents, observed_count, transitions, policies }
 			} else if op == 8 or op == 10 or op == 26 {
 				nid = Dom.u32(b, $at)
 				parent = Dom.u32(b, $at + 4)

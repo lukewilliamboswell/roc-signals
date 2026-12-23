@@ -8729,7 +8729,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				$lasts = list.set(hole.col, put_at(prev, si, v)) ?? crash "internal: Core.place_row: lasts"
 			}
 			if leads(hole) and Sig.any_bit(hole.smask) and !known {
-				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
+				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? crash "internal: Core.place_row: sels"
 			}
 		} else if hole.kind == 5 {
 			(bid, t2) = alloc_id($t)
@@ -8743,7 +8743,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				$lasts = list.set(hole.col, put_at(prev, si, Present(name))) ?? crash "internal: Core.place_row: lasts"
 			}
 			if leads(hole) and Sig.any_bit(hole.smask) and !known {
-				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
+				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? crash "internal: Core.place_row: sels"
 			}
 		} else if hole.is_observation {
 			$t = observe_node($t, node)
