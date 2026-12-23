@@ -6145,6 +6145,7 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 	var $holes = holes
 	var $tx = tx
 	var $tested = steps
+	var $evals = 0.U64
 	# What the reading of several attributes gave, and the first of their
 	# holes. They are next to each other and read the same layers.
 	var $values = []
@@ -6170,8 +6171,12 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 					part_value($values, nth.to_u64())
 				}
 			}
-			t1 = probe_note(count_evals($tx, if (again) 1 else 0), Evaluated({ node, hole: at, carried: mask, kept: v == last }))
-			if v == last {
+			kept = v == last
+			if again {
+				$evals = $evals + 1
+			}
+			t1 = if (recording($tx)) probe_note($tx, Evaluated({ node, hole: at, carried: mask, kept })) else $tx
+			if kept {
 				if dirty {
 					$holes = $holes.set(at, { ..hole, dirty: False }) ?? crash "internal: Core.refresh: hole"
 				}
@@ -6198,14 +6203,14 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 		r = child_facts.get(at).map_ok(|child| child.reads) ?? Sig.empty
 		if all or Sig.intersects(r, mask) {
 			{ list, prev } = $kids.replace(at, vacant({})) ?? crash "internal: Core.refresh: child"
-			(next, _, t2) = call(prev, env, Changed(pass), probe_note($tx, Entered(at)))
+			(next, _, t2) = call(prev, env, Changed(pass), if (recording($tx)) probe_note($tx, Entered(at)) else $tx)
 			$kids = list.set(at, next) ?? crash "internal: Core.refresh: child"
-			$tx = probe_note(t2, Left)
+			$tx = if (recording(t2)) probe_note(t2, Left) else t2
 		}
 		$tested = $tested + 1
 		$here = Readers.next(selection, owed, $here)
 	}
-	({ holes: $holes, handlers, children: $kids, child_facts, nodes, tops, reads, readers }, bump($tx, w_readers_tested, $tested))
+	({ holes: $holes, handlers, children: $kids, child_facts, nodes, tops, reads, readers }, bump(count_evals($tx, $evals), w_readers_tested, $tested))
 }
 
 ## Route an event down the site path; the owning block runs the handler.
