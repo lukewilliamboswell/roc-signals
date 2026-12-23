@@ -7,15 +7,19 @@ import harness.EngineTurn
 ## that reads it: for a state between the page and the text, and for another
 ## text in the block of that state, which the write doesn't change. A row of a
 ## table has both, so a turn that changes many rows pays them for each row.
+## And what a turn in one row of a list, or of a table view, pays for each other
+## row that is drawn.
 ##
 ## Each example takes the same turns on two pages that differ in the number of
 ## one part, in the regions `mount <part> <count>`. `Scaling.mount_limits` keeps
 ## the limits and judges the difference, as it does for `mount-cost`. That gate
 ## is in another suite, because in a specialized build the types of one
 ## example change what another one costs.
-Example : [Layers, Beside]
+Example : [Layers, Beside, Listed, Viewed]
 
 Passage := [Passage]
+
+Shelf := [Shelf]
 
 store = Engine.store(Passage.Passage, { count: Engine.cell(0.U64), other: Engine.cell(0.U64) }.Engine.Cells)
 
@@ -24,6 +28,13 @@ store = Engine.store(Passage.Passage, { count: Engine.cell(0.U64), other: Engine
 cells : { count : Engine.Cell(_, U64), other : Engine.Cell(_, U64) }
 cells = store.cells()
 
+## The lists have a store of their own, so that no other part here pays for a
+## table.
+shelf = Engine.store(Shelf.Shelf, { rows: Engine.table(Engine.Table.empty({})), other: Engine.cell(0.U64) }.Engine.Cells)
+
+shelves : { rows : Engine.Cell(_, Engine.Table(U64, U64)), other : Engine.Cell(_, U64) }
+shelves = shelf.cells()
+
 turns : U64
 turns = 8
 
@@ -31,21 +42,24 @@ shown = || cells.count.signal().map(U64.to_str)
 
 ## Take the turns, after one that leaves the page as any later turn finds it, in
 ## the region of `count` times `part`: how many each turn meets.
-turned! : { part : Str, count : U64 }, Engine.Elem(_) => {}
-turned! = |{ part, count }, view| {
-	program = Engine.program_store(
-		{},
-		|| store.with_initial(cells.count, 0),
-		|| Engine.element(
-			"main",
-			[],
-			[
-				Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does([cells.count.update(|value| value.bitwise_xor(1))]))], []),
-				view,
-			],
-		),
-	)
-	var $page = EngineTurn.mount(program, { before: ["turn"], aimed: "turn" })
+turned! = |region, view| paged!(
+	region,
+	"turn",
+	|| store.with_initial(cells.count, 0),
+	|| Engine.element(
+		"main",
+		[],
+		[
+			Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does([cells.count.update(|value| value.bitwise_xor(1))]))], []),
+			view,
+		],
+	),
+)
+
+## `aimed` is the test id of the control that each turn clicks.
+paged! = |{ part, count }, aimed, begin, view| {
+	program = Engine.program_store({}, begin, view)
+	var $page = EngineTurn.mount(program, { before: [aimed], aimed })
 	var $left = turns
 	measurement = Star.start_measure!("mount ${part} ${(turns * count).to_str()}")
 	while $left > 0 {
@@ -64,6 +78,29 @@ beside = |count| Engine.state(
 	|own| Engine.element("p", [], [Engine.text_s(shown().lift())].concat(List.repeat(Engine.text_s(own.signal().map(U64.to_str)), count))),
 )
 
+## A row with a state of its own, which its button writes.
+counted = || Engine.element("li", [], [Engine.state(0.U64, |own| Engine.element("button", [Engine.test_id("own"), Engine.on("click", own.update(|value| value.bitwise_xor(1)))], [Engine.text_s(own.signal().map(U64.to_str))]))])
+
+numbers : U64 -> List(U64)
+numbers = |count| {
+	var $keys = List.with_capacity(count)
+	while $keys.len() < count {
+		$keys = $keys.append($keys.len())
+	}
+	$keys
+}
+
+## A turn in one row of a list with `count` rows, and of a table view that draws
+## as many.
+listed! = |count| paged!({ part: "turn-listed", count }, "own", || shelf.with_initial(shelves.other, 0), || Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.by_position(numbers(count))), |_| counted())]))
+
+viewed! = |count| paged!(
+	{ part: "turn-viewed", count },
+	"own",
+	|| shelf.with_initial(shelves.rows, Engine.Table.from_list(numbers(count).map(|key| { key, row: key })) ?? Engine.Table.empty({})),
+	|| Engine.element("ul", [], [Engine.table_view(shelves.rows, { query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const({ start: 0, count }) }, |_, _| counted())]),
+)
+
 test! : Example => Fuzz.Outcome
 test! = |example| match example {
 	Layers => {
@@ -79,6 +116,16 @@ test! = |example| match example {
 		turned!({ part: "turn-beside", count: 40 }, beside(40))
 		Fuzz.keep
 	}
+	Listed => {
+		listed!(64)
+		listed!(256)
+		Fuzz.keep
+	}
+	Viewed => {
+		viewed!(64)
+		viewed!(256)
+		Fuzz.keep
+	}
 }
 
 fuzz_target = Fuzz.target_with!({
@@ -86,6 +133,8 @@ fuzz_target = Fuzz.target_with!({
 	examples: [
 		Fuzz.example({ name: "turn-state", revision: "1", make: || Layers }),
 		Fuzz.example({ name: "turn-beside", revision: "1", make: || Beside }),
+		Fuzz.example({ name: "turn-listed", revision: "1", make: || Listed }),
+		Fuzz.example({ name: "turn-viewed", revision: "1", make: || Viewed }),
 	],
 	generator: Fuzz.map(Fuzz.u8, |byte| if (byte % 2 == 0) Layers else Beside),
 	test!,

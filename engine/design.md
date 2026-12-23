@@ -1801,7 +1801,8 @@ writes a plain cell, in a store without a table or a selection, so that no
 turn pays for a feature that its app does not use. `fuzz/row-cost` holds a row of
 a list and the same row with a branch in the same way. `fuzz/turn-cost` holds what
 a state on the way to the changed text adds to a turn, and what another text beside
-it adds, which is nothing. A limit is not a known defect: a
+it adds, which is nothing. It holds the same of another drawn row, beside a turn in
+one row of a list or of a view. A limit is not a known defect: a
 change that lands below one lowers it. The gate prints each cost beside its
 limit.
 

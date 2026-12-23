@@ -9321,7 +9321,7 @@ view_site = |source, parts, template| reporting(
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
 				told = view_listen(shows, cfg.parent, args.path, view_order(shows, cfg.parent, view_count(shows, cfg.parent, (parts.kept)(view), mounted)))
-				(view_inst(cfg, shows, q, view, no_orphans(), cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
+				(view_inst(cfg, shows, Box.box(q), Box.box(view), no_orphans(), cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
 		|d| {
@@ -9670,16 +9670,21 @@ view_check = |cfg, shows, q, view, cols, table, env| {
 ## key: how the site finds the row a change of its window names. A view's
 ## row has no text key, so its context's `key` is empty. `adopted`: orphans
 ## reparented here from removed rows.
-view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), q, vw, Adopted(ctx), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
+## TODO compiler: a Boxy build copies the columns on each write unless the query
+## and the view are in boxes, because their types are open here (design.md,
+## compiler limitations: a record with an open type, Roc 0.1.0 only).
+view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), Box(q), Box(vw), Adopted(ctx), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
-	held = { cfg: cfg0, shows: shows0, q: q0, view: view0, adopted: adopted0, cols: cols0, slots: slots0 }
+view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
+	held = { cfg: cfg0, shows: shows0, asked: asked0, drawn: drawn0, adopted: adopted0, cols: cols0, slots: slots0 }
 	Inst(
 		|env, msg, tx| {
-			{ cfg, shows, q, view, adopted, cols, slots } = held
+			{ cfg, shows, asked, drawn, adopted, cols, slots } = held
 			mk = |_, key| ViewRow.{ outer: env, key }
 			match msg {
 				Changed(pass) => {
+					q = Box.unbox(asked)
+					view = Box.unbox(drawn)
 					# Whatever the pass is for, the table first: every write of the
 					# turn is in place, and when none was made it is a comparison of
 					# two counts. Then the query and the window, and only then the
@@ -9699,7 +9704,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						Turn(_) => ""
 					}
 					if !drift.is_empty() {
-						return (view_inst(cfg, shows, q, view, adopted, cols, slots), Done, with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Drift(drift)) }))
+						return (view_inst(cfg, shows, Box.box(q), Box.box(view), adopted, cols, slots), Done, with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Drift(drift)) }))
 					}
 					full = row_marks(pass, Sig.mask_or(cfg.outer_mask, cols.kid_mask), cfg.depth)
 					c0 = if (Sig.any_bit(full)) mark_all(cols, full) else cols
@@ -9729,8 +9734,8 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					(v2, changes, t2) = if !draws {
 						(v1, touched.map(|key| Changed(key)), t1)
 					} else {
-						drawn = (parts.draw)(v1, table, { query: if (q2 == q) Same else New(q2), window: w2, wrote })
-						(drawn.view, drawn.changes, count_evals(t1, drawn.placed))
+						moved = (parts.draw)(v1, table, { query: if (q2 == q) Same else New(q2), window: w2, wrote })
+						(moved.view, moved.changes, count_evals(t1, moved.placed))
 					}
 					# The rows drawn after, in order, are needed only to order
 					# the rows when one entered, left or moved. A pass that only
@@ -9752,7 +9757,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					}
 					(c5, t5) = settle(cfg, c4, mk, pass, t4o)
 					(c6, orph) = take_dropped_view(c5, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
-					(view_inst(cfg, shows2, q2, v2, adopts(adopted, orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
+					(view_inst(cfg, shows2, Box.box(q2), Box.box(v2), adopts(adopted, orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
 					slot = path.get(pos) ?? 0
@@ -9761,7 +9766,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					if fx.is_ok() {
 						res = fx ?? crash "internal: Core.view_inst: fx"
 						(ad2, out, t2) = adopt_deliver(adopted, env, res, tx)
-						(view_inst(cfg, shows, q, view, ad2, cols, slots), out, t2)
+						(view_inst(cfg, shows, asked, drawn, ad2, cols, slots), out, t2)
 					} else if pos >= path.len() and fires(payload) {
 						# The site's own event, heard on its parent element. The
 						# keys are read before the handler writes, of the view as
@@ -9769,17 +9774,17 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						match shows.parts.report {
 							Ranging(boxed) => {
 								{ hears, revision, .. } = Box.unbox(boxed)
-								next = view_inst(cfg, shows, q, view, adopted, cols, slots)
+								next = view_inst(cfg, shows, asked, drawn, adopted, cols, slots)
 								match hears {
 									Keys(ranges) => {
 										{ order, windows, answer } = (ranges.ask)(payload, cfg.path)
-										found = if (order == revision) Ok((shows.parts.keys_at)(view, (shows.get)(env), windows)) else Err(OrderChanged)
+										found = if (order == revision) Ok((shows.parts.keys_at)(Box.unbox(drawn), (shows.get)(env), windows)) else Err(OrderChanged)
 										(env2, wrote) = answer(env, found, Site(cfg.path))
 										(next, Pending(env2, wrote), tx)
 									}
 									Rows(gestures) => {
 										{ number, order, gesture } = (gestures.read)(payload, cfg.path)
-										did = match (shows.parts.gesture)(view, (shows.get)(env), { picks: (gestures.picks)(env), gesture, at: { list: cfg.path, order: revision, saw: order }, lets: gestures.lets }) {
+										did = match (shows.parts.gesture)(Box.unbox(drawn), (shows.get)(env), { picks: (gestures.picks)(env), gesture, at: { list: cfg.path, order: revision, saw: order }, lets: gestures.lets }) {
 											Ok(done) => done
 											Err(OldOrder) => {
 												crash "contract: a gesture at site ${show_path(cfg.path)} names a place in order ${order.to_str()}, and the list has order ${revision.to_str()}: the page must send a gesture before it takes the next turn"
@@ -9795,44 +9800,44 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 									}
 								}
 							}
-							_ => (view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(env, Sig.none), tx)
+							_ => (view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Pending(env, Sig.none), tx)
 						}
 					} else if !is_live(cols, si) {
 						# No such row any more, or a `Settle` come as far as a row's
 						# handler: nothing to run.
-						(view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(env, Sig.none), tx)
+						(view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Pending(env, Sig.none), tx)
 					} else {
 						key = cols.items.get(si) ?? crash "internal: Core.view_inst: item"
 						row_env = ViewRow.{ outer: env, key }
 						if pos + 1 >= path.len() and !fires(payload) {
 							(c2, t2) = settle(cfg, cols, mk, Turn(Sig.empty), tx)
-							(view_inst(cfg, shows, q, view, adopted, c2, slots), Pending(env, Sig.none), t2)
+							(view_inst(cfg, shows, asked, drawn, adopted, c2, slots), Pending(env, Sig.none), t2)
 						} else if pos + 1 >= path.len() {
 							match cfg.plan.handlers.get(h.to_u64()) {
 								Ok(handler) => {
 									# Rebuild the site before running the row handler, as
 									# an each site does (roc-lang/roc#12846).
 									(c2, prepared, t2) = row_echo(cols, cfg.plan, slot, handler, payload, cfg.path, tx)
-									next = view_inst(cfg, shows, q, view, adopted, c2, slots)
+									next = view_inst(cfg, shows, asked, drawn, adopted, c2, slots)
 									(row, wrote) = (handler.run)(row_env, prepared, cfg.path)
 									{ outer, key: _ } = row
 									(next, Pending(outer, wrote), t2)
 								}
 								Err(_) => {
 									{ outer, key: _ } = row_env
-									(view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(outer, Sig.none), tx)
+									(view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Pending(outer, Sig.none), tx)
 								}
 							}
 						} else {
 							(cols2, outer, m, t2) = each_fire_kid(cols, row_env, si, path, pos, h, payload, tx)
-							(view_inst(cfg, shows, q, view, adopted, cols2, slots), Pending(outer, m), t2)
+							(view_inst(cfg, shows, asked, drawn, adopted, cols2, slots), Pending(outer, m), t2)
 						}
 					}
 				}
 				Asks(hit) => {
 					# A row that enters or leaves takes the sites in it along.
 					acts = !cfg.plan.mounts.is_empty() and Sig.intersects(hit, Sig.mask_or(cfg.source, cols.kid_mask))
-					(view_inst(cfg, shows, q, view, adopted, cols, slots), Done, if (acts) answers_due(tx) else tx)
+					(view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Done, if (acts) answers_due(tx) else tx)
 				}
 				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(shows.parts.query), eff_mask(shows.parts.window)), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
