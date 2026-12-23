@@ -6164,9 +6164,8 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 	var $here = Readers.first(selection, owed)
 	while $here.at < $holes.len() {
 		at = $here.at
-		hm = $holes.get(at).map_ok(|h| h.mask) ?? Sig.empty
-		if all or Sig.intersects(hm, mask) or at == owed {
-			hole = $holes.get(at) ?? crash "internal: Core.refresh: hole"
+		hole = $holes.get(at) ?? crash "internal: Core.refresh: hole"
+		if all or Sig.intersects(hole.mask, mask) or at == owed {
 			{ node, mask: _, attr, reference, property, part, read, last, dirty } = hole
 			again = match part {
 				Whole => Bool.True
