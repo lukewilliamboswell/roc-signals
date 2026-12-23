@@ -60,14 +60,6 @@ NotesApp := [].{
 				sync_lane(1),
 				sync_lane(2),
 				sync_lane(3),
-				Engine.on_post(
-					AppStore.cells.stamps.signal(),
-					|_| [Engine.timer(0)],
-					Engine.react_by(
-						AppStore.cells.clock.signal(),
-						|clock, id, result| AppStore.capture_answer({ id, clock, result }),
-					),
-				),
 				Engine.watch(
 					Engine.const({}),
 					|_| [Engine.interval(30000)],
@@ -84,16 +76,6 @@ NotesApp := [].{
 					Engine.react(
 						|_, result| match result {
 							Ok(visible) => AppStore.visibility_changed(visible)
-							_ => []
-						},
-					),
-				),
-				Engine.on_post(
-					AppStore.cells.refreshes.signal(),
-					|_| [Engine.timer(0)],
-					Engine.react(
-						|_, result| match result {
-							Ok(at_ms) => AppStore.clocked(at_ms)
 							_ => []
 						},
 					),
@@ -122,8 +104,33 @@ NotesApp := [].{
 	## The program `main.roc` binds for the browser module and the native spec
 	## runner.
 	program : Engine.Program
-	program = Engine.program_startup_store({ storage_keys: [Notes.notes_key], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store, |_| NotesApp.view({}))
+	program = Engine.program_startup_store({ storage_keys: [Notes.notes_key], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store.sending(senders({})), |_| NotesApp.view({}))
 }
+
+## What sends the store's outboxes: both ask the clock for a fresh time.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	AppStore.cells.stamps.sent_by(
+		Engine.on_post(
+			|_| [Engine.timer(0)],
+			Engine.react_by(
+				AppStore.cells.clock.signal(),
+				|clock, id, result| AppStore.capture_answer({ id, clock, result }),
+			),
+		),
+	),
+	AppStore.cells.refreshes.sent_by(
+		Engine.on_post(
+			|_| [Engine.timer(0)],
+			Engine.react(
+				|_, result| match result {
+					Ok(at_ms) => AppStore.clocked(at_ms)
+					_ => []
+				},
+			),
+		),
+	),
+]
 
 page_class = "app-shell"
 

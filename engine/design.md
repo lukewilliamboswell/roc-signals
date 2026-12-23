@@ -1480,15 +1480,18 @@ cells, a walk down the path of each answer that wrote layers, then one end of
 turn. Each answer keeps its own path and set of waiting layers, because two of
 them can write layers at the same depth of different scopes.
 
-**The rule.** The final view, the requests and commands, and their order are
-what a turn for each answer gives. The values that only a turn in between
+**The rule.** The final view, the requests and commands, and the order in which
+they are asked for are what a turn for each answer gives. One thing differs when
+all slots for requests are taken: a post that waits may be sent after what the
+later answers of the group ask for. With a turn each, it takes the slot that the
+first answer frees before the second answer's readers ask. The values that only a turn in between
 would have shown are not evaluated, and are not sent. That is safe only while
 no site could have noticed such a value. The sites that could are these, and
 each records what it notices when it mounts:
 
 | Site | Notices | Without a refresh |
 |---|---|---|
-| `watch`, `watch_latest`, `watch_changes`, `on_post` | what it watches | a value it would have asked for is skipped, or two posts arrive as one |
+| `watch`, `watch_latest`, `watch_changes` | what it watches | a value it would have asked for is skipped |
 | `resource` | its input | a request is not made, or not superseded |
 | `when`, `switch`, `remount_on`, `placeholder` | what decides the scope | a scope that goes and returns keeps its state and never repeats its requests |
 | `each`, table views, when a row has sites | the source of the rows | the same, for a row |
@@ -1505,8 +1508,7 @@ comes alone evaluates what it does in a turn of its own, and requests less than
 1 KB more, whatever the size of the page. An `Asks` message goes to the sites
 that read what was written, and each compares its value with the one it last saw.
 Each value read for that counts as an evaluation, whatever the comparison finds.
-Many answers write a value that is equal, as a handler that empties an outbox
-does, and those need no refresh. If a site finds a difference, the engine settles what it has
+Many answers write a value that is equal, and those need no refresh. If a site finds a difference, the engine settles what it has
 collected, and the next answer starts on a view that is up to date. A layer
 in the mask is refreshed without the question, since its value is on the
 answer's path and not in the root.
@@ -1520,9 +1522,9 @@ evaluations, with those that the questions made:
 | Checksum, 64 digests | 64 turns, 704 | groups of 8: 9 turns, 486 | 2 turns, 458 |
 | Mandelbrot, 2 passes of 20 bands | 40 turns, 291 | groups of 5: 8 turns, 99 | 2 turns, 33 |
 
-Checksum's extra turn is its first answer, which empties the outbox that its
-request sites read. Before each later answer of a group they are asked about the
-outbox again, which takes two evaluations. An app that starts its next request
+Checksum's extra turn is its first answer. An outbox was a value of the store then,
+and that answer emptied the one that its request sites read. Before each later
+answer of a group they were asked about it again, which took two evaluations. An app that starts its next request
 from each answer gains nothing, because each such answer needs a refresh.
 
 An answer is dropped as stale by the same test as in a turn of its own. No

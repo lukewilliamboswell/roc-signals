@@ -56,32 +56,64 @@ value, is posted to an outbox instead.
 ### Sending when the user acts
 
 A save, an add or an order is asked for by a click, not by a value
-changing. Keep an `Engine.Outbox(item)` in the state, made with
-`Engine.outbox({})`; the handler posts to it with `box.post(item)`, and
-`Engine.on_post(box, plan, reaction)` issues `plan(item)` in the turn of the
-post:
+changing. It goes to an *outbox*. `Engine.outbox(sender, |box| body)` makes one
+together with what sends its posts, as `Engine.state` makes a state. A handler
+in `body` posts with `box.post(item)`, and the sender,
+`Engine.on_post(plan, reaction)`, issues `plan(item)` when the turn ends:
 
 {{ sample(file="effects.roc", region="post") }}
 
-- Each post is sent, an item equal to the last one included: two outboxes
-  are equal only when they hold the same post.
+- Each post is sent, an item equal to the last one included. A turn may post
+  several times.
 - The reaction is given the item it was posted with, so several posts can be
   in flight and each answer knows its own.
 - Nothing is sent at mount, and nothing is ever cancelled for a later post,
-  as with `watch_changes`. Disposing the site follows the usual rules: an HTTP
-  request or a port call still completes, in the nearest surviving owner.
+  as with `watch_changes`.
 - When too many requests are in flight ([Bounds](#bounds)), a posted one waits
   and is sent when another is answered, in the order of the posts. It is never
   answered `Refused` for that. Its reaction just runs later.
-- The reducer that changes the state posts in the same step, so an `expect`
-  sees both: `box.last()` is `Unposted` or `Posted(item)`.
-- Post at most once per turn to one outbox. A change that sends several
-  things posts a list (`Engine.Outbox(List(Note))`, sent as
-  `|notes| notes.map(request)`). A second post in the same turn would
-  replace the first before the site saw it, so it is a contract error.
+- `box.post_by(signal, |value, payload| [item])` reads `signal` when the event
+  fires and posts each item of the list, so an empty list posts nothing. Join
+  it with `also` to a handler that writes a state. After that handler it reads
+  what the handler wrote, and before it what was there.
+- `box.on_result(|item, result| [next])` is a reaction that posts.
+- Inside `body` the states around the outbox need one more `lift`.
 
-An outbox can be a cell of the store as well: a decision posts to it with
-`box_cell.update(|box| box.post(item))`, as the shop below does.
+**Order.** All posts of a turn are sent in the order in which they were made,
+whichever outbox they went to. Where an outbox stands on the page means
+nothing. What the watching sites ask for in the same turn goes first.
+
+**When its part of the page goes away.** An outbox goes with the part of the page
+that holds it, but no post is lost:
+
+- A post of that turn is still sent.
+- What a post asked for before follows [the rule of its kind](#when-a-site-goes-away):
+  an HTTP request is answered all the same, and a timer or a worker job stops.
+- The reaction to a late answer may post to the outbox once more, and that post is
+  sent too. The sender then reads the last value of each state that has gone. Only
+  what such a post asks for that would have stopped with its part isn't asked for.
+
+`sender.restarted_by(signal)` starts the sender afresh when a value changes, with
+the same rule for what it has asked for.
+
+#### An outbox of the store
+
+A field `sending: Engine.outbox_cell({})` in the record of the store's cells is an
+outbox that lives as long as the app. A decision posts to it with
+`cells.sending.post(item)`, a write in its list, next to those that change the
+cells. The start of the program names what sends each one:
+
+{{ sample(file="shop/Shop.roc", region="senders") }}
+
+An app doesn't start when an outbox of its store has no sender, or has two, and
+the message names the outbox. The order of the list means nothing.
+
+`cells.sending.outbox()` is the same outbox as the `box` that `Engine.outbox`
+gives, for a component that takes one and posts from its own handlers.
+
+`store.after(writes).posted(cells.sending)` is the list of what the writes posted,
+so an `expect` sees both what changed and what is sent. Starting a group of
+cells again with its `reset` takes no post back.
 
 ### Results that write the store
 
@@ -745,6 +777,8 @@ request or subscription drops waiting reports without delivering them. Use
 [`hold-reports` and `release-reports`](@/docs/testing.md#reports) in a spec
 to state what a frame of reports should do.
 
+### When a site goes away
+
 Subscriptions (`Interval`, `Popstate`, `OnlineChanges`, `VisibilityChanges`,
 `MediaChanges`, `StorageChanges`, `StorageWriteFailures`,
 a port subscription), timers, operations on files on the page (`ReadBytes`,
@@ -756,7 +790,7 @@ cancels them:
 
 Requests whose answer may matter after the site has gone are not cancelled
 when it goes: `Http`, `Upload`, `Fetch`, `StorageGet`, `SessionStorageGet`,
-`ClipboardWrite`, port calls, and the
+`ClipboardWrite`, port calls, choosing and saving files, and the
 jobs of a task that says `on_dispose: Keep` (see
 [Workers](@/docs/workers.md#lifetimes)). They are handed to the nearest
 surviving ancestor, and the reaction runs there when the answer arrives.
@@ -940,7 +974,6 @@ click on its timeline names this way.
   or a reaction to a follow-up that itself mounts thousands of rows that
   fetch.
 - An HTTP timeout is capped at 600 seconds.
-- An outbox takes one post per turn; a second is a contract error.
 - The runtime queues at most 4096 events while applying a batch. A drain
   also delivers at most 4096 turns before returning to idle. Beyond either
   bound the app stops with `resource_limit`; the second catches a focus

@@ -99,6 +99,8 @@ Checks := [].{
 			{ name: "vocabulary-uncalled", expectation: Rejected(["did you mean \"div\"", "Web.Tag.from_str"]) },
 			{ name: "vocabulary-escape", expectation: Compiles },
 			{ name: "vocabulary-tag-colon-case", expectation: Rejected(["<Data:Point-x> holds a colon, which SVG keeps as local text only in a name that starts with an ASCII letter and holds no ASCII capitals", "write \"data:point-x\""]) },
+			{ name: "outbox-in-state", expectation: Rejected(["This function expects 2 arguments", "Engine.Sender(ctx, a)"]) },
+			{ name: "outbox-without-sender", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["has no sender", "Store.sending"] }) },
 			{ name: "missing-keymap", expectation: Rejected(["Engine.KeyProps"]) },
 			{ name: "key-prevent", expectation: Rejected(["Engine.KeyProps"]) },
 			{ name: "document-row", expectation: Rejected(["outside_rows"]) },
@@ -571,7 +573,7 @@ Checks := [].{
 	login_spec = "examples/conduit/specs/login-422-envelope-renders-success-persists-the-session.scm"
 
 	## The broken specs whose bad step breaks a contract the engine refuses
-	## by poisoning the instance: an outbox posted twice in one turn. In
+	## by poisoning the instance: a port that the app does not declare. In
 	## Chrome the replay fails the spec with the contract's message. The
 	## native runner shares the page's process, so there the refusal is a
 	## crash that ends the run (exit 70) before the spec has a result; the
@@ -579,7 +581,7 @@ Checks := [].{
 	## count it as a shorter run that passed.
 	crashing_specs : List(Broken)
 	crashing_specs = [
-		{ example: "outbox", spec: "tests/apps/outbox/specs/list.scm", good: "(click (role button :name \"Send both\"))", bad: "(click (role button :name \"Send twice\"))", rejection: "posted 2 times in one turn" },
+		{ example: "ports", spec: "tests/apps/ports/specs/call.scm", good: "(expect-port-call 1 ", bad: "(click (role button :name \"Undeclared\"))\n    (expect-port-call 1 ", rejection: "is not declared; add it to its module's record of ports" },
 	]
 
 	## Each runner must reject each deliberately broken spec. With

@@ -14,6 +14,9 @@ import engine.EngineHost
 ## them in groups of a random size. After each group both must hold the same
 ## sites, layers, rows, shown values and requests, must have issued the same
 ## requests and commands in the same order, and must pass the settle check.
+##
+## At the bound of requests in flight the two may part, because a post waits
+## there (`Bound`).
 Part : { kind : U8, from : U8, to : U8 }
 
 ## Give the answers to a group of the requests in flight, or click a button.
@@ -21,9 +24,26 @@ Step : [Answers(List({ pick : U8, value : U8 })), Click(U8)]
 
 Case : { parts : List(Part), steps : List(Step) }
 
-Room := [Room]
+## How many requests may be in flight.
+##
+## `Free` is more than a page here has, so everything must agree.
+##
+## `Tight` is so few that posts wait for a slot. One by one, a waiting post is
+## sent when the first answer frees a slot, before the readers of the second
+## answer ask. Together, they ask first. So the same requests can have other
+## ids, a post can wait for a moment more, and a waiting one can be dropped that
+## the other page sent and then cancelled. The walk ends where the ids or the
+## counters part. Until then, and in that step, the requests asked for and their
+## order must agree, and so must the values, the rows and the answers taken.
+Bound : [Free, Tight]
 
-Out : Engine.Outbox(U64)
+max_inflight : Bound -> U64
+max_inflight = |bound| match bound {
+	Free => 256
+	Tight => 3
+}
+
+Room := [Room]
 
 store = Engine.store(
 	Room.Room,
@@ -31,14 +51,18 @@ store = Engine.store(
 		a: Engine.cell(0.U64),
 		b: Engine.cell(1.U64),
 		c: Engine.cell(2.U64),
-		out: Engine.cell(Engine.outbox({})),
+		out: Engine.outbox_cell({}),
 		rows: Engine.table(first_rows),
 		list: Engine.selectable_table({ rows: first_rows, selectable: |_, row| row != 4 }),
 	}.Engine.Cells,
 )
 
-cells : { a : Engine.Cell(_, U64), b : Engine.Cell(_, U64), c : Engine.Cell(_, U64), out : Engine.Cell(_, Out), rows : Engine.Cell(_, Engine.Table(U64, U64)), list : Engine.SelectableTable(_, U64, U64) }
+cells : { a : Engine.Cell(_, U64), b : Engine.Cell(_, U64), c : Engine.Cell(_, U64), out : Engine.OutboxCell(_, U64), rows : Engine.Cell(_, Engine.Table(U64, U64)), list : Engine.SelectableTable(_, U64, U64) }
 cells = store.cells()
+
+## Each answer of part 7 posts, and the answer to that post writes.
+sender : Engine.StoreSender(_)
+sender = cells.out.sent_by(Engine.on_post(|v| [ask(9, v)], Engine.react(|_, result| [cells.b.update(|held| add(held, got(result)))])))
 
 first_rows : Engine.Table(U64, U64)
 first_rows = Engine.Table.from_list([{ key: 0, row: 0 }, { key: 1, row: 1 }]) ?? crash "shared-answers: the first rows repeat a key"
@@ -112,8 +136,16 @@ part_of = |{ kind, from, to }| {
 			|answer| Engine.element("p", [], [shown(answer), Engine.watch_changes(answer.map(|v| v % 2), |v| [ask(6, v)], Engine.react(|_, result| [target.update(|now| add(now, got(result)))]))]),
 		)
 		6 => Engine.each(source.map(|v| Engine.Rows.by_position(List.repeat({}, v))), |_| Engine.element("ul", [], [own(7, from)]))
-		7 => Engine.watch(source, |v| [ask(8, v)], Engine.react(|_, result| [cells.out.update(|box| box.post(got(result)))]))
-		8 => Engine.on_post(cells.out.signal(), |v| [ask(9, v)], Engine.react(|_, result| [cells.out.set(Engine.outbox({})), target.update(|held| add(held, got(result)))]))
+		7 => Engine.watch(source, |v| [ask(8, v)], Engine.react(|_, result| [cells.out.post(got(result))]))
+		# An outbox of its own, which a kept answer may reach after it is gone.
+		8 => Engine.when(
+			other.map(|v| v % 2 == 0),
+			|| Engine.outbox(
+				Engine.on_post(|v| [ask(13, v)], Engine.react(|_, result| [target.update(|held| add(held, got(result)))])),
+				|box| Engine.watch(cell(from).signal(), |v| [ask(16, v)], box.on_result(|_, result| [got(result), 1])),
+			),
+			|| Engine.text("gone"),
+		)
 		9 => Engine.watch(source, |v| [ask(10, v)], Engine.react(|_, result| [cells.rows.update(|rows| changed(rows, got(result)))]))
 		10 => rows_of(|row| shown(row.signal()))
 		11 => rows_of(|_| own(11, from))
@@ -215,18 +247,39 @@ sent = |commands| {
 
 ## What an instance holds, without what a scope built twice in one turn may
 ## change: node ids, row slots, and masks.
-held_by = |held| Core.probe_tree(held).map(
+held_by = |bound, held| Core.probe_tree(held).map(
 	|fact| match fact {
 		AtSite({ kind, depth, waiting, .. }) => "site ${Str.inspect(kind)} ${depth.to_str()} ${Str.inspect(waiting)}"
 		ValueHeld(value) => "value ${value}"
 		HoleHeld({ last, dirty, .. }) => "hole ${last} ${Str.inspect(dirty)}"
 		RowAt({ key, .. }) => "row ${key}"
-		Owns(ids) => "owns ${Str.inspect(ids)}"
+		Owns(ids) if bound == Free => "owns ${Str.inspect(ids)}"
 		Adopted(ids) => "adopted ${Str.inspect(ids)}"
-		Queued(queued) => "queued ${Str.inspect(queued)}"
+		Queued(queued) if bound == Free => "queued ${Str.inspect(queued)}"
 		_ => ""
 	},
 ).drop_if(Str.is_empty)
+
+## The requests of each site, by id.
+owned = |held| Core.probe_tree(held).map(
+	|fact| match fact {
+		Owns(ids) => ids
+		_ => []
+	},
+)
+
+## The counters that agree at every bound. A request that a page gives up is
+## cancelled when it was sent, and dropped when it waited.
+law = |stats| {
+	delivered: stats.delivered,
+	stale: stats.stale,
+	refused: stats.refused,
+	live: stats.live,
+	waiting: stats.waiting,
+	reparented: stats.reparented,
+	skipped: stats.skipped,
+	given_up: stats.cancelled + stats.dropped,
+}
 
 ## The first place where two instances differ.
 difference : List(Str), List(Str) -> Str
@@ -239,10 +292,10 @@ difference = |one, many| {
 }
 
 ## What a session did.
-Tally : { steps : U64, answers : U64, shared : U64, sent : U64 }
+Tally : { steps : U64, answers : U64, shared : U64, sent : U64, waited : U64 }
 
 no_tally : Tally
-no_tally = { steps: 0, answers: 0, shared: 0, sent: 0 }
+no_tally = { steps: 0, answers: 0, shared: 0, sent: 0, waited: 0 }
 
 ## What some walks must do, by name. A run whose sessions never do one of
 ## these fails, so a search that tries nothing can't pass.
@@ -252,6 +305,7 @@ goals = |tally| [
 	{ name: "50 requests answered", reached: tally.answers >= 50 },
 	{ name: "answers that shared a turn", reached: tally.shared > 0 },
 	{ name: "50 requests or commands sent", reached: tally.sent >= 50 },
+	{ name: "a post waited in a shared turn", reached: tally.waited > 0 },
 ]
 
 mark! : Tally => {}
@@ -264,9 +318,9 @@ mark! = |tally| {
 }
 
 ## Where the two instances part, or what they did.
-compare : Case -> Try(Tally, Str)
-compare = |{ parts, steps }| {
-	driver = EngineHost.driver(Engine.program_store({}, || store.with_initial(cells.b, 1), || page(parts)))
+compare : Bound, Case -> Try(Tally, Str)
+compare = |bound, { parts, steps }| {
+	driver = EngineHost.driver(Engine.program_store({ max_inflight: max_inflight(bound) }, || store.with_initial(cells.b, 1).sending([sender]), || page(parts)))
 	(first, _, _) = (driver.init)([])
 	(second, _, _) = (driver.init)([])
 	var $one = first
@@ -302,23 +356,28 @@ compare = |{ parts, steps }| {
 		if want != had {
 			return Err("sent ${Str.inspect(want)} one by one, ${Str.inspect(had)} together, in ${Str.inspect(step)} of ${Str.inspect(parts)}")
 		}
-		(alone, shared) = (held_by(one), held_by(many))
+		(alone, shared) = (held_by(bound, one), held_by(bound, many))
 		if alone != shared {
 			return Err("${difference(alone, shared)}, after ${Str.inspect(step)} of ${Str.inspect(parts)}")
 		}
-		if Core.fx_stats(one) != Core.fx_stats(many) {
-			return Err("${Str.inspect(Core.fx_stats(one))} one by one, ${Str.inspect(Core.fx_stats(many))} together")
+		(stats, others) = (Core.fx_stats(one), Core.fx_stats(many))
+		if law(stats) != law(others) or bound == Free and stats != others {
+			return Err("${Str.inspect(stats)} one by one, ${Str.inspect(others)} together")
 		}
 		answered = match step {
 			Answers(answers) if !Core.fx_live($one).is_empty() => answers.len()
 			_ => 0
 		}
-		$tally = { steps: $tally.steps + 1, answers: $tally.answers + answered, shared: $tally.shared + (if (answered > 1) 1 else 0), sent: $tally.sent + want.len() }
+		waited = answered > 1 and stats.waited > Core.fx_stats($one).waited
+		$tally = { steps: $tally.steps + 1, answers: $tally.answers + answered, shared: $tally.shared + (if (answered > 1) 1 else 0), sent: $tally.sent + want.len(), waited: $tally.waited + (if (waited) 1 else 0) }
 		match (driver.settled)(many) {
 			Ok(_) => {}
 			Err(left) => {
 				return Err("not settled: ${left.note}")
 			}
+		}
+		if stats != others or Core.fx_live(one) != Core.fx_live(many) or owned(one) != owned(many) {
+			return Ok($tally)
 		}
 		$one = one
 		$many = many
@@ -334,12 +393,14 @@ case_of : Input -> Case
 case_of = |{ events, seed, length }| decode(events.concat(seeded(seed, length.to_u64())))
 
 test! : Input => Fuzz.Outcome
-test! = |input| match compare(case_of(input)) {
-	Ok(tally) => {
-		mark!(tally)
-		Fuzz.keep
+test! = |input| {
+	for bound in [Free, Tight] {
+		match compare(bound, case_of(input)) {
+			Ok(tally) => mark!(tally)
+			Err(problem) => crash "shared-answers, ${Str.inspect(bound)}: ${problem}"
+		}
 	}
-	Err(problem) => crash "shared-answers: ${problem}"
+	Fuzz.keep
 }
 
 part : U8, U8, U8 -> Part
@@ -435,7 +496,7 @@ expect {
 	cases = examples.concat(List.repeat({}, 40).map_with_index(|_, seed| { name: "random ${seed.to_str()}", case: decode(seeded(seed, 160)) }))
 	problems = cases.fold(
 		[],
-		|all, { name, case }| match compare(case) {
+		|all, { name, case }| match compare(Free, case) {
 			Ok(_) => all
 			Err(problem) => all.append("${name}: ${problem}")
 		},
@@ -443,10 +504,26 @@ expect {
 	if (problems.is_empty()) Bool.True else crash Str.join_with(problems, "\n")
 }
 
+## Short random pages where posts wait, since a walk ends where its pages part.
+## Some of them must let a post wait in a shared turn.
+expect {
+	walks = List.repeat({}, 200).map_with_index(|_, seed| (seed, compare(Tight, decode(seeded(seed, 14 + seed % 90)))))
+	problems = walks.fold(
+		[],
+		|all, (seed, walk)| match walk {
+			Ok(_) => all
+			Err(problem) => all.append("random ${seed.to_str()}: ${problem}")
+		},
+	)
+	waited = walks.fold(0, |sum, (_, walk)| sum + (walk.map_ok(|tally| tally.waited) ?? 0))
+	if (problems.is_empty()) waited >= 10 else crash Str.join_with(problems, "\n")
+}
+
 fuzz_target = Fuzz.target_with!({
 	name: "shared-answers",
 	examples: examples.map(|{ name, case }| Fuzz.example({ name, revision: "2", make: || { events: encode(case), seed: 0, length: 0 } }))
-		.append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 5, length: 240 } })),
+		.append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 5, length: 240 } }))
+		.append(Fuzz.example({ name: "posts that wait", revision: "1", make: || { events: [], seed: 66, length: 80 } })),
 	generator: {
 		seed: Fuzz.u64_in(0, 2_147_483_647),
 		length: Fuzz.u8,

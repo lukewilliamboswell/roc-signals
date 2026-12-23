@@ -9,7 +9,7 @@ TimeApp := [Demo].{
 		Demo,
 		{
 			clock: Engine.cell(0.I64),
-			stamps: Engine.cell(Engine.outbox({})),
+			stamps: Engine.outbox_cell({}),
 			action: Engine.cell(not_stamped({})),
 			random: Engine.cell(0.U64),
 			id: Engine.cell(""),
@@ -18,7 +18,7 @@ TimeApp := [Demo].{
 
 	cells : {
 		clock : Engine.Cell(_, I64),
-		stamps : Engine.Cell(_, Engine.Outbox({})),
+		stamps : Engine.OutboxCell(_, {}),
 		action : Engine.Cell(_, Action),
 		random : Engine.Cell(_, U64),
 		id : Engine.Cell(_, Str),
@@ -49,27 +49,27 @@ TimeApp := [Demo].{
 	## Asking for an action's time posts a request. It does not mistake the
 	## displayed clock, which may be an old tick, for a fresh sample.
 	stamp : {} -> List(Engine.Write(_))
-	stamp = |_props| [TimeApp.cells.action.set(Waiting), TimeApp.cells.stamps.update(|outbox| outbox.post({}))]
+	stamp = |_props| [TimeApp.cells.action.set(Waiting), TimeApp.cells.stamps.post({})]
 
-	stamp_site : {} -> Engine.Elem(ctx)
-		where [ctx.store : () -> Engine.Reach(ctx, _)]
-	stamp_site = |_props| Engine.on_post(
-		TimeApp.cells.stamps.signal(),
-		|_| [Engine.timer(0)],
-		Engine.react_by(
-			TimeApp.cells.clock.signal(),
-			|clock, _, result| match result {
-				Ok(at_ms) => [TimeApp.cells.action.set(Stamped(at_ms))]
-				Err(Refused) => [TimeApp.cells.action.set(Stamped(clock))]
-				_ => []
-			},
+	stamping : {} -> Engine.StoreSender(_)
+	stamping = |_props| TimeApp.cells.stamps.sent_by(
+		Engine.on_post(
+			|_| [Engine.timer(0)],
+			Engine.react_by(
+				TimeApp.cells.clock.signal(),
+				|clock, _, result| match result {
+					Ok(at_ms) => [TimeApp.cells.action.set(Stamped(at_ms))]
+					Err(Refused) => [TimeApp.cells.action.set(Stamped(clock))]
+					_ => []
+				},
+			),
 		),
 	)
 	# endregion stamp
 
 	## Both runners mount this same pure program with their supplied facts.
 	program : Engine.Program
-	program = Engine.program_store({}, TimeApp.start, view)
+	program = Engine.program_store({}, |boot| TimeApp.start(boot).sending([TimeApp.stamping({})]), view)
 }
 
 view : Engine.Boot -> Engine.Elem(Engine.StoreRoot(_))
@@ -102,7 +102,6 @@ view = |boot| Html.div(
 		),
 		Html.p_s(TimeApp.cells.id.signal(), [Engine.test_id("id")]),
 		TimeApp.clock_site({}),
-		TimeApp.stamp_site({}),
 	],
 )
 
@@ -123,7 +122,7 @@ local_time = |{ zone, at_ms, language }| match zone.offset_at(at_ms) {
 expect {
 	initial = TimeApp.start({ now_ms: 123, seed: 7 })
 	posted = initial.after(TimeApp.stamp({}))
-	{ action: posted.read(TimeApp.cells.action), request: posted.read(TimeApp.cells.stamps).last(), clock: posted.read(TimeApp.cells.clock) } == { action: Waiting, request: Posted({}), clock: 123 }
+	{ action: posted.read(TimeApp.cells.action), request: posted.posted(TimeApp.cells.stamps), clock: posted.read(TimeApp.cells.clock) } == { action: Waiting, request: [{}], clock: 123 }
 }
 
 Action : [NotStamped, Waiting, Stamped(I64)]

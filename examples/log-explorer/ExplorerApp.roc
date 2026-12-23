@@ -585,7 +585,6 @@ ExplorerApp := [].{
 								),
 							],
 						),
-						Engine.on_post(cells.scrolling.signal(), |top| [Engine.command(ScrollTo("log-viewer", { top: Px(top), left: Keep, behavior: Instant }))], Engine.ignore({})),
 						# Mount and geometry changes restore the current intent. Self is an
 						# ordinary follow-up, settled before this call publishes its batch.
 						Engine.watch(
@@ -724,5 +723,11 @@ ExplorerApp := [].{
 	}
 
 	program : Engine.Program
-	program = Engine.program_startup_store({ media: [LogStore.dark_query] }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| LogStore.store, |_| ExplorerApp.view({})).with_workers(ExplorerApp.registrations)
+	program = Engine.program_startup_store({ media: [LogStore.dark_query] }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| LogStore.store.sending(senders({})), |_| ExplorerApp.view({})).with_workers(ExplorerApp.registrations)
 }
+
+## What sends the store's outbox: the viewer scrolls to the line that was asked for.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	LogStore.cells.scrolling.sent_by(Engine.on_post(|top| [Engine.command(ScrollTo("log-viewer", { top: Px(top), left: Keep, behavior: Instant }))], Engine.ignore({}))),
+]

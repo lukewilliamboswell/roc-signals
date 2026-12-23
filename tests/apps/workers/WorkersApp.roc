@@ -26,8 +26,6 @@ WorkersApp := [].{
 		batch : U64,
 		panel : Bool,
 		rounds : Str,
-		spin : Engine.Outbox(Str),
-		slow : Engine.Outbox(Str),
 		crashes : U64,
 		tails : U64,
 		missing : U64,
@@ -39,7 +37,7 @@ WorkersApp := [].{
 	Ctx : In(Root, S)
 
 	initial : S
-	initial = { upper: 0, batch: 0, panel: False, rounds: "1000", spin: Engine.outbox({}), slow: Engine.outbox({}), crashes: 0, tails: 0, missing: 0, grows: 0, deeps: 0, log: [] }
+	initial = { upper: 0, batch: 0, panel: False, rounds: "1000", crashes: 0, tails: 0, missing: 0, grows: 0, deeps: 0, log: [] }
 
 	## A task from bytes to bytes that cannot fail: every task here but
 	## `deep`.
@@ -185,10 +183,14 @@ WorkersApp := [].{
 				Html.text_input(Engine.const("Rounds"), "text", v.map(|s| s.rounds), [], st.set_value(|s, t| { ..s, rounds: t })),
 				# Each press posts the rounds it was made with, so editing
 				# "Rounds" alone issues nothing and pressing twice runs twice.
-				Html.button("Spin", [], st.update(|s| { ..s, spin: s.spin.post(s.rounds) })),
-				Engine.on_post(v.map(|s| s.spin), |rounds| [WorkersApp.job(WorkersApp.spin, rounds.to_utf8())], WorkersApp.logs_of(st, "spin")),
-				Html.button("Slow", [], st.update(|s| { ..s, slow: s.slow.post(s.rounds) })),
-				Engine.on_post(v.map(|s| s.slow), |rounds| [WorkersApp.job(WorkersApp.slow, rounds.to_utf8())], WorkersApp.logs_of(st, "slow")),
+				Engine.outbox(
+					Engine.on_post(|rounds| [WorkersApp.job(WorkersApp.spin, rounds.to_utf8())], WorkersApp.logs_of(st, "spin")),
+					|box| Html.button("Spin", [], box.post_by(v.lift(), |s, _| [s.rounds])),
+				),
+				Engine.outbox(
+					Engine.on_post(|rounds| [WorkersApp.job(WorkersApp.slow, rounds.to_utf8())], WorkersApp.logs_of(st, "slow")),
+					|box| Html.button("Slow", [], box.post_by(v.lift(), |s, _| [s.rounds])),
+				),
 				Html.button("Crash", [], st.update(|s| { ..s, crashes: s.crashes + 1 })),
 				Engine.watch_changes(v.map(|s| s.crashes), |_| [WorkersApp.job(WorkersApp.crasher, [])], WorkersApp.logs_of(st, "crash")),
 				Html.button("Tail", [], st.update(|s| { ..s, tails: s.tails + 1 })),

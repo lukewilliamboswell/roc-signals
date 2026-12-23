@@ -32,10 +32,10 @@ SheetStore := [Workbook].{
 	## (with the kind that text came from), and the cells it reads.
 	Bar : { ref : Str, focus : Focus, source : Str, value : Str, kind : Sheet.CellKind, depends : Str }
 
-	Keyboard : { anchor : U64, saved : Str, pending : Bool, commands : Engine.Outbox(List(Engine.Command)) }
+	Keyboard : { anchor : U64, saved : Str, pending : Bool }
 
 	keyboard_start : Keyboard
-	keyboard_start = { anchor: 0, saved: "", pending: False, commands: Engine.outbox({}) }
+	keyboard_start = { anchor: 0, saved: "", pending: False }
 
 	Selection : { anchor : U64, active : U64 }
 
@@ -55,7 +55,8 @@ SheetStore := [Workbook].{
 			selected: Engine.cell(0.U64),
 			editing: Engine.cell(Resting),
 			keyboard: Engine.cell(SheetStore.keyboard_start),
-			copies: Engine.cell(Engine.outbox({})),
+			commands: Engine.outbox_cell({}),
+			copies: Engine.outbox_cell({}),
 			range_status: Engine.cell(""),
 			mode: Engine.cell(Values),
 			listing: Engine.cell(Sheet.whole_sheet),
@@ -68,7 +69,8 @@ SheetStore := [Workbook].{
 		selected : Engine.Cell(_, U64),
 		editing : Engine.Cell(_, Focus),
 		keyboard : Engine.Cell(_, Keyboard),
-		copies : Engine.Cell(_, Engine.Outbox(Selection)),
+		commands : Engine.OutboxCell(_, Engine.Command),
+		copies : Engine.OutboxCell(_, Selection),
 		range_status : Engine.Cell(_, Str),
 		mode : Engine.Cell(_, Sheet.Mode),
 		listing : Engine.Cell(_, Sheet.Listing),
@@ -82,7 +84,7 @@ SheetStore := [Workbook].{
 
 	## Copy the selected cell sources as a rectangle, including blank cells.
 	copy_requested : Selection -> List(Engine.Write(_))
-	copy_requested = |range| [SheetStore.cells.copies.update(|outbox| outbox.post(range))]
+	copy_requested = |range| [SheetStore.cells.copies.post(range)]
 
 	copy_asks : Table(U64, Sheet.Row), Selection -> List(Engine.Ask({}, [NotAllowed, Unavailable, Refused, InvalidField, TooLarge]))
 	copy_asks = |table, { anchor, active }| {
@@ -191,17 +193,17 @@ SheetStore := [Workbook].{
 
 	## A move selects one cell and posts focus in the same transition.
 	moved : U64, Keyboard -> List(Engine.Write(_))
-	moved = |index, keyboard| [SheetStore.cells.selected.set(index), SheetStore.cells.keyboard.set({ ..keyboard, anchor: index, pending: True, commands: keyboard.commands.post([Focus("cell-${Cells.ref_of(index)}")]) })]
+	moved = |index, keyboard| [SheetStore.cells.selected.set(index), SheetStore.cells.keyboard.set({ ..keyboard, anchor: index, pending: True }), SheetStore.cells.commands.post(Focus("cell-${Cells.ref_of(index)}"))]
 
 	## Extending moves the active end while retaining the range's anchor.
 	extended : U64, Keyboard -> List(Engine.Write(_))
-	extended = |index, keyboard| [SheetStore.cells.selected.set(index), SheetStore.cells.keyboard.set({ ..keyboard, pending: True, commands: keyboard.commands.post([Focus("cell-${Cells.ref_of(index)}")]) })]
+	extended = |index, keyboard| [SheetStore.cells.selected.set(index), SheetStore.cells.keyboard.set({ ..keyboard, pending: True }), SheetStore.cells.commands.post(Focus("cell-${Cells.ref_of(index)}"))]
 
 	## Escape restores a typed source in place; otherwise it collapses a range.
 	cancelled : U64, Keyboard, Focus, Str -> List(Engine.Write(_))
 	cancelled = |index, keyboard, editing, reference| {
 		restore = if (editing == Typing) [SheetStore.cells.sheet.update(|table| SheetStore.retyped(table, index, keyboard.saved))] else []
-		restore.concat([SheetStore.cells.editing.set(Editing), SheetStore.cells.keyboard.set({ ..keyboard, anchor: index, commands: keyboard.commands.post([ApplyValue(reference)]) })])
+		restore.concat([SheetStore.cells.editing.set(Editing), SheetStore.cells.keyboard.set({ ..keyboard, anchor: index }), SheetStore.cells.commands.post(ApplyValue(reference))])
 	}
 
 	## A small rendered map controls whether left/right move the selection or
@@ -320,8 +322,8 @@ range_written = |{ range, keyboard, focus }, { edits, status }| {
 			SheetStore.cells.keyboard.set({
 				..keyboard,
 				saved: edit.source,
-				commands: keyboard.commands.post([ApplyValue("cell-${Cells.ref_of(range.active)}")]),
 			}),
+			SheetStore.cells.commands.post(ApplyValue("cell-${Cells.ref_of(range.active)}")),
 		])
 		_ => writes
 	}
@@ -422,7 +424,7 @@ expect {
 ## A move selects and focuses one cell without leaving the old range anchored.
 expect {
 	moved = SheetStore.store.after(SheetStore.moved(9, SheetStore.keyboard_start))
-	(moved.read(SheetStore.cells.selected), moved.read(SheetStore.cells.keyboard).anchor, moved.read(SheetStore.cells.keyboard).commands.last()) == (9, 9, Posted([Focus("cell-B2")]))
+	(moved.read(SheetStore.cells.selected), moved.read(SheetStore.cells.keyboard).anchor, moved.posted(SheetStore.cells.commands)) == (9, 9, [Focus("cell-B2")])
 }
 
 ## Extending retains its anchor while changing the active end.
@@ -437,7 +439,7 @@ expect {
 	keyboard = { ..SheetStore.keyboard_start, anchor: 9, saved: "1200" }
 	typed = SheetStore.store.after(SheetStore.typed(9, "999"))
 	cancelled = typed.after(SheetStore.cancelled(9, keyboard, Typing, "cell-B2"))
-	(values_at(cancelled, ["B2"]), cancelled.read(SheetStore.cells.keyboard).commands.last()) == (["1200"], Posted([ApplyValue("cell-B2")]))
+	(values_at(cancelled, ["B2"]), cancelled.posted(SheetStore.cells.commands)) == (["1200"], [ApplyValue("cell-B2")])
 }
 
 ## Bulk edits recompute in one table write and update the active cell's

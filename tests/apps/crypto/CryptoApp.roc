@@ -14,7 +14,6 @@ CryptoApp := [].{
 		salt : List(U8),
 		key : [Locked, Unlocked(WebCrypto.Key)],
 		envelope : [Empty, Sealed(WebCrypto.Sealed)],
-		posts : Engine.Outbox(Action),
 		notice : Str,
 		opened : Str,
 		fresh_iv : Bool,
@@ -30,7 +29,6 @@ CryptoApp := [].{
 		salt: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
 		key: Locked,
 		envelope: Empty,
-		posts: Engine.outbox({}),
 		notice: "idle",
 		opened: "",
 		fresh_iv: False,
@@ -38,9 +36,6 @@ CryptoApp := [].{
 		offline_seal: False,
 		latest: Idle,
 	}
-
-	post : S, Action -> S
-	post = |s, action| { ..s, posts: s.posts.post(action), notice: "pending" }
 
 	plan : S, Action -> List(Engine.Ask(Answer, WebCrypto.Error))
 	plan = |s, action| match action {
@@ -98,116 +93,121 @@ CryptoApp := [].{
 		Ok(LockNow) => { ..s, key: Locked }
 	}
 
-	control : State(ctx, S), { label : Str, action : Action } -> Elem(ctx)
-	control = |state, { label, action }| Html.button(label, [], state.update(|s| CryptoApp.post(s, action)))
+	Controls(ctx) : { state : State(ctx, S), posts : Engine.Outbox(ctx, Action) }
+
+	control : Controls(ctx), { label : Str, action : Action } -> Elem(ctx)
+	control = |{ state, posts }, { label, action }| Html.button(label, [], state.update(|s| { ..s, notice: "pending" }).also(posts.post(action)))
 
 	view : State(In(Root, S), S) -> Elem(In(Root, S))
-	view = |state| {
-		reading = state.signal()
-		Html.div(
-			"",
-			[
-				Html.text_input(Engine.const("Password"), "password", reading.map(|s| s.password), [], state.set_value(|s, password| { ..s, password })),
-				Html.text_input(Engine.const("Plaintext"), "text", reading.map(|s| s.plaintext), [], state.set_value(|s, plaintext| { ..s, plaintext })),
-				CryptoApp.control(state, { label: "Random zero", action: Random(0) }),
-				CryptoApp.control(state, { label: "Random batch 33", action: Batch33 }),
-				CryptoApp.control(state, { label: "Empty SHA-512", action: EmptyHash }),
-				CryptoApp.control(state, { label: "New salt", action: Random(16) }),
-				CryptoApp.control(state, { label: "Random large", action: Random(1024) }),
-				CryptoApp.control(state, { label: "SHA-256", action: Hash(Sha256) }),
-				CryptoApp.control(state, { label: "SHA-384", action: Hash(Sha384) }),
-				CryptoApp.control(state, { label: "SHA-512", action: Hash(Sha512) }),
-				CryptoApp.control(state, { label: "Unlock SHA-256", action: Derive(Sha256) }),
-				CryptoApp.control(state, { label: "Unlock SHA-512", action: Derive(Sha512) }),
-				CryptoApp.control(state, { label: "Seal", action: Seal }),
-				CryptoApp.control(state, { label: "Seal and lock", action: SealAndLock }),
-				CryptoApp.control(state, { label: "Open", action: Open(Correct) }),
-				CryptoApp.control(state, { label: "Wrong associated data", action: Open(ChangedAssociated) }),
-				CryptoApp.control(state, { label: "Tampered ciphertext", action: Open(ChangedCiphertext) }),
-				CryptoApp.control(state, { label: "Invalid IV", action: Open(InvalidIv) }),
-				CryptoApp.control(state, { label: "Invalid salt", action: InvalidSalt }),
-				CryptoApp.control(state, { label: "Zero iterations", action: InvalidIterations }),
-				CryptoApp.control(state, { label: "Too many iterations", action: ExcessiveIterations }),
-				Html.button("Lock", [], state.update(|s| { ..s, key: Locked, opened: "", notice: "locked" })),
-				Html.button("Reset", [], state.update(|_| CryptoApp.initial)),
-				Html.p_s(reading.map(|s| s.notice), [Engine.test_id("result")]),
-				Html.p_s(reading.map(|s| s.opened), [Engine.test_id("plaintext")]),
-				Html.p_s(
-					reading.map(
-						|s| match s.key {
-							Locked => "locked"
-							Unlocked(_) => "unlocked"
-						},
-					),
-					[Engine.test_id("key")],
-				),
-				Html.p_s(reading.map(|s| Str.inspect(s.fresh_iv)), [Engine.test_id("fresh-iv")]),
-				Engine.on_post_by(reading.map(|s| s.posts), reading, CryptoApp.plan, state.on_result(CryptoApp.answered)),
-				Html.button("Arm offline seal", [], state.update(|s| { ..s, offline_seal: True })),
-				# This report can flush during another request's run-effect step.
-				# Its batch must capture the old key before that step drains releases.
-				Engine.when(
-					reading.map(|s| s.offline_seal),
-					|| Engine.watch(
-						Engine.const({}),
-						|_| [Engine.online_changes({})],
-						state.on_result(
-							|s, _, result| match result {
-								Ok(False) => { ..CryptoApp.post(s, SealAndLock), offline_seal: False }
-								Ok(True) => s
-								Err(Refused) => { ..s, offline_seal: False, notice: "offline subscription refused" }
+	view = |outer| Engine.outbox(
+		Engine.on_post_by(outer.signal(), CryptoApp.plan, outer.on_result(CryptoApp.answered)),
+		|posts| {
+			state = outer.lift()
+			reading = state.signal()
+			Html.div(
+				"",
+				[
+					Html.text_input(Engine.const("Password"), "password", reading.map(|s| s.password), [], state.set_value(|s, password| { ..s, password })),
+					Html.text_input(Engine.const("Plaintext"), "text", reading.map(|s| s.plaintext), [], state.set_value(|s, plaintext| { ..s, plaintext })),
+					CryptoApp.control({ state, posts }, { label: "Random zero", action: Random(0) }),
+					CryptoApp.control({ state, posts }, { label: "Random batch 33", action: Batch33 }),
+					CryptoApp.control({ state, posts }, { label: "Empty SHA-512", action: EmptyHash }),
+					CryptoApp.control({ state, posts }, { label: "New salt", action: Random(16) }),
+					CryptoApp.control({ state, posts }, { label: "Random large", action: Random(1024) }),
+					CryptoApp.control({ state, posts }, { label: "SHA-256", action: Hash(Sha256) }),
+					CryptoApp.control({ state, posts }, { label: "SHA-384", action: Hash(Sha384) }),
+					CryptoApp.control({ state, posts }, { label: "SHA-512", action: Hash(Sha512) }),
+					CryptoApp.control({ state, posts }, { label: "Unlock SHA-256", action: Derive(Sha256) }),
+					CryptoApp.control({ state, posts }, { label: "Unlock SHA-512", action: Derive(Sha512) }),
+					CryptoApp.control({ state, posts }, { label: "Seal", action: Seal }),
+					CryptoApp.control({ state, posts }, { label: "Seal and lock", action: SealAndLock }),
+					CryptoApp.control({ state, posts }, { label: "Open", action: Open(Correct) }),
+					CryptoApp.control({ state, posts }, { label: "Wrong associated data", action: Open(ChangedAssociated) }),
+					CryptoApp.control({ state, posts }, { label: "Tampered ciphertext", action: Open(ChangedCiphertext) }),
+					CryptoApp.control({ state, posts }, { label: "Invalid IV", action: Open(InvalidIv) }),
+					CryptoApp.control({ state, posts }, { label: "Invalid salt", action: InvalidSalt }),
+					CryptoApp.control({ state, posts }, { label: "Zero iterations", action: InvalidIterations }),
+					CryptoApp.control({ state, posts }, { label: "Too many iterations", action: ExcessiveIterations }),
+					Html.button("Lock", [], state.update(|s| { ..s, key: Locked, opened: "", notice: "locked" })),
+					Html.button("Reset", [], state.update(|_| CryptoApp.initial)),
+					Html.p_s(reading.map(|s| s.notice), [Engine.test_id("result")]),
+					Html.p_s(reading.map(|s| s.opened), [Engine.test_id("plaintext")]),
+					Html.p_s(
+						reading.map(
+							|s| match s.key {
+								Locked => "locked"
+								Unlocked(_) => "unlocked"
 							},
 						),
+						[Engine.test_id("key")],
 					),
-					|| Engine.text(""),
-				),
-				Html.button("Panel", [], state.update(|s| { ..s, panel: !s.panel })),
-				Engine.when(
-					reading.map(|s| s.panel),
-					|| Engine.resource(
-						Engine.const({}),
-						{
-							init: Waiting,
-							pending: |_, _| Waiting,
-							plan: |_| [WebCrypto.derive_key({ password: "panel password", salt: CryptoApp.initial.salt, iterations: 1000 })],
-							resolve: |_, _, result| match result {
-								Ok(key) => Ready(key)
-								Err(error) => Failed(error)
-							},
-						},
-						|status| Html.p_s(
-							status.map(
-								|value| match value {
-									Waiting => "waiting"
-									Ready(_) => "derived"
-									Failed(error) => Str.inspect(error)
+					Html.p_s(reading.map(|s| Str.inspect(s.fresh_iv)), [Engine.test_id("fresh-iv")]),
+					Html.button("Arm offline seal", [], state.update(|s| { ..s, offline_seal: True })),
+					# This report can flush during another request's run-effect step.
+					# Its batch must capture the old key before that step drains releases.
+					Engine.when(
+						reading.map(|s| s.offline_seal),
+						|| Engine.watch(
+							Engine.const({}),
+							|_| [Engine.online_changes({})],
+							state.on_result(
+								|s, _, result| match result {
+									Ok(False) => { ..s, notice: "pending", offline_seal: False }
+									Ok(True) => s
+									Err(Refused) => { ..s, offline_seal: False, notice: "offline subscription refused" }
 								},
-							),
-							[Engine.test_id("panel")],
+							).also(posts.on_result(|_, result| if (result == Ok(False)) [SealAndLock] else [])),
 						),
+						|| Engine.text(""),
 					),
-					|| Engine.text(""),
-				),
-				Html.button("Latest 16", [], state.update(|s| { ..s, latest: Run(16) })),
-				Html.button("Latest 17", [], state.update(|s| { ..s, latest: Run(17) })),
-				Html.button("Cancel latest", [], state.update(|s| { ..s, latest: Idle })),
-				Engine.resource(
-					reading.map(|s| s.latest),
-					{
-						init: "idle",
-						pending: |_, latest| if (latest == Idle) "idle" else "waiting",
-						plan: |latest| match latest {
-							Idle => []
-							Run(count) => [WebCrypto.random_bytes(count)]
+					Html.button("Panel", [], state.update(|s| { ..s, panel: !s.panel })),
+					Engine.when(
+						reading.map(|s| s.panel),
+						|| Engine.resource(
+							Engine.const({}),
+							{
+								init: Waiting,
+								pending: |_, _| Waiting,
+								plan: |_| [WebCrypto.derive_key({ password: "panel password", salt: CryptoApp.initial.salt, iterations: 1000 })],
+								resolve: |_, _, result| match result {
+									Ok(key) => Ready(key)
+									Err(error) => Failed(error)
+								},
+							},
+							|status| Html.p_s(
+								status.map(
+									|value| match value {
+										Waiting => "waiting"
+										Ready(_) => "derived"
+										Failed(error) => Str.inspect(error)
+									},
+								),
+								[Engine.test_id("panel")],
+							),
+						),
+						|| Engine.text(""),
+					),
+					Html.button("Latest 16", [], state.update(|s| { ..s, latest: Run(16) })),
+					Html.button("Latest 17", [], state.update(|s| { ..s, latest: Run(17) })),
+					Html.button("Cancel latest", [], state.update(|s| { ..s, latest: Idle })),
+					Engine.resource(
+						reading.map(|s| s.latest),
+						{
+							init: "idle",
+							pending: |_, latest| if (latest == Idle) "idle" else "waiting",
+							plan: |latest| match latest {
+								Idle => []
+								Run(count) => [WebCrypto.random_bytes(count)]
+							},
+							resolve: |_, _, result| match result {
+								Ok(bytes) => "random ${bytes.len().to_str()}"
+								Err(error) => "failed ${Str.inspect(error)}"
+							},
 						},
-						resolve: |_, _, result| match result {
-							Ok(bytes) => "random ${bytes.len().to_str()}"
-							Err(error) => "failed ${Str.inspect(error)}"
-						},
-					},
-					|status| Html.p_s(status, [Engine.test_id("latest")]),
-				),
-			],
-		)
-	}
+						|status| Html.p_s(status, [Engine.test_id("latest")]),
+					),
+				],
+			)
+		},
+	)
 }

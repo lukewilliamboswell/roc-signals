@@ -299,7 +299,7 @@ problems found before it.
     script under `tests/browser/` each): the protocol facts, names,
     namespaces and Unicode classes against the native oracle; effects,
     controls, pointers, keys, dialogs, layout, services, the environment,
-    persistence and transitions; an outbox posted twice in one turn; worker
+    persistence and transitions; worker
     jobs, `dbg` and the work monitor; file handles, operations on files and their lifetimes in a
     table; preparations, ports with real handlers, reports, jobs that
     read and build files, and worker payloads at their nesting bound on a
@@ -501,7 +501,7 @@ run. The emit step (`--emit-steps`) and the Chrome replay are judged the
 same way: a spec the parser refuses is an `error` line and exit 1, which
 the replay reports as failed; a replay that cannot start Chrome gives no
 lines and fails naming every spec. A deliberately crashing spec
-(`Checks.crashing_specs`, an outbox posted twice in one turn) keeps this
+(`Checks.crashing_specs`, a port that the app does not declare) keeps this
 honest: run natively before the spec it was made from, it must end the run
 with 70 and leave both without a result, and the replay must fail it with
 the contract's message.

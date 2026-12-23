@@ -177,9 +177,9 @@ What the engine does with the list:
   earlier write away.
 
 A decision does nothing but return its writes. A request to the outside
-world is asked for by state that an effect site watches: `checked_out` posts
-the order to an outbox cell, and [an effect site](#results-decide-too) sends
-it.
+world is asked for by a post, or by state that an effect site watches:
+`checked_out` posts the order to an outbox of the store, and
+[its sender](@/docs/effects-and-browser.md#an-outbox-of-the-store) sends it.
 
 ## Test a decision as a function
 
@@ -211,8 +211,8 @@ start, with empty changes.
 
 State the rule as a pure function of a plain reading. Project only the cells
 the rule needs. A table has no order of its own: sort its rows by an explicit
-order before comparing readings. Read an outbox through `last()`, which names
-what was posted, rather than its internal serial.
+order before comparing readings. What the last `after` posted to an outbox is
+`store.posted(cell)`, a list in the order of the posts.
 
 Compare readings with `==`. `Str.inspect` is for debugging, never equality or
 identity: opaque values can print alike while holding different data.

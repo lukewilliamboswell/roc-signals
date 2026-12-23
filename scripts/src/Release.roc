@@ -302,9 +302,67 @@ Release := [].{
 	notes = |version, bundle_url, { compiler, tooling }|
 		\\# Roc Signals ${version}
 		\\
+		\\## Breaking: an outbox is made with what sends it
+		\\
+		\\An outbox was a value in a state or a cell, and an `Engine.on_post` on the page sent it. A second post in a turn ended the app, and a post while no `on_post` was on the page was lost. Now an outbox and its sender are made together, and every post is sent.
+		\\
+		\\For an outbox of the store, the list of senders is what changes most. Before:
+		\\
+		\\```roc
+		\\store = Engine.store(App, { importing: Engine.cell(Engine.outbox({})), saving: Engine.cell(Engine.outbox({})), left_out: Engine.cell(0) }.Engine.Cells)
+		\\cells : { importing : Engine.Cell(_, Engine.Outbox(Import)), saving : Engine.Cell(_, Engine.Outbox(File)), left_out : Engine.Cell(_, U64) }
+		\\
+		\\# In a decision:
+		\\[cells.saving.update(|box| box.post(file)), cells.left_out.set(left_out)]
+		\\
+		\\# On the page:
+		\\Engine.on_post(
+		\\	cells.saving.signal(),
+		\\	|file| [Files.save_file(file, { suggested_name: file.name() })],
+		\\	Engine.react_by(cells.left_out.signal(), |left_out, _, answer| saved(left_out, answer)),
+		\\),
+		\\Engine.on_post_by(cells.importing.signal(), cells.book.signal(), import_request, Engine.react(imported)),
+		\\```
+		\\
+		\\After:
+		\\
+		\\```roc
+		\\store = Engine.store(App, { importing: Engine.outbox_cell({}), saving: Engine.outbox_cell({}), left_out: Engine.cell(0) }.Engine.Cells)
+		\\cells : { importing : Engine.OutboxCell(_, Import), saving : Engine.OutboxCell(_, File), left_out : Engine.Cell(_, U64) }
+		\\
+		\\# In a decision:
+		\\[cells.saving.post(file), cells.left_out.set(left_out)]
+		\\
+		\\# Where the program starts, as `|boot| start(boot).sending(senders())`:
+		\\senders : () -> List(Engine.StoreSender(_))
+		\\senders = || [
+		\\	cells.saving.sent_by(
+		\\		Engine.on_post(
+		\\			|file| [Files.save_file(file, { suggested_name: file.name() })],
+		\\			Engine.react_by(cells.left_out.signal(), |left_out, _, answer| saved(left_out, answer)),
+		\\		),
+		\\	),
+		\\	cells.importing.sent_by(Engine.on_post_by(cells.book.signal(), import_request, Engine.react(imported))),
+		\\]
+		\\```
+		\\
+		\\- **An outbox of a component or a row:** write `Engine.outbox(Engine.on_post(plan, reaction), |box| body)` in place of the field in its state. A handler posts with `box.post(item)`, or with `box.post_by(signal, |value, payload| [item])`, and is joined to one that writes a state with `also`. States from around the outbox need one more `lift` in `body`.
+		\\- **An outbox of the store for a component:** a component that takes an outbox takes `cells.saving.outbox()` too.
+		\\- **No sender, or two:** an app whose store has such an outbox doesn't start, and the message names it. `Engine.mounts(main)` finds it when the app compiles.
+		\\- **Tests:** `store.after(writes).posted(cells.saving)` is the list of what the writes posted. `box.last()` is gone.
+		\\- **Order:** all posts of a turn are sent in the order in which they were made, whichever outbox they went to. The order of the list of senders and the place on the page mean nothing. What watching sites ask for in the same turn now goes before the posts. In an app that has both, requests can get other numbers, which the `run-effect` steps of its specs name.
+		\\- **Several posts in a turn** are all sent. An outbox of a list, kept only because one turn took one post, can become an outbox of the items.
+		\\- **When a part of the page goes away,** its kept requests, such as HTTP requests and port calls, are still answered, and what those answers post is sent. Requests that stop with their part, such as timers and worker jobs, have no answer.
+		\\- **`sender.restarted_by(signal)`** starts a sender afresh when a value changes. It replaces a `remount_on` around an `on_post`.
+		\\- **Group resets:** the `reset` of a group of cells takes no post back. A write that emptied an outbox can go.
+		\\
+		\\A posted request also waits for a slot now, where it was answered `Refused` with too many in flight. A queue that an app kept for that can go. Subscriptions have slots of their own, as many as `max_inflight`, so an app that left one free for an interval can use it for its requests.
+		\\
+		\\For a host, protocol 28 adds `SERVICE_WAIT` (34), `SERVICE_SEND` (35), `SERVICE_DROP` (36) and `NOTICE` (37). The first hands over a request that waits, the next two start or forget it by its ticket, and the last is a sentence for the developer's log. Tickets are neither consecutive nor in the order of the requests.
+		\\
 		\\## Breaking: typed safety upgrades across views, tables, timers and requests
 		\\
-		\\Runtime data can no longer poison an app on duplicate `each` keys, tied table-view sort keys, zero timer/interval periods, oversized HTTP/upload/worker responses, repeated storage-write failures, or malformed synthetic pointer events. Rebuild modules with this release's protocol 26 runtime, startup helper and worker.
+		\\Runtime data can no longer poison an app on duplicate `each` keys, tied table-view sort keys, zero timer/interval periods, oversized HTTP/upload/worker responses, repeated storage-write failures, or malformed synthetic pointer events. Rebuild modules with this release's protocol 28 runtime, startup helper and worker.
 		\\
 		\\- **Keyed `Engine.Rows` for `each` and `Html.select`:** `Engine.each` and `Html.select` now take `Signal(ctx, Engine.Rows(item))` instead of a plain list and key function. Construct rows with `Engine.Rows.from_list` (returning `Err(DuplicateKey(key))` at the door), `Engine.Rows.distinct` (keeping the first item per key), or `Engine.Rows.by_position`.
 		\\- **Total-order table views:** A table assigns each key a monotonic entry serial when it enters (preserved by `put` and `update`, renewed on remove+reinsert). `Engine.QueryPlan` is now `{ keep : k, v -> Bool, sort : k, v -> s }` ordered by `s.order_relative_to`, breaking equal-sort ties by entry serial so tied sort values never poison. `QueryPlan.compare` and `Engine.sort_by` are removed.

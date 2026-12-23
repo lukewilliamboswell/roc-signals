@@ -26,7 +26,7 @@ Designer := [].{
 	Props(st) := {
 		fields : Cell(st, Schema.Fields),
 		confirm : Cell(st, Confirm),
-		focus : Cell(st, Engine.Outbox(Str)),
+		focus : Engine.OutboxCell(st, Str),
 	}
 
 	## Ask before deleting a field; its definition is untouched until confirmed.
@@ -44,7 +44,7 @@ Designer := [].{
 		Idle => []
 		Deleting(key) => Schema.deleted(props.fields, key).concat([
 			props.confirm.set(Idle),
-			props.focus.update(|box| box.post("add-text-field")),
+			props.focus.post("add-text-field"),
 		])
 	}
 
@@ -55,7 +55,6 @@ Designer := [].{
 		"Field designer",
 		"panel",
 		[
-			Engine.on_post(props.focus.signal(), |name| [Engine.command(Focus(name))], Engine.ignore({})),
 			Html.div("panel-head", [Html.h2("Field designer", "panel-title"), Html.p("Definition", "hint")]),
 			Html.div(
 				"panel-body",

@@ -1367,21 +1367,30 @@ turns the answers into a layer instead of a write.
 issues a request: a request issued from a handler would have no site, so no
 owner path, reaction, scope or disposal rule, and would be a second
 mechanism. A request a click asks for (a save, an add, a write to browser
-storage) is instead *posted*: the app keeps an `Outbox(item)` in its state,
-usually in a store cell, the reducer or decision that changes the state
-posts the item in the same step, and an `on_post`
-site over the outbox issues `plan(item)` in that turn, with `watch_changes`'s
-lifecycle (nothing at mount, nothing cancelled). The outbox carries a serial
-beside its latest post, and two outboxes are equal only when their serials
-are, so posting an item equal to the last is still a change and comparing
-is O(1). Each request's issued-for value is the outbox as the site saw it,
-so its reaction is given its own post's item however many posts are in
-flight. The site sees one value per turn, so a second post to one outbox in
-one turn would replace the first unseen: the site checks that the serial
-moved by at most one since it last looked, and a larger step is a
-`contract` error naming the site. Several things sent at once are one post
-of a list. Because the outbox is ordinary state, a pure `expect` on the
-reducer or the decision sees both what changed and what is sent.
+storage) is instead *posted* to an outbox. `outbox(sender, body)` is a site
+that gives `body` an outbox, as `state` gives it a state, and an `outbox_cell` is
+one of the store, whose sender the program's start names (`Store.sending`). An
+outbox is never without what sends it: a store with an outbox that has no sender,
+or two, is a `contract` error at the start. `on_post(plan, reaction)` is the
+sender, with `watch_changes`'s lifecycle (nothing at mount, nothing cancelled for
+a later post). The posts are no value that a site compares, so one equal to the
+last is sent, and a turn may post any number of times.
+
+A turn that posts notes each post, and works on nothing else for it: an outbox
+that nobody wrote costs nothing. When the turn ends the posts are taken from
+their outboxes in the order in which they were made, whichever outbox each went
+to, and all requests of an outbox are held in one step. After the turn's own
+passes they are issued in that order. So the place on the page and the order of
+the senders have no meaning. A post of a reaction goes out at the end of the
+reaction's turn. A pure `expect` on the reducer or the decision sees both what
+changed and what is sent (`Store.posted`).
+
+An outbox of the page is disposed with its scope. A post of that turn is still sent.
+A kept request is still answered, and what its reaction posts to the outbox that has
+gone is sent as well, by the root, with the sender's reading of the values as they
+were when the scope went. What such a post asks for with the policy `Cancel` is
+skipped and counted, since it would have stopped with the scope. A store's sender is
+never disposed.
 
 An effect plan returns `List(Ask(output, error))`. Each ask pairs one request
 with the reader of its own raw result. The site retains that reader beside
@@ -1806,7 +1815,7 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
   cap also sends a sentence with its site to the host's log (`NOTICE`).
 - **Posts that wait.** A post stands for something that the user did once, and
   nothing asks for it again, so it is never refused for a full table. The plan
-  runs in the turn of the post, and each of its requests without a slot joins
+  runs at the end of the turn of the post, and each of its requests without a slot joins
   one queue for the instance, in the order they were issued. At the end of each
   turn, after what the turn cancelled has left the table, the queue is served
   once: requests are sent from its front while a slot is free, and the host is
@@ -2225,11 +2234,11 @@ no additional clock request and no timestamp on every turn.
 
 A displayed clock is a cell initialized from `boot.now_ms`, then written by
 an `Interval` reaction. It is as old as its last sample. A decision that
-stamps an action instead posts to an outbox whose site issues `Timer(0)`;
+stamps an action instead posts to an outbox whose sender issues `Timer(0)`;
 its reaction writes the supplied `Fired(t)` time. That sample is a task after
 the action and can be delayed further by background throttling or suspension.
-It occupies an in-flight slot; `Refused` must be handled, as the examples do
-by using their clock cell. Decisions remain pure functions of supplied data.
+A post waits for an in-flight slot when none is free, and a timer that a
+`watch` asks for is refused. Decisions remain pure functions of supplied data.
 The wall clock may move backwards; apps handle that rather than assuming a
 monotonic clock.
 
@@ -2416,17 +2425,16 @@ query objects the driver can change. `set-media` changes the app's fact,
 not the page's CSS media rules. Cross-document mounts carry these facts as
 they do connectivity and visibility.
 
-`on_post_by(box, reading, plan, reaction)` is the same effect site as
+`on_post_by(reading, plan, reaction)` is the same sender as
 `on_post`, with a declared reading sampled only when a new post issues.
-Both signals contribute declared read dependencies, so the reading has
-settled before the plan runs. Only the outbox's item is retained and used
-for post equality and issued-for identity; the reading is transient and is
-not stored for comparison. The plan's returned readers may explicitly
+The reading is a declared read dependency, so it has settled before the plan
+runs. Only the item is retained, as the value the request was issued for; the
+reading is transient and is not stored for comparison. The plan's returned readers may explicitly
 capture values from that reading; each capture lives with its own request
 and cannot be changed by a later sample. A change to the reading alone
 issues nothing, nor does mount. The plan receives `(reading, item)` and
-the reaction still receives `item`. It preserves the two-post contract and
-same-turn issuance, including browser activation. An editor posts a small
+the reaction still receives `item`. It issues in the turn of the post, so browser
+activation still holds. An editor posts a small
 revision or format marker and samples its document at issue, avoiding a
 second long-lived reference that would make later edits copy the source.
 An app that needs answer identity carries that identity in the item.
@@ -5647,12 +5655,23 @@ watch : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> E
 watch_changes : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> Elem(ctx)
 keep_current : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> Elem(ctx)   # keeps work; latest step answers
 watch_latest : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> Elem(ctx)   # supersedes
-Outbox(item)                                  # opaque: the latest post and its serial
-outbox : {} -> Outbox(item)
-Outbox.post : Outbox(item), item -> Outbox(item)   # one post per turn; a second is a contract error
-Outbox.last : Outbox(item) -> [Unposted, Posted(item)]
-on_post : Signal(ctx, Outbox(item)), (item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Elem(ctx)
-on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Elem(ctx)
+outbox : Sender(ctx, item), (Outbox(In(ctx, Posts(item)), item) -> Elem(In(ctx, Posts(item)))) -> Elem(ctx)
+Outbox.post : Outbox(ctx, item), item -> HandlerOf(ctx, p)
+Outbox.post_by : Outbox(ctx, item), Signal(ctx, a), (a, p -> List(item)) -> HandlerOf(ctx, p)
+Outbox.on_result : Outbox(ctx, item), (a, result -> List(item)) -> Reaction(ctx, a, result)
+Outbox.lift : Outbox(ctx, item) -> Outbox(In(ctx, t), item)
+Outbox.lift_row : Outbox(ctx, item) -> Outbox(row, item)
+                  where [row.row_key : () -> KeyReach(row, ctx, k)]
+on_post : (item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Sender(ctx, item)
+on_post_by : Signal(ctx, reading), (reading, item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Sender(ctx, item)
+Sender.restarted_by : Sender(ctx, item), Signal(ctx, k) -> Sender(ctx, item)
+outbox_cell : {} -> Cells(whole, Posts(item), OutboxCell(whole, item))
+OutboxCell.post : OutboxCell(st, item), item -> Write(st)
+OutboxCell.sent_by : OutboxCell(st, item), Sender(StoreRoot(st), item) -> StoreSender(st)
+OutboxCell.outbox : OutboxCell(st, item) -> Outbox(ctx, item)
+                    where [ctx.store : () -> Reach(ctx, st)]
+Store.sending : Store(st, h), List(StoreSender(st)) -> Store(st, h)   # one for each outbox
+Store.posted : Store(st, h), OutboxCell(st, item) -> List(item)      # what the last `after` posted
 ignore : {} -> Reaction(ctx, a, result)
 on_cleanup : Str, Signal(ctx, a), (a -> List(Command)) -> Elem(ctx)   # an awaited request does not compile
 cleanup : Str -> Elem(ctx)

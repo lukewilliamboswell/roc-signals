@@ -35,8 +35,8 @@ AppStore := [FieldNotes].{
 			locale: Engine.cell({ zone: Engine.utc, language: "en" }),
 			storage_available: Engine.cell(Bool.False),
 			ready: Engine.cell(Bool.False),
-			stamps: Engine.cell(Engine.outbox({})),
-			refreshes: Engine.cell(Engine.outbox({})),
+			stamps: Engine.outbox_cell({}),
+			refreshes: Engine.outbox_cell({}),
 		}.Engine.Cells,
 	)
 
@@ -49,8 +49,8 @@ AppStore := [FieldNotes].{
 		locale : Engine.Cell(_, { zone : Engine.Zone, language : Str }),
 		storage_available : Engine.Cell(_, Bool),
 		ready : Engine.Cell(_, Bool),
-		stamps : Engine.Cell(_, Engine.Outbox(Str)),
-		refreshes : Engine.Cell(_, Engine.Outbox({})),
+		stamps : Engine.OutboxCell(_, Str),
+		refreshes : Engine.OutboxCell(_, {}),
 	}
 	cells = AppStore.store.cells()
 
@@ -79,7 +79,7 @@ AppStore := [FieldNotes].{
 			[
 				AppStore.cells.board.update(|board| Notes.save_note(board, draft)),
 				AppStore.cells.draft.set(""),
-				AppStore.cells.stamps.update(|outbox| outbox.post(id)),
+				AppStore.cells.stamps.post(id),
 			]
 		}
 
@@ -104,7 +104,7 @@ AppStore := [FieldNotes].{
 	## Returning to a visible page asks for a fresh sample through Timer(0).
 	## The visibility report itself is not a clock read.
 	visibility_changed : Bool -> List(Engine.Write(_))
-	visibility_changed = |visible| if (visible) [AppStore.cells.refreshes.update(|outbox| outbox.post({}))] else []
+	visibility_changed = |visible| if (visible) [AppStore.cells.refreshes.post({})] else []
 
 	## The reader edits the body of the note `id`, which queues it again
 	## if it had synced.
@@ -267,8 +267,8 @@ expect {
 	stamped = saved.after(AppStore.stamped({ id, at_ms: 5678 }))
 	ticked = stamped.after(AppStore.clocked(-1))
 	refused = saved.after(AppStore.saved({ draft: "two", id: Notes.next_id(saved.read(AppStore.cells.board)), has_room: False }))
-	{ post: saved.read(AppStore.cells.stamps).last(), captured: stamped.read(AppStore.cells.board).notes.map(|note| note.captured), clock: ticked.read(AppStore.cells.clock), board_unchanged: ticked.read(AppStore.cells.board) == stamped.read(AppStore.cells.board), full_unchanged: refused.read(AppStore.cells.board) == saved.read(AppStore.cells.board) } == {
-		post: Posted(id),
+	{ post: saved.posted(AppStore.cells.stamps), captured: stamped.read(AppStore.cells.board).notes.map(|note| note.captured), clock: ticked.read(AppStore.cells.clock), board_unchanged: ticked.read(AppStore.cells.board) == stamped.read(AppStore.cells.board), full_unchanged: refused.read(AppStore.cells.board) == saved.read(AppStore.cells.board) } == {
+		post: [id],
 		captured: [At(5678)],
 		clock: -1,
 		board_unchanged: True,

@@ -57,63 +57,68 @@ ControlsApp := [].{
 	## feedback loop; ordinary specs never press them.
 	references : {} -> Elem(ctx)
 	references = |_props| Engine.state(
-		{ rows: ["a", "b"], selected: "a", names: PerRow, requests: Engine.outbox({}), log: "", duplicate: False },
-		|reference_state| Engine.element(
-			"section",
-			[],
-			[
-				Html.button("Focus row a", [], reference_state.update(|s| { ..s, requests: s.requests.post("row-a") })),
-				Html.button("Focus row b", [], reference_state.update(|s| { ..s, requests: s.requests.post("row-b") })),
-				Html.button("Focus current row", [], reference_state.update(|s| { ..s, requests: s.requests.post("current") })),
-				Html.button("Focus empty name", [], reference_state.update(|s| { ..s, requests: s.requests.post("") })),
-				Html.button("Focus paragraph", [], reference_state.update(|s| { ..s, requests: s.requests.post("paragraph") })),
-				Html.button("Reverse reference rows", [], reference_state.update(|s| { ..s, rows: s.rows.fold([], |reversed, key| [key].concat(reversed)) })),
-				Html.button("Remove row a", [], reference_state.update(|s| { ..s, rows: s.rows.keep_if(|key| key != "a") })),
-				Html.button("Restore reference rows", [], reference_state.update(|s| { ..s, rows: ["a", "b"] })),
-				Html.button("Use selected reference", [], reference_state.update(|s| { ..s, names: Selected })),
-				Html.button("Select row b", [], reference_state.update(|s| { ..s, selected: "b" })),
-				Html.button("Clear reference names", [], reference_state.update(|s| { ..s, names: Unnamed })),
-				Engine.each(
-					reference_state.signal().map(|s| Engine.Rows.distinct(s.rows, |key| key)),
-					|row| Engine.element(
-						"button",
-						[
-							Engine.attr("type", "button"),
-							Html.aria_label_s(row.key().map(|key| "Row ${key}")),
-							Engine.ref_s(
-								row.key().map2(
-									reference_state.lift_row().signal(),
-									|key, s| match s.names {
-										PerRow => "row-${key}"
-										Selected => if (key == s.selected) "current" else ""
-										Unnamed => ""
-									},
-								),
+		{ rows: ["a", "b"], selected: "a", names: PerRow, log: "", duplicate: False },
+		|outer| Engine.outbox(
+			Engine.on_post(|name| [Engine.command(Focus(name))], Engine.ignore({})),
+			|requests| {
+				reference_state = outer.lift()
+				Engine.element(
+					"section",
+					[],
+					[
+						Html.button("Focus row a", [], requests.post("row-a")),
+						Html.button("Focus row b", [], requests.post("row-b")),
+						Html.button("Focus current row", [], requests.post("current")),
+						Html.button("Focus empty name", [], requests.post("")),
+						Html.button("Focus paragraph", [], requests.post("paragraph")),
+						Html.button("Reverse reference rows", [], reference_state.update(|s| { ..s, rows: s.rows.fold([], |reversed, key| [key].concat(reversed)) })),
+						Html.button("Remove row a", [], reference_state.update(|s| { ..s, rows: s.rows.keep_if(|key| key != "a") })),
+						Html.button("Restore reference rows", [], reference_state.update(|s| { ..s, rows: ["a", "b"] })),
+						Html.button("Use selected reference", [], reference_state.update(|s| { ..s, names: Selected })),
+						Html.button("Select row b", [], reference_state.update(|s| { ..s, selected: "b" })),
+						Html.button("Clear reference names", [], reference_state.update(|s| { ..s, names: Unnamed })),
+						Engine.each(
+							reference_state.signal().map(|s| Engine.Rows.distinct(s.rows, |key| key)),
+							|row| Engine.element(
+								"button",
+								[
+									Engine.attr("type", "button"),
+									Html.aria_label_s(row.key().map(|key| "Row ${key}")),
+									Engine.ref_s(
+										row.key().map2(
+											reference_state.lift_row().signal(),
+											|key, s| match s.names {
+												PerRow => "row-${key}"
+												Selected => if (key == s.selected) "current" else ""
+												Unnamed => ""
+											},
+										),
+									),
+									Engine.on_click(reference_state.lift_row().update_by(row.key(), |s, key| { ..s, log: key })),
+								],
+								[Engine.text_s(row.key())],
 							),
-							Engine.on_click(reference_state.lift_row().update_by(row.key(), |s, key| { ..s, log: key })),
-						],
-						[Engine.text_s(row.key())],
-					),
-				),
-				Html.p_s(reference_state.signal().map(|s| s.log), [Engine.test_id("reference-log"), Engine.ref("paragraph")]),
-				Html.button("Duplicate references", [], reference_state.update(|s| { ..s, duplicate: True })),
-				Engine.when(
-					reference_state.signal().map(|s| s.duplicate),
-					|| Engine.element(
-						"div",
-						[],
-						[
-							Engine.element("input", [Engine.ref("duplicate")], []),
-							Engine.element("input", [Engine.ref("duplicate")], []),
-						],
-					),
-					|| Engine.text(""),
-				),
-				Html.button("Start focus loop", [], reference_state.update(|s| { ..s, requests: s.requests.post("loop-left") })),
-				Engine.element("input", [Html.aria_label("Loop left"), Engine.ref("loop-left"), Html.on_focus(reference_state.update(|s| { ..s, requests: s.requests.post("loop-right") }))], []),
-				Engine.element("input", [Html.aria_label("Loop right"), Engine.ref("loop-right"), Html.on_focus(reference_state.update(|s| { ..s, requests: s.requests.post("loop-left") }))], []),
-				Engine.on_post(reference_state.signal().map(|s| s.requests), |name| [Engine.command(Focus(name))], Engine.ignore({})),
-			],
+						),
+						Html.p_s(reference_state.signal().map(|s| s.log), [Engine.test_id("reference-log"), Engine.ref("paragraph")]),
+						Html.button("Duplicate references", [], reference_state.update(|s| { ..s, duplicate: True })),
+						Engine.when(
+							reference_state.signal().map(|s| s.duplicate),
+							|| Engine.element(
+								"div",
+								[],
+								[
+									Engine.element("input", [Engine.ref("duplicate")], []),
+									Engine.element("input", [Engine.ref("duplicate")], []),
+								],
+							),
+							|| Engine.text(""),
+						),
+						Html.button("Start focus loop", [], requests.post("loop-left")),
+						Engine.element("input", [Html.aria_label("Loop left"), Engine.ref("loop-left"), Html.on_focus(requests.post("loop-right"))], []),
+						Engine.element("input", [Html.aria_label("Loop right"), Engine.ref("loop-right"), Html.on_focus(requests.post("loop-left"))], []),
+					],
+				)
+			},
 		),
 	)
 

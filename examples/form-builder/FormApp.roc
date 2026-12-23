@@ -26,8 +26,17 @@ FormApp := [].{
 	## The program `main.roc` binds for the browser module and the native spec
 	## runner.
 	program : Engine.Program
-	program = Engine.program_startup_store({ storage_keys: [], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store, |_| FormApp.view({}))
+	program = Engine.program_startup_store({ storage_keys: [], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store.sending(senders({})), |_| FormApp.view({}))
 }
+
+## What sends the store's outboxes: a save or reopen of the definition, the focus after
+## a field is deleted, and the first problem of a submission.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	AppStore.cells.storage_intent.sent_by(Engine.on_post_by(AppStore.cells.storage_status.signal(), AppStore.storage_plan, Engine.react_by({ status: AppStore.cells.storage_status.signal(), next: AppStore.cells.schema.next.signal() }.Engine.Signal, AppStore.storage_answered))),
+	AppStore.cells.focus.sent_by(Engine.on_post(|name| [Engine.command(Focus(name))], Engine.ignore({}))),
+	AppStore.cells.preview.reveal.sent_by(Engine.on_post(|name| [Engine.command(Engine.scroll_into_view(name, { block: Center, behavior: Smooth })), Engine.command(FocusInPlace(name))], Engine.ignore({}))),
+]
 
 ## What the preview is drawn over: the fields it reads, and the cells it
 ## writes.
@@ -118,12 +127,6 @@ definition_controls = |_| {
 				[action("Save definition", Save), action("Reopen saved definition", Reopen)],
 			),
 			Html.p_s(status.map(AppStore.storage_caption), [Engine.class("hint"), Engine.test_id("storage-status"), Engine.attr("aria-live", "polite")]),
-			Engine.on_post_by(
-				AppStore.cells.storage_intent.signal(),
-				status,
-				AppStore.storage_plan,
-				Engine.react_by({ status, next }.Engine.Signal, AppStore.storage_answered),
-			),
 		],
 	)
 }

@@ -62,26 +62,37 @@ value_of = |answer| match answer {
 	Ok(value) => value
 }
 
+## The button that asks where no outbox is: `Latest` and `Resource` ask for
+## each new query, and a hidden `Posted` asks for nothing.
+issue_button : Engine.State(ctx, { query : U64, ..rest }) -> Engine.Elem(ctx)
+issue_button = |state| Engine.element("button", [Engine.on_click(state.update(|s| { ..s, query: s.query + 1 }))], [Engine.text("issue")])
+
 view : Mode -> Engine.Elem(Engine.Root)
 view = |mode| Engine.state(
-	{ sample: 0.U64, query: 0.U64, posts: Engine.outbox({}), shown: True, answer: 0.U64, progress: 0.U64 },
+	{ sample: 0.U64, query: 0.U64, shown: True, answer: 0.U64, progress: 0.U64 },
 	|state| Engine.element(
 		"main",
 		[],
 		[
 			Engine.element("button", [Engine.on_click(state.update(|s| { ..s, sample: s.sample + 1 }))], [Engine.text("sample")]),
-			Engine.element("button", [Engine.on_click(state.update(|s| { ..s, query: s.query + 1, posts: s.posts.post(s.query + 1) }))], [Engine.text("issue")]),
+			if (mode == Posted) Engine.when(
+				state.signal().map(|s| s.shown),
+				|| Engine.outbox(
+					Engine.on_post_by(
+						state.signal().map(|s| s.sample),
+						|sample, _| [ask(sample)],
+						state.on_result(|s, item, answer| { ..s, answer: s.answer + item * 1000 + value_of(answer) }).with_progress({}, state.on_progress(|s, item, report| { ..s, progress: s.progress + item + report.done })),
+					),
+					|posts| Engine.element("button", [Engine.on_click(state.lift().update(|s| { ..s, query: s.query + 1 }).also(posts.post_by(state.signal().lift(), |s, _| [s.query])))], [Engine.text("issue")]),
+				),
+				|| issue_button(state),
+			) else issue_button(state),
 			Engine.element("button", [Engine.on_click(state.update(|s| { ..s, shown: !s.shown }))], [Engine.text("toggle")]),
 			Engine.text_s(state.signal().map(|s| "${s.answer.to_str()}/${s.progress.to_str()}")),
 			Engine.when(
 				state.signal().map(|s| s.shown),
 				|| match mode {
-					Posted => Engine.on_post_by(
-						state.signal().map(|s| s.posts),
-						state.signal().map(|s| s.sample),
-						|sample, _| [ask(sample)],
-						state.on_result(|s, item, answer| { ..s, answer: s.answer + item * 1000 + value_of(answer) }).with_progress({}, state.on_progress(|s, item, report| { ..s, progress: s.progress + item + report.done })),
-					)
+					Posted => Engine.text("")
 					Latest => Engine.watch_latest(
 						state.signal().map(|s| s.query),
 						|query| [ask(query)],
@@ -230,40 +241,41 @@ feed = |_| EngineHost.service_ask(
 
 ownership_view : {} -> Engine.Elem(Engine.Root)
 ownership_view = |_| Engine.state(
-	{ posts: Engine.outbox({}), serial: 0.U64, last: [] },
+	{ serial: 0.U64, last: [] },
 	|state| Engine.element(
 		"main",
 		[],
 		[
-			Engine.element("button", [Engine.on_click(state.update(|s| { ..s, serial: s.serial + 1, posts: s.posts.post(s.serial + 1) }))], [Engine.text("post")]),
-			Engine.on_post(
-				state.signal().map(|s| s.posts),
-				|serial| [0.U64, 1].map(
-					|offset| {
-						buffer = List.repeat((serial + offset).to_u8_wrap(), 16384)
-						resource = EngineHost.handle_from_box(Box.box(serial * 2 + offset))
-						feed({}).map(
-							|answer| Ok({
-								checksum: buffer.fold(0.U64, |total, b| total + b.to_u64()),
-								resource,
-								offset,
-								message: match answer {
-									Ok(n) => n
-									Err(_) => 0
-								},
-							}),
-						)
-					},
+			Engine.outbox(
+				Engine.on_post(
+					|serial| [0.U64, 1].map(
+						|offset| {
+							buffer = List.repeat((serial + offset).to_u8_wrap(), 16384)
+							resource = EngineHost.handle_from_box(Box.box(serial * 2 + offset))
+							feed({}).map(
+								|answer| Ok({
+									checksum: buffer.fold(0.U64, |total, b| total + b.to_u64()),
+									resource,
+									offset,
+									message: match answer {
+										Ok(n) => n
+										Err(_) => 0
+									},
+								}),
+							)
+						},
+					),
+					state.on_result(
+						|s, serial, answer| {
+							capture = capture_of(answer)
+							if capture.checksum != (serial + capture.offset).to_u8_wrap().to_u64() * 16384 {
+								crash "reader capture bytes changed"
+							}
+							{ ..s, last: [capture.resource] }
+						},
+					),
 				),
-				state.on_result(
-					|s, serial, answer| {
-						capture = capture_of(answer)
-						if capture.checksum != (serial + capture.offset).to_u8_wrap().to_u64() * 16384 {
-							crash "reader capture bytes changed"
-						}
-						{ ..s, last: [capture.resource] }
-					},
-				),
+				|posts| Engine.element("button", [Engine.on_click(state.lift().update(|s| { ..s, serial: s.serial + 1 }).also(posts.post_by(state.signal().lift(), |s, _| [s.serial])))], [Engine.text("post")]),
 			),
 			Engine.watch_changes(state.signal().map(|s| s.last), |resources| resources.map(|resource| Engine.command(EngineHost.service_command({ kind: 904, payload: [], handles: [resource] }))), Engine.ignore({})),
 		],

@@ -16,7 +16,7 @@ import BookStorage
 ## The app keeps its own copy of the books, a table by id. Edits, moves and
 ## deletions change it in the event's turn and post commands for the database.
 ## An add first samples the clock, then sends a complete book and waits for
-## confirmation. Each stage is posted to an outbox and handled by `on_post`. The database's own copy wins whenever
+## confirmation. Each stage is posted to an outbox of the store. The database's own copy wins whenever
 ## it reports one: once at start (`load`), and after any tab writes
 ## (`stored`), so every open tab ends up showing what the database holds.
 ##
@@ -29,7 +29,7 @@ import BookStorage
 ## - `stamping`: submitted forms whose zero-delay timer will sample the time.
 ## - `adding`: complete books Roc minted, posted for the database.
 ## - `id_state`, `clock`: the id stream and last sampled wall-clock time.
-## - `writes`: each change's commands, posted for the database.
+## - `writes`: each change, posted for the database.
 ## - `note`: the latest thing that went wrong, for the reader.
 ##
 ## The module's one tag, `Books`, is the store's name. Nothing spells the
@@ -67,12 +67,12 @@ ReadingList := [Books].{
 			copy: Engine.cell(Loading),
 			showing: Engine.cell(Everything),
 			form: Engine.cell(ReadingList.blank),
-			stamping: Engine.cell(Engine.outbox({})),
-			adding: Engine.cell(Engine.outbox({})),
+			stamping: Engine.outbox_cell({}),
+			adding: Engine.outbox_cell({}),
 			id_state: Engine.cell(0.U64),
 			ready: Engine.cell(Bool.False),
 			clock: Engine.cell(0.I64),
-			writes: Engine.cell(Engine.outbox({})),
+			writes: Engine.outbox_cell({}),
 			note: Engine.cell(""),
 		}.Engine.Cells,
 	)
@@ -83,12 +83,12 @@ ReadingList := [Books].{
 		copy : Engine.Cell(_, Copy),
 		showing : Engine.Cell(_, Showing),
 		form : Engine.Cell(_, BookStorage.NewBook),
-		stamping : Engine.Cell(_, Engine.Outbox(BookStorage.NewBook)),
-		adding : Engine.Cell(_, Engine.Outbox(BookStorage.Book)),
+		stamping : Engine.OutboxCell(_, BookStorage.NewBook),
+		adding : Engine.OutboxCell(_, BookStorage.Book),
 		id_state : Engine.Cell(_, U64),
 		ready : Engine.Cell(_, Bool),
 		clock : Engine.Cell(_, I64),
-		writes : Engine.Cell(_, Engine.Outbox(List(Command))),
+		writes : Engine.OutboxCell(_, Command),
 		note : Engine.Cell(_, Str),
 	}
 	cells = ReadingList.store.cells()
@@ -190,7 +190,7 @@ ReadingList := [Books].{
 	submitted = |at|
 		if ReadingList.can_add(at) {
 			book = { title: at.form.title.trim(), author: at.form.author.trim() }
-			[ReadingList.cells.stamping.update(|box| box.post(book)), ReadingList.cells.form.set(ReadingList.blank), ReadingList.cells.note.set("")]
+			[ReadingList.cells.stamping.post(book), ReadingList.cells.form.set(ReadingList.blank), ReadingList.cells.note.set("")]
 		} else {
 			[]
 		}
@@ -210,7 +210,7 @@ ReadingList := [Books].{
 		[
 			ReadingList.cells.id_state.set(next.state),
 			ReadingList.cells.clock.set(time),
-			ReadingList.cells.adding.update(|box| box.post(book)),
+			ReadingList.cells.adding.post(book),
 		]
 	}
 
@@ -229,7 +229,7 @@ ReadingList := [Books].{
 	advanced : BookStorage.Book -> List(Engine.Write(_))
 	advanced = |book| {
 		moved = { ..book, shelf: next_shelf(book.shelf) }
-		[ReadingList.cells.books.update(|table| table.replace(moved.id, moved)), ReadingList.send([Move({ id: moved.id, shelf: moved.shelf })])]
+		[ReadingList.cells.books.update(|table| table.replace(moved.id, moved)), ReadingList.send(Move({ id: moved.id, shelf: moved.shelf }))]
 	}
 
 	## Save the trimmed details of one book. The browser receives only the
@@ -244,18 +244,17 @@ ReadingList := [Books].{
 			edit = { id: book.id, title, author }
 			[
 				ReadingList.cells.books.update(|table| table.update(edit.id, |current| { ..current, title, author })),
-				ReadingList.send([Edit(edit)]),
+				ReadingList.send(Edit(edit)),
 			]
 		}
 	}
 
 	## Delete a book.
 	removed : Str -> List(Engine.Write(_))
-	removed = |id| [ReadingList.cells.books.update(|table| table.remove(id)), ReadingList.send([Delete(id)])]
+	removed = |id| [ReadingList.cells.books.update(|table| table.remove(id)), ReadingList.send(Delete(id))]
 
 	## Delete every finished book, given their ids: one write of the table
-	## and one post of every command, since an outbox takes one post per
-	## turn. No finished book writes nothing.
+	## and one post for each book. No finished book writes nothing.
 	finished_removed : List(Str) -> List(Engine.Write(_))
 	finished_removed = |ids|
 		if ids.is_empty() {
@@ -263,7 +262,7 @@ ReadingList := [Books].{
 		} else {
 			# A fold over the keys, not a `while` loop over a `var` that
 			# holds the table (roc-lang/roc#12971).
-			[ReadingList.cells.books.update(|table| ids.fold(table, |acc, id| acc.remove(id))), ReadingList.send(ids.map(|id| Delete(id)))]
+			[ReadingList.cells.books.update(|table| ids.fold(table, |acc, id| acc.remove(id)))].concat(ids.map(|id| ReadingList.send(Delete(id))))
 		}
 
 	## The ids of the finished books, in the list's order.
@@ -274,22 +273,17 @@ ReadingList := [Books].{
 	shown : Showing -> List(Engine.Write(_))
 	shown = |showing| [ReadingList.cells.showing.set(showing)]
 
-	## The write that posts one change's commands, for the `on_post` site
-	## to send. A change posts all its commands at once: an outbox takes
-	## one post per turn.
-	send : List(Command) -> Engine.Write(_)
-	send = |commands| ReadingList.cells.writes.update(|box| box.post(commands))
+	## The write that posts one change for the database.
+	send : Command -> Engine.Write(_)
+	send = |command| ReadingList.cells.writes.post(command)
 
-	## The requests for one change's commands.
-	requests : List(Command) -> List(Engine.Ask(output, error))
-	requests = |commands|
-		commands.map(
-			|command| match command {
-				Move(change) => Engine.command(BookStorage.ports.move.send(change))
-				Edit(change) => Engine.command(BookStorage.ports.edit.send(change))
-				Delete(id) => Engine.command(BookStorage.ports.remove.send({ id: id }))
-			},
-		)
+	## The request for one change.
+	request : Command -> Engine.Ask({}, [])
+	request = |command| match command {
+		Move(change) => Engine.command(BookStorage.ports.move.send(change))
+		Edit(change) => Engine.command(BookStorage.ports.edit.send(change))
+		Delete(id) => Engine.command(BookStorage.ports.remove.send({ id: id }))
+	}
 
 	## How many books are on each shelf.
 	tally : Table(Str, BookStorage.Book) -> Tally
@@ -458,15 +452,15 @@ expect {
 	once = submit(ready, { title: " Dune ", author: "Frank Herbert" })
 	again = submit(once, { title: "Dune", author: "Frank Herbert" })
 	actual =
-		\\loading: ${Str.inspect(submit(ReadingList.store, { title: "Dune", author: "" }).read(ReadingList.cells.stamping).last())}
-		\\blank: ${Str.inspect(submit(ready, { title: "  ", author: "" }).read(ReadingList.cells.stamping).last())}
-		\\once: ${Str.inspect(once.read(ReadingList.cells.stamping).last())} "${once.read(ReadingList.cells.form).title}"
-		\\again: ${Str.inspect(again.read(ReadingList.cells.stamping).last())} ${Str.inspect(again.read(ReadingList.cells.stamping) == once.read(ReadingList.cells.stamping))}
+		\\loading: ${Str.inspect(submit(ReadingList.store, { title: "Dune", author: "" }).posted(ReadingList.cells.stamping))}
+		\\blank: ${Str.inspect(submit(ready, { title: "  ", author: "" }).posted(ReadingList.cells.stamping))}
+		\\once: ${Str.inspect(once.posted(ReadingList.cells.stamping))} "${once.read(ReadingList.cells.form).title}"
+		\\again: ${Str.inspect(again.posted(ReadingList.cells.stamping))}
 	expected =
-		\\loading: Unposted
-		\\blank: Unposted
-		\\once: Posted({ author: "Frank Herbert", title: "Dune" }) ""
-		\\again: Posted({ author: "Frank Herbert", title: "Dune" }) False
+		\\loading: []
+		\\blank: []
+		\\once: [{ author: "Frank Herbert", title: "Dune" }] ""
+		\\again: [{ author: "Frank Herbert", title: "Dune" }]
 	actual == expected
 }
 
@@ -480,14 +474,14 @@ expect {
 	refused = stamp(first, Err(Refused))
 	backwards = stamp(refused, Ok(-2))
 	actual =
-		\\first: ${Str.inspect(first.read(ReadingList.cells.adding).last())}
-		\\refused: ${Str.inspect(refused.read(ReadingList.cells.adding).last())}
-		\\backwards: ${Str.inspect(backwards.read(ReadingList.cells.adding).last())}
+		\\first: ${Str.inspect(first.posted(ReadingList.cells.adding))}
+		\\refused: ${Str.inspect(refused.posted(ReadingList.cells.adding))}
+		\\backwards: ${Str.inspect(backwards.posted(ReadingList.cells.adding))}
 		\\clock: ${backwards.read(ReadingList.cells.clock).to_str()}
 	expected =
-		\\first: Posted({ added_ms: 10, author: "", id: "b-63cbe1e459320dd7", shelf: WantToRead, title: "Dune" })
-		\\refused: Posted({ added_ms: 10, author: "", id: "b-044c3cd7f43c661c", shelf: WantToRead, title: "Dune" })
-		\\backwards: Posted({ added_ms: -2, author: "", id: "b-e6984080bab12a02", shelf: WantToRead, title: "Dune" })
+		\\first: [{ added_ms: 10, author: "", id: "b-63cbe1e459320dd7", shelf: WantToRead, title: "Dune" }]
+		\\refused: [{ added_ms: 10, author: "", id: "b-044c3cd7f43c661c", shelf: WantToRead, title: "Dune" }]
+		\\backwards: [{ added_ms: -2, author: "", id: "b-e6984080bab12a02", shelf: WantToRead, title: "Dune" }]
 		\\clock: -2
 	actual == expected
 }
@@ -499,7 +493,7 @@ expect {
 	seed = 7
 	ready = ReadingList.store.after(ReadingList.initialized({ seed: seed.shl_wrap(64), now_ms: -900 }))
 	stamped = ready.after(ReadingList.stamped({ at: { state: ready.read(ReadingList.cells.id_state), clock: ready.read(ReadingList.cells.clock) }, form: { title: "Dune", author: "" }, result: Err(Refused) }))
-	stamped.read(ReadingList.cells.adding).last() == Posted({ id: "b-63cbe1e459320dd7", title: "Dune", author: "", shelf: WantToRead, added_ms: -900 })
+	stamped.posted(ReadingList.cells.adding) == [{ id: "b-63cbe1e459320dd7", title: "Dune", author: "", shelf: WantToRead, added_ms: -900 }]
 }
 
 ## Moving and deleting change the app's copy at once and post their
@@ -514,15 +508,15 @@ expect {
 	cleared = finished.after(ReadingList.finished_removed(ReadingList.finished_ids(finished.read(ReadingList.cells.books))))
 	nothing = s.after(ReadingList.finished_removed([]))
 	actual =
-		\\started: ${Str.inspect(started.read(ReadingList.cells.writes).last())}
-		\\again: ${Str.inspect([book(again, "b2").shelf, book(again, "b1").shelf])} ${Str.inspect(again.read(ReadingList.cells.writes).last())}
-		\\cleared: ${Str.inspect(titles(cleared))} ${Str.inspect(cleared.read(ReadingList.cells.writes).last())}
-		\\nothing finished: ${Str.inspect(nothing.read(ReadingList.cells.writes).last())}
+		\\started: ${Str.inspect(started.posted(ReadingList.cells.writes))}
+		\\again: ${Str.inspect([book(again, "b2").shelf, book(again, "b1").shelf])} ${Str.inspect(again.posted(ReadingList.cells.writes))}
+		\\cleared: ${Str.inspect(titles(cleared))} ${Str.inspect(cleared.posted(ReadingList.cells.writes))}
+		\\nothing finished: ${Str.inspect(nothing.posted(ReadingList.cells.writes))}
 	expected =
-		\\started: Posted([Move({ id: "b1", shelf: Reading })])
-		\\again: [Finished, Reading] Posted([Move({ id: "b1", shelf: Reading })])
-		\\cleared: [] Posted([Delete("b2"), Delete("b1")])
-		\\nothing finished: Unposted
+		\\started: [Move({ id: "b1", shelf: Reading })]
+		\\again: [Finished, Reading] [Move({ id: "b1", shelf: Reading })]
+		\\cleared: [] [Delete("b2"), Delete("b1")]
+		\\nothing finished: []
 	actual == expected
 }
 
@@ -535,14 +529,14 @@ expect {
 	changed = apply({ title: " Dune Messiah ", author: " Frank Herbert " })
 	{
 		books: ReadingList.listed(changed.read(ReadingList.cells.books), Everything),
-		command: changed.read(ReadingList.cells.writes).last(),
-		blank: apply({ title: " ", author: current.author }).read(ReadingList.cells.writes).last(),
-		same: apply({ title: " Dune ", author: current.author }).read(ReadingList.cells.writes).last(),
+		command: changed.posted(ReadingList.cells.writes),
+		blank: apply({ title: " ", author: current.author }).posted(ReadingList.cells.writes),
+		same: apply({ title: " Dune ", author: current.author }).posted(ReadingList.cells.writes),
 	} == {
 		books: [piranesi, { ..current, title: "Dune Messiah" }],
-		command: Posted([Edit({ id: "b1", title: "Dune Messiah", author: "Frank Herbert" })]),
-		blank: Unposted,
-		same: Unposted,
+		command: [Edit({ id: "b1", title: "Dune Messiah", author: "Frank Herbert" })],
+		blank: [],
+		same: [],
 	}
 }
 

@@ -55,13 +55,13 @@ AppStore := [FormBuilder].{
 			answers: Engine.cell(Form.no_answers),
 			submissions: Engine.cell(0.U64),
 			confirm: Engine.cell(Designer.idle),
-			focus: Engine.cell(Engine.outbox({})),
+			focus: Engine.outbox_cell({}),
 			storage_status: Engine.cell(Ready),
-			storage_intent: Engine.cell(Engine.outbox({})),
+			storage_intent: Engine.outbox_cell({}),
 			preview: {
 				attempted: Engine.cell(False),
 				problems_open: Engine.cell(False),
-				reveal: Engine.cell(Engine.outbox({})),
+				reveal: Engine.outbox_cell({}),
 			}.Engine.Cells,
 		}.Engine.Cells,
 	)
@@ -75,13 +75,13 @@ AppStore := [FormBuilder].{
 		answers : Engine.Cell(_, Form.Answers),
 		submissions : Engine.Cell(_, U64),
 		confirm : Engine.Cell(_, Designer.Confirm),
-		focus : Engine.Cell(_, Engine.Outbox(Str)),
+		focus : Engine.OutboxCell(_, Str),
 		storage_status : Engine.Cell(_, AppStore.StorageStatus),
-		storage_intent : Engine.Cell(_, Engine.Outbox(AppStore.StorageIntent)),
+		storage_intent : Engine.OutboxCell(_, AppStore.StorageIntent),
 		preview : {
 			attempted : Engine.Cell(_, Bool),
 			problems_open : Engine.Cell(_, Bool),
-			reveal : Engine.Cell(_, Engine.Outbox(Str)),
+			reveal : Engine.OutboxCell(_, Str),
 		},
 	}
 	cells = AppStore.store.cells()
@@ -106,7 +106,7 @@ AppStore := [FormBuilder].{
 			}
 			Reopen => Reopening
 		}
-		[AppStore.cells.storage_status.set(pending), AppStore.cells.storage_intent.update(|outbox| outbox.post(intent))]
+		[AppStore.cells.storage_status.set(pending), AppStore.cells.storage_intent.post(intent)]
 	}
 
 	## A save issues the command before reading back the slot. A reopen
@@ -230,12 +230,12 @@ expect {
 		submissions: ready.read(props.submissions),
 		accepted: (ready.read(props.ui.attempted), ready.read(props.ui.problems_open)),
 		blocked: (blocked.read(props.submissions), blocked.read(props.ui.attempted), blocked.read(props.ui.problems_open)),
-		reveal: blocked.read(props.ui.reveal).last(),
+		reveal: blocked.posted(props.ui.reveal),
 	} == {
 		submissions: 1,
 		accepted: (True, False),
 		blocked: (0, True, True),
-		reveal: Posted("answer-f2"),
+		reveal: ["answer-f2"],
 	}
 }
 
@@ -243,7 +243,7 @@ expect {
 expect {
 	props = { fields: AppStore.cells.schema.fields, answers: AppStore.cells.answers, submissions: AppStore.cells.submissions, ui: AppStore.cells.preview }
 	empty = AppStore.store.after(Preview.submitted(props, { totals: Form.empty_totals, first: NoProblem }))
-	(empty.read(props.submissions), empty.read(props.ui.problems_open), empty.read(props.ui.reveal).last()) == (0, True, Unposted)
+	(empty.read(props.submissions), empty.read(props.ui.problems_open), empty.posted(props.ui.reveal)) == (0, True, [])
 }
 
 ## Confirmation keeps the schema until accepted, then removes the row,
@@ -258,14 +258,14 @@ expect {
 		kept: (kept.read(props.fields).len(), kept.read(props.confirm).is_idle()),
 		remaining: Form.ordered(deleted.read(props.fields).to_list()),
 		idle: deleted.read(props.confirm).is_idle(),
-		focus: deleted.read(props.focus).last(),
+		focus: deleted.posted(props.focus),
 		next: deleted.read(AppStore.cells.schema.next),
 	} == {
 		before: 2,
 		kept: (2, True),
 		remaining: [2],
 		idle: True,
-		focus: Posted("add-text-field"),
+		focus: ["add-text-field"],
 		next: 3,
 	}
 }

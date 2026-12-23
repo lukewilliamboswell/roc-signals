@@ -790,8 +790,7 @@ Targets := [].{
 	## `SpecSuite.build!`: the protocol facts, names, namespaces and Unicode
 	## classes against the native oracle; the effect channel
 	## (tests/apps/effects), controlled inputs, focus and containment
-	## (tests/apps/controls), an outbox posted twice in one turn
-	## (tests/apps/outbox), worker jobs in real Web Workers and the work
+	## (tests/apps/controls), worker jobs in real Web Workers and the work
 	## monitor (tests/apps/workers), file handles (tests/apps/files),
 	## operations on files (tests/apps/file-effects), preparations and the
 	## pool's placement (tests/apps/prepared), ports with real handlers
@@ -839,7 +838,6 @@ Targets := [].{
 				.concat(Targets.browser!(o, "keys-browser.mjs", ["--wasm", controls])?)
 				.concat(Targets.browser!(o, "dialogs-browser.mjs", ["--wasm", controls, "--runner", SpecSuite.runner_of(o, "controls")])?)
 				.concat(Targets.browser!(o, "layout-browser.mjs", ["--wasm", SpecSuite.wasm_of(o, "table"), "--runner", SpecSuite.runner_of(o, "table")])?)
-				.concat(Targets.browser!(o, "outbox-browser.mjs", ["--wasm", SpecSuite.wasm_of(o, "outbox")])?)
 				.concat(Targets.browser!(o, "services-browser.mjs", ["--wasm", services])?)
 				.concat(Targets.browser!(o, "environment-browser.mjs", ["--wasm", services])?)
 				.concat(Targets.browser!(o, "persistence-browser.mjs", ["--wasm", services, "--runner", SpecSuite.runner_of(o, "services")])?)

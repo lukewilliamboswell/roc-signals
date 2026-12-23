@@ -168,8 +168,7 @@ job's result as `Try(output, Worker.Error(error))`:
 - "Count words" puts a new `Count` in state, and `watch_latest` asks for a job on
   it. The press number makes each press a new value, so pressing again for
   the same text counts again. (A request that must never be cancelled by a
-  later press, a save say, is posted to an outbox and sent with
-  `Engine.on_post` instead; see
+  later press, a save say, is posted to an outbox instead; see
   [Effects and the Browser](@/docs/effects-and-browser.md#sending-when-the-user-acts).)
 - Pressing it while a count runs stops that job and starts a new one.
 - "Cancel" puts `Idle` in state. Its plan is `[]`, so the change only stops

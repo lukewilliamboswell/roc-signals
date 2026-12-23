@@ -302,7 +302,7 @@ issue = |m0, scope| {
 	for kind in kinds_of(policy_of(m, scope), v.plan) {
 		id = $m.next
 		req = { id, scope, mount, v, step, kind, holder: Own, eligible: True }
-		if $m.live.len().to_u64() >= $m.cap {
+		if $m.live.count_if(|r| (r.kind == Sub) == (kind == Sub)) >= $m.cap {
 			$m = { ..$m, next: id + 1, refused: $m.refused + 1 }
 			$refusals = $refusals.append(req)
 		} else {
@@ -619,7 +619,7 @@ expect {
 	r.skipped == 1 and r.reparented == 1
 }
 
-## At a cap of one, a plan's second request is refused, and its refusal
+## At a cap of one, the requests of a second step are refused, and each refusal
 ## reaches the reaction in the same call.
 expect NestedModel.run([0, 0, 0, 0, 12, 0, 12]).refused >= 1
 
@@ -629,7 +629,13 @@ apply_web_fx = |dom, bytes| {
 	(
 		drawn,
 		ops,
-		commands.map(
+		# A notice is for the log. fx-core counts them.
+		commands.keep_if(
+			|command| match command {
+				Notice(_) => False
+				_ => True
+			},
+		).map(
 			|command| match command {
 				ServiceAsk(request) => Dom.web_service_ask(request)
 				_ => command

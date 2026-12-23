@@ -11,12 +11,12 @@ import CurrentModel
 import NestedModel
 
 ## The engine and the oracle's DOM, driven through the engine directly.
-S : { eng : Core.App({}), dom : Dom.Model, steps : U64 }
+S : { eng : Core.App({}), dom : Dom.Model, steps : U64, held : List(Dom.ServiceAsk) }
 
 start : Engine.Elem(Engine.Root) -> S
 start = |view| {
 	(a, c) = Core.take_cmds(Core.mount(view), [])
-	{ eng: a, dom: Dom.apply(Dom.new({}), c), steps: 0 }
+	{ eng: a, dom: Dom.apply(Dom.new({}), c), steps: 0, held: [] }
 }
 
 ## Effect channel against a reference model (design.md disposal law).
@@ -25,8 +25,9 @@ start = |view| {
 ##   delivered, cancelled, refused or never issued) / popstate. After every
 ##   step the effect commands the engine emitted (decoded by Dom, in stream
 ##   order), the rendered log and per-site hits, the engine's effect counters
-##   and its live ids must equal the model's. In-flight bound 5 (the
-##   popstate subscription holds one; each shown site an interval).
+##   and its live ids must equal the model's. The bound is 5 subscriptions
+##   (popstate, an interval of each shown site, and those of L, R and P) and
+##   5 other requests.
 ## - Disposal stops a branch's interval (CANCEL) and reparents its G and H
 ##   requests: G results still append to the root log, H results are
 ##   skipped writes (their hits state is retired). Multiples of 6 make a
@@ -62,9 +63,11 @@ start = |view| {
 ##   results come in; the whole answer settles once no job is working, and
 ##   a new `g` supersedes every job. Hiding X reparents its requests, whose
 ##   answers are then skipped writes.
-## - Posting: O (`k` 12, an `on_post` site) sends one request per post, an
-##   equal item included, and never cancels; each result reaches the log
-##   with the item it was posted with.
+## - Posting: O (`k` 12, an outbox) sends one request per post, an equal item
+##   included, and never cancels; each result reaches the log with the item
+##   it was posted with. Past the bound a post waits: the host is given its
+##   request, starts it when a request ends, in the order of the posts, and
+##   nothing that can't wait takes a slot that one of these is owed.
 
 Kind : [G, H, Tick, Pop, Lh, Li, Rh, Rt, Ri, Rw, Ft, Pc, Ps, Xh, Oh]
 
@@ -72,10 +75,9 @@ Kind : [G, H, Tick, Pop, Lh, Li, Rh, Rt, Ri, Rw, Ft, Pc, Ps, Xh, Oh]
 ## (X's job).
 Live : { id : U64, k : U64, c : U64, at : U64, kind : Kind, orphan : Bool }
 
-## A queued follow-up: a refusal for G, H, an interval, L, R, F, P, X
-## (at its job's position `at`) or O, or a Self (G's first or second, or
-## L's).
-Follow : { k : U64, c : U64, at : U64, what : [RefG, RefH, RefT, Self1, Self2, RefL, SelfL, RefR, RefF, RefP, RefX, RefO] }
+## A queued follow-up: a refusal for G, H, an interval, L, R, F, P or X
+## (at its job's position `at`), or a Self (G's first or second, or L's).
+Follow : { k : U64, c : U64, at : U64, what : [RefG, RefH, RefT, Self1, Self2, RefL, SelfL, RefR, RefF, RefP, RefX] }
 
 ## F's `k`.
 k_f : U64
@@ -133,6 +135,10 @@ M : {
 	xjobs : List(XJob),
 	xall : XAll,
 	posts : U64,
+
+	## The item and the query of each post that waits, in order.
+	waits : List({ item : U64, q : U64 }),
+	waited : U64,
 }
 
 model_new : U64 -> M
@@ -166,15 +172,30 @@ model_new = |max| {
 		xjobs: [],
 		xall: { pending: False, answer: Answers([]) },
 		posts: 0,
+		waits: [],
+		waited: 0,
 	}
 	# each shown branch mounts its interval (counts are 0: no G/H)
 	tick(tick(tick(m0, 0), 1), 2)
 }
 
+## Subscriptions have a bound of their own, so they never keep a request from
+## a slot.
+is_sub : Kind -> Bool
+is_sub = |kind| kind == Tick or kind == Pop or kind == Li or kind == Ri or kind == Ps
+
+in_flight : M -> U64
+in_flight = |m| m.live.count_if(|l| !is_sub(l.kind))
+
+## Whether a request that can't wait is refused. Each post that waits is owed
+## a slot before it.
+full : M, Kind -> Bool
+full = |m, kind| if (is_sub(kind)) m.live.count_if(|l| is_sub(l.kind)) >= m.max else in_flight(m) + m.waits.len() >= m.max
+
 tick : M, U64 -> M
 tick = |m, k| {
 	id = m.next
-	if m.live.len() >= m.max {
+	if full(m, Tick) {
 		# a refused interval: its reaction logs the refusal in a follow-up
 		{ ..m, next: id + 1, refused: m.refused + 1, queue: m.queue.append({ k, c: 0, at: 0, what: RefT }) }
 	} else {
@@ -186,7 +207,7 @@ tick = |m, k| {
 admit : M, U64, U64, Kind -> M
 admit = |m, k, c, kind| {
 	id = m.next
-	if m.live.len() >= m.max {
+	if full(m, kind) {
 		what = if (kind == G) RefG else RefH
 		{ ..m, next: id + 1, refused: m.refused + 1, queue: m.queue.append({ k, c, at: 0, what }) }
 	} else {
@@ -218,23 +239,22 @@ request = |m, k, c| {
 	}
 }
 
-## Admit (or refuse, queueing `refusal`) one awaited request of L, R, F,
-## P or O: `cmd` is its effect command given the id.
-admit_x : M, U64, U64, Kind, (U64 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX, RefO] -> M
+## Admit (or refuse, queueing `refusal`) one awaited request of L, R, F or
+## P: `cmd` is its effect command given the id.
+admit_x : M, U64, U64, Kind, (U64 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX] -> M
 admit_x = |m, k, c, kind, cmd, refusal| admit_at(m, { k, c, at: 0 }, kind, cmd, refusal)
 
 ## `admit_x` for a request at position `at` of its plan.
-admit_at : M, { k : U64, c : U64, at : U64 }, Kind, (U64 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX, RefO] -> M
+admit_at : M, { k : U64, c : U64, at : U64 }, Kind, (U64 -> Dom.FxCmd), [RefL, RefR, RefF, RefP, RefX] -> M
 admit_at = |m, { k, c, at }, kind, cmd, refusal| {
 	id = m.next
-	if m.live.len() >= m.max {
+	if full(m, kind) {
 		what = match refusal {
 			RefL => RefL
 			RefR => RefR
 			RefF => RefF
 			RefP => RefP
 			RefX => RefX
-			RefO => RefO
 		}
 		{ ..m, next: id + 1, refused: m.refused + 1, queue: m.queue.append({ k, c, at, what }) }
 	} else {
@@ -463,7 +483,28 @@ model_post : M -> M
 model_post = |m| {
 	posts = m.posts + 1
 	item = posts // 2
-	drain(admit_x({ ..m, posts }, k_o, item, Oh, |id| Http(id, "GET", "/o/${item.to_str()}?q=${m.q.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608), RefO))
+	post = { item, q: m.q }
+	if m.waits.is_empty() and in_flight(m) < m.max {
+		send_post({ ..m, posts }, post)
+	} else {
+		{ ..m, posts, waits: m.waits.append(post), waited: m.waited + 1 }
+	}
+}
+
+post_request : { item : U64, q : U64 }, U64 -> Dom.FxCmd
+post_request = |{ item, q }, id| Http(id, "GET", "/o/${item.to_str()}?q=${q.to_str()}", [], "", 0, { cache: "default", credentials: "same-origin", progress_ms: 0 }, 8388608)
+
+send_post : M, { item : U64, q : U64 } -> M
+send_post = |m, post| {
+	id = m.next
+	{ ..m, next: id + 1, issued: m.issued + 1, live: m.live.append({ id, k: k_o, c: post.item, at: 0, kind: Oh, orphan: False }), fx: m.fx.append(post_request(post, id)) }
+}
+
+## Posts that wait are sent as far as slots are free by the end of the turn.
+serve : M -> M
+serve = |m| match m.waits {
+	[first, .. as rest] if in_flight(m) < m.max => serve(send_post({ ..m, waits: rest }, first))
+	_ => m
 }
 
 ## The query changes (a click or L's own follow-up): L supersedes, then
@@ -495,7 +536,6 @@ drain = |m0| {
 			RefF => { ..m, log: m.log.append(FxApp.describe(k_f, f.c, Refused)), delivered: m.delivered + 1 }
 			RefP => { ..m, log: m.log.append(FxApp.describe(k_p, f.c, Refused)), delivered: m.delivered + 1 }
 			RefX => x_settle({ ..m, delivered: m.delivered + 1 }, f.at, Refused)
-			RefO => { ..m, log: m.log.append(FxApp.describe(k_o, f.c, Refused)), delivered: m.delivered + 1 }
 		}
 	}
 	$m
@@ -630,7 +670,8 @@ E : { s : S, fx : List(Dom.FxCmd) }
 ## have moved by exactly the commands the oracle decoded from it.
 apply! : S, Core.App({}), List(U8) => E
 apply! = |s, a, c| {
-	(d2, ops, fx) = apply_web_fx(s.dom, c)
+	(d2, ops, commands) = apply_web_fx(s.dom, c)
+	{ fx, held } = follow_held(s.held, commands)
 	before = Core.work_counters(s.eng)
 	after = Core.work_counters(a)
 	var $op = 1.U64
@@ -643,8 +684,23 @@ apply! = |s, a, c| {
 		$op = $op + 1
 	}
 	settle!(a, d2)
-	{ s: { eng: a, dom: d2, steps: s.steps + 1 }, fx }
+	{ s: { eng: a, dom: d2, steps: s.steps + 1, held }, fx }
 }
+
+## Play the host's part for requests that wait: hold each that it is given,
+## and start one as the request it is when its ticket is called.
+follow_held : List(Dom.ServiceAsk), List(Dom.FxCmd) -> { fx : List(Dom.FxCmd), held : List(Dom.ServiceAsk) }
+follow_held = |held, commands| commands.fold(
+	{ fx: [], held },
+	|kept, command| match command {
+		ServiceWait(ask) => { ..kept, held: kept.held.append(ask) }
+		ServiceSend({ ticket, id }) => {
+			ask = kept.held.find_first(|waiting| waiting.id == ticket) ?? crash "no request waits under ticket ${ticket.to_str()}"
+			{ fx: kept.fx.append(Dom.web_service_ask({ ..ask, id })), held: kept.held.drop_if(|waiting| waiting.id == ticket) }
+		}
+		_ => { ..kept, fx: kept.fx.append(command) }
+	},
+)
 
 ## The settle check: a pass over every layer of the engine (on a discarded
 ## copy) must emit nothing, or the batch left a reader stale.
@@ -719,11 +775,16 @@ check! = |what, e, m| {
 	if log != want {
 		crash "${what}: log \"${log}\", model \"${want}\""
 	}
+	held = e.s.held.map(|ask| Dom.web_service_ask({ ..ask, id: 0 }))
+	waiting = m.waits.map(|post| post_request(post, 0))
+	if held != waiting {
+		crash "${what}: the host holds ${show_fx(held)}, model ${show_fx(waiting)}"
+	}
 	st = Core.fx_stats(e.s.eng)
-	got = [st.issued, st.delivered, st.stale, st.refused, st.cancelled, st.live, st.reparented, st.skipped]
-	exp = [m.issued, m.delivered, m.stale, m.refused, m.cancelled, m.live.len(), m.reparented, m.skipped]
+	got = [st.issued, st.delivered, st.stale, st.refused, st.cancelled, st.live, st.reparented, st.skipped, st.waited, st.dropped]
+	exp = [m.issued, m.delivered, m.stale, m.refused, m.cancelled, m.live.len(), m.reparented, m.skipped, m.waited, 0]
 	if got != exp {
-		crash "${what}: counters ${Str.inspect(got)} (issued delivered stale refused cancelled live reparented skipped), model ${Str.inspect(exp)}"
+		crash "${what}: counters ${Str.inspect(got)} (issued delivered stale refused cancelled live reparented skipped waited dropped), model ${Str.inspect(exp)}"
 	}
 	var $k = 0.U64
 	while $k < 3 {
@@ -781,7 +842,7 @@ run_program! = |prog| {
 	program = Engine.program_boot({ storage_keys: [], max_inflight: max }, |_| FxApp.main({})).with_workers(FxApp.workers).with_ports(FxApp.registrations)
 	(a0, c0, _) = (ProgramCore.driver(program).init)([])
 	(d0, _, fx0) = apply_web_fx(Dom.new({}), c0)
-	var $s = { eng: a0, dom: d0, steps: 0 }
+	var $s = { eng: a0, dom: d0, steps: 0, held: [] }
 	var $m = model_new(max)
 	settle!(a0, d0)
 	check!("mount", { s: $s, fx: fx0 }, $m)
@@ -791,7 +852,7 @@ run_program! = |prog| {
 		arg = prog.get($i + 1) ?? 0
 		k = arg.to_u64() % 3
 		m0 = { ..$m, fx: [] }
-		(e, m2, what) = if op == 0 {
+		(e, m1, what) = if op == 0 {
 			(click!($s, "issue ${k.to_str()}"), model_issue(m0, k), "issue ${k.to_str()}")
 		} else if op == 1 {
 			(click!($s, "toggle ${k.to_str()}"), model_toggle(m0, k), "toggle ${k.to_str()}")
@@ -837,6 +898,7 @@ run_program! = |prog| {
 			res = if (arg % 4 == 1) Work({ output: answer, files: [] }) else if (arg % 4 == 3) WorkLost(AppCrash) else Fired(arg.to_i64())
 			(deliver!($s, id, res), model_deliver(m0, id, res), "result ${id.to_str()}")
 		}
+		m2 = serve(m1)
 		check!("step ${($i // 2).to_str()} ${what}", e, m2)
 		$s = e.s
 		$m = m2
@@ -1150,9 +1212,9 @@ fuzz_target = Fuzz.target_with!({
 		# (they reparent and their answers are skipped) and show it again
 		ex("gather", 1, [1, 0, 1, 1, 1, 2, 11, 0, 11, 0, 2, 14, 2, 13, 2, 12, 11, 0, 11, 0, 11, 0, 11, 1, 2, 15, 11, 1, 2, 18]),
 		# O: post an item, post an equal one (both sent), answer the second
-		# first, then post past the bound: the refusal reaches the log with
-		# its item
-		ex("post", 1, [1, 0, 1, 1, 12, 0, 12, 0, 12, 0, 2, 13, 2, 12, 12, 0, 12, 0, 12, 0, 12, 0, 12, 0, 12, 0]),
+		# first, then post past the bound: those posts wait, and each request
+		# that ends starts the next of them
+		ex("post", 1, [1, 0, 1, 1, 12, 0, 12, 0, 12, 0, 2, 13, 2, 12, 12, 0, 12, 0, 12, 0, 12, 0, 12, 0, 12, 0, 0, 1, 2, 14, 2, 15, 12, 0, 2, 16, 2, 17, 2, 18, 2, 19]),
 		# Nested scopes (NestedModel): an orphan of B handed up to A's `when`
 		# when A is hidden, whose answer is a skipped write to B's state
 		ex("nested-readopted-orphan", 1, [3, 0, 0, 0, 4, 1, 1, 1, 0, 2, 0]),
@@ -1189,10 +1251,10 @@ persist_issue = |model| {
 	for index in 0.U64..<4 {
 		prior = $model
 		id = prior.next
-		if prior.live.len() >= prior.max {
+		kept = index == 0 or index == 3
+		if prior.live.count_if(|entry| entry.sub != kept) >= prior.max {
 			$model = { ..prior, next: id + 1, refused: prior.refused + 1, delivered: prior.delivered + 1 }
 		} else {
-			kept = index == 0 or index == 3
 			command = match index {
 				0 => SessionGet(id, "draft${prior.query.to_str()}")
 				1 => StorageSub(id, "saved${prior.query.to_str()}")
@@ -1402,8 +1464,15 @@ apply_web_fx = |dom, bytes| {
 	(drawn, ops, commands) = Dom.apply_fx(dom, bytes)
 	(
 		drawn,
-		ops.map(|op| if (op == 32) 13 else op),
-		commands.map(
+		# A request that starts is one FX, whether or not it waited.
+		ops.map(|op| if (op == 32 or op == 35) 13 else op),
+		# A notice is for the log. fx-core counts them.
+		commands.keep_if(
+			|command| match command {
+				Notice(_) => False
+				_ => True
+			},
+		).map(
 			|command| match command {
 				ServiceAsk(sent) => Dom.web_service_ask(sent)
 				ServiceCommand(sent) => Dom.web_service_command(sent)

@@ -36,9 +36,9 @@ import Styles
 ## - mutations watch a submission snapshot ({ serial, method, url, body,
 ##   token }) written by the click; a result applies only while its serial is
 ##   the latest;
-## - the root owns the popstate subscription, history push (an `on_post`
-##   site sending each navigation asked for, then moving there in a
-##   follow-up turn), the guard redirect (Replace plus a `Self` follow-up
+## - the root owns the popstate subscription, history push (the store's
+##   outbox `nav`, whose sender pushes each navigation asked for and moves
+##   there in a follow-up turn), the guard redirect (Replace plus a `Self` follow-up
 ##   that moves the location), the document title and the session's storage
 ##   keys.
 ConduitApp := [].{
@@ -1138,7 +1138,6 @@ ConduitApp := [].{
 						},
 					),
 				),
-				Engine.on_post(AppStore.cells.nav.signal(), |url| [Engine.command(Engine.push(url)), Engine.again({})], Engine.react_by(ConduitApp.here, |at, url, _| AppStore.moved(at, url))),
 				Engine.keep_current(ConduitApp.here.map2(AppStore.cells.ready.signal(), |w, ready| if (ready) ConduitApp.guard_for(w.loc, w.session) else ""), |u| if (u.is_empty()) [] else [Engine.command(Engine.replace(u)), Engine.again({})], Engine.react_by(ConduitApp.here, |at, u, _| AppStore.moved(at, u))),
 				Engine.watch(ConduitApp.here.map2(AppStore.cells.article.cells.story.signal(), ConduitApp.title_of), |t| [Engine.command(Engine.title(t))], Engine.ignore({})),
 				Engine.when(
@@ -1171,9 +1170,16 @@ ConduitApp := [].{
 	## The program `main.roc` binds for the browser module and the native spec
 	## runner.
 	program : Engine.Program
-	program = Engine.program_startup_store({ storage_keys: ["conduit.jwt", "conduit.username"], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store, |_| ConduitApp.view({}))
+	program = Engine.program_startup_store({ storage_keys: ["conduit.jwt", "conduit.username"], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store.sending(senders({})), |_| ConduitApp.view({}))
 
 }
+
+## What sends the store's outbox: each navigation asked for goes to the history,
+## and the app moves there in the turn that follows.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	AppStore.cells.nav.sent_by(Engine.on_post(|url| [Engine.command(Engine.push(url)), Engine.again({})], Engine.react_by(ConduitApp.here, |at, url, _| AppStore.moved(at, url)))),
+]
 
 ## Tags typed into the editor are trimmed, empty ones dropped, and a tag
 ## typed twice is sent once, at its first place.
@@ -1183,7 +1189,7 @@ expect ConduitApp.parse_tags(" rust, roc,, rust ,") == ["rust", "roc"]
 expect {
 	body = "{\"user\":{\"email\":\"kim@conduit.test\",\"token\":\"jwt\",\"username\":\"kim\",\"bio\":\"\",\"image\":\"\"}}"
 	after = AppStore.store.after(ConduitApp.auth_answered(Pages.no_submit, Ok({ status: 200, headers: [], body })))
-	after.read(AppStore.cells.incoming) == Session.SignedIn({ token: "jwt", username: "kim" }) and after.read(AppStore.cells.nav).last() == Posted(AppStore.home_url)
+	after.read(AppStore.cells.incoming) == Session.SignedIn({ token: "jwt", username: "kim" }) and after.posted(AppStore.cells.nav) == [AppStore.home_url]
 }
 
 ## A rejected sign-in records the answer and nothing else.
@@ -1198,11 +1204,11 @@ expect {
 		pages: after.read(AppStore.cells.pages),
 		session: after.read(AppStore.cells.session),
 		incoming: after.read(AppStore.cells.incoming),
-		navigation: after.read(AppStore.cells.nav).last(),
+		navigation: after.posted(AppStore.cells.nav),
 	} == {
 		pages: { ..pages, auth: { ..pages.auth, result: AuthRejected(["body bad"]) } },
 		session: Session.Anonymous,
 		incoming: Session.Anonymous,
-		navigation: Unposted,
+		navigation: [],
 	}
 }

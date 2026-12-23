@@ -41,7 +41,7 @@ AppStore := [Conduit].{
 			session: Engine.cell(Session.Anonymous),
 			loc: Engine.cell(AppStore.home_url),
 			ready: Engine.cell(Bool.False),
-			nav: Engine.cell(Engine.outbox({})),
+			nav: Engine.outbox_cell({}),
 			incoming: Engine.cell(Session.Anonymous),
 			pages: Engine.cell(Pages.public_home),
 			article: Article.cells({}),
@@ -53,7 +53,7 @@ AppStore := [Conduit].{
 		session : Engine.Cell(_, Session),
 		loc : Engine.Cell(_, Str),
 		ready : Engine.Cell(_, Bool),
-		nav : Engine.Cell(_, Engine.Outbox(Str)),
+		nav : Engine.OutboxCell(_, Str),
 		incoming : Engine.Cell(_, Session),
 		pages : Engine.Cell(_, Pages.Model),
 		article : Article.Group(_),
@@ -104,7 +104,7 @@ AppStore := [Conduit].{
 
 	## The write that asks to go to `url`, for a decision's list.
 	asking : Str -> Engine.Write(_)
-	asking = |url| AppStore.cells.nav.update(|o| o.post(url))
+	asking = |url| AppStore.cells.nav.post(url)
 
 	## The writes of a move from where the reader is (`at`) to `url`: one
 	## decision for every cell a move touches. Another kind of page starts

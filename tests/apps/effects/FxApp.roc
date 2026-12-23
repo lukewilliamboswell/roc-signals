@@ -43,17 +43,17 @@ import pf.Worker
 ##   the job at its position. Its layer is shown as its jobs and its whole
 ##   answer. Hiding X keeps its requests (they reparent) and their answers
 ##   are skipped writes to the retired layer.
-## - O, an `on_post` site over the outbox `out`: each "post" posts
+## - O, the sender of the outbox `out`: each "post" posts
 ##   `posts / 2` (so items repeat) and sends one HTTP request for it. Its
 ##   reaction appends to the root log with the item it was posted with.
 FxApp := [].{
-	S : { counts : List(U64), shown : List(Bool), log : List(Str), q : U64, r : U64, rshown : Bool, f : U64, n : U64, looping : Bool, p : U64, pshown : Bool, g : U64, gshown : Bool, out : Engine.Outbox(U64), posts : U64 }
+	S : { counts : List(U64), shown : List(Bool), log : List(Str), q : U64, r : U64, rshown : Bool, f : U64, n : U64, looping : Bool, p : U64, pshown : Bool, g : U64, gshown : Bool, posts : U64 }
 
 	## The resource's layer: the input it was begun for, the last answer, and
 	## the timeouts seen.
 	Load : { input : U64, answer : Str, faults : U64 }
 
-	Ctx : In(Root, S)
+	Ctx : In(In(Root, S), Engine.Posts(U64))
 
 	## The protocol fixture routes intentionally unrelated answers to live ids.
 	## Its reader gives the reference model one vocabulary for those answers.
@@ -133,13 +133,13 @@ FxApp := [].{
 	}
 
 	log_line : S, Str -> S
-	log_line = |{ counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, out, posts }, line| { counts, shown, log: log.append(line), q, r, rshown, f, n, looping, p, pshown, g, gshown, out, posts }
+	log_line = |{ counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, posts }, line| { counts, shown, log: log.append(line), q, r, rshown, f, n, looping, p, pshown, g, gshown, posts }
 
 	bump : S, U64 -> S
-	bump = |{ counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, out, posts }, k| { counts: counts.update(k, |c| c + 1) ?? counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, out, posts }
+	bump = |{ counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, posts }, k| { counts: counts.update(k, |c| c + 1) ?? counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, posts }
 
 	toggle : S, U64 -> S
-	toggle = |{ counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, out, posts }, k| { counts, shown: shown.update(k, |b| !b) ?? shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, out, posts }
+	toggle = |{ counts, shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, posts }, k| { counts, shown: shown.update(k, |b| !b) ?? shown, log, q, r, rshown, f, n, looping, p, pshown, g, gshown, posts }
 
 	## X's inputs for `g`: none for 0, else one to three numbers.
 	inputs_x : U64 -> List(U64)
@@ -342,86 +342,91 @@ FxApp := [].{
 
 	main_with : List(Bool) -> Elem(Root)
 	main_with = |shown| Engine.state(
-		{ counts: List.repeat(0, FxApp.nsites), shown, log: [], q: 0, r: 0, rshown: True, f: 0, n: 0, looping: False, p: 0, pshown: True, g: 0, gshown: True, out: Engine.outbox({}), posts: 0 },
-		|st| Engine.element(
-			"div",
-			[],
-			[
-				Engine.watch(Engine.const(0.U64), |_| FxApp.asks([Engine.popstate({}).sent()]), st.on_result(|s, _, r| FxApp.log_line(s, FxApp.describe(9, 0, FxApp.unraw(r))))),
-				FxApp.site(st, 0),
-				FxApp.site(st, 1),
-				FxApp.site(st, 2),
-				Engine.element("pre", [Engine.test_id("log")], [Engine.text_s(st.signal().map(|s| Str.join_with(s.log, "|")))]),
-				# An SVG badge (namespace check in the browser): its class follows the log length.
+		{ counts: List.repeat(0, FxApp.nsites), shown, log: [], q: 0, r: 0, rshown: True, f: 0, n: 0, looping: False, p: 0, pshown: True, g: 0, gshown: True, posts: 0 },
+		|outer| Engine.outbox(
+			Engine.on_post_by(outer.signal().map(|s| s.q), |query, item| FxApp.asks(FxApp.plan_o(query, item)), outer.on_result(|s, item, r| FxApp.log_line(s, FxApp.describe(12, item, FxApp.unraw(r))))),
+			|out| {
+				st = outer.lift()
 				Engine.element(
-					"svg",
-					[Engine.attr("aria-label", "badge"), Engine.attr("width", "10"), Engine.attr("height", "10")],
+					"div",
+					[],
 					[
-						Engine.element("circle", [Engine.attr("r", "4"), Engine.attr("cx", "5"), Engine.attr("cy", "5"), Engine.class_s(st.signal().map(|s| if (s.log.is_empty()) "idle" else "busy"))], []),
+						Engine.watch(Engine.const(0.U64), |_| FxApp.asks([Engine.popstate({}).sent()]), st.on_result(|s, _, r| FxApp.log_line(s, FxApp.describe(9, 0, FxApp.unraw(r))))),
+						FxApp.site(st, 0),
+						FxApp.site(st, 1),
+						FxApp.site(st, 2),
+						Engine.element("pre", [Engine.test_id("log")], [Engine.text_s(st.signal().map(|s| Str.join_with(s.log, "|")))]),
+						# An SVG badge (namespace check in the browser): its class follows the log length.
+						Engine.element(
+							"svg",
+							[Engine.attr("aria-label", "badge"), Engine.attr("width", "10"), Engine.attr("height", "10")],
+							[
+								Engine.element("circle", [Engine.attr("r", "4"), Engine.attr("cx", "5"), Engine.attr("cy", "5"), Engine.class_s(st.signal().map(|s| if (s.log.is_empty()) "idle" else "busy"))], []),
+							],
+						),
+						# F: each flood asks for 70 timers at once, far past the bound, so one
+						# turn queues dozens of refusals (one follow-up chain deep each).
+						Html.button("flood", [], st.update(|s| { ..s, f: s.f + 1 })),
+						Engine.watch_changes(st.signal().map(|s| s.f), |_| FxApp.asks(List.repeat(Engine.timer(10).sent(), FxApp.flood_size)), st.on_result(|s, f, r| FxApp.log_line(s, FxApp.describe(6, f, FxApp.unraw(r))))),
+						# A genuine follow-up loop, never armed by the fuzz model: once
+						# "loop" is pressed, a refusal bumps `n`, which issues again, which
+						# is refused again while the table is full.
+						Html.button("loop", [], st.update(|s| { ..s, looping: True })),
+						Engine.watch(
+							st.signal().map(|s| if (s.looping) s.n + 1 else 0),
+							|n| if (n == 0) [] else FxApp.asks([FxApp.http({ url: "/loop/${n.to_str()}" })]),
+							st.on_result(
+								|s, _, r| match FxApp.unraw(r) {
+									Refused => { ..s, n: s.n + 1 }
+									_ => s
+								},
+							),
+						),
+						# A loop that multiplies, never armed by the fuzz model: once
+						# "multiply" is pressed, each follow-up raises the count, and the
+						# site asks for two more follow-ups for the new count.
+						Engine.state(
+							0.U64,
+							|count| Engine.element(
+								"span",
+								[],
+								[
+									Html.button("multiply", [], count.update(|_| 1)),
+									Engine.watch(count.signal(), |c| if (c == 0) [] else FxApp.asks([Self, Self]), count.on_result(|c, _, _| c + 1)),
+								],
+							),
+						),
+						Html.button("query", [], st.update(|s| { ..s, q: s.q + 1 })),
+						Engine.watch_latest(st.signal().map(|s| s.q), |value| FxApp.asks(FxApp.plan_l(value)), st.on_result(|s, q, r| FxApp.react_l(s, q, FxApp.unraw(r)))),
+						Html.button("rquery", [], st.update(|s| { ..s, r: s.r + 1 })),
+						Html.button("toggle r", [], st.update(|s| { ..s, rshown: !s.rshown })),
+						Engine.when(
+							st.signal().map(|s| s.rshown),
+							|| Engine.resource(
+								st.signal().map(|s| s.r),
+								{ init: FxApp.load0, pending: FxApp.pending_r, plan: |r| FxApp.asks(FxApp.plan_r(r)), resolve: |l, r, answer| FxApp.resolve_r(l, r, FxApp.unraw(answer)) },
+								|l| Html.p_s(l.map(FxApp.show_r), [Engine.test_id("res")]),
+							),
+							|| Engine.text(""),
+						),
+						Html.button("pquery", [], st.update(|s| { ..s, p: s.p + 1 })),
+						Html.button("toggle p", [], st.update(|s| { ..s, pshown: !s.pshown })),
+						Engine.when(
+							st.signal().map(|s| s.pshown),
+							|| Engine.watch_latest(st.signal().map(|s| s.p), |value| FxApp.asks(FxApp.plan_p(value)), st.on_result(|s, p, r| FxApp.log_line(s, FxApp.describe(10, p, FxApp.unraw(r))))),
+							|| Engine.text(""),
+						),
+						Html.button("gquery", [], st.update(|s| { ..s, g: s.g + 1 })),
+						Html.button("toggle g", [], st.update(|s| { ..s, gshown: !s.gshown })),
+						Engine.when(
+							st.signal().map(|s| s.gshown),
+							|| Engine.gather(FxApp.ask_x, st.signal().map(|s| FxApp.inputs_x(s.g)), |x| Html.p_s(x.map(FxApp.show_x), [Engine.test_id("gather")])),
+							|| Engine.text(""),
+						),
+						Html.button("post", [], st.update(|s| { ..s, posts: s.posts + 1 }).also(out.post_by(st.signal(), |s, _| [s.posts // 2]))),
 					],
-				),
-				# F: each flood asks for 70 timers at once, far past the bound, so one
-				# turn queues dozens of refusals (one follow-up chain deep each).
-				Html.button("flood", [], st.update(|s| { ..s, f: s.f + 1 })),
-				Engine.watch_changes(st.signal().map(|s| s.f), |_| FxApp.asks(List.repeat(Engine.timer(10).sent(), FxApp.flood_size)), st.on_result(|s, f, r| FxApp.log_line(s, FxApp.describe(6, f, FxApp.unraw(r))))),
-				# A genuine follow-up loop, never armed by the fuzz model: once
-				# "loop" is pressed, a refusal bumps `n`, which issues again, which
-				# is refused again while the table is full.
-				Html.button("loop", [], st.update(|s| { ..s, looping: True })),
-				Engine.watch(
-					st.signal().map(|s| if (s.looping) s.n + 1 else 0),
-					|n| if (n == 0) [] else FxApp.asks([FxApp.http({ url: "/loop/${n.to_str()}" })]),
-					st.on_result(
-						|s, _, r| match FxApp.unraw(r) {
-							Refused => { ..s, n: s.n + 1 }
-							_ => s
-						},
-					),
-				),
-				# A loop that multiplies, never armed by the fuzz model: once
-				# "multiply" is pressed, each follow-up raises the count, and the
-				# site asks for two more follow-ups for the new count.
-				Engine.state(
-					0.U64,
-					|count| Engine.element(
-						"span",
-						[],
-						[
-							Html.button("multiply", [], count.update(|_| 1)),
-							Engine.watch(count.signal(), |c| if (c == 0) [] else FxApp.asks([Self, Self]), count.on_result(|c, _, _| c + 1)),
-						],
-					),
-				),
-				Html.button("query", [], st.update(|s| { ..s, q: s.q + 1 })),
-				Engine.watch_latest(st.signal().map(|s| s.q), |value| FxApp.asks(FxApp.plan_l(value)), st.on_result(|s, q, r| FxApp.react_l(s, q, FxApp.unraw(r)))),
-				Html.button("rquery", [], st.update(|s| { ..s, r: s.r + 1 })),
-				Html.button("toggle r", [], st.update(|s| { ..s, rshown: !s.rshown })),
-				Engine.when(
-					st.signal().map(|s| s.rshown),
-					|| Engine.resource(
-						st.signal().map(|s| s.r),
-						{ init: FxApp.load0, pending: FxApp.pending_r, plan: |r| FxApp.asks(FxApp.plan_r(r)), resolve: |l, r, answer| FxApp.resolve_r(l, r, FxApp.unraw(answer)) },
-						|l| Html.p_s(l.map(FxApp.show_r), [Engine.test_id("res")]),
-					),
-					|| Engine.text(""),
-				),
-				Html.button("pquery", [], st.update(|s| { ..s, p: s.p + 1 })),
-				Html.button("toggle p", [], st.update(|s| { ..s, pshown: !s.pshown })),
-				Engine.when(
-					st.signal().map(|s| s.pshown),
-					|| Engine.watch_latest(st.signal().map(|s| s.p), |value| FxApp.asks(FxApp.plan_p(value)), st.on_result(|s, p, r| FxApp.log_line(s, FxApp.describe(10, p, FxApp.unraw(r))))),
-					|| Engine.text(""),
-				),
-				Html.button("gquery", [], st.update(|s| { ..s, g: s.g + 1 })),
-				Html.button("toggle g", [], st.update(|s| { ..s, gshown: !s.gshown })),
-				Engine.when(
-					st.signal().map(|s| s.gshown),
-					|| Engine.gather(FxApp.ask_x, st.signal().map(|s| FxApp.inputs_x(s.g)), |x| Html.p_s(x.map(FxApp.show_x), [Engine.test_id("gather")])),
-					|| Engine.text(""),
-				),
-				Html.button("post", [], st.update(|s| { ..s, posts: s.posts + 1, out: s.out.post((s.posts + 1) // 2) })),
-				Engine.on_post_by(st.signal().map(|s| s.out), st.signal().map(|s| s.q), |query, item| FxApp.asks(FxApp.plan_o(query, item)), st.on_result(|s, item, r| FxApp.log_line(s, FxApp.describe(12, item, FxApp.unraw(r))))),
-			],
+				)
+			},
 		),
 	)
 

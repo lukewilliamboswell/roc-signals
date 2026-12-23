@@ -21,7 +21,7 @@ Preview := [].{
 	Cells(st) : {
 		attempted : Cell(st, Bool),
 		problems_open : Cell(st, Bool),
-		reveal : Cell(st, Engine.Outbox(Str)),
+		reveal : Engine.OutboxCell(st, Str),
 	}
 
 	## What typing in a field's control, or choosing one of its options,
@@ -59,7 +59,7 @@ Preview := [].{
 				[props.submissions.update(|count| count + 1)]
 			} else match reading.first {
 				NoProblem => []
-				FirstProblem(key) => [props.ui.reveal.update(|box| box.post("answer-${Form.id_of(key)}"))]
+				FirstProblem(key) => [props.ui.reveal.post("answer-${Form.id_of(key)}")]
 			},
 		)
 	}
@@ -91,11 +91,6 @@ Preview := [].{
 			"Live preview",
 			"panel",
 			[
-				Engine.on_post(
-					props.ui.reveal.signal(),
-					|name| [Engine.command(Engine.scroll_into_view(name, { block: Center, behavior: Smooth })), Engine.command(FocusInPlace(name))],
-					Engine.ignore({}),
-				),
 				Html.div(
 					"panel-head",
 					[

@@ -141,7 +141,7 @@ advance = |{ driver, check, harness, event }| {
 				next: model.next + 1 - waits,
 				pending: if (waits == 0) model.pending.append(model.next) else model.pending,
 				waiting: model.waiting + waits,
-				tickets: model.tickets + waits,
+				tickets: model.tickets + 3,
 				turns: model.turns + 1,
 				dirty: model.dirty + 5,
 			}
@@ -164,10 +164,10 @@ advance = |{ driver, check, harness, event }| {
 				},
 			)
 			request = |id| { id, kind: 900, progress_ms: 0, tokens: [], payload: [value] }
-			# The tickets of an instance count from 1, whatever became of the earlier ones.
-			want = if (model.pending.len() < 4) ServiceAsk(request(model.next)) else ServiceWait(request(model.tickets + 1))
+			# Each of a post's three requests takes a ticket, whether or not it waits.
+			want = if (model.pending.len() < 4) ServiceAsk(request(model.next)) else ServiceWait(request(model.tickets + 3))
 			if !focus or issued != [want] {
-				crash "root occurrence did not settle its named focus and outbox work"
+				crash "root occurrence did not settle its named focus and outbox work: focus ${Str.inspect(focus)}, ${Str.inspect(issued)}, expected ${Str.inspect(want)}"
 			}
 		}
 		_ => {}
@@ -188,18 +188,19 @@ run = |{ entry, events }| {
 			open: Core.cell(False),
 			held: Core.cell(empty_handles),
 			rows: Core.table(rows),
-			posts: Core.cell(Core.outbox({})),
+			posts: Core.outbox_cell({}),
 			answers: Core.cell(0.U64),
 		}.Core.Cells,
 	)
 	cells = store.cells()
+	sender = cells.posts.sent_by(
+		Core.on_post(
+			|delta| [Core.command(ViewTransition(["open"])), Core.command(Focus("open")), service(delta)],
+			Core.store_reaction(|_, _| [cells.answers.update(|value| value + 1)]),
+		),
+	)
 	element = |_| {
 		reply = Core.store_reaction(|_, _| [cells.answers.update(|value| value + 1)])
-		posts = Core.on_post(
-			cells.posts.signal(),
-			|delta| [Core.command(ViewTransition(["open"])), Core.command(Focus("open")), service(delta)],
-			reply,
-		)
 		initial_job = Core.watch(Core.const(0.U64), |value| [service(value)], reply)
 		Core.element(
 			"main",
@@ -215,7 +216,6 @@ run = |{ entry, events }| {
 					[Core.attr("data-test", "rows")],
 					[Core.table_view(cells.rows, { query: Core.const({}), window: Core.const({ start: 0, count: 5 }), plan: |_| { keep: |_, _| True, sort: |key, _| key } }, |_, row| Core.element("span", [], [Core.text_s(row.signal().map(U64.to_str))]))],
 				),
-				posts,
 				initial_job,
 			],
 		)
@@ -224,7 +224,7 @@ run = |{ entry, events }| {
 	program = Core.program_startup_raw(
 		{ max_inflight: 4 },
 		entries,
-		{ check: |_| {}, start: |route| store.with_initial(cells.count, route.to_u64()).initial(), view: element },
+		{ check: |_| {}, start: |route| store.with_initial(cells.count, route.to_u64()).sending([sender]).initial(), view: element },
 	)
 	driver = Core.driver(
 		Core.with_root_ingress(
@@ -238,7 +238,7 @@ run = |{ entry, events }| {
 						cells.ready.set(delta % 2 == 0),
 						cells.rows.update(|current| current.put(1, delta)),
 						cells.held.set(handles),
-						cells.posts.update(|box| box.post(delta)),
+						cells.posts.post(delta),
 					],
 				),
 			},

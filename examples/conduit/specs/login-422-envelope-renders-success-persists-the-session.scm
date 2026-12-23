@@ -23,16 +23,16 @@
     (expect-current-location "/roc-signals/examples/conduit/#/")
     (expect-visible (role link :name "kim"))
     (expect-visible (role link :name "Your Feed"))
-    ; Login currently admits two feed generations and the tags request.
-    (expect-pending-effects 3)
+    ; The session is kept before the page moves home, so the feed is asked for
+    ; once, with the new token.
+    (expect-pending-effects 2)
+    (expect-request 1 :method "GET" :url "/api/articles?limit=20&offset=0" :headers (("authorization" "Token jwt.conduit.kim")))
     (expect-visible (text "Loading articles..."))
     (expect-visible (text "Loading tags..."))
     (stub-http "feed after login" :url "/api/articles?limit=20&offset=0" :status 200 :body "{\"articles\":[],\"articlesCount\":0}")
     (run-effect 3)
     (stub-http "tags after login" :url "/api/tags" :status 200 :body "{\"tags\":[]}")
     (run-effect 4)
-    (stub-http "current feed after login" :url "/api/articles?limit=20&offset=0" :status 200 :body "{\"articles\":[],\"articlesCount\":0}")
-    (run-effect 5)
     (expect-pending-effects 0)
   )
 )
