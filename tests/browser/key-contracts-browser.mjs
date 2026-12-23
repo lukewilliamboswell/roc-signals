@@ -17,7 +17,7 @@ for (let i = 2; i < process.argv.length; i += 2) {
 }
 for (const name of ["wasm", "runtime", "chrome"]) if (!options[name]) throw new Error(`--${name} is required`);
 const fixtures = [
-  ["document-bound", ["more than 32", "site"]],
+  ["document-many", [], false],
   ["apply-noncontrol", ["ApplyValue", "reference \"bad\"", "site"]],
   ["apply-without-value", ["ApplyValue", "reference \"bad\"", "site"]],
   ["dialog-open", ["owned by the controlled dialog", "site"]],

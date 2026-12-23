@@ -9,6 +9,7 @@ app [target] {
 	p10: "../each-turn-scaling/fuzz-package.roc",
 	p11: "../dispose-scaling/fuzz-package.roc",
 	p12: "../row-width-scaling/fuzz-package.roc",
+	p13: "../document-key-scaling/fuzz-package.roc",
 	p2: "../ordered-turn-scaling/fuzz-package.roc",
 	p3: "../cell-turn-scaling/fuzz-package.roc",
 	p4: "../view-window-scaling/fuzz-package.roc",
@@ -34,6 +35,7 @@ import p9.FuzzBootScalingProperty
 import p10.FuzzEachTurnScalingProperty
 import p11.FuzzDisposeScalingProperty
 import p12.FuzzRowWidthScalingProperty
+import p13.FuzzDocumentKeyScalingProperty
 
 target = Star.suite(
 	[
@@ -50,6 +52,7 @@ target = Star.suite(
 		FuzzEachTurnScalingProperty.target,
 		FuzzDisposeScalingProperty.target,
 		FuzzRowWidthScalingProperty.target,
+		FuzzDocumentKeyScalingProperty.target,
 	]
 		.concat(FuzzKeyedTurnScalingProperty.workloads)
 		.concat(FuzzOrderedWriteScalingProperty.workloads)
@@ -63,5 +66,6 @@ target = Star.suite(
 		.concat(FuzzBootScalingProperty.workloads)
 		.concat(FuzzEachTurnScalingProperty.workloads)
 		.concat(FuzzDisposeScalingProperty.workloads)
-		.concat(FuzzRowWidthScalingProperty.workloads),
+		.concat(FuzzRowWidthScalingProperty.workloads)
+		.concat(FuzzDocumentKeyScalingProperty.workloads),
 )

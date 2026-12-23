@@ -57,8 +57,8 @@ import harness.EngineTurn
 ## Along `Sites`, n grows (k is 16, under the default cap of 32, `refuse`
 ## 17): the readers of what each turn writes are the same at every n, so
 ## every turn is O(changed): a route is O(path depth), a reference one map
-## lookup ("Mount, rename, dispose or resolve a reference"), a document key
-## O(live document-key handlers), at most 32.
+## lookup ("Mount, rename, dispose or resolve a reference"), and a document
+## key is routed as any other event.
 ##
 ## The property measures each turn at a size and four times it: the same
 ## commands (where k grows, `admit` and `cancel` name a request id that

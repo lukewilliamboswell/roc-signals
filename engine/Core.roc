@@ -3201,7 +3201,7 @@ Core := [].{
 	take_cmds : App(st), List(U8) -> (App(st), List(U8))
 	take_cmds = |App.(AppBody.({ store, root, tx, programs })), buf| {
 		{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
-		{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
+		{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
 		{ mounting, buffer, asked, types, seen: _ } = batch
 		var $cmds = cmds
 		if asked {
@@ -3213,7 +3213,7 @@ Core := [].{
 		} else if $cmds.len() == 1 {
 			$cmds = $cmds.clear()
 		}
-		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer: if (buffer == Mounting) Mounted else Recycled, asked: False, types: [], seen: Dict.empty() }, answers }
+		fx2 = { life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer: if (buffer == Mounting) Mounted else Recycled, asked: False, types: [], seen: Dict.empty() }, answers }
 		(App.(AppBody.{ store, root, tx: { cmds: emptied(buffer, buf), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
 	}
 
@@ -3233,7 +3233,7 @@ Core := [].{
 			$out = $out.append(work_get(tx.work, $i))
 			$i = $i + 1
 		}
-		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.observed.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested)])
+		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.registered.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested)])
 	}
 
 	# ------------------------------------------------------------------
@@ -5038,47 +5038,53 @@ alloc_id = |{ cmds, next, free, routes, work, paths, site_free, observations, fx
 	}
 }
 
-## A command address owns its registrations. The owner is the element's id
-## in a block, or the row root for a static template observation.
+## The node has one more size or seen observation, to release with it. The owner
+## is the element's id in a block, or the row root for one in a static template.
 observe_node : Tx, U32 -> Tx
 observe_node = |tx, owner| with_fx(
 	tx,
 	|fx| with_registrations(
 		fx,
-		|documents, { owners, live }| {
-			count = owners.get(owner) ?? 0
-			(documents, { owners: owners.insert(owner, count + 1), live: live + 1 })
+		|{ owners, live }| {
+			owners: owners.update(owner, |prior| Ok((prior ?? 0) + 1)),
+			live: live + 1,
+		},
+	),
+)
+
+## The node has a document key handler, to release with it.
+hear_document_keys : Tx, U32 -> Tx
+hear_document_keys = |tx, owner| with_fx(
+	tx,
+	|fx| with_registrations(
+		fx,
+		|{ owners, live }| {
+			owners: owners.update(owner, |prior| Ok(prior ?? 0)),
+			live,
 		},
 	),
 )
 
 ## Release only this owner's registrations before any ancestor is detached.
-## The direct count index keeps disposal proportional to its own scope.
+## The index by owner keeps disposal proportional to its own scope.
 release_node : Tx, U32 -> Tx
-release_node = |tx, owner| {
-	count = tx.fx.observed.owners.get(owner) ?? 0
-	document = tx.fx.document_nodes.contains(owner)
-	if count == 0 and !document {
-		return tx
-	}
-	with_fx(
+release_node = |tx, owner| match tx.fx.registered.owners.get(owner) {
+	Err(_) => tx
+	Ok(count) => with_fx(
 		emit_op(tx, 23, |commands| put_u32(commands, owner)),
-		|fx| with_registrations(
-			fx,
-			|documents, { owners, live }| (
-				if (document) documents.keep_if(|node| node != owner) else documents,
-				{ owners: owners.remove(owner), live: live - count },
-			),
-		),
+		|fx| with_registrations(fx, |{ owners, live }| { owners: drop_owner(owners, owner), live: live - count }),
 	)
 }
 
+## Forget an owner in place, as `drop_slot` forgets a row's slot.
+drop_owner : Dict(U32, U64), U32 -> Dict(U32, U64)
+drop_owner = |owners, owner| owners.update(owner, |_| Err(Missing))
+
 ## Move the registration index out before modifying it, leaving no second
-## holder in Fx that would make each observed-node change copy the index.
-with_registrations : Fx, (List(U32), LiveObservations -> (List(U32), LiveObservations)) -> Fx
-with_registrations = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
-	(documents, observations) = change(document_nodes, observed)
-	{ life, budget, document_nodes: documents, observed: observations, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }
+## holder in Fx that would make each change of a node copy the index.
+with_registrations : Fx, (Registrations -> Registrations) -> Fx
+with_registrations = |{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
+	{ life, budget, registered: change(registered), refs, focus, ref_pos, cleanups, guard, startup, batch, answers }
 }
 
 ## Release a static node id and its route.
@@ -5150,9 +5156,9 @@ drop_name = |fx, { node, name, path }| if (name.is_empty()) fx else with_refs(
 ## Move the reference indexes and pending checks out of the accumulator so
 ## updates retain one holder for each map, list and reverse-index column.
 with_refs : Fx, (RefMap, List(List(RefOwned)), List(TurnEnd) -> (RefMap, List(List(RefOwned)), List(TurnEnd))) -> Fx
-with_refs = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
+with_refs = |{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
 	(names, positions, checks) = change(refs, ref_pos, focus)
-	{ life, budget, document_nodes, observed, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch, answers }
+	{ life, budget, registered, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch, answers }
 }
 
 set_route : Tx, U32, List(U32), U32 -> Tx
@@ -5844,12 +5850,7 @@ leads = |hole| match hole.part {
 ## command buffer and mounting grew quadratically with the page.
 mount_handler : Block(ctx), EventDecl, RoutedHandler(ctx), U32, List(U32), Tx -> (Block(ctx), Tx)
 mount_handler = |block, ev, handler, id, path, tx| {
-	tx0 = if ev.policies.bitwise_and(16) != 0 {
-		if tx.fx.document_nodes.len() >= 32 {
-			crash "contract: more than 32 live document key handlers at site ${show_path(path)}"
-		}
-		with_fx(tx, |fx| { ..fx, document_nodes: fx.document_nodes.append(id) })
-	} else tx
+	tx0 = if (ev.policies.bitwise_and(16) != 0) hear_document_keys(tx, id) else tx
 	h = block.handlers.len().to_u32_wrap()
 	registered = if (ev.kind == 7 or ev.kind == 8) observe_node(tx0, id) else tx0
 	tx1 = emit_listener(registered, { id, handler: h }, ev)
@@ -9631,8 +9632,12 @@ RefMap : Dict(Str, List({ node : U32, path : List(U32), value_control : Bool }))
 
 RefOwned : { name : Str, path : List(U32) }
 
-## Registration owners are node addresses, not application data or identity.
-LiveObservations : { owners : Dict(U32, U64), live : U64 }
+## The nodes that a RELEASE must name before they leave, each with the number
+## of its size and seen observations, and how many of these are live in all. A
+## node with only a document key handler has 0. Owners are node addresses, not
+## application data or identity, and a row owns every observation in its static
+## template.
+Registrations : { owners : Dict(U32, U64), live : U64 }
 
 ReadyEntry : { path : List(U32), previous : U64, next : U64 }
 
@@ -9651,13 +9656,11 @@ Fx : {
 	## A deployment bound decided once from the platform's mount facts.
 	budget : Services.Budget,
 
+	## The nodes with something to release before they leave.
+	registered : Registrations,
+
 	## Focus names and their live nodes with construction sites, and the checks awaiting the end of the
 	## turn (see [TurnEnd]).
-	document_nodes : List(U32),
-
-	## The registrations owned by each addressed node, and their live gauge.
-	## A row owns every observation in its static template.
-	observed : LiveObservations,
 	refs : RefMap,
 	focus : List(TurnEnd),
 
@@ -9703,8 +9706,8 @@ answers_of = |tx| Box.unbox(tx.fx.answers)
 
 with_answers : Tx, Answers -> Tx
 with_answers = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, answers| {
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: _ } = fx
-	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: Box.box(answers) }, probe }
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: _ } = fx
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: Box.box(answers) }, probe }
 }
 
 ## Record what a site must see change by change: an answer that changes some
@@ -9779,12 +9782,12 @@ unlimited_services : Services.Budget
 unlimited_services = |_| None
 
 fx_empty : Fx
-fx_empty = { life: FxCore.empty({}), budget: unlimited_services, document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, buffer: Mounting, asked: False, types: [], seen: Dict.empty() }, answers: Box.box(answers_none) }
+fx_empty = { life: FxCore.empty({}), budget: unlimited_services, registered: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, buffer: Mounting, asked: False, types: [], seen: Dict.empty() }, answers: Box.box(answers_none) }
 
 ## Collect a request without allocating an awaited id. Removing the batch from
 ## its holder before updating keeps its hash set and ordered list unique.
 collect_transition : Fx, List(Str) -> Fx
-collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, names| {
+collect_transition = |{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, names| {
 	{ mounting, buffer, asked, types, seen } = batch
 	var $types = types
 	var $seen = seen
@@ -9796,7 +9799,7 @@ collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref
 			}
 		}
 	}
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer, asked: asked or !mounting, types: $types, seen: $seen }, answers }
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer, asked: asked or !mounting, types: $types, seen: $seen }, answers }
 }
 
 ## The host node id that marks an event as an effect result.
@@ -10174,8 +10177,8 @@ with_fx = |{ cmds, next, free, routes, work, paths, site_free, observations, fx,
 ## Change the request lifecycle (see `FxCore`) and nothing else of the turn.
 with_life : Tx, (FxCore.Life(Result) -> FxCore.Life(Result)) -> Tx
 with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
-	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe }
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe }
 }
 
 ## Ask the request lifecycle a decision that changes it, and take the
@@ -10183,9 +10186,9 @@ with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, f
 ## together so the lifecycle is handed over uniquely and updated in place.
 life_step : Tx, (FxCore.Life(Result) -> (a, FxCore.Life(Result))) -> (a, Tx)
 life_step = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
 	(answer, life2) = f(life)
-	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe })
+	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe })
 }
 
 fx_count : Tx, [Delivered, Stale] -> Tx
@@ -11542,7 +11545,7 @@ work_bytes = |Core.App.(AppBody.({ tx, .. })), buf| {
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.issued), counts.delivered), counts.stale), counts.refused)
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.cancelled), counts.reparented), counts.skipped), live.len())
 	$b = put_u64(put_u64(put_u64($b, work_get(counters, w_service_commands)), work_get(counters, 41)), work_get(counters, 42))
-	$b = put_u64(put_u64(put_u64($b, work_get(counters, 43)), fx.observed.live), work_get(counters, 45))
+	$b = put_u64(put_u64(put_u64($b, work_get(counters, 43)), fx.registered.live), work_get(counters, 45))
 	$b = put_u64($b, work_get(counters, 46))
 	$b = put_u64($b, work_get(counters, 47))
 	$b = put_u64($b, work_get(counters, 48))
@@ -12334,6 +12337,27 @@ expect encode_keymap(Core.Keymap.prevent([Core.Chord.plain("")]).concat(Core.Key
 ## A heard chord cannot be empty: neither a declared empty entry nor every
 ## can have matched it to a valid browser key.
 expect read_key(put_str(put_str(put_str([0], "Escape"), "").append(0), "")).is_err()
+
+## A program has no limit on document key handlers. Each node that has some is
+## released once with all of them, also one that hears both a key's press and
+## its release and is observed as well, and the others stay as they are.
+expect {
+	keys = Core.const(Core.Keymap.keep([Core.Chord.plain("a")]))
+	mounted = Core.mount(
+		Core.state(
+			0.U64,
+			|n| {
+				both = |_| Core.element("span", [Core.on_document_key({ keymap: keys }, n.update(|v| v + 1)), Core.on_document_key({ keymap: keys, on: Up }, n.update(|v| v + 1)), Core.on_size(n.update(|v| v))], [])
+				part = |parity| Core.when(n.signal().map(|v| v % 2 == parity), || Core.element("div", [], (0.U64).until(40).map(both).collect()), || Core.text(""))
+				Core.element("main", [], [Core.element("button", [Core.on("click", n.update(|v| v + 1))], []), part(0), part(1), both({})])
+			},
+		),
+	)
+	counted = |eng| (eng, Core.work_counters(eng).get(43) ?? 0, Core.work_counters(eng).get(44) ?? 0)
+	(first, none, live) = counted(Core.event(mounted, 2, 0, ""))
+	(_, released, left) = counted(Core.event(first, 2, 0, ""))
+	(none, live, released, left) == (40, 41, 80, 41)
+}
 
 ## Serialized work retains RELEASE at counter 43 and starts the cleanup table
 ## after all 58 counters, including a multibyte cleanup name and its run count.

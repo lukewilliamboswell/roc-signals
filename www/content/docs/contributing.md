@@ -869,7 +869,7 @@ standalone builds use their own app as the suite root.
 | `fuzz/suites/FuzzLifecycle.roc` | `startup-placeholders`, `table-view`, `fx-channel`, `controls`, `keyed-selection`, `ordered-view`, `view-ranges`, `selectable-table`, `selection-gestures` |
 | `fuzz/suites/FuzzCodecs.roc` | `crypto`, `boot`, `wire`, `result-readers`, `port-json`, `block-readers`, `edited-fields` |
 | `fuzz/suites/FuzzSyntax.roc` | `links`, `file-type`, `base64`, `scm-parse`, `protocol-facts`, `url`, `names`, and the pure cores `masks`, `table-changes`, `table-write-matrix`, `view-follow`, `fx-admission`, `fx-core`, `reconcile`, `selection-algebra`, `ordered-place-matrix`, `ordered-table-changes`, `selected-rows` |
-| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `table-walk-scaling`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `replaced-turn-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `row-width-scaling` |
+| `fuzz/suites/FuzzScaling.roc` | `row-mount-scaling`, `mount-cost`, `table-write-scaling`, `table-walk-scaling`, `follow-scaling`, `settle-scaling`, `oracle-scaling`, `keyed-turn-scaling`, `ordered-write-scaling`, `ordered-turn-scaling`, `cell-turn-scaling`, `view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `replaced-turn-scaling`, `table-reclaim-scaling`, `effects-scaling`, `wire-encode-scaling`, `port-json-scaling`, `boot-scaling`, `each-turn-scaling`, `dispose-scaling`, `document-key-scaling`, `row-width-scaling` |
 | `fuzz/suites/FuzzExampleText.roc` | `markdown-editor`, `markdown-html`, `conduit`, `field-notes`, `csv-converter` |
 | `fuzz/suites/FuzzExampleData.roc` | `form-builder`, `kanban-board`, `data-grid`, `spreadsheet-lite`, `log-explorer`, `log-scroll-map`, `million-row-explorer-aggregates` |
 
@@ -907,7 +907,8 @@ and a document key, with k requests in flight and with n unrelated sites,
 answering the oldest and the newest of k requests that one owner waits for,
 and disposing a scope that owns k requests, which must stay below five
 times the bytes at 4k), held to the same rules and to exact effect
-counters; and a boot of n and 4n initial rows, declaration bytes and
+counters; mounting, releasing and hearing document key handlers among n
+others (`document-key-scaling`); and a boot of n and 4n initial rows, declaration bytes and
 saved storage entries (`boot-scaling`), below five times the bytes at 4n.
 These are the property halves of scaling gates whose `bench` workloads run only
 locally ([Scaling gates](#scaling-gates)). An ownership loss that makes one of these quadratic has

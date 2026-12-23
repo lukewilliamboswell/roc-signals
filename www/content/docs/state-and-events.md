@@ -157,8 +157,9 @@ when focus is outside the root:
 The newest mounted matching document handler wins, so a modal can own
 Escape and disposal restores the shell's handler. A document handler
 cannot compile under a list or table-view row, including within a state
-nested in one: it requires the context's `OutsideRows` evidence. There
-can be at most 32 live document handlers per instance.
+nested in one: it requires the context's `OutsideRows` evidence. An
+instance can have any number of them: a key looks only at the handlers of
+its own chord and at those that hear every key.
 
 `stop` uses the ordinary propagation policy. At the root it blocks the
 document; at the document it blocks window listeners. Other listeners on

@@ -2912,8 +2912,12 @@ unhearable; browser event keys remain nonempty.
 live document declarations, the most recently mounted matching one wins.
 It hears only events reaching the document that no local handler of this
 mount dispatched. Focus may be on the body or outside the root. Disposing
-a modal restores the shell's older shortcuts. At most 32 document handlers
-are live per instance; a 33rd is a mount `contract` error naming its site.
+a modal restores the shell's older shortcuts. There is no limit on how many
+are live: a mount or a release looks up its own node, and the runtime finds
+the handlers of a key by its chord (`DocumentKeys`). A keymap that changes is
+filed again in the same batch and keeps its handler's place in the order of
+mounts. The model in `platform/Dom.roc` walks all of them instead, newest
+first, so that it checks the index by other means.
 `RELEASE node` removes its registrations before `REMOVE` or `CLEAR`.
 The independent oracle rejects a node leaving without that release.
 Poisoning, unmount and recovery remove document listeners too.

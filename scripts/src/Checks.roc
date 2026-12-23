@@ -319,7 +319,7 @@ Checks := [].{
 			{ name: "oracle-transition-truncated", rejection: "short command", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "oracle-leading-zero", rejection: "leading zero", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "oracle-apply-file", rejection: "value property on file input", prefix: "contract:", code: 70, program: Oracle },
-			{ name: "document-bound", rejection: "32", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "document-many", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "apply-noncontrol", rejection: "ApplyValue", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "apply-without-value", rejection: "ApplyValue", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "dialog-open", rejection: "owned by the controlled dialog", prefix: "contract:", code: 70, program: Contracts },

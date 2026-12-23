@@ -1741,7 +1741,8 @@ keys a turn wrote in a table.
 |---|---|---|
 | Apply a marked view-transition batch | Two reads of the command bytes; browser capture follows the document and each named element | claiming browser capture costs only the changed set |
 | Route an event to its handler | O(path depth) | scanning nodes or sites |
-| Dispatch a document key | O(live document-key handlers), at most 32; matching is linear in the keymap inspected | scanning nodes or scopes |
+| Mount or release a document key handler | One lookup by its node | visiting another handler; a limit on how many are live |
+| Dispatch a document key | The host looks its chord up and asks the handlers that declare it or hear every key. The engine then routes the event | visiting a handler of other chords; scanning nodes or scopes |
 | Build a pointer's zone payload | One browser hit test, then O(ancestor depth) to the nearest zone | scanning every zone or keeping a registry of zone values |
 | Write a local state | O(R) evaluations, plus the blocks and rows on the path to them, all inside that state's subtree. A block or a row template of more than 32 readers visits only the readers of the write; a smaller one tests each | visiting the readers of a sibling state; work that follows the width of a block or a row; writing an index in a turn |
 | Write a store cell | O(R) evaluations, plus the blocks and rows on the path to them, visited as for a local state, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |

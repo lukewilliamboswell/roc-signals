@@ -356,7 +356,8 @@ Dom := [].{
 	}
 
 	## Resolve a matching element handler first, then the newest live document
-	## handler. The latter list is populated by LISTEN and emptied by RELEASE.
+	## handler. The latter list is populated by LISTEN and emptied by RELEASE. It
+	## is walked on purpose: the runtime has an index, which this checks.
 	key_target : Model, U64, Str, Key, [Ctrl, Meta] -> Try(KeyTarget, [NoHandler])
 	key_target = |dom, i, event, key, primary| {
 		if key.key.is_empty() {

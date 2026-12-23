@@ -1215,11 +1215,17 @@ const PROPERTY_APPLIERS = {
   },
   keymap_down: {
     elements: [],
-    apply(el, value, node, runtime) { el.__keymapDown = parseKeymap(value, runtime.primaryModifier); },
+    apply(el, value, node, runtime) {
+      el.__keymapDown = parseKeymap(value, runtime.primaryModifier);
+      runtime.documentKeys.get("keydown")?.remap(el, el.__keymapDown);
+    },
   },
   keymap_up: {
     elements: [],
-    apply(el, value, node, runtime) { el.__keymapUp = parseKeymap(value, runtime.primaryModifier); },
+    apply(el, value, node, runtime) {
+      el.__keymapUp = parseKeymap(value, runtime.primaryModifier);
+      runtime.documentKeys.get("keyup")?.remap(el, el.__keymapUp);
+    },
   },
   shown: {
     elements: ["dialog"],
@@ -1572,7 +1578,7 @@ function textEntry(target, excluded) {
   return !!target && (target.tagName === "TEXTAREA" || target.tagName === "SELECT" ||
     (target.tagName === "INPUT" && !excluded.includes(target.type)) || target.isContentEditable);
 }
-function parseKeymap(value, primary) {
+export function parseKeymap(value, primary) {
   const bytes = utf8enc.encode(value);
   const exact = new Map(), physical = new Map();
   let every = null, at = 0;
@@ -1624,7 +1630,7 @@ function namedKey(event) {
   return typeof event.key === "string" && event.key !== "" && event.key.isWellFormed() && typeof code === "string" && code.isWellFormed();
 }
 
-function matchKey(map, event, excluded) {
+export function matchKey(map, event, excluded) {
   if (!map || !namedKey(event)) return null;
   const outside = !textEntry(event.target, excluded);
   const first = (entries) => entries?.find((entry) => !entry.outside || outside) ?? null;
@@ -1640,6 +1646,77 @@ function matchKey(map, event, excluded) {
   if (map.every && (!map.every.outside || outside)) return { ...map.every, key: event.key, modifiers: keyModifiers(event) };
   return null;
 }
+// The live document key handlers of one phase, by the chords their keymaps
+// name, so that a key looks only at the handlers that declare its chord or
+// hear every key. The most recently mounted one that matches wins, so each
+// keeps the number of its mount, also when its keymap changes.
+export class DocumentKeys {
+  constructor() {
+    this.live = new Map();
+    this.exact = new Map();
+    this.physical = new Map();
+    this.every = new Set();
+    this.mounts = 0;
+  }
+  mount(el, handler, keymap) {
+    this.release(el);
+    const entry = { el, handler, keymap, mount: this.mounts += 1 };
+    this.live.set(el, entry);
+    this.file(entry);
+  }
+  // A new keymap of an element that hears this phase. An element's keymap is
+  // applied before it listens, and then there is nothing to file again.
+  remap(el, keymap) {
+    const entry = this.live.get(el);
+    if (entry === undefined) return;
+    this.unfile(entry);
+    entry.keymap = keymap;
+    this.file(entry);
+  }
+  release(el) {
+    const entry = this.live.get(el);
+    if (entry === undefined) return;
+    this.unfile(entry);
+    this.live.delete(el);
+  }
+  file(entry) {
+    if (!entry.keymap) return;
+    for (const [index, keys] of [[this.exact, entry.keymap.exact], [this.physical, entry.keymap.physical]]) {
+      for (const key of keys.keys()) {
+        const filed = index.get(key);
+        if (filed) filed.add(entry); else index.set(key, new Set([entry]));
+      }
+    }
+    if (entry.keymap.every) this.every.add(entry);
+  }
+  unfile(entry) {
+    if (!entry.keymap) return;
+    for (const [index, keys] of [[this.exact, entry.keymap.exact], [this.physical, entry.keymap.physical]]) {
+      for (const key of keys.keys()) {
+        const filed = index.get(key);
+        filed.delete(entry);
+        if (filed.size === 0) index.delete(key);
+      }
+    }
+    this.every.delete(entry);
+  }
+  // The handler that hears `event`, with the chord it heard, or null.
+  hear(event, excluded) {
+    if (!namedKey(event)) return null;
+    const modifiers = keyModifiers(event);
+    let found = null;
+    for (const filed of [this.exact.get(chordIndex(event.key, modifiers)), asciiAlnum(event.key) ? undefined : this.physical.get(`${modifiers}:${event.code}`), this.every]) {
+      if (filed === undefined) continue;
+      for (const entry of filed) {
+        if (found !== null && entry.mount <= found.entry.mount) continue;
+        const heard = matchKey(entry.keymap, event, excluded);
+        if (heard) found = { entry, heard };
+      }
+    }
+    return found;
+  }
+}
+
 function keyPayload(event, heard) {
   const flags = keyModifiers(event) | (event.repeat ? 16 : 0) | (event.isComposing || event.keyCode === 229 ? 32 : 0);
   return concat([new Uint8Array([flags]), encStr(event.key), encStr(event.code ?? ""), new Uint8Array([heard.modifiers]), encStr(heard.key)]);
@@ -4445,20 +4522,16 @@ export class RocEngineRuntime {
   // of when conditional declarations first appear or which key phase they use.
   documentKeyListeners() {
     for (const type of ["keydown", "keyup"]) {
-      this.documentKeys.set(type, []);
+      this.documentKeys.set(type, new DocumentKeys());
       const listener = (event) => this.guard(() => {
         if (this.picturePending || this.heardKeys.has(event)) return;
-        const live = this.documentKeys.get(type);
-        for (let i = live.length - 1; i >= 0; i -= 1) {
-          const { el: declaring, handler: h } = live[i];
-          const heard = matchKey(type === "keydown" ? declaring.__keymapDown : declaring.__keymapUp, event, this.protocol.text_entry_excluded);
-          if (!heard) continue;
-          if (heard.prevent) event.preventDefault();
-          if (h.policies & this.protocol.POLICY_STOP) this.protocol.POLICIES[this.protocol.POLICY_STOP].perform(event);
-          this.heardKeys.add(event);
-          this.dispatch(declaring.__rn, h.h, keyPayload(event, heard), declaring, undefined, this.root.contains(event.target) ? event.target : undefined);
-          return;
-        }
+        const found = this.documentKeys.get(type).hear(event, this.protocol.text_entry_excluded);
+        if (found === null) return;
+        const { entry: { el: declaring, handler: h }, heard } = found;
+        if (heard.prevent) event.preventDefault();
+        if (h.policies & this.protocol.POLICY_STOP) this.protocol.POLICIES[this.protocol.POLICY_STOP].perform(event);
+        this.heardKeys.add(event);
+        this.dispatch(declaring.__rn, h.h, keyPayload(event, heard), declaring, undefined, this.root.contains(event.target) ? event.target : undefined);
       });
       this.documentListeners.set(type, listener);
       this.doc.addEventListener(type, listener);
@@ -4466,14 +4539,12 @@ export class RocEngineRuntime {
   }
 
   registerDocumentKey(el, type, handler) {
-    this.documentKeys.get(type).push({ el, handler });
+    this.documentKeys.get(type).mount(el, handler, type === "keydown" ? el.__keymapDown : el.__keymapUp);
   }
 
   releaseNode(el) {
     this.releaseObservations(el);
-    for (const [type, entries] of this.documentKeys) {
-      this.documentKeys.set(type, entries.filter((entry) => entry.el !== el));
-    }
+    for (const keys of this.documentKeys.values()) keys.release(el);
   }
 
   clearDocumentKeys() {

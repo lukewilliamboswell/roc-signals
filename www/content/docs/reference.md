@@ -464,7 +464,7 @@ shown after a batch, never in markup, so a picture shows it closed.
 | Interval period | 1–2,147,483,647 ms | Contract error outside the range, before admission |
 | Handlers for one event on one element | 1 | Contract error at mount, or at compile time when the default first page draws it; make one handler of two with `also` |
 | Static attributes, children or holes per row template element | 255 | Resource limit |
-| Live document-key handlers | 32 per instance; compile-time exclusion under rows | Contract error at mount naming the site |
+| Live document-key handlers | No limit; compile-time exclusion under rows | Compile error under a row |
 | Declared media queries | 32 distinct queries of 1–256 UTF-8 bytes | Contract error naming the query |
 | Live observations | One per element and kind, structurally bounded by live nodes | Node resource bound; no fixed row-count cap |
 | Leave guards | One runtime flag and at most one listener, decided by live sites | No slot or refusal; retained on poison, cleared on unmount/recovery |
