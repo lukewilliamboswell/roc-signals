@@ -1771,6 +1771,11 @@ much each one asks for. These rules keep the cost of one view small.
 - **A check says what is wrong, and not where.** Only a refused element is
   given a place, by whoever mounts it. A function that describes the place
   would hold the whole description of every element that passes.
+- **A site is described by two functions**, one that mounts it and one that
+  answers for it without mounting: what it reads, and for a site of branches also
+  which one it shows and the template of one. A build of general functions
+  allocates every function of every site, so a third answer is another case of
+  the second one.
 - **An element's own lists are walked by position.** A `for` loop allocates
   its iterator in a build of general functions, three for each element. The
   holes and the nested sites of a row and of a branch in it are walked in the same way,
@@ -1799,7 +1804,7 @@ build of general functions (`--specialize=no`, the default of `dev` and
 limits of its own, in `Scaling.mount_limits`. The same gate holds one turn that
 writes a plain cell, in a store without a table or a selection, so that no
 turn pays for a feature that its app does not use. `fuzz/row-cost` holds a row of
-a list and the same row with a branch in the same way. `fuzz/turn-cost` holds what
+a list, the same row with a branch, and that branch outside a row in the same way. `fuzz/turn-cost` holds what
 a state on the way to the changed text adds to a turn, and what another text beside
 it adds, which is nothing. It holds the same of another drawn row, beside a turn in
 one row of a list or of a view. A limit is not a known defect: a

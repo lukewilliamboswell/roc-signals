@@ -1206,7 +1206,7 @@ Core := [].{
 		Site(Mount(ctx), (U64 -> Sig.Mask)),
 
 		## A site that shows one of several branches (`when`, `switch`).
-		Branching(Box(Branches(ctx))),
+		Branching(Branches(ctx)),
 	]
 
 	## `state(init, body)` adds a state layer, starting at `init`, for the elements
@@ -1648,7 +1648,16 @@ Core := [].{
 	when : Signal(ctx, Bool), (() -> Elem(ctx)), (() -> Elem(ctx)) -> Elem(ctx)
 	when = |cond, yes, no| {
 		read = cond.read
-		branches_of(When, eff_mask(cond), 2, |env| Ok(if (read(env)) 0 else 1), |at| if (at == 0) yes() else no())
+		Branching({
+			kind: When,
+			mask: eff_mask(cond),
+			count: 2,
+			mount: |at, env, place, tx| mount_branch(if (at == 0) yes() else no(), env, place, tx),
+			tell: |asked| match asked {
+				Which(env) => At(Ok(if (read(env)) 0 else 1))
+				About(at, question) => about_branch(if (at == 0) yes() else no(), question)
+			},
+		})
 	}
 
 	## An owning deferred body. Static content is an ordinary checked description;
@@ -1689,16 +1698,20 @@ Core := [].{
 		where [k.is_eq : k, k -> Bool]
 	switch = |sel, cases, body| {
 		read = sel.read
-		branches_of(
-			Switch,
-			eff_mask(sel),
-			cases.len(),
-			|env| {
-				now = read(env)
-				cases.find_first_index(|case| case == now).map_err(|_| NotACase)
+		branch = |at| cases.get(at) ?? crash "internal: Core.switch: case"
+		Branching({
+			kind: Switch,
+			mask: eff_mask(sel),
+			count: cases.len(),
+			mount: |at, env, place, tx| mount_branch(body(branch(at)), env, place, tx),
+			tell: |asked| match asked {
+				Which(env) => {
+					now = read(env)
+					At(cases.find_first_index(|case| case == now).map_err(|_| NotACase))
+				}
+				About(at, question) => about_branch(body(branch(at)), question)
 			},
-			|at| body(cases.get(at) ?? crash "internal: Core.switch: case"),
-		)
+		})
 	}
 
 	## `remount_on(key, body)` builds `body()` and, whenever `key`
@@ -5664,9 +5677,9 @@ mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sol
 			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
 			(add_child(block, inst, reads, top), tx1)
 		}
-		Branching(boxed) => {
+		Branching(branches) => {
 			k = block.children.len().to_u32_wrap()
-			(inst, reads, tx1) = mount_branches(Box.unbox(boxed), env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
+			(inst, reads, tx1) = mount_branches(branches, env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
 			(add_child(block, inst, reads, top), tx1)
 		}
 	}
@@ -6543,14 +6556,21 @@ ready_arm = |tx| {
 }
 
 ## Several branches of which a site shows one, as `when` and `switch` describe
-## them. `mask` is what the choice reads. `pick` says which branch the context
-## chooses. The rest mount one, make its template or say what it reads. They
-## describe the branch themselves, because a view that holds a function which
+## them. `mask` is what the choice reads. `mount` mounts one, and `tell` says
+## which one the context chooses, what one reads, or its template. They are two
+## functions, as a `Site` has, because a page allocates each of them for every
+## site. They describe the branch themselves, because a view that holds a function which
 ## gives a view makes a specialized build put every reading of that program in
 ## a block of its own.
 ## `count` lists every branch, so that the site listens to everything that any
 ## of them could read.
-Branches(ctx) : { kind : Core.SiteKind, mask : Sig.Mask, count : U64, pick : (ctx -> Try(U64, [NotACase])), mount : (U64, ctx, BranchPlace, Tx -> (Block(ctx), Tx)), template : (U64, BranchTemplate -> Try(Plan(ctx), [NoTemplate])), reads : (U64, U64 -> Sig.Mask) }
+Branches(ctx) : { kind : Core.SiteKind, mask : Sig.Mask, count : U64, mount : (U64, ctx, BranchPlace, Tx -> (Block(ctx), Tx)), tell : (BranchAsked(ctx) -> BranchTold(ctx)) }
+
+BranchAsked(ctx) : [Which(ctx), About(U64, BranchQuestion)]
+
+BranchQuestion : [ReadsAt(U64), TemplateIn(BranchTemplate)]
+
+BranchTold(ctx) : [At(Try(U64, [NotACase])), Reads(Sig.Mask), Template(Try(Plan(ctx), [NoTemplate]))]
 
 ## Where a site of branches mounts the one it shows.
 BranchPlace : { depth : U64, path : List(U32), before : U32, scope : Scope }
@@ -6559,30 +6579,25 @@ BranchPlace : { depth : U64, path : List(U32), before : U32, scope : Scope }
 ## rows of its site have already.
 BranchTemplate : { branches : U64, depth : U64, site : List(U32), enclosing : Enclosing }
 
-branches_of : Core.SiteKind, Sig.Mask, U64, (ctx -> Try(U64, [NotACase])), (U64 -> Elem(ctx)) -> Elem(ctx)
-branches_of = |kind, mask, count, pick, build| Branching(
-	Box.box({
-		kind,
-		mask,
-		count,
-		pick,
-		mount: |at, env, { depth, path, before, scope }, tx| mount_block(env, build(at), depth, path, 0, before, scope, tx),
-		template: |at, { branches, depth, site, enclosing }| {
-			elem = build(at)
-			_ = template_holes(elem, 0)?
-			Ok(compile_elem({ ..plan_empty({}), branches }, elem, [], depth, site, "", enclosing))
-		},
-		reads: |at, depth| elem_reads(build(at), depth),
-	}),
-)
+mount_branch : Elem(ctx), ctx, BranchPlace, Tx -> (Block(ctx), Tx)
+mount_branch = |elem, env, { depth, path, before, scope }, tx| mount_block(env, elem, depth, path, 0, before, scope, tx)
+
+about_branch : Elem(ctx), BranchQuestion -> BranchTold(ctx)
+about_branch = |elem, question| match question {
+	ReadsAt(depth) => Reads(elem_reads(elem, depth))
+	TemplateIn({ branches, depth, site, enclosing }) => Template(
+		template_holes(elem, 0).map_ok(|_| compile_elem({ ..plan_empty({}), branches }, elem, [], depth, site, "", enclosing)),
+	)
+}
 
 ## What a mounted site of branches keeps for as long as it lives.
 Branched(ctx) : { branches : Branches(ctx), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 branch_at : Branches(ctx), ctx, List(U32) -> U64
-branch_at = |branches, env, path| match (branches.pick)(env) {
-	Ok(at) => at
-	Err(NotACase) => crash "contract: switch value is not one of its cases at site ${show_path(path)}"
+branch_at = |branches, env, path| match (branches.tell)(Which(env)) {
+	At(Ok(at)) => at
+	At(Err(NotACase)) => crash "contract: switch value is not one of its cases at site ${show_path(path)}"
+	_ => crash "internal: Core.branch_at: answer"
 }
 
 ## `known`, and what every branch but `except` reads when mounted at `depth`.
@@ -6592,7 +6607,10 @@ branch_reads = |branches, known, except, depth| {
 	var $at = 0.U64
 	while $at < branches.count {
 		if $at != except {
-			$reads = Sig.mask_or($reads, (branches.reads)($at, depth))
+			$reads = match (branches.tell)(About($at, ReadsAt(depth))) {
+				Reads(mask) => Sig.mask_or($reads, mask)
+				_ => crash "internal: Core.branch_reads: answer"
+			}
 		}
 		$at = $at + 1
 	}
@@ -7345,11 +7363,10 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
 			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(bind_hole(mounts.len())), handlers, mounts: mounts.append(Whole(mount_in_context(m, enclosing))), branches, ncols, kreads: Sig.mask_or(kreads, rf(depth)), adoption_problem, initial_problem }
 		}
-		Branching(boxed) => {
-			choice = Box.unbox(boxed)
+		Branching(choice) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (nested site anchor)" })
 			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
-			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(bind_hole(mounts.len())), handlers, mounts: mounts.append(Choice({ branches: boxed, enclosing, first: branches })), branches: branches + choice.count, ncols, kreads: Sig.mask_or(kreads, branch_reads(choice, choice.mask, choice.count, depth)), adoption_problem, initial_problem }
+			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(bind_hole(mounts.len())), handlers, mounts: mounts.append(Choice({ branches: Box.box(choice), enclosing, first: branches })), branches: branches + choice.count, ncols, kreads: Sig.mask_or(kreads, branch_reads(choice, choice.mask, choice.count, depth)), adoption_problem, initial_problem }
 		}
 	}
 }
@@ -7478,9 +7495,10 @@ make_branch : ShownChoice(r), U64, List(Made(r)), RowScope, Place, Tx -> (Made(r
 make_branch = |choice, at, made, scope, place, tx| {
 	index = choice.first + at
 	site = path_of(place)
-	plan = match (Box.unbox(choice.branches).template)(at, { branches: made.len(), depth: scope.depth, site, enclosing: choice.enclosing }) {
-		Ok(made_now) => made_now
-		Err(NoTemplate) => return (Outside, made.set(index, Outside) ?? crash "internal: Core.make_branch: branch", tx)
+	plan = match (Box.unbox(choice.branches).tell)(About(at, TemplateIn({ branches: made.len(), depth: scope.depth, site, enclosing: choice.enclosing }))) {
+		Template(Ok(made_now)) => made_now
+		Template(Err(NoTemplate)) => return (Outside, made.set(index, Outside) ?? crash "internal: Core.make_branch: branch", tx)
+		_ => crash "internal: Core.make_branch: answer"
 	}
 	if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
 		crash "contract: ${plan.initial_problem} at site ${show_path(site)}"
@@ -7525,9 +7543,9 @@ place_nested = |nested, made, env, scope, place, tx| match nested {
 }
 
 branch_in_row : Branches(r), r, Place -> U64
-branch_in_row = |branches, env, place| match (branches.pick)(env) {
-	Ok(at) => at
-	Err(NotACase) => branch_at(branches, env, path_of(place))
+branch_in_row = |branches, env, place| match (branches.tell)(Which(env)) {
+	At(Ok(at)) => at
+	_ => branch_at(branches, env, path_of(place))
 }
 
 show_branch : ShownChoice(r), U64, List(Made(r)), r, RowScope, Place, Tx -> ([Mounted(Block(r)), Filled(FilledBranch(r))], List(Made(r)), Tx)
@@ -9884,10 +9902,7 @@ elem_reads = |elem, depth| match elem {
 	Placed(_, child) | Reporting(_, child) => elem_reads(child, depth)
 	TextV(v) => eff_mask(v)
 	Site(_, rf) => rf(depth)
-	Branching(boxed) => {
-		branches = Box.unbox(boxed)
-		branch_reads(branches, branches.mask, branches.count, depth)
-	}
+	Branching(branches) => branch_reads(branches, branches.mask, branches.count, depth)
 }
 
 state_handle : U64 -> State(In(ctx, s), s)

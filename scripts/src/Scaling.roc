@@ -228,6 +228,7 @@ Scaling := [].{
 		{ gate: "mount-cost", part: "turn", general: AtMost({ allocs: 10, bytes: 1696 }), specialized: AtMost({ allocs: 1, bytes: 24 }) },
 		{ gate: "row-cost", part: "row", general: AtMost({ allocs: 3, bytes: 1601 }), specialized: AtMost({ allocs: 1, bytes: 1105 }) },
 		{ gate: "row-cost", part: "row-with-branch", general: AtMost({ allocs: 5, bytes: 2382 }), specialized: AtMost({ allocs: 3, bytes: 1886 }) },
+		{ gate: "row-cost", part: "branch", general: AtMost({ allocs: 15, bytes: 2294 }), specialized: NotMeasured },
 		{ gate: "turn-cost", part: "turn-state", general: AtMost({ allocs: 1, bytes: 296 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 		{ gate: "turn-cost", part: "turn-listed", general: AtMost({ allocs: 0, bytes: 0 }), specialized: NotMeasured },
 		{ gate: "turn-cost", part: "turn-viewed", general: AtMost({ allocs: 0, bytes: 0 }), specialized: NotMeasured },
