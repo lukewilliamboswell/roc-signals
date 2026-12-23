@@ -436,8 +436,6 @@ before, because only a hole of the row itself has a selector.
 What a branch allocates doesn't depend on the number of rows:
 
 - a list for what its holes last showed, when one of them can change;
-- in a build of general functions, an iterator for each text it writes, as on a
-  page ([Cost of a mounted view](#cost-of-a-mounted-view));
 - in a row whose template has a nested site of any kind, one list for the anchors
   and one for the sites, however many there are.
 
@@ -1795,6 +1793,9 @@ much each one asks for. These rules keep the cost of one view small.
 - **A check walks a list only when it has to.** The handlers of an element
   are compared when it has two or more, and the reports of its children are
   collected when one of them has a range.
+- **A text goes into the commands as a whole.** A loop over its bytes
+  allocates an iterator in a build of general functions, so `Text.append` has none.
+  It doesn't copy a short text into a list first, which `Str.to_utf8` does.
 - **The commands of an element, an attribute, a text and a listener are
   written directly.** The other commands go through `emit_op`, whose `write` is a
   value that a build of general functions allocates.

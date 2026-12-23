@@ -20,7 +20,7 @@ import harness.EngineTurn
 ## the limits and judges the difference, as it does for `mount-cost`. That gate
 ## is in another suite, because in a specialized build the types of one
 ## example change what another one costs.
-Example : [Layers, Beside, Listed, Viewed, Remounted, Filled, Written, Outboxes, Post, Dropped, Moved]
+Example : [Layers, Changed, Several, Beside, Listed, Viewed, Remounted, Filled, Written, Outboxes, Post, Dropped, Moved]
 
 Passage := [Passage]
 
@@ -78,6 +78,25 @@ paged! = |{ part, count, evals }, aimed, begin, view| {
 	}
 	EngineTurn.readers($page)
 }
+
+## A turn that changes one attribute in each of `count` elements.
+changed! = |count| paged!(
+	{ part: "turn-changed", count, evals: count },
+	"turn",
+	|| store.with_initial(cells.count, 0),
+	|| pressed(List.repeat(Engine.element("p", [Engine.attr_s("title", shown())], []), count)),
+)
+
+## The same in elements that take seven attributes from one reading, of which
+## the turn changes one.
+several! = |count| paged!(
+	{ part: "turn-several", count, evals: count },
+	"turn",
+	|| store.with_initial(cells.count, 0),
+	|| pressed(List.repeat(Engine.element("p", [EngineHost.attrs_s(shown(), ["title", "lang", "dir", "id", "role", "slot", "part"], |text| [Present(text), Present("en"), Present("ltr"), Present("row"), Present("note"), Present("body"), Present("cell")])], []), count)),
+)
+
+pressed = |views| Engine.element("main", [], [Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does([cells.count.update(|value| value.bitwise_xor(1))]))], [])].concat(views))
 
 ## The text that the turn changes, with `count` others that read the state.
 beside = |count| Engine.state(
@@ -179,6 +198,16 @@ test! = |example| match example {
 		)
 		Fuzz.keep
 	}
+	Changed => {
+		_few = changed!(8)
+		_many = changed!(40)
+		Fuzz.keep
+	}
+	Several => {
+		_few = several!(8)
+		_many = several!(40)
+		Fuzz.keep
+	}
 	Beside => {
 		_ = turned!({ part: "turn-beside", count: 8 }, beside(8))
 		_ = turned!({ part: "turn-beside", count: 40 }, beside(40))
@@ -238,6 +267,8 @@ fuzz_target = Fuzz.target_with!({
 	name: "turn-cost",
 	examples: [
 		Fuzz.example({ name: "turn-state", revision: "1", make: || Layers }),
+		Fuzz.example({ name: "turn-changed", revision: "1", make: || Changed }),
+		Fuzz.example({ name: "turn-several", revision: "1", make: || Several }),
 		Fuzz.example({ name: "turn-beside", revision: "1", make: || Beside }),
 		Fuzz.example({ name: "turn-listed", revision: "1", make: || Listed }),
 		Fuzz.example({ name: "turn-viewed", revision: "1", make: || Viewed }),

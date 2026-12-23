@@ -1,4 +1,5 @@
 import Services
+import Text
 import cbor.Cbor
 
 ## The engine's payload codec for transfer between instances of one module.
@@ -1403,7 +1404,7 @@ put_int = |out, n| if (n >= 0) put_head(out, 0, n.to_u64_wrap()) else put_head(o
 
 ## A text's head and bytes, with no copy of the text into a new list.
 put_text : List(U8), Str -> List(U8)
-put_text = |out, text| Json.append_json_string_bytes(put_head(out, 3, text.count_utf8_bytes()), text)
+put_text = |out, text| Text.append(put_head(out, 3, text.count_utf8_bytes()), text)
 
 ## The reader's configuration in a parser state, which every `Cbor.parse_*`
 ## step takes.

@@ -3,6 +3,7 @@ import EntryRoutes
 import Readers
 import IdIndex
 import Spelling
+import Text
 import Layout
 import TableCore exposing [Table]
 import OrderedTableCore exposing [OrderedTable]
@@ -5131,13 +5132,7 @@ put_u64 : List(U8), U64 -> List(U8)
 put_u64 = |buf, v| put_u32(put_u32(buf, v.to_u32_wrap()), v.shr_zf_wrap(32).to_u32_wrap())
 
 put_str : List(U8), Str -> List(U8)
-put_str = |buf, s| {
-	var $b = put_u32(buf, s.count_utf8_bytes().to_u32_wrap())
-	for byte in s.iter_utf8() {
-		$b = $b.append(byte)
-	}
-	$b
-}
+put_str = |buf, s| Text.append(put_u32(buf, s.count_utf8_bytes().to_u32_wrap()), s)
 
 ## Presence is explicit on the wire, so empty text never encodes removal.
 put_presence : List(U8), [Absent, Present(Str)] -> List(U8)

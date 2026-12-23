@@ -220,17 +220,17 @@ Scaling := [].{
 
 	mount_limits : List(MountLimit)
 	mount_limits = [
-		{ gate: "mount-cost", part: "element", general: AtMost({ allocs: 2, bytes: 473 }), specialized: AtMost({ allocs: 0, bytes: 185 }) },
-		{ gate: "mount-cost", part: "attribute", general: AtMost({ allocs: 2, bytes: 297 }), specialized: AtMost({ allocs: 0, bytes: 121 }) },
-		{ gate: "mount-cost", part: "fixed-text", general: AtMost({ allocs: 1, bytes: 457 }), specialized: AtMost({ allocs: 0, bytes: 185 }) },
-		{ gate: "mount-cost", part: "read-text", general: AtMost({ allocs: 7, bytes: 1451 }), specialized: AtMost({ allocs: 2, bytes: 907 }) },
-		{ gate: "mount-cost", part: "handler", general: AtMost({ allocs: 8, bytes: 788 }), specialized: AtMost({ allocs: 3, bytes: 436 }) },
+		{ gate: "mount-cost", part: "element", general: AtMost({ allocs: 1, bytes: 385 }), specialized: AtMost({ allocs: 0, bytes: 185 }) },
+		{ gate: "mount-cost", part: "attribute", general: AtMost({ allocs: 0, bytes: 121 }), specialized: AtMost({ allocs: 0, bytes: 121 }) },
+		{ gate: "mount-cost", part: "fixed-text", general: AtMost({ allocs: 0, bytes: 369 }), specialized: AtMost({ allocs: 0, bytes: 185 }) },
+		{ gate: "mount-cost", part: "read-text", general: AtMost({ allocs: 6, bytes: 1363 }), specialized: AtMost({ allocs: 2, bytes: 907 }) },
+		{ gate: "mount-cost", part: "handler", general: AtMost({ allocs: 7, bytes: 700 }), specialized: AtMost({ allocs: 3, bytes: 436 }) },
 		{ gate: "mount-cost", part: "state", general: AtMost({ allocs: 11, bytes: 1044 }), specialized: NotMeasured },
 		{ gate: "mount-cost", part: "outbox", general: AtMost({ allocs: 30, bytes: 2915 }), specialized: NotMeasured },
-		{ gate: "mount-cost", part: "turn", general: AtMost({ allocs: 10, bytes: 1312 }), specialized: AtMost({ allocs: 1, bytes: 24 }) },
-		{ gate: "row-cost", part: "row", general: AtMost({ allocs: 3, bytes: 1066 }), specialized: AtMost({ allocs: 1, bytes: 570 }) },
-		{ gate: "row-cost", part: "row-with-branch", general: AtMost({ allocs: 5, bytes: 1798 }), specialized: AtMost({ allocs: 3, bytes: 1302 }) },
-		{ gate: "row-cost", part: "branch", general: AtMost({ allocs: 15, bytes: 2294 }), specialized: AtMost({ allocs: 7, bytes: 4100 }) },
+		{ gate: "mount-cost", part: "turn", general: AtMost({ allocs: 9, bytes: 1224 }), specialized: AtMost({ allocs: 1, bytes: 24 }) },
+		{ gate: "row-cost", part: "row", general: AtMost({ allocs: 2, bytes: 978 }), specialized: AtMost({ allocs: 1, bytes: 570 }) },
+		{ gate: "row-cost", part: "row-with-branch", general: AtMost({ allocs: 4, bytes: 1710 }), specialized: AtMost({ allocs: 3, bytes: 1302 }) },
+		{ gate: "row-cost", part: "branch", general: AtMost({ allocs: 12, bytes: 2030 }), specialized: AtMost({ allocs: 7, bytes: 4100 }) },
 		{ gate: "turn-cost", part: "turn-state", general: AtMost({ allocs: 1, bytes: 296 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 		{ gate: "turn-cost", part: "turn-listed", general: AtMost({ allocs: 0, bytes: 0 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 		{ gate: "turn-cost", part: "turn-viewed", general: AtMost({ allocs: 0, bytes: 0 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
@@ -241,6 +241,8 @@ Scaling := [].{
 		{ gate: "turn-cost", part: "turn-post", general: AtMost({ allocs: 9, bytes: 1937 }), specialized: NotMeasured },
 		{ gate: "turn-cost", part: "turn-post-dropped", general: AtMost({ allocs: 8, bytes: 1512 }), specialized: NotMeasured },
 		{ gate: "turn-cost", part: "turn-post-moved", general: AtMost({ allocs: 16, bytes: 4586 }), specialized: NotMeasured },
+		{ gate: "turn-cost", part: "turn-changed", general: AtMost({ allocs: 0, bytes: 0 }), specialized: NotMeasured },
+		{ gate: "turn-cost", part: "turn-several", general: AtMost({ allocs: 1, bytes: 240 }), specialized: NotMeasured },
 		{ gate: "turn-cost", part: "turn-beside", general: AtMost({ allocs: 0, bytes: 0 }), specialized: AtMost({ allocs: 0, bytes: 0 }) },
 	]
 
@@ -715,10 +717,10 @@ expect {
 ## A cost over the limit of its build fails, and a cost within it is a note.
 expect {
 	region = |name, allocs, bytes| "{\"id\":2,\"parent_id\":1,\"name\":\"${name}\",\"stats\":{\"allocs\":${allocs},\"reallocs\":0,\"requested_bytes\":${bytes},\"exit_live_bytes\":0}}"
-	report = "\"observations\":[${region("$property", "9", "9")},${region("mount element 32", "100", "1000")},${region("mount element 64", "164", "12200")}],\"diagnostics\":{\"regions\":[${region("mount element 32", "100", "1000")}]}"
+	report = "\"observations\":[${region("$property", "9", "9")},${region("mount element 32", "100", "1000")},${region("mount element 64", "132", "12200")}],\"diagnostics\":{\"regions\":[${region("mount element 32", "100", "1000")}]}"
 	general = Scaling.judge_mount({ gate: "mount-cost", lowering: "dev", build: "dev", report })
 	specialized = Scaling.judge_mount({ gate: "mount-cost", lowering: "speed", build: "speed", report })
-	general.notes == ["mount-cost element (dev): 2.0 allocations and 350.0 bytes each, of at most 2 and 473"] and specialized.notes.is_empty() and specialized.problems.first() == Ok("mount-cost element (speed): 2.0 allocations and 350.0 bytes each, of at most 0 and 185")
+	general.notes == ["mount-cost element (dev): 1.0 allocations and 350.0 bytes each, of at most 1 and 385"] and specialized.notes.is_empty() and specialized.problems.first() == Ok("mount-cost element (speed): 1.0 allocations and 350.0 bytes each, of at most 0 and 185")
 }
 
 ## A part that the report does not measure is a problem, not a pass.
