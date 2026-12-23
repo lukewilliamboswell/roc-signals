@@ -2847,11 +2847,11 @@ Core := [].{
 
 	## Move the store out as plain data; no site captures it.
 	split : App(st) -> (st, Sites(st))
-	split = |App.(AppBody.({ store, root, tx, programs }))| (store, Sites.(SitesBody.{ root, tx, programs }))
+	split = |App.(AppBody.({ store, root, tx, programs }))| (unbox_root(store), Sites.(SitesBody.{ root, tx, programs }))
 
 	## Reunite the uniquely owned store with its site tree after host transfer.
 	join : st, Sites(st) -> App(st)
-	join = |store, Sites.(SitesBody.({ root, tx, programs }))| App.(AppBody.{ store, root, tx, programs })
+	join = |store, Sites.(SitesBody.({ root, tx, programs }))| App.(AppBody.{ store: Root.{ store: Box.box(store) }, root, tx, programs })
 
 	## What a program declares beside its view, kept beside the engine root
 	## (never in the turn, whose every field costs code at each site
@@ -2970,7 +2970,7 @@ Core := [].{
 	settle_collected = |instance, buf, wbuf| {
 		App.(AppBody.({ store, root, tx, programs })) = settle_answers(instance)
 		if tx.cmds.is_empty() {
-			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs }), [], wbuf)
+			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(buf) }, programs }), [], wbuf)
 		} else {
 			finish(App.(AppBody.{ store, root, tx, programs }), buf, wbuf)
 		}
@@ -2995,7 +2995,7 @@ Core := [].{
 			$cmds = $cmds.clear()
 		}
 		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: False, types: [], seen: Dict.empty() }, answers }
-		(App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
+		(App.(AppBody.{ store, root, tx: { cmds: emptied(buf), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
 	}
 
 	## For test platforms and harnesses: how many app closures (holes, values,
@@ -3058,7 +3058,7 @@ Core := [].{
 	settled = |App.(AppBody.({ store, root, tx, programs: _ }))| {
 		before = tx.fx
 		scratch = with_fx(tx, |effects| { ..effects, batch: { mounting: False, asked: False, types: [], seen: Dict.empty() } })
-		(_, _, after) = call(root, Root.{ store: Box.box(store) }, Changed(Check), { ..scratch, cmds: [], probe: Quiet })
+		(_, _, after) = call(root, store, Changed(Check), { ..scratch, cmds: [], probe: Quiet })
 		note = settle_note(before, after.fx)
 		if (after.cmds.is_empty() and note.is_empty()) Ok({}) else Err({ cmds: after.cmds, note })
 	}
@@ -3146,7 +3146,7 @@ Core := [].{
 	probe_tree : App(st) -> List(Fact)
 	probe_tree = |App.(AppBody.({ store, root, tx, programs: _ }))| {
 		start = { ..tx, cmds: [], probe: Recording([Ids({ next: tx.next, free: tx.free })]) }
-		(_, _, after) = call(root, Root.{ store: Box.box(store) }, Describe, start)
+		(_, _, after) = call(root, store, Describe, start)
 		match after.probe {
 			Recording(facts) => facts.append(Queued({ follow_ups: tx.fx.life.queue.entries.keep_if(|entry| tx.fx.life.queue.waiting.contains(entry.id)).map(|entry| entry.id), live: FxCore.live_ids(tx.fx.life) }))
 			Quiet => []
@@ -3313,7 +3313,7 @@ Core := [].{
 			crash "contract: bootstrap acknowledgement required before platform event ingress"
 		}
 		check_no_answers(tx)
-		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
+		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(buf) }, programs })
 		handles = boxes.map(Services.from_box)
 		if node == fx_node {
 			finish(deliver_service(fresh, Alone, { id: handler, record, handles }), [], wbuf)
@@ -3339,7 +3339,7 @@ Core := [].{
 					crash "contract: bootstrap acknowledgement required before program root ingress"
 				}
 				check_no_answers(tx)
-				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: buf.clear() }), programs })
+				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: emptied(buf) }), programs })
 				finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
 			},
 			handles: Core.handle_ingress,
@@ -3456,7 +3456,7 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 	acknowledgement = node == fx_node and handler == 0 and payload == [254]
 	match Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement }) {
 		Commit => {
-			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
+			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(buf) }, programs })
 			return finish(complete_startup(pending), [], wbuf)
 		}
 		DuplicateAcknowledgement => crash "contract: bootstrap acknowledgement is not pending"
@@ -3465,7 +3465,7 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 	}
 	check_no_answers(tx)
 	{ cmds: _, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
-	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
+	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: emptied(buf), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
 	if node == fx_node and handler == 0 and payload.first() == Ok(255) {
 		if payload.len() != 9 {
 			crash "contract: placeholder opportunity needs exactly one generation"
@@ -4197,8 +4197,12 @@ orphans_of = |out| match out {
 Inst(ctx) := [Inst((ctx, Msg, Tx -> (Inst(ctx), Out(ctx), Tx))), Spare(List(Inst(ctx)))]
 
 ## The site tree, the store and the turn of a [Core.App], behind its opaque
-## name (see [Core.App] for why the body is a type of its own).
-AppBody(st) := { root : Inst(Root(st)), store : st, tx : Tx, programs : Catalogue }
+## name (see [Core.App] for why the body is a type of its own). The store
+## stays in the box that the sites read it from, so that no field is a bare
+## value of the open type `st`.
+## TODO compiler: hold the plain store once this is fixed (design.md, compiler
+## limitations: "Boxy keeps the fields of a record with an open type shared").
+AppBody(st) := { root : Inst(Root(st)), store : Root(st), tx : Tx, programs : Catalogue }
 
 ## The site tree and the turn of a [Core.Sites], behind its opaque name.
 SitesBody(st) := { root : Inst(Root(st)), tx : Tx, programs : Catalogue }
@@ -9015,7 +9019,7 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, 
 	}
 	boxed = Box.box(st)
 	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, over: Sig.empty, enclosing }, tx1)
-	initial = Core.App.(AppBody.{ store: Box.unbox(boxed), root: store_inst(tables, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
+	initial = Core.App.(AppBody.{ store: Root.{ store: boxed }, root: store_inst(tables, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
 	match cold {
 		Some(_) => {
 			Core.App.(AppBody.({ store, root, tx: waiting, programs: names })) = initial
@@ -9280,7 +9284,7 @@ enter_answer = |instance, sharing, { path, id, input }| match sharing {
 		Core.App.(AppBody.({ store, root, tx, programs })) = instance
 		answers = answers_of(tx)
 		tx1 = if (answers.begun) tx else probe_note(bump(tx, w_turns, 1), TurnBegan)
-		match call(root, Root.{ store: Box.box(store) }, Fire(path, 0, id, Fx(input)), with_answers(tx1, { ..answers, open: True, begun: True })) {
+		match call(root, store, Fire(path, 0, id, Fx(input)), with_answers(tx1, { ..answers, open: True, begun: True })) {
 			(root2, out, tx2) => {
 				(env, wrote) = root_env_answer(out)
 				asked_answer(root2, env, answer_wrote(tx2, path, wrote), Sig.mask_of(Sig.cells_of(wrote)), programs)
@@ -9296,9 +9300,9 @@ asked_answer = |root, env, tx, wrote, programs| {
 	answers = answers_of(tx)
 	hit = Sig.mask_and(answers.acts, wrote)
 	if answers.due or !Sig.any_bit(hit) {
-		Core.App.(AppBody.{ store: unbox_root(env), root, tx, programs })
+		Core.App.(AppBody.{ store: env, root, tx, programs })
 	} else match call(root, env, Asks(hit), tx) {
-		(root2, out, tx2) => Core.App.(AppBody.{ store: unbox_root(root_env_answer(out).0), root: root2, tx: tx2, programs })
+		(root2, out, tx2) => Core.App.(AppBody.{ store: root_env_answer(out).0, root: root2, tx: tx2, programs })
 	}
 }
 
@@ -9328,7 +9332,7 @@ settle_answers : App(st) -> App(st)
 settle_answers = |Core.App.(AppBody.({ store, root, tx, programs }))| {
 	{ acts, begun, cells, walks, .. } = answers_of(tx)
 	if begun {
-		var $env = Root.{ store: Box.box(store) }
+		var $env = store
 		var $root = root
 		var $tx = with_answers(tx, { ..answers_none, acts })
 		if !Sig.is_empty(cells) {
@@ -9346,7 +9350,7 @@ settle_answers = |Core.App.(AppBody.({ store, root, tx, programs }))| {
 			$env = env2
 			$tx = tx2
 		}
-		drain(Core.App.(AppBody.{ store: unbox_root($env), root: $root, tx: flush_turn($tx, programs), programs }))
+		drain(Core.App.(AppBody.{ store: $env, root: $root, tx: flush_turn($tx, programs), programs }))
 	} else {
 		Core.App.(AppBody.{ store, root, tx, programs })
 	}
@@ -10617,7 +10621,7 @@ new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: wor
 ## commands (resolved now, so a reference mounted later in the same turn
 ## is found; a missing one is counted stale).
 turn : App(st), List(U32), U32, Payload -> App(st)
-turn = |Core.App.(AppBody.({ store, root, tx, programs })), path, h, payload| match call(root, Root.{ store: Box.box(store) }, Fire(path, 0, h, payload), probe_note(bump(tx, w_turns, 1), TurnBegan)) {
+turn = |Core.App.(AppBody.({ store, root, tx, programs })), path, h, payload| match call(root, store, Fire(path, 0, h, payload), probe_note(bump(tx, w_turns, 1), TurnBegan)) {
 	(root2, out, tx2) => fired_turn(root2, out, tx2, path, h, programs)
 }
 
@@ -10655,10 +10659,10 @@ fired_turn = |root2, out, tx2, path, h, programs| {
 end_written_turn : Inst(Root(st)), Root(st), Tx, { path : List(U32), h : U32, waiting : Sig.Wrote, force : Bool }, Catalogue -> App(st)
 end_written_turn = |root, env, tx, { path, h, waiting, force }, programs| {
 	if Sig.is_empty(waiting) and !force {
-		Core.App.(AppBody.{ store: unbox_root(env), root, tx: flush_turn(tx, programs), programs })
+		Core.App.(AppBody.{ store: env, root, tx: flush_turn(tx, programs), programs })
 	} else {
 		(root2, answer, tx2) = call(root, env, Fire(path, 0, h, Settle(waiting, force)), tx)
-		Core.App.(AppBody.{ store: unbox_root(root_env_answer(answer).0), root: root2, tx: flush_turn(tx2, programs), programs })
+		Core.App.(AppBody.{ store: root_env_answer(answer).0, root: root2, tx: flush_turn(tx2, programs), programs })
 	}
 }
 
@@ -10808,6 +10812,11 @@ unbox_root : Root(st) -> st
 unbox_root = |env| match env {
 	Root.({ store }) => Box.unbox(store)
 }
+
+## The last call's command buffer, cleared for the next batch. One that held a
+## long batch is let go, so that a page doesn't keep the memory of its mount.
+emptied : List(U8) -> List(U8)
+emptied = |buf| if (buf.len() > 4096) [] else buf.clear()
 
 ## Hand over the command batch (taking `buf` in its place) and write the
 ## work record into `wbuf`.
@@ -11502,10 +11511,10 @@ expect {
 		_ => crash "internal: Core.expect: the clicked element has a route"
 	}
 	every_turn = |Core.App.(AppBody.({ store: start, root, tx, programs }))| {
-		(root2, out, tx2) = call(root, Root.{ store: Box.box(start) }, Fire(path, 0, 0, Ev([])), bump(start_batch(tx), w_turns, 1))
+		(root2, out, tx2) = call(root, start, Fire(path, 0, 0, Ev([])), bump(start_batch(tx), w_turns, 1))
 		(env2, _) = root_env_answer(out)
 		(root3, answer3, tx3) = call(root2, env2, Changed(Turn(Sig.every)), tx2)
-		Core.App.(AppBody.{ store: unbox_root(root_env_answer(answer3).0), root: root3, tx: flush_turn(tx3, programs), programs })
+		Core.App.(AppBody.{ store: root_env_answer(answer3).0, root: root3, tx: flush_turn(tx3, programs), programs })
 	}
 	after = every_turn(before)
 	(_, commands) = Core.take_cmds(after, [])

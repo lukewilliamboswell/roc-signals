@@ -147,10 +147,11 @@ for (const turn of turns) {
     same(`${turn.name}: host requested bytes`, bytes);
     same(`${turn.name}: host reallocations`, reallocations);
     // The first turn after the mount is handed the mount's command buffer and
-    // may let it go, so it releases more at a larger size; it must never keep
-    // more. Every later turn retains the same at every size.
+    // lets it go, so it releases at least the mount's commands, less a small
+    // buffer of its own. Every later turn retains the same at every size.
     if (turn === turns[0]) {
-      if (!retained.every(value => value <= 0)) problems.push(`${turn.name}: the first turn after the mount keeps ${retained.join(", ")} B more at ${sizes.join(", ")} rows`);
+      const commands = results.map(result => result.mount.allocator.commands);
+      if (!retained.every((value, index) => value <= 1024 - commands[index])) problems.push(`${turn.name}: the first turn after the mount retains ${retained.join(", ")} B after a mount of ${commands.join(", ")} command bytes at ${sizes.join(", ")} rows, so it keeps the mount's command buffer`);
     } else same(`${turn.name}: host retained bytes`, retained);
   }
   const ops = Object.entries(at[0].dom).filter(([key]) => key.startsWith("dom.")).reduce((sum, [, value]) => sum + value, 0);

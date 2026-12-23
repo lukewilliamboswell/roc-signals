@@ -57,36 +57,15 @@ Scaling := [].{
 			compiler: "0.1.0",
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ordered_turn_examples.map(|op| "ordered-turn-scaling ${op}").concat(ordered_turn_examples.drop_if(|op| op == "move-near" or op == "query").map(|op| "ordered-turn ${op}")),
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of an ordered table in an engine turn copies its rows, a move within a chunk its chunk list, and a change of a filtered view's query retains a copy of the rows, under Boxy; fixed after 0.1.0",
+			subjects: ordered_turn_examples.map(|op| "ordered-turn-scaling ${op}").concat(ordered_turn_examples.drop_if(|op| op == "move-near").map(|op| "ordered-turn ${op}")),
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of an ordered table in an engine turn copies its rows, and a move within a chunk its chunk list, under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["cell-flat", "state", "list-cell", "depth", "width", "fan-out", "decision"].map(|case| "cell-turn-scaling ${case}").concat(["state", "list-cell", "width"].map(|case| "cell-turn ${case}")),
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, the hole and child lists of each block on its path and a cell's written list under Boxy; fixed after 0.1.0",
-		},
-		# The shape of `cell-flat`: a block's holes, copied by the write of
-		# one. Both pass in the development build of
-		# `nightly-2026-12-21-7b8f42a`. The other Boxy builds of 0.1.0 have not
-		# been run.
-		{
-			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["dev"],
-			subjects: ["cell-turn-scaling overlap", "cell-turn-scaling several"],
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, the hole list of each block on its path under Boxy; fixed after 0.1.0",
-		},
-		# The same copy of a list in a turn. These cases pass in the
-		# development build of `nightly-2026-12-21-7b8f42a`. The other Boxy
-		# builds of 0.1.0 have not been run.
-		{
-			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["dev"],
-			subjects: ["cell-turn-scaling row-item", "cell-turn-scaling row-cell"],
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a view site whose rows change keeps more memory the more rows it has under Boxy; fixed after 0.1.0",
+			subjects: ["cell-turn-scaling list-cell", "cell-turn-scaling fan-out", "cell-turn list-cell"],
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, a cell's written list, or costs bytes for each reader of a cell, under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",
@@ -94,12 +73,7 @@ Scaling := [].{
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: [
 				"view-window-scaling move",
-				"view-window-scaling page-down-wide",
-				"view-window-scaling scroll-one-wide",
-				"view-query-scaling hide-drawn",
-				"view-query-scaling hide-undrawn",
 				"view-query-scaling together-kept",
-				"view-query-scaling together-rebuild",
 				"view-selection-scaling keyed",
 				"view-selection-scaling keyed-maybe",
 				"view-selection-scaling keyed-table",
@@ -123,22 +97,8 @@ Scaling := [].{
 			compiler: "0.1.0",
 			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: in_flight_turns.map(|op| "effects-scaling ${op}").concat(in_flight_turns.map(|op| "effects ${op}")),
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an effect turn copies and retains the in-flight request table under Boxy; fixed after 0.1.0",
-		},
-		{
-			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: [
 				"each-turn-scaling append",
-				"each-turn-scaling change-one-value",
-				"each-turn-scaling swap",
-				"each-turn-scaling remove",
-				"each-turn-scaling reverse",
-				"dispose-scaling when-hide",
-				"dispose-scaling each-row",
-				"dispose-scaling view-row",
 				"dispose-scaling view-row-windowed",
 				"dispose view-row-windowed",
 			],
@@ -530,14 +490,10 @@ scaled = |words, at| {
 	}
 }
 
-## The turns that write the in-flight request table.
-in_flight_turns : List(Str)
-in_flight_turns = ["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight", "oldest-watched", "newest-watched", "oldest-latest", "newest-latest", "oldest-adopted", "newest-adopted"]
-
 ## The ordered-turn gate's turns whose writes Roc 0.1.0's Boxy copies:
-## every keyed write, and the query's rebuild, whose turn retains the copy.
+## every keyed write.
 ordered_turn_examples : List(Str)
-ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "query"]
+ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far"]
 
 keyed_turn : List(Str) -> List(Str)
 keyed_turn = |ops| ops.map(|op| "keyed-turn-scaling ${op}").concat(ops.map(|op| "keyed-turn ${op}"))
