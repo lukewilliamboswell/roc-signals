@@ -142,9 +142,9 @@ Scaling := [].{
 			compiler: "0.1.0",
 			suites: ["fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "speed-specialize-no"],
-			subjects: ["deliver-in-flight", "tick-in-flight", "next-to-last-gathered"].concat(["watched", "latest", "kept", "resource", "gathered", "adopted"].map(|axis| ["oldest", "newest", "between"].map(|op| "${op}-${axis}")).join()).map(|case| "effects-scaling ${case}"),
+			subjects: ["deliver-in-flight", "deliver-waiting", "tick-in-flight", "next-to-last-gathered"].concat(["watched", "latest", "kept", "resource", "gathered", "adopted"].map(|axis| ["oldest", "newest", "between"].map(|op| "${op}-${axis}")).join()).map(|case| "effects-scaling ${case}"),
 			excuses: Allocations,
-			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): an answer copies the table of the requests in flight",
+			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): an answer copies the table of the requests in flight, and that of the requests that wait when it sends one",
 		},
 	]
 
