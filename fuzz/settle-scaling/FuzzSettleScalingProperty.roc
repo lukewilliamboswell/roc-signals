@@ -156,8 +156,8 @@ measured! = |input| {
 			view = View.build(table, { query: { keep: |_, _| True, sort: |key, _| key }, window: { start: 0, count: 20 }, limit: 512, site: "settle-scaling" })
 			ordered = OrderedTable.from_list(upto(count).map(|key| { key, row: { ..plain, heading: key == count - changed } })) ?? crash "settle-scaling: distinct keys refused"
 			list_ = if (op == StepPlaced) Placed(OrderedView.build(ordered, { filter: Every, window: { start: 0, count: 20 }, limit: 512, site: "settle-scaling" }).view, ordered) else Sorted(view, table)
-			where_ = { list: [], order: 1 }
-			made = |picks, gesture| Gestures.apply(picks, gesture, where_, list_, selectable).picks.rest()
+			where_ = { list: [], order: 1, saw: 1 }
+			made = |picks, gesture| (Gestures.apply(picks, gesture, where_, list_, selectable) ?? crash "settle-scaling: a gesture in the present order is refused").picks.rest()
 			range = made(made(SelectionCore.Picks.none(if (op == StepPlaced) OrderedTableCore.rows_of(ordered) else table), Only(0)), Extend(count - changed - 1))
 			gesture = match op {
 				StepOn => Step({ by: 1, extend: True })
@@ -166,7 +166,7 @@ measured! = |input| {
 				_ => Toggle(count // 4)
 			}
 			m = Star.start_measure!("gesture")
-			after = Gestures.apply(range, gesture, where_, list_, selectable)
+			after = Gestures.apply(range, gesture, where_, list_, selectable) ?? crash "settle-scaling: a gesture in the present order is refused"
 			stats = m.finish!()
 			{ found: after.picks.selected().len(), wanted: if (op == StepOn or op == StepPlaced) count - changed + 1 else count - changed - 1, stats }
 		}
