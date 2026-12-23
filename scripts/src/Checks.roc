@@ -425,9 +425,16 @@ Checks := [].{
 			}
 		}
 		for test in cases {
-			{ code, message } = run_case!(test.program, test.name, "/${test.name}")?
-			if code != test.code or !message.contains(test.prefix) or !message.contains(test.rejection) {
-				$problems = $problems.append("native key contract ${test.name}: expected ${test.prefix} ${test.rejection}, got ${code.to_str()}: ${message}")
+			match run_case!(test.program, test.name, "/${test.name}") {
+				Ok({ code, message }) =>
+					if code != test.code or !message.contains(test.prefix) or !message.contains(test.rejection) {
+						$problems = $problems.append("native key contract ${test.name}: expected ${test.prefix} ${test.rejection}, got ${code.to_str()}: ${message}")
+					}
+				# One case that a signal ended says nothing about the others.
+				Err(CommandFailed(problem)) => {
+					$problems = $problems.append("native key contract ${test.name}: expected ${test.prefix} ${test.rejection}, got no exit code: ${problem}")
+				}
+				Err(other) => return Err(other)
 			}
 		}
 		if in_browser.listed.is_empty() {
