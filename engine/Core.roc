@@ -308,6 +308,10 @@ Core := [].{
 		## state's reducer changes its value.
 		update : Cell(st, a), (a -> a) -> Write(st)
 		update = |c, f| {
+			# TODO compiler: in a Boxy build something else holds the value too, so
+			# `f` copies it. Write it in place once this is fixed (design.md, compiler
+			# limitations: "Boxy copies a sparse write of a large value"). Until then
+			# the second holder also keeps a function right that uses its value twice.
 			m = c.modify
 			{ first: c.cell, count: 1, kind: Change, apply: |st| m(st, f) }
 		}
