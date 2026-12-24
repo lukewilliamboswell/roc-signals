@@ -12,8 +12,9 @@ import OrderedTableCore exposing [OrderedTable]
 ## scrolling and a rewrite cost the rows drawn, not the table. A filtered
 ## view (`Kept`) keeps the keys its `keep` lets through in a `PosSeq` of
 ## their own, in the table's order: a turn removes the keys whose place it
-## changed and inserts them again by a search against the table's order,
-## which the keys it did not move keep among themselves.
+## changed, and the others keep the table's order among themselves. It inserts
+## each again beside the table's key before or after it, or by a search
+## against the table's order if the view holds neither.
 ##
 ## As with a table view, `follow` brings the view up to date and `draw`
 ## then changes the rows drawn once, for whatever the turn changed (the
@@ -395,13 +396,16 @@ placed_in = |seq, table, key| match beside(seq, table, key) {
 	Unknown => seq.insert_by(key, |other| OrderedTableCore.compare_order(table, other, key) == Before)
 }
 
-## Where `key` goes, if the table's key just before it is in the sequence, as it
-## is for rows that move together. Otherwise the place has to be searched, which
-## looks up the places of two keys at every step.
+## Where `key` goes, if the table's key just before or after it is in the
+## sequence. One of them is, for all but one of the rows that move together,
+## from the first to the last or the other way round. Otherwise the place has to
+## be searched, which looks up the places of two keys at every step.
 beside : PosSeq(k), OrderedTable(k, v), k -> [Found([First, Last, Before(k), After(k)]), Unknown] where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 beside = |seq, table, key| match table.neighbours(key) {
 	Ok({ before: Err(First), .. }) => Found(First)
 	Ok({ before: Ok(above), .. }) if seq.contains(above) => Found(After(above))
+	Ok({ after: Err(Last), .. }) => Found(Last)
+	Ok({ after: Ok(below), .. }) if seq.contains(below) => Found(Before(below))
 	_ => Unknown
 }
 
@@ -517,26 +521,29 @@ upto = |n| {
 	$out
 }
 
-## Rows that move together are placed one behind the other, without a search,
-## wherever they go and whatever the view hides. Only the first can follow a
-## row that the view hides.
+## Rows that move together are placed beside each other, in the order in which
+## the turn moved them, and so are those that an undo moves back. Only the first
+## can need a search, if the view hides the row beside it, as it does here at the
+## end, before 20 and where the rows came from.
 expect {
 	hides = |key| key % 5 == 4
 	moved = [10.U64, 11, 12, 13]
-	start = OrderedTable.from_list((0.U64).until(40).fold([], |rows, key| rows.append({ key, row: key }))) ?? OrderedTable.empty({})
-	[(First, 0), (Last, 1), (Before(20), 1), (After(20), 0)].all(
-		|(place, searches)| {
-			table = match place {
-				First => moved.rev().fold(start, |held, key| held.move(key, First))
-				After(row) => moved.rev().fold(start, |held, key| held.move(key, After(row)))
-				_ => moved.fold(start, |held, key| held.move(key, place))
-			}
-			stays = PosSeq.from_list((0.U64).until(40).fold([], |keys, key| if (hides(key) or moved.contains(key)) keys else keys.append(key)), 8)
-			{ seq, unknown } = moved.fold(
-				{ seq: stays, unknown: 0 },
-				|{ seq: held, unknown: so_far }, key| { seq: placed_in(held, table, key), unknown: if (beside(held, table, key) == Unknown) so_far + 1 else so_far },
-			)
-			unknown == searches and seq.to_list() == table.fold([], |keys, key, _| if (hides(key)) keys else keys.append(key))
+	start = OrderedTableCore.begin_changes(OrderedTableCore.from_list_limit(upto(40), 8)?)
+	searches = |table| {
+		placed = OrderedTableCore.relocated(table)
+		stays = PosSeq.from_list(table.fold([], |keys, key, _| if (hides(key) or placed.contains(key)) keys else keys.append(key)), 8)
+		{ seq, unknown } = placed.fold(
+			{ seq: stays, unknown: 0.U64 },
+			|{ seq: held, unknown: so_far }, key| { seq: placed_in(held, table, key), unknown: if (beside(held, table, key) == Unknown) so_far + 1 else so_far },
+		)
+		if (placed.len() == moved.len() and seq.to_list() == table.fold([], |keys, key, _| if (hides(key)) keys else keys.append(key))) Ok(unknown) else Err(Misplaced)
+	}
+	actual = [First, Last, Before(20), After(20)].map(
+		|place| {
+			dropped = moved.fold(start, |table, key| table.move(key, place))
+			undone = OrderedTableCore.begin_changes(OrderedTableCore.finish_changes(dropped)).apply(dropped.inverse() ?? [])
+			(searches(dropped), searches(undone))
 		},
 	)
+	actual == [(Ok(0), Ok(1)), (Ok(1), Ok(1)), (Ok(1), Ok(1)), (Ok(0), Ok(1))]
 }

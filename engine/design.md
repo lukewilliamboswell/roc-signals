@@ -1024,7 +1024,8 @@ rows drawn, its count and its settle check are the same.
   turn removes the keys it placed, so the keys left keep the table's order
   among themselves; a key whose row it wrote but did not place stays,
   leaves or enters as `keep` now answers; then each placed key `keep` lets
-  through is inserted by a binary search against the table's order. A
+  through is inserted beside the table's key before or after it, or by a
+  binary search against the table's order if the view holds neither. A
   change at or before the window's last position reaches the window. A
   change of query to an unequal value, a rewrite, missed writes and changes
   large next to the table build the kept keys again with a pass over the
@@ -1890,7 +1891,7 @@ keys a turn wrote in a table.
 | A move of a row within a view | O(W) | O(T) |
 | A write of an ordered table (`insert_at`, `move`, `remove`) | O(chunk + T/chunk) to place the key, and one log step | moving or renaming other chunks' keys; a rewrite of ranks |
 | A keyed turn of an ordered table, per `ordered_view` | One lookup of the place of each key placed, O(J (chunk + T/chunk)); O(W) more when a change reaches the window; O(J) row evaluations otherwise | a pass over the table or its order; a copy of the order |
-| A keyed turn of an ordered table, per `ordered_view_where` | Per key written or placed: a call of `keep` and, if placed, a removal and a binary search of the table's order, O((chunk + T/chunk) log T); O(W) more when a change reaches the window | a pass over the table; a sort |
+| A keyed turn of an ordered table, per `ordered_view_where` | Per key written or placed: a call of `keep` and, if placed, a removal and an insertion beside a neighbour in the table's order, or a binary search of that order if the view holds neither neighbour, O((chunk + T/chunk) log T); O(W) more when a change reaches the window | a pass over the table; a sort |
 | Mount, scroll, rewrite or miss writes of an `ordered_view` | O(W + T/chunk) | O(T) |
 | Change an `ordered_view_where`'s query, rewrite its table, mount it | O(T) with `keep`, in order, no sort | — |
 | Change a table view's window | O(old window + new window), plus the chunk count to find the position | touching the ordered keys or the table |
