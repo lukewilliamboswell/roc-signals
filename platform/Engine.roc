@@ -352,9 +352,10 @@ Engine := [].{
 	RangeKeys(t, k) : SharedEngine.RangeKeys(t, k)
 
 	## `view_ranges({ event, order, read, on_keys })` turns positions in a
-	## view into its rows' keys. A list that draws a small window can let the
-	## user select a range far outside it: the page then knows where the range
-	## starts and ends, and only the view knows whose rows those are.
+	## view into its rows' keys. A list that draws a small window can offer to
+	## copy or print a range far outside it: the page then knows where the range
+	## starts and ends, and only the view knows whose rows those are. To let the
+	## user select rows, use [row_gestures].
 	##
 	## ```
 	## Engine.table_view(
@@ -365,11 +366,11 @@ Engine := [].{
 	##         window,
 	##         ranges: Ranged(
 	##             Engine.view_ranges({
-	##                 event: "select-range",
+	##                 event: "copy-range",
 	##                 order: "data-order",
 	##                 read: |text| Range.read(text),
 	##                 on_keys: Engine.handle(|found| match found {
-	##                     Ok(ranges) => [picked.set(ranges.map(|{ keys, .. }| keys).join())]
+	##                     Ok(ranges) => [copied.set(ranges.map(|{ keys, .. }| keys).join())]
 	##                     Err(OrderChanged) => []
 	##                 }),
 	##             }),

@@ -154,9 +154,10 @@ as well, or the two overwrite each other. A spec reads it with
 
 ### Which rows are at these positions? {#ranges}
 
-A list that draws a small window can let the user select rows far outside
-it: hold Shift and scroll, or drag past the end. The control then knows the
-first and last positions, and only the view knows whose rows those are. Do not
+A list that draws a small window can offer to copy or print a range of rows
+far outside it. The control then knows the first and last positions, and only
+the view knows whose rows those are. To let the user select rows, use
+[`row_gestures`](#row-gestures). Do not
 filter and sort the table again to find out. With `ranges:
 Ranged(Engine.view_ranges({ event, order, read, on_keys }))` beside its
 `window`, the view answers with their keys:
@@ -167,8 +168,8 @@ Ranged(Engine.view_ranges({ event, order, read, on_keys }))` beside its
 - `order` is an attribute that the view sets on the parent to a number that
   names its present order. The control sends it back with the positions.
 - `read` turns the event's text into that number and the windows to read. Each
-  window has a `tag` of your own, such as whether to add its rows to the
-  selection or take them away.
+  window has a `tag` of your own, such as whether to copy its rows or print
+  them.
 - `on_keys` is the handler. It gets `Ok` with the keys at each window, or
   `Err(OrderChanged)`.
 
@@ -176,7 +177,7 @@ The keys are those of the rows the view would draw there, with ties in the
 same places. If a row has entered, left or moved since the control read the
 number, or the query has changed, the positions mean other rows. The handler
 then gets `OrderChanged` and no keys, so it never acts on the wrong rows;
-leave the selection as it was, and let the user choose again. Edits that
+let the user choose again. Edits that
 leave every row in its place keep the number, and so does scrolling.
 
 A read costs the keys it returns and a pass over the blocks of about a
