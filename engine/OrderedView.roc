@@ -388,14 +388,21 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 }
 
 ## Insert `key` where the table has it. The other keys are in the table's
-## order. If the table's key just before it is among them, as it is for rows that
-## move together, `key` goes behind that one. Only otherwise is the place searched,
-## which compares the places of two keys at every step.
+## order.
 placed_in : PosSeq(k), OrderedTable(k, v), k -> PosSeq(k) where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-placed_in = |seq, table, key| match table.neighbours(key) {
-	Ok({ before: Err(First), .. }) => seq.insert(key, First)
-	Ok({ before: Ok(above), .. }) if seq.contains(above) => seq.insert(key, After(above))
-	_ => seq.insert_by(key, |other| OrderedTableCore.compare_order(table, other, key) == Before)
+placed_in = |seq, table, key| match beside(seq, table, key) {
+	Found(place) => seq.insert(key, place)
+	Unknown => seq.insert_by(key, |other| OrderedTableCore.compare_order(table, other, key) == Before)
+}
+
+## Where `key` goes, if the table's key just before it is in the sequence, as it
+## is for rows that move together. Otherwise the place has to be searched, which
+## looks up the places of two keys at every step.
+beside : PosSeq(k), OrderedTable(k, v), k -> [Found([First, Last, Before(k), After(k)]), Unknown] where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+beside = |seq, table, key| match table.neighbours(key) {
+	Ok({ before: Err(First), .. }) => Found(First)
+	Ok({ before: Ok(above), .. }) if seq.contains(above) => Found(After(above))
+	_ => Unknown
 }
 
 ## The key just before `key`, which the sequence holds.
@@ -508,4 +515,28 @@ upto = |n| {
 		$out = $out.append({ key, row: key })
 	}
 	$out
+}
+
+## Rows that move together are placed one behind the other, without a search,
+## wherever they go and whatever the view hides. Only the first can follow a
+## row that the view hides.
+expect {
+	hides = |key| key % 5 == 4
+	moved = [10.U64, 11, 12, 13]
+	start = OrderedTable.from_list((0.U64).until(40).fold([], |rows, key| rows.append({ key, row: key }))) ?? OrderedTable.empty({})
+	[(First, 0), (Last, 1), (Before(20), 1), (After(20), 0)].all(
+		|(place, searches)| {
+			table = match place {
+				First => moved.rev().fold(start, |held, key| held.move(key, First))
+				After(row) => moved.rev().fold(start, |held, key| held.move(key, After(row)))
+				_ => moved.fold(start, |held, key| held.move(key, place))
+			}
+			stays = PosSeq.from_list((0.U64).until(40).fold([], |keys, key| if (hides(key) or moved.contains(key)) keys else keys.append(key)), 8)
+			{ seq, unknown } = moved.fold(
+				{ seq: stays, unknown: 0 },
+				|{ seq: held, unknown: so_far }, key| { seq: placed_in(held, table, key), unknown: if (beside(held, table, key) == Unknown) so_far + 1 else so_far },
+			)
+			unknown == searches and seq.to_list() == table.fold([], |keys, key, _| if (hides(key)) keys else keys.append(key))
+		},
+	)
 }

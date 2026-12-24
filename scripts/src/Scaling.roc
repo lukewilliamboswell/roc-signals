@@ -312,6 +312,8 @@ Scaling := [].{
 			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "scroll", "mount"].map(|op| "ordered-turn ${op}"),
 			writes: 1,
 		},
+		# 64 rows that move together may cost what 16 single moves may.
+		{ subjects: ["ordered-turn where-move-many"], writes: 16 },
 	]
 
 	## The workload a `PerRow` bound is measured against: one pass over the
@@ -520,7 +522,7 @@ scaled = |words, at| {
 ## The ordered-turn gate's turns whose writes Roc 0.1.0's Boxy copies:
 ## every keyed write.
 ordered_turn_examples : List(Str)
-ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far"]
+ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "where-move-many"]
 
 keyed_turn : List(Str) -> List(Str)
 keyed_turn = |ops| ops.map(|op| "keyed-turn-scaling ${op}").concat(ops.map(|op| "keyed-turn ${op}"))
