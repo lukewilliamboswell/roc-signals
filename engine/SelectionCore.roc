@@ -198,9 +198,9 @@ SelectionCore := [].{
 		## for their keys.
 		only_kept : Picks(k), Table(k, v), { keep : (k, v -> Bool), selectable : (k, v -> Bool) } -> Picks(k)
 		only_kept = |{ version, from, wrote, few, ends, show, .. }, table, { keep, selectable }| {
-			serials = TableCore.fold_entries(table, List.with_capacity(table.len()), |out, key, { row, serial }| if (keep(key, row) and selectable(key, row)) out.append(serial) else out)
-			held = selected_in(table, SerialSet.none.add_all(serials))
-			if serials.len() > few_keys {
+			chosen = TableCore.fold_entries(table, List.with_capacity(table.len()), |out, key, { row, serial }| if (keep(key, row) and selectable(key, row)) out.append(serial) else out)
+			held = selected_in(table, SerialSet.none.add_all(chosen))
+			if chosen.len() > few_keys {
 				{ held, asks: End, version: version + 1, from, wrote: Many, few: Lots, ends, show }
 			} else {
 				keys = TableCore.fold_entries(table, [], |out, key, { row, .. }| if (keep(key, row) and selectable(key, row)) out.append(key) else out)
