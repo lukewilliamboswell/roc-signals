@@ -416,8 +416,8 @@ The platform's targets use `engine/main-fuzz.roc` for engine internals and
 
 A decision is a pure function from a reading to a list of writes, so a
 transition across cells is checked by a top-level `expect` with no engine
-and no browser: `store.after(writes)` applies the list as a turn applies
-it, the same-cell rule included, and `read(cell)` reads a cell of the
+and no browser: `store.after(writes)` applies the list in order, as a turn
+does, and `read(cell)` reads a cell of the
 result. A component's operations on its own type are tested the same way.
 This is the test that sees a transition that left out a reset or wrote the
 wrong cell of the right type; the settle check cannot, since it sees only

@@ -301,7 +301,7 @@ Core := [].{
 		set : Cell(st, a), a -> Write(st)
 		set = |c, value| {
 			put = c.put
-			{ first: c.cell, count: 1, kind: Replace, apply: |st| put(st, value) }
+			{ first: c.cell, count: 1, kind: Cells, apply: |st| put(st, value) }
 		}
 
 		## A [Write] that replaces the cell with `f` of it. `f` receives the
@@ -314,7 +314,7 @@ Core := [].{
 			# limitations: "Boxy copies a sparse write of a large value"). Until then
 			# the second holder also keeps a function right that uses its value twice.
 			m = c.modify
-			{ first: c.cell, count: 1, kind: Change, apply: |st| m(st, f) }
+			{ first: c.cell, count: 1, kind: Cells, apply: |st| m(st, f) }
 		}
 	}
 
@@ -325,27 +325,21 @@ Core := [].{
 	## cells it names as written. Make one with `Cell.set`, `Cell.update` or
 	## a group's reset (`Cells.with_reset`).
 	##
-	## `Replace` discards what the cells held; `Change` computes from it. A
-	## `Change` after another write of its cell sees that write's result. A
-	## decision must not throw away one of its own writes: a `Replace` of a
-	## cell an earlier write of the same list wrote is a contract error,
-	## unless that earlier write replaced a wider group of cells, which a
-	## write of one of them refines (`writes_cells`). A `Post` adds to an outbox,
-	## which nothing takes back, so no write can discard it.
-	Write(st) :: { first : U64, count : U64, kind : [Replace, Change, Post], apply : (st -> st) }
+	## Each write starts from what the ones before it left. An `update` of a cell
+	## that was written before computes from that, and a `set` or a reset replaces
+	## it. A `Post` adds to an outbox, which nothing takes back.
+	Write(st) :: { first : U64, count : U64, kind : [Cells, Post], apply : (st -> st) }
 
 	## A handler that writes the cells `decide` names for the event's payload:
 	## one pure function decides the whole transition. A cell it does not
-	## name is not written, and its readers are not woken. The handler is
-	## told the site that fired it, which the contract error of a replaced
-	## write names.
+	## name is not written, and its readers are not woken.
 	store_handler : (p -> List(Write(st))) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> StoreReach(ctx, st)]
 	store_handler = |decide| {
 		## The context's type, named so its method can be called.
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |e, p, site| store_writes(store_over, e, decide(p), Handler(site)) }
+		{ run: |e, p, _| store_writes(store_over, e, decide(p)) }
 	}
 
 	## As `store_handler`, where `decide` also receives `v`, read once when
@@ -360,9 +354,9 @@ Core := [].{
 		store_over = Ctx.store().over
 		read = v.read
 		{
-			run: |e, p, site| {
+			run: |e, p, _| {
 				writes = decide(read(e), p)
-				store_writes(store_over, e, writes, Handler(site))
+				store_writes(store_over, e, writes)
 			},
 		}
 	}
@@ -375,7 +369,7 @@ Core := [].{
 		## The context's type, named so its method can be called.
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |e, r, res, site| store_writes(store_over, e, decide(r, res), Reaction(site)), progress: NoUpdates }
+		{ run: |e, r, res, _| store_writes(store_over, e, decide(r, res)), progress: NoUpdates }
 	}
 
 	## As `store_reaction`, where `decide` also receives `v`, read once when
@@ -388,9 +382,9 @@ Core := [].{
 		store_over = Ctx.store().over
 		read = v.read
 		{
-			run: |e, r, res, site| {
+			run: |e, r, res, _| {
 				writes = decide(read(e), r, res)
-				store_writes(store_over, e, writes, Reaction(site))
+				store_writes(store_over, e, writes)
 			},
 			progress: NoUpdates,
 		}
@@ -454,7 +448,7 @@ Core := [].{
 			{
 				init: d.init,
 				count: d.count,
-				make: |base, get, modify| f(dm(base, get, modify), { first: base, count: n, kind: Replace, apply: |w| modify(w, restart) }),
+				make: |base, get, modify| f(dm(base, get, modify), { first: base, count: n, kind: Cells, apply: |w| modify(w, restart) }),
 				restart,
 				tables: d.tables,
 			}
@@ -842,7 +836,8 @@ Core := [].{
 		sending : Store(st, h), List(StoreSender(st)) -> Store(st, h)
 		sending = |{ init, cells: handles, tables, senders }, more| { init, cells: handles, tables, senders: senders.concat(more) }
 
-		## Apply one pure turn, validating the same-cell rule before any write.
+		## Apply one pure turn: the writes in order, each to what the ones before
+		## it left.
 		## Generated table modifiers begin recording once; the live root's
 		## end-of-turn lookup rearms only table cells in the exact write set.
 		## Unwritten tables retain their records. The generated descriptor index
@@ -851,7 +846,7 @@ Core := [].{
 		## keys before applying its function.
 		after : Store(st, h), List(Write(st)) -> Store(st, h)
 		after = |{ init, cells: handles, tables, senders }, writes| {
-			named = writes_cells(writes, After)
+			named = writes_cells(writes)
 			sent = clear_cells(init, tables, tables.outboxes)
 			{ st: next, wrote } = follow_tables(writes.fold(sent, |st, w| (w.apply)(st)), tables, named)
 			{ init: end_tables(next, tables, wrote), cells: handles, tables, senders }
@@ -2048,10 +2043,10 @@ Core := [].{
 		{ get: store_get, over: store_over } = Ctx.store()
 		read = query.read
 		{
-			run: |env, payload, site| {
+			run: |env, payload, _| {
 				st = Box.unbox(store_get(env))
 				keys = listed((selection.get)(st), (rows.get)(st), read(env))
-				store_writes(store_over, env, decide(keys.iter(), payload), Handler(site))
+				store_writes(store_over, env, decide(keys.iter(), payload))
 			},
 		}
 	}
@@ -2199,7 +2194,7 @@ Core := [].{
 	store_progress = |decide| {
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |env, a, transfer, site| store_writes(store_over, env, decide(a, transfer), Reaction(site)) }
+		{ run: |env, a, transfer, _| store_writes(store_over, env, decide(a, transfer)) }
 	}
 
 	## Apply a pure decision's writes for a non-final service frame and the original item.
@@ -2208,7 +2203,7 @@ Core := [].{
 	store_update = |decide| {
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |env, a, frame, site| store_writes(store_over, env, decide(a, frame), Reaction(site)) }
+		{ run: |env, a, frame, _| store_writes(store_over, env, decide(a, frame)) }
 	}
 
 	## Reduce a non-final service frame into local state. Reparented writes to
@@ -7430,66 +7425,36 @@ pair_first = |(a, _)| a
 pair_second : (a, b) -> b
 pair_second = |(_, b)| b
 
-## Who decided a list of writes: the handler or the reaction of the site at
-## a path, or a test through `Store.after`. The contract error of a
-## replaced write names it.
+## Where a handler runs: at the site with this path, or at the program's root.
 HandlerAt : [Site(List(U32)), ProgramIngress]
-
-Decider : [Handler(HandlerAt), Reaction(List(U32)), After]
 
 ## Apply a decision's writes to the store the context reaches (through
 ## `store_over`, its [StoreReach]'s `over`), in order, and report the cells
 ## they name: the set an event wrote is what its handler did, known only
 ## now. An empty list touches nothing and reports nothing, so no reader is
 ## woken.
-store_writes : (ctx, (st -> st) -> ctx), ctx, List(Core.Write(st)), Decider -> (ctx, Sig.Wrote)
-store_writes = |store_over, env, writes, by| {
+store_writes : (ctx, (st -> st) -> ctx), ctx, List(Core.Write(st)) -> (ctx, Sig.Wrote)
+store_writes = |store_over, env, writes| {
 	if writes.is_empty() {
 		(env, Sig.none)
 	} else {
-		cells = writes_cells(writes, by)
+		cells = writes_cells(writes)
 		(store_over(env, |st| writes.fold(st, |acc, w| (w.apply)(acc))), cells)
 	}
 }
 
-## The cells a decision's writes name. A write that replaces a cell an
-## earlier write of the same list wrote would discard that write, which no
-## decision means: it is a contract error naming who decided, the cell's
-## position in the store and the two writes. The one exception is the
-## write it refines: a reset of a group, then a write of one of the
-## group's cells ("start again, but with this"). A change after another
-## write of its cell is applied to that write's result.
-writes_cells : List(Core.Write(st)), Decider -> Sig.Wrote
-writes_cells = |writes, by| {
+## The cells a decision's writes name, and what they post. A cell that several
+## writes name was written once as far as its readers can tell.
+writes_cells : List(Core.Write(st)) -> Sig.Wrote
+writes_cells = |writes| {
 	var $cells = Sig.none
 	# `Sig.union` would copy the posts so far for each one more.
 	var $posts = []
-	var $i = 0.U64
 	for w in writes {
-		if w.kind == Replace {
-			var $j = 0.U64
-			while $j < $i {
-				earlier = writes.get($j) ?? crash "internal: a write before this one"
-				meets = earlier.first < w.first + w.count and w.first < earlier.first + earlier.count
-				refines = earlier.kind == Replace and earlier.count > w.count and earlier.first <= w.first and w.first + w.count <= earlier.first + earlier.count
-				if meets and !refines and earlier.kind != Post {
-					at = if (earlier.first > w.first) earlier.first else w.first
-					who = match by {
-						Handler(ProgramIngress) => "the decision at program root ingress"
-						Handler(Site(site)) => "the decision of the handler at site ${show_path(site)}"
-						Reaction(site) => "the decision of the reaction at site ${show_path(site)}"
-						After => "the writes given to Store.after"
-					}
-					crash "contract: ${who} wrote cell ${at.to_str()} of the store and then replaced it (write ${($i + 1).to_str()} of the list replaces what write ${($j + 1).to_str()} wrote), which would discard the earlier write; write the cell once, or make the later write an update of what the earlier one left"
-				}
-				$j = $j + 1
-			}
-		}
 		$cells = Sig.union($cells, Sig.cells_span(w.first, w.count))
 		if w.kind == Post {
 			$posts = $posts.append({ outbox: w.first, count: 1 })
 		}
-		$i = $i + 1
 	}
 	posts = $posts
 	{ ..$cells, posts }
@@ -13161,6 +13126,47 @@ expect {
 		later: Keyed(Dict.empty().insert(1, Was(12))),
 		ready: True,
 	}
+}
+
+## Each write of a list starts from what the ones before it left, whether they
+## set the cell, change it or start its group again. A table that was replaced
+## on the way is a whole rewrite, whose next writing turn has its own record.
+expect {
+	rows = |numbers| Table.from_list(numbers.map(|n| { key: n, row: n * 10 })) ?? Table.empty({})
+	placed = |numbers| OrderedTable.from_list(numbers.map(|n| { key: n, row: n * 10 })) ?? OrderedTable.empty({})
+	description = { items: Core.table(rows([1.U64, 2])), steps: Core.ordered_table_of(placed([1.U64, 2]), |table| table, |table| table), count: Core.cell(1.U64) }.Core.Cells.with_reset(|cells, reset| { cells, reset })
+	store = Core.store_of({}, description)
+	{ cells, reset } = store.cells()
+	set = |numbers, n| [cells.items.set(rows(numbers)), cells.steps.set(placed(numbers)), cells.count.set(n)]
+	add = |key| [cells.items.update(|table| table.put(key, 0)), cells.steps.update(|table| table.insert_at(key, 0, First)), cells.count.update(|n| n * 10 + key)]
+	sorted = |table| table.to_list().sort_with(|a, b| if (a.key < b.key) Before else if (a.key > b.key) After else Same).map(|{ key, .. }| key)
+	left = |writes| {
+		after = store.after(writes.join())
+		next = after.after([cells.items.update(|table| table.remove(1)), cells.steps.update(|table| table.remove(1))])
+		{
+			items: sorted(after.read(cells.items)),
+			steps: after.read(cells.steps).to_list().map(|{ key, .. }| key),
+			count: after.read(cells.count),
+			whole: after.read(cells.items).changes() == Rewritten and after.read(cells.steps).changes() == Rewritten,
+			next: next.read(cells.items).changes() == Keyed(Dict.empty().insert(1, Was(10))),
+		}
+	}
+	actual = [
+		[set([1, 5], 5), set([1, 6], 6)],
+		[add(3), set([1, 7], 7)],
+		[add(3), set([1, 7], 7), add(8)],
+		[add(3), [reset]],
+		[set([1, 5], 5), [reset], add(4)],
+		[[reset], set([1, 9], 9), [reset]],
+	].map(left)
+	actual == [
+		{ items: [1, 6], steps: [1, 6], count: 6, whole: True, next: True },
+		{ items: [1, 7], steps: [1, 7], count: 7, whole: True, next: True },
+		{ items: [1, 7, 8], steps: [8, 1, 7], count: 78, whole: True, next: True },
+		{ items: [1, 2], steps: [1, 2], count: 1, whole: True, next: True },
+		{ items: [1, 2, 4], steps: [4, 1, 2], count: 14, whole: True, next: True },
+		{ items: [1, 2], steps: [1, 2], count: 1, whole: True, next: True },
+	]
 }
 
 ## A pure turn writing one table leaves another table's last writing record

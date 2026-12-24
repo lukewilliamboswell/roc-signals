@@ -88,12 +88,12 @@ Engine := [].{
 	## it names. Each write's value comes from the one reading the decision
 	## was given, so the order of writes to different cells never matters.
 	##
-	## An `update` after another write of its cell sees that write's result,
-	## and a write after the reset of its group refines the reset ("start
-	## again, but with this"). Any other `set` or reset of a cell the same
-	## list already wrote would discard that write: it is a contract error
-	## that names the handler's or the reaction's site, the cell's position
-	## in the store and the two writes.
+	## Two writes of one cell are applied in order too. An `update` changes
+	## what the write before it left, and a write after the reset of its group
+	## refines the reset ("start again, but with this"). A `set` or a reset
+	## replaces what an earlier write left, without a word. So use `set` only
+	## for a value that doesn't come from the cell, and `update` for
+	## everything else.
 	Write(st) : SharedEngine.Write(st)
 
 	## `handle(decide)` is a handler that writes the cells `decide` names,

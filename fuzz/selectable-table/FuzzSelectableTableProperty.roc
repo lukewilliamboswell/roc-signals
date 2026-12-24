@@ -12,7 +12,8 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ## how many rows are selected. An event is up to six writes, in any order: rows
 ## put, taken out, taken out and put back, all edited, all replaced inside an
 ## `update`, by a `set` or by a reset, and keys selected, added, taken out or
-## cleared. Handlers joined with `also` make them, one each. A row whose number divides by four is a
+## cleared. One decision makes them, or, in every second event, handlers joined
+## with `also`, one each. A row whose number divides by four is a
 ## heading, which can't be selected. The view scrolls and hides between them.
 ##
 ## After every event:
@@ -243,13 +244,13 @@ page = |{}| {
 	plan = |divisor| { keep: keep(divisor), sort: |key, _| key }
 	in_table = table.selection.rows()
 	in_ordered = ordered.selection.rows()
-	# Each write is the decision of a handler of its own, so any may follow any.
 	write = |at| Engine.handle(|payload| decoded(payload).get(at).map_ok(writes_of) ?? [])
 	Engine.element(
 		"main",
 		[],
 		[
-			Engine.element("input", [Engine.test_id("control"), Engine.on("input", (1.U64).until(most_writes).fold(write(0), |handler, at| handler.also(write(at))))], []),
+			Engine.element("input", [Engine.test_id("one-decision"), Engine.on("input", Engine.handle(|payload| decoded(payload).map(writes_of).join()))], []),
+			Engine.element("input", [Engine.test_id("one-each"), Engine.on("input", (1.U64).until(most_writes).fold(write(0), |handler, at| handler.also(write(at))))], []),
 			label("table-count", table.selection),
 			label("ordered-count", ordered.selection),
 			Engine.selected_in(table, { query, plan }, |shown| kept_label("table-kept", shown)),
@@ -380,7 +381,7 @@ run = |events| {
 	for event in events {
 		payload = coded(event)
 		ops = decoded(payload)
-		control = named_node($dom, "control") ?? crash "selectable-table: the control is not drawn"
+		control = named_node($dom, if ($tally.turns % 2 == 0) "one-decision" else "one-each") ?? crash "selectable-table: the control is not drawn"
 		target = Dom.target($dom, control, "input", Bool.True) ?? crash "selectable-table: the control has no input handler"
 		evals_before = Core.evals($eng)
 		attrs_before = Core.work_counters($eng).get(3) ?? 0

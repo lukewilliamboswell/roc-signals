@@ -156,28 +156,6 @@ decide = |op| match op {
 	Hide => [cells.shown.set(False)]
 }
 
-## What a step writes: the tables, the query, the window or whether the views
-## show; and whether it sets that whole.
-written : Op -> { part : U64, whole : Bool }
-written = |op| match op {
-	Rewrite(_) => { part: 0, whole: True }
-	Query(_) => { part: 1, whole: True }
-	Scroll(_) => { part: 2, whole: True }
-	Show | Hide => { part: 3, whole: True }
-	_ => { part: 0, whole: False }
-}
-
-## The steps of a turn as lists that one decision may return: a step that sets
-## whole what its list has already written starts the next one.
-decisions : List(Op) -> List(List(Op))
-decisions = |turn| turn.fold(
-	[],
-	|lists_so_far, op| match lists_so_far {
-		[.. as earlier, now] if !(written(op).whole and now.any(|other| written(other).part == written(op).part)) => earlier.append(now.append(op))
-		_ => lists_so_far.append([op])
-	},
-)
-
 ## An asked event's text: the revision, then a start and a count a window.
 read_ask : Str -> Engine.AskedRanges(U64)
 read_ask = |text| {
@@ -214,21 +192,12 @@ ranges_of = |show| Ranged(
 row_view : (k -> Str) -> (Engine.Signal(Engine.ViewRow(ctx, k), k), Engine.State(Engine.ViewRow(ctx, k), Row) -> Elem(Engine.ViewRow(ctx, k)))
 row_view = |show| |key, row| Engine.element("li", [Engine.test_id_s(key.map(show))], [Engine.text_s(row.signal().map(|r| r.edits.to_str()))])
 
-## The handler of a turn: that of its first decision, and also of the next.
-stepping : List(List(List(Op))) -> Engine.HandlerOf(ctx, Str)
-	where [ctx.store : () -> Engine.Reach(ctx, _)]
-stepping = |turns| {
-	part = |at| Engine.handle(|payload| ((turns.get(U64.from_str(payload) ?? 0) ?? []).get(at) ?? []).map(decide).join())
-	most = turns.fold(1.U64, |found, turn| U64.max(found, turn.len()))
-	(1.U64).until(most).fold(part(0), |handler, at| handler.also(part(at)))
-}
-
 page : List(List(Op)) -> Elem(Engine.StoreRoot(_))
 page = |turns| Engine.element(
 	"main",
 	[],
 	[
-		Engine.element("input", [Engine.test_id("control"), Engine.on("input", stepping(turns.map(decisions)))], []),
+		Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(|payload| (turns.get(U64.from_str(payload) ?? 0) ?? []).map(decide).join()))], []),
 		Engine.element("p", [Engine.test_id("found"), Engine.attr_s("title", cells.found.signal())], []),
 		Engine.when(
 			cells.shown.signal(),

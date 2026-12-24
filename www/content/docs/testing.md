@@ -49,8 +49,9 @@ values as a turn applies it, and `read(cell)` reads a cell of the result.
 
 - Put a `##` comment before each `expect`: `roc test` prints it with a
   failure.
-- `after` enforces the same rule a turn does: a list that replaces a cell an
-  earlier write of the same list wrote fails the `expect`.
+- `after` applies the writes in order, as a turn does. If a list can write a cell
+  twice, for example once for each file, test it with two: a `set` where an
+  `update` belongs keeps only the last.
 - Chain `after` to set a scene: `store.after(first).after(second)`. A start
   that depends on the boot data is `store.with_initial(cell, value)`.
 - A table is read like any cell, and its rows with `get`:

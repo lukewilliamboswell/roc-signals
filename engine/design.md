@@ -1238,21 +1238,22 @@ State lives in three places, and each is written in its own way:
   writes nothing, wakes no one and runs no pass.
 - **Order inside a list.** Writes to different cells are each computed from
   the one reading, so their order cannot matter. Two writes to one cell are
-  applied in order: an `update` after another write of its cell sees that
-  write's result, and a write of one cell after the reset of its group
-  refines the reset ("start again, but with this"). Any other `set` or reset
-  over a cell the same list already wrote is a `contract` error: every value
-  in the list comes from one reading, so it could only throw the earlier
-  write away. The rule is per cell. Inside a table, the row operations of
-  one list apply in order, and the engine does not see a row replaced twice.
+  applied in order, and each starts from what the ones before it left: an
+  `update` computes from it, a `set` or a reset replaces it, and a write of one
+  cell after the reset of its group refines the reset ("start again, but with
+  this"). A `set` after another write of its cell therefore loses that write
+  without a word. The engine doesn't refuse it: whether a list holds two such
+  writes depends on the data, and stopping the app would lose more than the
+  write. An author avoids the loss with `update`, the write for every value
+  that comes from the cell. The row operations of one list on a table apply in
+  order too.
 - **`also` makes two handlers one event.** `first.also(second)` runs `first`
   and then `second` for the same event as one transition: `second` receives
   the environment `first` returned, and the event reports the union of what
   both wrote. `Reaction.also` is the same for one result. It is how a local
   write and a decision are one event: a menu that closes itself and records
-  the choice in a cell. The same-cell rule above covers one decision's list,
-  not a composition: a `set` composed after another handler's write of that
-  cell replaces it. A decision composed second takes its reading from the
+  the choice in a cell. The order is that of one list: a `set` composed after
+  another handler's write of that cell replaces it. A decision composed second takes its reading from the
   environment `first` returned:
   `draft.update(|_| "").also(Engine.handle_by(draft.signal(), ..))` reads the
   emptied draft. Writes compose: whatever `first` wrote, a local state or a
@@ -1272,8 +1273,8 @@ State lives in three places, and each is written in its own way:
   of the transition that leaves the page. The engine cannot know that a
   transition should have included it; a pure test of the transition can.
 - **A decision is tested as a function.** `store.after(writes)` applies a
-  list to the store's starting storage as a turn applies it, the same-cell
-  rule included, and `read(cell)` reads a cell of the result. A transition
+  list to the store's starting storage in order, as a turn
+  does, and `read(cell)` reads a cell of the result. A transition
   is checked by a top-level `expect` with no engine and no browser. Each
   `after` is one pure turn: a written table starts its record before its first
   modifier and retains the first earlier row per key for the list. The turn

@@ -3621,11 +3621,7 @@ dropped and the next job gets a fresh one, and the page is never poisoned.
 
 **Contract errors the engine raises:** duplicate key; switch value not in its
 cases; row template not a single element; two live references with one name;
-two handlers for one event on one element; a decision whose list
-replaces a cell an earlier write of the same list wrote (named by the site
-whose handler or reaction fired, the cell's position in the store and the
-two writes' places in the list, since the record builder hands the engine
-no field names); two rows of a plan with its own `compare` that compare `Same`; a table view's row read after its key left the table in
+two handlers for one event on one element; two rows of a plan with its own `compare` that compare `Same`; a table view's row read after its key left the table in
 the same event;
 a typed timeout of `Ms(0)`, an interval of zero milliseconds, or a timer or
 interval longer than 2,147,483,647 milliseconds;
@@ -4462,8 +4458,8 @@ loads; seeding storage in the same setup is a spec error in both runners.
 
 A decision is a pure function, so a transition is tested by a top-level
 `expect` with no engine and no browser: `store.after(writes)` applies a list
-to the store's starting storage as a turn applies it, the same-cell rule
-included, and `read(cell)` reads a cell of the result. Each `after` is one
+to the store's starting storage in order, as a turn does, and
+`read(cell)` reads a cell of the result. Each `after` is one
 pure turn. Generated modifiers start a written table's record before its
 first modifier, and retain its first earlier row per key across the list.
 The turn rearms exactly its written table cells; unrelated tables keep their
@@ -5200,8 +5196,8 @@ These are unresolved mechanism choices within the contracts above.
   and how an inverse taken from a table's changes reaches the cell that keeps
   a history, without a reading of the table that would copy it.
 - **Row writes that name their row.** Whether a write to a table should say
-  which row it writes, so that the same-cell rule can refuse a row replaced
-  twice in one decision's list. A table cell written only by row writes the
+  which row it writes, so that the engine can see a row replaced twice in
+  one decision's list. A table cell written only by row writes the
   engine applies (put, remove, load) cannot be handed a table from anywhere
   else, so the table's identity and the cell's guard, which tell the cell's
   own table from another, would go with that change. So would the table
