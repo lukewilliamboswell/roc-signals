@@ -1631,7 +1631,7 @@ Core := [].{
 						NoHandler => (env2, Sig.none)
 					}
 					MenuOf(keys) => match on_menu {
-						Runs({ run }) => run(env2, keys, at)
+						Runs(handler) => (holding(handler).run)(env2, keys, at)
 						NoHandler => (env2, Sig.none)
 					}
 					NoRow => (env2, Sig.none)
@@ -7393,8 +7393,9 @@ store_settle = |block, shelf, before, out, tx, ingress| match out {
 	_ => crash "internal: fire must hand the environment back"
 }
 
-## A handler of values that arrive in an event of the platform, such as a list of
-## dropped files, which holds each one while the app's function runs (`kept_until`).
+## A handler of values that nothing else holds, such as a list of dropped files or the
+## keys that a menu is for, which holds each one while the app's function runs
+## (`kept_until`).
 holding : Core.HandlerOf(ctx, p) -> Core.HandlerOf(ctx, p)
 holding = |{ run }| {
 	run: |env, payload, site| {
