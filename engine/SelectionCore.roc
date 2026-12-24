@@ -29,6 +29,10 @@ SelectionCore := [].{
 		## Whether the row with this serial is selected.
 		contains : Selected, U64 -> Bool
 		contains = |{ set, .. }, serial| set.contains(serial)
+
+		## Whether two selections of one table select the same rows.
+		is_same : Selected, Selected -> Bool
+		is_same = |a, b| a.id == b.id and a.epoch == b.epoch and a.set.is_same(b.set)
 	}
 
 	## What a decision asks of a selection, by keys: only these rows, these
@@ -185,6 +189,22 @@ SelectionCore := [].{
 				few: few_after(known, take, put),
 				ends,
 				show,
+			}
+		}
+
+		## Select every row that `keep` lets through and that can be selected,
+		## and no other, as `Select` does for their keys at the end of a turn.
+		## One pass over the table, and a second if only a few rows are left,
+		## for their keys.
+		only_kept : Picks(k), Table(k, v), { keep : (k, v -> Bool), selectable : (k, v -> Bool) } -> Picks(k)
+		only_kept = |{ version, from, wrote, few, ends, show, .. }, table, { keep, selectable }| {
+			serials = TableCore.fold_entries(table, List.with_capacity(table.len()), |out, key, { row, serial }| if (keep(key, row) and selectable(key, row)) out.append(serial) else out)
+			held = selected_in(table, SerialSet.none.add_all(serials))
+			if serials.len() > few_keys {
+				{ held, asks: End, version: version + 1, from, wrote: Many, few: Lots, ends, show }
+			} else {
+				keys = TableCore.fold_entries(table, [], |out, key, { row, .. }| if (keep(key, row) and selectable(key, row)) out.append(key) else out)
+				{ held, asks: End, version: version + 1, from, wrote: also(both(wrote, named(few)), keys), few: Few(keys), ends, show }
 			}
 		}
 

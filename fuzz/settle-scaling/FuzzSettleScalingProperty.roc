@@ -33,8 +33,8 @@ import engine.View
 ##   sorted and in an ordered list. `ClickIn` takes one row out. They cost
 ##   the same however long the range is.
 ## - `SelectAll` selects every row where one was, and then a reader that draws
-##   40 rows asks which keys changed. It may make a list of the keys and one of
-##   their serials, and nothing else in proportion to the rows.
+##   40 rows asks which keys changed. It may make one list of the serials, and
+##   nothing else in proportion to the rows.
 ## - `DragOver` drags over the last `changed` rows, the first of which is a
 ##   heading. It costs in proportion to those rows, however long the list is.
 ## - `Answers` and `AnswersAll` are `changed` answers that share a turn, each
@@ -238,7 +238,7 @@ bound = |{ op, count, changed }| match op {
 	Remove | Return | Update | Head | Range | Apart => { bytes: changed * 64 + count // 64 + 2048, allocs: 24 }
 	Counted => { bytes: changed * 128 + 2048, allocs: 24 }
 	StepOn | StepBack | StepPlaced | ClickIn => { bytes: count // 32 + 6144, allocs: 80 }
-	SelectAll => { bytes: count * 16 + count // 4 + 6144, allocs: count // 2048 + 80 }
+	SelectAll => { bytes: count * 8 + count // 4 + 6144, allocs: count // 2048 + 80 }
 	DragOver => { bytes: changed * 32 + count // 32 + 6144, allocs: changed // 2048 + 80 }
 	Listed => { bytes: changed * 128 + 2048, allocs: 24 }
 	ListedOrdered => { bytes: changed * 128 + count + 2048, allocs: count // 128 + 24 }

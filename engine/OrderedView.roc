@@ -133,6 +133,13 @@ OrderedView(k, v) :: {
 		Kept({ seq, .. }) => seq.keys_at(windows)
 	}
 
+	## Which rows of the table the view shows, in some window or other.
+	keep_of : OrderedView(k, v) -> (k, v -> Bool)
+	keep_of = |view| match view.filter {
+		Every => |_, _| True
+		Kept({ keep, .. }) => keep
+	}
+
 	## The window.
 	window_of : OrderedView(k, v) -> { start : U64, count : U64 }
 	window_of = |view| view.window

@@ -58,12 +58,16 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 		{ picks: after.with_ends(NoEnds), place: NoPlace, opens: NoRow }
 	}
 	Everything => {
-		keys = keys_at(list_, [{ start: 0, count: length(list_) }]).first() ?? []
-		before = picks.selected().len()
-		after = done(picks.ask(Select(keys)), list_, selectable)
-		# The same rows are selected if there are as many, and none is new.
-		same = after.selected().len() == before and done(picks.ask(Add(keys)), list_, selectable).selected().len() == before
-		kept = if (same) picks else after
+		table = rows_of(list_)
+		shown = length(list_)
+		# A pass over the table costs less than to look up a quarter of its rows.
+		after = if shown * 4 < table.len() {
+			keys = keys_at(list_, [{ start: 0, count: shown }]).first() ?? []
+			done(picks.ask(Select(keys)), list_, selectable)
+		} else {
+			picks.only_kept(table, { keep: keep_of(list_), selectable })
+		}
+		kept = if (after.selected().is_same(picks.selected())) picks else after
 		# A Shift-click still starts where it did, and a step moves the end.
 		ends = match picks.ends_of() {
 			Ends({ list: of, order: seen, version, clear, anchor, focus }) if of == where_.list => Ends({ list: of, order: seen, version, clear, anchor, focus: { ..focus, was: Beside(Last) } })
@@ -135,6 +139,13 @@ keys_at : Gestures.Listing(k, v, s), List({ start : U64, count : U64 }) -> List(
 keys_at = |list_, windows| match list_ {
 	Sorted(view, _) => view.keys_at(windows).keys
 	Placed(view, ordered) => view.keys_at(ordered, windows).keys
+}
+
+## Which rows of the table the list shows.
+keep_of : Gestures.Listing(k, v, s) -> (k, v -> Bool)
+keep_of = |list_| match list_ {
+	Sorted(view, _) => view.keep_of()
+	Placed(view, _) => view.keep_of()
 }
 
 place_of : Gestures.Listing(k, v, s), k -> Try(U64, [Missing])

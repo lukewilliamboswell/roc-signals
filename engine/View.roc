@@ -173,6 +173,10 @@ View(k, v, s) :: {
 	keys : View(k, v, s) -> List(k)
 	keys = |view| view.seq.to_list().map(|e| e.key)
 
+	## Which rows of the table the view shows, in some window or other.
+	keep_of : View(k, v, s) -> (k, v -> Bool)
+	keep_of = |view| view.query.keep
+
 	## The window: the position of its first row and how many rows it holds.
 	window_of : View(k, v, s) -> { start : U64, count : U64 }
 	window_of = |view| view.window
