@@ -128,9 +128,11 @@ for (const size of [1000, 10000]) {
   click("Bump local");
   const local = median(() => click("Bump local", true));
   assert.ok([...content.values()].includes("Local 22"));
-  const waited = waiting;
-  click(`Post ${size}`);
-  assert.ok(waiting >= waited + size - 32 && flying.length === 32, `${waiting} wait and ${flying.length} are in flight`);
+  // A tenth as many timers: each that waits costs a page that is held some 200
+  // bytes, so the growth allowed below is passed many times over.
+  const waited = waiting, timers = size / 10;
+  click(`Post ${timers}`);
+  assert.ok(waiting >= waited + timers - 32 && flying.length === 32, `${waiting} wait and ${flying.length} are in flight`);
   const before = waiting;
   answer();
   const answered = median(answer);

@@ -1191,8 +1191,8 @@ growth or scaling.
 (`--opt=size`) Wasm build of `tests/apps/write-scaling`. After setup and one
 warm-up, it compares the bytes requested by a keyed write of a table, a write
 of one element of a list in a store cell and of one in local state, and a
-small write, at two sizes. It also answers timers of a post that leaves 1,000
-or 10,000 of them waiting for a slot, through the entry of the platform that a
+small write, at two sizes. It also answers timers of a post that leaves 100
+or 1,000 of them waiting for a slot, through the entry of the platform that a
 page's answers take. Allocation count alone misses a growing copy made
 by one allocation. The script is told each build's lowering, `specialized`
 when the compiler profile builds the fixture with `--specialize=yes` and
