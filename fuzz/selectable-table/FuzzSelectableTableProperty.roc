@@ -9,10 +9,10 @@ import engine.Engine exposing [Elem, OrderedTable, Table]
 ##
 ## The page draws the same rows twice, from a table and from an ordered
 ## table, each through a window. Two labels stand before the lists and show
-## how many rows are selected. An event is up to six writes, all in one
-## decision: rows put, taken out, taken out and put back, all edited, all
-## replaced inside an `update`, by a `set` or by a reset, and keys selected,
-## added, taken out or cleared. A row whose number divides by four is a
+## how many rows are selected. An event is up to six writes, in any order: rows
+## put, taken out, taken out and put back, all edited, all replaced inside an
+## `update`, by a `set` or by a reset, and keys selected, added, taken out or
+## cleared. Handlers joined with `also` make them, one each. A row whose number divides by four is a
 ## heading, which can't be selected. The view scrolls and hides between them.
 ##
 ## After every event:
@@ -77,8 +77,7 @@ cells : {
 }
 cells = store.cells()
 
-## One write of an event. `Set` and `Reset` come first in an event, because
-## they would discard an earlier write.
+## One write of an event.
 Op : [Reset, Set(List(Row)), Put(Row), Drop(U64), Back(Row), EditAll, ReplaceAll(List(Row)), Select(List(U64)), Add(List(U64)), Remove(List(U64)), Clear, Scroll(U64), Search(U64), Show, Hide]
 
 ## Up to three rows with different keys.
@@ -129,47 +128,6 @@ writes_of = |op| {
 		Show => [cells.shown.set(True)]
 		Hide => [cells.shown.set(False)]
 	}
-}
-
-## The writes of an event in the order a decision may make them: a reset, then
-## a `set`, then the rest, and only the first of those that set the same cell.
-sound : List(Op) -> List(Op)
-sound = |ops| {
-	first = |is| ops.keep_if(is).take_first(1)
-	first(|op| op == Reset)
-		.concat(
-			first(
-				|op| match op {
-					Set(_) => True
-					_ => False
-				},
-			),
-		)
-		.concat(
-			first(
-				|op| match op {
-					Scroll(_) => True
-					_ => False
-				},
-			),
-		)
-		.concat(
-			first(
-				|op| match op {
-					Search(_) => True
-					_ => False
-				},
-			),
-		)
-		.concat(first(|op| op == Show or op == Hide))
-		.concat(
-			ops.keep_if(
-				|op| match op {
-					Reset | Set(_) | Scroll(_) | Search(_) | Show | Hide => False
-					_ => True
-				},
-			),
-		)
 }
 
 ## Rows in the order they were placed, and the selected keys. `asked` waits
@@ -285,11 +243,13 @@ page = |{}| {
 	plan = |divisor| { keep: keep(divisor), sort: |key, _| key }
 	in_table = table.selection.rows()
 	in_ordered = ordered.selection.rows()
+	# Each write is the decision of a handler of its own, so any may follow any.
+	write = |at| Engine.handle(|payload| decoded(payload).get(at).map_ok(writes_of) ?? [])
 	Engine.element(
 		"main",
 		[],
 		[
-			Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(|payload| decoded(payload).map(writes_of).join()))], []),
+			Engine.element("input", [Engine.test_id("control"), Engine.on("input", (1.U64).until(most_writes).fold(write(0), |handler, at| handler.also(write(at))))], []),
 			label("table-count", table.selection),
 			label("ordered-count", ordered.selection),
 			Engine.selected_in(table, { query, plan }, |shown| kept_label("table-kept", shown)),
@@ -319,14 +279,16 @@ coded : Event -> Str
 coded = |event| Str.join_with(event.map(|{ kind, a, b }| Str.join_with([kind.to_str(), a.to_str(), b.to_str()], ",")), ";")
 
 decoded : Str -> List(Op)
-decoded = |payload| sound(
-	payload.split_on(";").keep_oks(
-		|part| match part.split_on(",").keep_oks(U64.from_str) {
-			[kind, a, b] => Ok(op_of({ kind: kind.to_u8_wrap(), a, b }))
-			_ => Err(Malformed)
-		},
-	),
+decoded = |payload| payload.split_on(";").keep_oks(
+	|part| match part.split_on(",").keep_oks(U64.from_str) {
+		[kind, a, b] => Ok(op_of({ kind: kind.to_u8_wrap(), a, b }))
+		_ => Err(Malformed)
+	},
 )
+
+## The most writes of an event.
+most_writes : U64
+most_writes = 6
 
 named_node : Dom.Model, Str -> Try(U64, [NotFound])
 named_node = |dom, name| Dom.by_attr(dom, "data-testid", name)
@@ -533,6 +495,8 @@ fuzz_target = Fuzz.target_with!({
 		ex("a-row-that-becomes-a-heading", [[select(1, 3)], [put(3, 4)], [put(3, 3)], [edit_all], [edit_all], [edit_all]]),
 		ex("a-key-that-comes-back-as-a-heading", [[select(1, 2)], [back(1, 4)], [back(1, 5)]]),
 		ex("tables-that-replace-it", [[select(1, 2)], [set(1, 1)], [select(1, 1)], [replace_all(1, 3)], [reset], [replace_all(1, 2), replace_all(1, 3)], [reset, set(1, 1), back(1, 2)]]),
+		ex("tables-set-after-other-writes", [[select(1, 2)], [drop(1), set(1, 1)], [select(1, 3), reset], [set(1, 3), set(1, 1)], [put(2, 5), reset, set(1, 2)], [set(1, 2), reset], [edit_all, set(1, 3), add(1), reset, drop(2)]]),
+		ex("other-cells-set-twice", [[scroll(2), scroll(1)], [search(1), search(0)], [hide, show], [show, hide], [hide, scroll(0), show]]),
 		ex("a-row-that-left-the-new-table", [[select(1, 3)], [set(1, 3), back(1, 3)], [reset, drop(1), put(1, 1)]]),
 		ex("a-row-that-left-before-the-new-table", [[select(1, 3)], [drop(1), replace_all(1, 3)], [add(1), replace_all(1, 3)]]),
 		ex("a-search", [[select(2, 3), add(6)], [search(1)], [add(5)], [search(2), drop(3)], [search(0)], [remove(6, 2)]]),
@@ -543,7 +507,7 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		seed: Fuzz.u64_in(0, 2_147_483_647),
 		length: Fuzz.u8,
-		events: Fuzz.list(Fuzz.list({ kind: Fuzz.u8, a: Fuzz.u64_in(0, key_space - 1), b: Fuzz.u64_in(0, key_space - 1) }.Fuzz, 6), 30),
+		events: Fuzz.list(Fuzz.list({ kind: Fuzz.u8, a: Fuzz.u64_in(0, key_space - 1), b: Fuzz.u64_in(0, key_space - 1) }.Fuzz, most_writes), 30),
 	}.Fuzz,
 	test!,
 	show: |{ events, seed, length }| Str.inspect(events.concat(walk(seed, length.to_u64())).map(|event| decoded(coded(event)))),

@@ -101,20 +101,8 @@ op_of = |a, b, c| {
 	}
 }
 
-## What a step writes: the tables, the query, the window or whether the views
-## show; and whether it sets that whole.
-written : Op -> { part : U64, whole : Bool }
-written = |op| match op {
-	Rewrite(_) => { part: 0, whole: True }
-	Query(_) => { part: 1, whole: True }
-	Scroll(_) => { part: 2, whole: True }
-	Show | Hide => { part: 3, whole: True }
-	_ => { part: 0, whole: False }
-}
-
 ## The turns of a session. A step whose first byte is 128 or more shares
-## its turn with the step after it, unless that one would set whole what the
-## turn has already written, which a decision may not do.
+## its turn with the step after it.
 turns_of : List(U8) -> List(List(Op))
 turns_of = |bytes| {
 	var $turns = []
@@ -122,13 +110,7 @@ turns_of = |bytes| {
 	var $i = 0.U64
 	while $i + 2 < bytes.len() {
 		first = bytes.get($i) ?? 0
-		op = op_of(first, bytes.get($i + 1) ?? 0, bytes.get($i + 2) ?? 0)
-		{ part, whole } = written(op)
-		if whole and $ops.any(|earlier| written(earlier).part == part) {
-			$turns = $turns.append($ops)
-			$ops = []
-		}
-		$ops = $ops.append(op)
+		$ops = $ops.append(op_of(first, bytes.get($i + 1) ?? 0, bytes.get($i + 2) ?? 0))
 		$i = $i + 3
 		if first < 128 {
 			$turns = $turns.append($ops)
@@ -174,6 +156,28 @@ decide = |op| match op {
 	Hide => [cells.shown.set(False)]
 }
 
+## What a step writes: the tables, the query, the window or whether the views
+## show; and whether it sets that whole.
+written : Op -> { part : U64, whole : Bool }
+written = |op| match op {
+	Rewrite(_) => { part: 0, whole: True }
+	Query(_) => { part: 1, whole: True }
+	Scroll(_) => { part: 2, whole: True }
+	Show | Hide => { part: 3, whole: True }
+	_ => { part: 0, whole: False }
+}
+
+## The steps of a turn as lists that one decision may return: a step that sets
+## whole what its list has already written starts the next one.
+decisions : List(Op) -> List(List(Op))
+decisions = |turn| turn.fold(
+	[],
+	|lists_so_far, op| match lists_so_far {
+		[.. as earlier, now] if !(written(op).whole and now.any(|other| written(other).part == written(op).part)) => earlier.append(now.append(op))
+		_ => lists_so_far.append([op])
+	},
+)
+
 ## An asked event's text: the revision, then a start and a count a window.
 read_ask : Str -> Engine.AskedRanges(U64)
 read_ask = |text| {
@@ -210,12 +214,21 @@ ranges_of = |show| Ranged(
 row_view : (k -> Str) -> (Engine.Signal(Engine.ViewRow(ctx, k), k), Engine.State(Engine.ViewRow(ctx, k), Row) -> Elem(Engine.ViewRow(ctx, k)))
 row_view = |show| |key, row| Engine.element("li", [Engine.test_id_s(key.map(show))], [Engine.text_s(row.signal().map(|r| r.edits.to_str()))])
 
+## The handler of a turn: that of its first decision, and also of the next.
+stepping : List(List(List(Op))) -> Engine.HandlerOf(ctx, Str)
+	where [ctx.store : () -> Engine.Reach(ctx, _)]
+stepping = |turns| {
+	part = |at| Engine.handle(|payload| ((turns.get(U64.from_str(payload) ?? 0) ?? []).get(at) ?? []).map(decide).join())
+	most = turns.fold(1.U64, |found, turn| U64.max(found, turn.len()))
+	(1.U64).until(most).fold(part(0), |handler, at| handler.also(part(at)))
+}
+
 page : List(List(Op)) -> Elem(Engine.StoreRoot(_))
 page = |turns| Engine.element(
 	"main",
 	[],
 	[
-		Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(|payload| (turns.get(U64.from_str(payload) ?? 0) ?? []).map(decide).join()))], []),
+		Engine.element("input", [Engine.test_id("control"), Engine.on("input", stepping(turns.map(decisions)))], []),
 		Engine.element("p", [Engine.test_id("found"), Engine.attr_s("title", cells.found.signal())], []),
 		Engine.when(
 			cells.shown.signal(),
@@ -509,6 +522,10 @@ fuzz_target = Fuzz.target_with!({
 		ex("two-writes-in-one-turn", [11, 15, 170, 128, 0, 1, 13, 1, 2, 140, 0, 1, 13, 2, 3, 133, 3, 0, 12, 0, 2, 135, 5, 12, 140, 0, 0, 13, 0, 4]),
 		# A query, a rewrite, a rewrite to the same rows, hidden, changed while hidden, shown.
 		ex("query-rewrite-and-remount", [11, 15, 255, 12, 0, 1, 11, 15, 255, 11, 15, 255, 15, 0, 0, 0, 3, 2, 9, 1, 0, 14, 0, 0, 15, 0, 0, 14, 0, 0, 12, 0, 2]),
+		# One turn each: rows, a rewrite, a move and another rewrite; the window
+		# twice; the query there and back; hidden and shown; a row, then the
+		# rows it left before, set again.
+		ex("cells-set-again-in-one-turn", [128, 1, 0, 139, 15, 255, 135, 3, 12, 11, 0, 31, 141, 1, 2, 13, 0, 3, 140, 0, 1, 12, 0, 0, 143, 0, 0, 14, 0, 0, 137, 2, 0, 11, 0, 31]),
 		# Keys 1 and 2; then 3 enters and leaves in one turn, and 1 leaves and
 		# comes back where it was, last, in another.
 		ex("a-key-that-comes-and-goes", [0, 2, 0, 0, 1, 1, 128, 3, 1, 9, 3, 0, 137, 1, 0, 0, 1, 1]),
@@ -516,6 +533,7 @@ fuzz_target = Fuzz.target_with!({
 		# All but the first and last place change, and no row changes both of
 		# its neighbours.
 		ex("two-moves-in-one-turn", [0, 10, 3, 0, 9, 3, 0, 3, 3, 0, 2, 3, 0, 1, 3, 135, 10, 9, 7, 1, 3]),
+		Fuzz.example({ name: "a-walk-with-short-turns", revision: "1", make: || { events: [], seed: 134628390, length: 200 } }),
 		Fuzz.example({ name: "a-walk-with-long-turns", revision: "1", make: || { events: [], seed: 134628389, length: 200 } }),
 		Fuzz.example({ name: "a-walk-with-longer-turns", revision: "1", make: || { events: [], seed: 1797684959, length: 200 } }),
 	],
