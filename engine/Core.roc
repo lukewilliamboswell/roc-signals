@@ -369,7 +369,7 @@ Core := [].{
 		## The context's type, named so its method can be called.
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |e, r, res, _| store_writes(store_over, e, decide(r, res)), progress: NoUpdates }
+		{ run: |e, r, res| store_writes(store_over, e, decide(r, res)), progress: NoUpdates }
 	}
 
 	## As `store_reaction`, where `decide` also receives `v`, read once when
@@ -382,7 +382,7 @@ Core := [].{
 		store_over = Ctx.store().over
 		read = v.read
 		{
-			run: |e, r, res, _| {
+			run: |e, r, res| {
 				writes = decide(read(e), r, res)
 				store_writes(store_over, e, writes)
 			},
@@ -554,7 +554,7 @@ Core := [].{
 		## A [Reaction] that posts what `items` answers for the value that a request
 		## was issued for and its result.
 		on_result : Outbox(ctx, a), (b, result -> List(a)) -> Reaction(ctx, b, result)
-		on_result = |box, items| { run: |env, value, res, _| post_all(box, env, items(value, res)), progress: NoUpdates }
+		on_result = |box, items| { run: |env, value, res| post_all(box, env, items(value, res)), progress: NoUpdates }
 
 		## Use an outbox from the enclosing context inside a layer nested in it.
 		lift : Outbox(ctx, a) -> Outbox(In(ctx, t), a)
@@ -1094,13 +1094,13 @@ Core := [].{
 		## counted (`skipped`).
 		on_result : State(ctx, s), (s, a, result -> s) -> Reaction(ctx, a, result)
 		on_result = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, a, r, _| (modify(e, |s| f(s, a, r)), Sig.written_by(wrote)), progress: NoUpdates }
+			{ run: |e, a, r| (modify(e, |s| f(s, a, r)), Sig.written_by(wrote)), progress: NoUpdates }
 		}
 
 		## Reduce a sampled transfer count into this state. Reparented writes to
 		## retired state are skipped in the same way as final-result writes.
 		on_progress : State(ctx, s), (s, a, Transfer -> s) -> ProgressReaction(ctx, a)
-		on_progress = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, transfer, _| (modify(env, |value| f(value, a, transfer)), Sig.written_by(wrote)) }
+		on_progress = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, transfer| (modify(env, |value| f(value, a, transfer)), Sig.written_by(wrote)) }
 
 		## A handler whose reducer receives its typed payload: text, received
 		## file handles, or another kind chosen by its attach function.
@@ -2180,13 +2180,13 @@ Core := [].{
 	Transfer : { direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }
 
 	## A progress decision, separate from a request’s final result reaction.
-	ProgressReaction(ctx, a) :: { run : (ctx, a, Transfer, List(U32) -> (ctx, Sig.Wrote)) }
+	ProgressReaction(ctx, a) :: { run : (ctx, a, Transfer -> (ctx, Sig.Wrote)) }
 
 	## Sampling interval requested by an application or platform; intervals below 16 ms use 16 ms.
 	ProgressProps := { every_ms : U32 ?? 100 }
 
 	## A platform reaction to non-final service frames, separate from a request's final result.
-	UpdateReaction(ctx, a) :: { run : (ctx, a, Services.Update, List(U32) -> (ctx, Sig.Wrote)) }
+	UpdateReaction(ctx, a) :: { run : (ctx, a, Services.Update -> (ctx, Sig.Wrote)) }
 
 	## Apply a pure decision’s writes for a sampled transfer count and the original item.
 	store_progress : (a, Transfer -> List(Write(st))) -> ProgressReaction(ctx, a)
@@ -2194,7 +2194,7 @@ Core := [].{
 	store_progress = |decide| {
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |env, a, transfer, _| store_writes(store_over, env, decide(a, transfer)) }
+		{ run: |env, a, transfer| store_writes(store_over, env, decide(a, transfer)) }
 	}
 
 	## Apply a pure decision's writes for a non-final service frame and the original item.
@@ -2203,13 +2203,13 @@ Core := [].{
 	store_update = |decide| {
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |env, a, frame, _| store_writes(store_over, env, decide(a, frame)) }
+		{ run: |env, a, frame| store_writes(store_over, env, decide(a, frame)) }
 	}
 
 	## Reduce a non-final service frame into local state. Reparented writes to
 	## retired state are skipped in the same way as final-result writes.
 	state_update : State(ctx, s), (s, a, Services.Update -> s) -> UpdateReaction(ctx, a)
-	state_update = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, frame, _| (modify(env, |value| f(value, a, frame)), Sig.written_by(wrote)) }
+	state_update = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, frame| (modify(env, |value| f(value, a, frame)), Sig.written_by(wrote)) }
 
 	## Ask all requests at this site that support non-final frames to deliver them
 	## at the requested sampling interval, using the original issued-for item.
@@ -2218,17 +2218,16 @@ Core := [].{
 
 	## What an effect site does with a result: what it writes, given the value
 	## the request was issued for and its typed result. Make one with `State.on_result`
-	## or `store_reaction`, or use `ignore`. Like a handler's, its `run` is
-	## also given the path of the site whose reaction it is, and returns the
-	## set it wrote.
-	Reaction(ctx, a, result) :: { run : (ctx, a, result, List(U32) -> (ctx, Sig.Wrote)), progress : UpdateHandler(ctx, a) }.{
+	## or `store_reaction`, or use `ignore`. Like a handler's, its `run` returns
+	## the set it wrote.
+	Reaction(ctx, a, result) :: { run : (ctx, a, result -> (ctx, Sig.Wrote)), progress : UpdateHandler(ctx, a) }.{
 
 		## Ask all requests at this site that support progress to sample it, using
 		## the original issued-for item and ordinary turn settlement.
 		with_progress : Reaction(ctx, a, result), ProgressProps, ProgressReaction(ctx, a) -> Reaction(ctx, a, result)
 		with_progress = |reaction, props, progress_reaction| {
 			run = progress_reaction.run
-			{ ..reaction, progress: Reporting({ every_ms: clamp_interval(props.every_ms), run: |env, a, frame, site| run(env, a, decode_transfer_frame(frame), site) }) }
+			{ ..reaction, progress: Reporting({ every_ms: clamp_interval(props.every_ms), run: |env, a, frame| run(env, a, decode_transfer_frame(frame)) }) }
 		}
 
 		## One reaction that runs `first` and then `second` on the same
@@ -2241,9 +2240,9 @@ Core := [].{
 			run_first = first.run
 			run_second = second.run
 			{
-				run: |e, a, r, site| {
-					(e1, w1) = run_first(e, a, r, site)
-					(e2, w2) = run_second(e1, a, r, site)
+				run: |e, a, r| {
+					(e1, w1) = run_first(e, a, r)
+					(e2, w2) = run_second(e1, a, r)
 					(e2, Sig.union(w1, w2))
 				},
 				progress: combine_updates(first.progress, second.progress),
@@ -2253,7 +2252,7 @@ Core := [].{
 
 	## A reaction that discards every result, for sites that only issue commands.
 	ignore : {} -> Reaction(ctx, a, result)
-	ignore = |_| { run: |e, _, _, _| (e, Sig.none), progress: NoUpdates }
+	ignore = |_| { run: |e, _, _| (e, Sig.none), progress: NoUpdates }
 
 	## `on_cleanup(name, v, plan)` runs `plan` on `v`, read in the scope's last
 	## environment, when the scope this site is mounted in is disposed, and issues
@@ -10895,14 +10894,14 @@ held_reaction : Core.Reaction(ctx, a, Try(output, error)) -> Core.Reaction(ctx, 
 held_reaction = |reaction| {
 	run = reaction.run
 	{
-		run: |env, held, result, site| {
+		run: |env, held, result| {
 			answer = (held.read)(result)
 			holder = [answer]
-			kept_until(holder, run(env, held.value, answer, site))
+			kept_until(holder, run(env, held.value, answer))
 		},
 		progress: match reaction.progress {
 			NoUpdates => NoUpdates
-			Reporting(report) => Reporting({ every_ms: report.every_ms, run: |env, held, frame, site| (report.run)(env, held.value, frame, site) })
+			Reporting(report) => Reporting({ every_ms: report.every_ms, run: |env, held, frame| (report.run)(env, held.value, frame) })
 		},
 	}
 }
@@ -11117,7 +11116,7 @@ EffectInput : [Final(Result, Bool), ServiceUpdate(Services.Frame)]
 ## An answer or a follow-up on its way to the site that waits for `id`.
 Arrived : { id : U64, input : EffectInput }
 
-UpdateHandler(ctx, a) : [NoUpdates, Reporting({ every_ms : U32, run : (ctx, a, Services.Update, List(U32) -> (ctx, Sig.Wrote)) })]
+UpdateHandler(ctx, a) : [NoUpdates, Reporting({ every_ms : U32, run : (ctx, a, Services.Update -> (ctx, Sig.Wrote)) })]
 
 is_progress : EffectInput -> Bool
 is_progress = |input| match input {
@@ -11151,9 +11150,9 @@ count_delivery = |tx, input| if (is_progress(input)) bump(tx, 47, 1) else fx_cou
 
 run_reaction : Core.Reaction(ctx, a, Result), ctx, a, EffectInput, List(U32) -> (ctx, Sig.Wrote)
 run_reaction = |reaction, env, a, input, site| match input {
-	Final(result, _) => (reaction.run)(env, a, result, site)
+	Final(result, _) => (reaction.run)(env, a, result)
 	ServiceUpdate(frame) => match reaction.progress {
-		Reporting(report) => (report.run)(env, a, frame, site)
+		Reporting(report) => (report.run)(env, a, frame)
 		NoUpdates => crash "contract: service update requires an update reaction at site ${show_path(site)}"
 	}
 }
@@ -11163,9 +11162,9 @@ combine_updates = |first, second| match (first, second) {
 	(NoUpdates, report) | (report, NoUpdates) => report
 	(Reporting(left), Reporting(right)) => Reporting({
 		every_ms: left.every_ms.min(right.every_ms),
-		run: |env, a, frame, site| {
-			(e1, w1) = (left.run)(env, a, frame, site)
-			(e2, w2) = (right.run)(e1, a, frame, site)
+		run: |env, a, frame| {
+			(e1, w1) = (left.run)(env, a, frame)
+			(e2, w2) = (right.run)(e1, a, frame)
 			(e2, Sig.union(w1, w2))
 		},
 	})
@@ -11903,18 +11902,18 @@ lifted_reaction : Core.Reaction(ctx, a, result) -> Core.Reaction(In(ctx, s), a, 
 lifted_reaction = |reaction| {
 	run = reaction.run
 	{
-		run: |env, a, res, site| {
+		run: |env, a, res| {
 			{ outer, value } = env
-			(after, wrote) = run(outer, a, res, site)
+			(after, wrote) = run(outer, a, res)
 			(In.{ outer: after, value }, wrote)
 		},
 		progress: match reaction.progress {
 			NoUpdates => NoUpdates
 			Reporting(report) => Reporting({
 				every_ms: report.every_ms,
-				run: |env, a, frame, site| {
+				run: |env, a, frame| {
 					{ outer, value } = env
-					(after, wrote) = (report.run)(outer, a, frame, site)
+					(after, wrote) = (report.run)(outer, a, frame)
 					(In.{ outer: after, value }, wrote)
 				},
 			})
@@ -12489,9 +12488,9 @@ resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
 					retired = |e| (e, Sig.one_layer(depth))
 					progress = match rc.update {
 						NoResourceUpdate => NoUpdates
-						FoldUpdate({ every_ms, .. }) => Reporting({ every_ms, run: |e, _, _, _| retired(e) })
+						FoldUpdate({ every_ms, .. }) => Reporting({ every_ms, run: |e, _, _| retired(e) })
 					}
-					react = { run: |e, _, _, _| retired(e), progress }
+					react = { run: |e, _, _| retired(e), progress }
 					path = rc.path
 					(mine, t1) = fx_dispose_by(
 						tx,
