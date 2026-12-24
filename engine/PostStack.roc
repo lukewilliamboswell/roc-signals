@@ -8,28 +8,32 @@
 ## of no more than that depth, and letting go of them never recurses deeper than
 ## twice that. A plain chain of posts would be let go of one inside the other,
 ## which overflows the stack when a turn makes many.
+## Most turns post once, and `One` holds that post without a tree.
 ## TODO: use a list once builds that are not specialized append to one in a
 ## store cell in place ("Boxy copies a sparse write of a large value" under
 ## "Compiler Limitations" in design.md).
-PostStack(a) :: [Empty, Tree(Box({ size : U64, root : Node(a), older : PostStack(a) }))].{
+PostStack(a) :: [Empty, One(a), Tree(Box({ size : U64, root : Node(a), older : PostStack(a) }))].{
 
+	## A stack without items.
 	empty : () -> PostStack(a)
 	empty = || Empty
 
+	## Whether the stack has no items. Costs the same at every size.
 	is_empty : PostStack(a) -> Bool
 	is_empty = |stack| match stack {
 		Empty => True
-		Tree(_) => False
+		One(_) | Tree(_) => False
 	}
 
-	## Put `item` in front. Costs one node, however many there are.
+	## Put `item` in front. Costs at most two nodes, however many there are.
 	push : PostStack(a), a -> PostStack(a)
 	push = |stack, item| match stack {
-		Empty => alone(item, Empty)
+		Empty => One(item)
+		One(first) => alone(item, alone(first, Empty))
 		Tree(nearest) => {
 			near = Box.unbox(nearest)
 			match near.older {
-				Empty => alone(item, stack)
+				Empty | One(_) => alone(item, stack)
 				Tree(next) => {
 					far = Box.unbox(next)
 					if near.size == far.size {
@@ -44,11 +48,11 @@ PostStack(a) :: [Empty, Tree(Box({ size : U64, root : Node(a), older : PostStack
 
 	## The items of the lists in a stack of them, the oldest list first.
 	joined : PostStack(List(b)) -> List(b)
-	joined = |stack| {
-		newest_first = lists_of(stack)
-		if newest_first.len() == 1 {
-			newest_first.first() ?? crash "internal: PostStack.joined: the only list"
-		} else {
+	joined = |stack| match stack {
+		Empty => []
+		One(items) => items
+		Tree(_) => {
+			newest_first = lists_of(stack)
 			var $out = []
 			var $at = newest_first.len()
 			while $at > 0 {
@@ -92,6 +96,10 @@ lists_of = |stack| {
 				}
 				$rest = older
 			}
+			One(item) => {
+				$out = $out.append(item)
+				$more = False
+			}
 			Empty => {
 				$more = False
 			}
@@ -104,6 +112,7 @@ lists_of = |stack| {
 sizes_of : PostStack(a) -> List(U64)
 sizes_of = |stack| match stack {
 	Empty => []
+	One(_) => [1]
 	Tree(boxed) => {
 		{ size, older, .. } = Box.unbox(boxed)
 		[size].concat(sizes_of(older))
