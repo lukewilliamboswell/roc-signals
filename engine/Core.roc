@@ -1576,13 +1576,18 @@ Core := [].{
 	## are asked for.
 	Chosen(k) : { count : U64, keys : ({} -> List(k)) }
 
+	## The rows that the user dragged, in the order of the list that they came
+	## from, and where they go: before a row that isn't one of them, or last.
+	Moved(k) : { keys : List(k), place : [First, Last, Before(k), After(k)] }
+
 	## The gestures of a list on the rows of a selectable table. `on_change`
 	## runs after a gesture that changed the selection, and can change it again
 	## in the same turn. `on_activate` gets the row that a gesture opens, and
-	## `on_menu` the rows that a menu is for.
-	row_gestures : Selectable(st, wrapped, k, v), { event : Str, order : Web.AttrName, answer : Web.AttrName, read : (Str -> { number : U64, order : U64, gesture : Gestures.Gesture }), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))], on_activate : [NoHandler, Runs(HandlerOf(ctx, k))], on_menu : [NoHandler, Runs(HandlerOf(ctx, List(k)))] } -> RowGestures(ctx, k, v)
+	## `on_menu` the rows that a menu is for. `on_move` gets the rows that the
+	## user dropped.
+	row_gestures : Selectable(st, wrapped, k, v), { event : Str, order : Web.AttrName, answer : Web.AttrName, read : (Str -> { number : U64, order : U64, gesture : Gestures.Gesture }), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))], on_activate : [NoHandler, Runs(HandlerOf(ctx, k))], on_menu : [NoHandler, Runs(HandlerOf(ctx, List(k)))], on_move : [NoHandler, Runs(HandlerOf(ctx, Moved(k)))] } -> RowGestures(ctx, k, v)
 		where [ctx.store : () -> StoreReach(ctx, st)]
-	row_gestures = |{ rows, selection, lets, keys_of, keeps }, { event: heard, order, answer, read, on_change, on_activate, on_menu }| {
+	row_gestures = |{ rows, selection, lets, keys_of, keeps }, { event: heard, order, answer, read, on_change, on_activate, on_menu, on_move }| {
 		## The context's type, named so its methods can be called.
 		Ctx : ctx
 		{ get: store_get, over: store_over } = Ctx.store()
@@ -1632,6 +1637,10 @@ Core := [].{
 					}
 					MenuOf(keys) => match on_menu {
 						Runs(handler) => (holding(handler).run)(env2, keys, at)
+						NoHandler => (env2, Sig.none)
+					}
+					Dropped(moved) => match on_move {
+						Runs(handler) => (holding(handler).run)(env2, moved, at)
 						NoHandler => (env2, Sig.none)
 					}
 					NoRow => (env2, Sig.none)

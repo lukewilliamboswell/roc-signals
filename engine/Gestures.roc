@@ -22,8 +22,9 @@ Gestures := [].{
 	## rows that can be selected, up if it is negative. A drag goes from the row
 	## that the user pressed to the one at the release. `Menu` asks for the menu
 	## of the row at a place. `Show` asks where the row is that `Activate(Focus)`
-	## opens.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Show, Menu(U64)]
+	## opens. `Lift` begins to drag rows, and `Drop` lets them go
+	## above a place.
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Show, Menu(U64), Lift(U64), Drop([At(U64), End])]
 
 	## A list on the page: a view of a table, sorted by the rows' values or in
 	## the table's own order. `s` is what the first sorts by.
@@ -34,14 +35,14 @@ Gestures := [].{
 	## does only in the same order.
 	fits : Gesture, { saw : U64, now : U64 } -> Bool
 	fits = |gesture, { saw, now }| match gesture {
-		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Drag(_) | Activate(At(_)) | Menu(_) => saw == now
-		Everything | Nothing | Step(_) | ToggleFocus | Activate(Focus) | Show => True
+		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Drag(_) | Activate(At(_)) | Menu(_) | Lift(_) | Drop(At(_)) => saw == now
+		Everything | Nothing | Step(_) | ToggleFocus | Activate(Focus) | Show | Drop(End) => True
 	}
 
 	## What a gesture did: the selection, the place of the focus if the
-	## gesture set one, and the row that it opens or the rows that its menu is
-	## for.
-	Done(k) : { picks : SelectionCore.Picks(k), place : [At(U64), NoPlace], opens : [Row(k), MenuOf(List(k)), NoRow] }
+	## gesture set one, and the row that it opens, the rows that its menu is
+	## for, or the rows that were dropped and where.
+	Done(k) : { picks : SelectionCore.Picks(k), place : [At(U64), NoPlace], opens : [Row(k), MenuOf(List(k)), Dropped({ keys : List(k), place : [First, Last, Before(k), After(k)] }), NoRow] }
 
 	## The selection after `gesture`, and the rest that it did. `list` names
 	## the view's site, `order` its order, and `saw` the order that the user
@@ -109,12 +110,25 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 	}
 	Show => { picks, place: opened_place(picks, where_, list_, selectable), opens: NoRow }
 	Menu(place) => {
-		opens = match row_at(place, picks, list_, selectable) {
-			Ok({ state: Selected, .. }) => MenuOf(chosen_keys(picks, list_))
-			Ok({ key, state: Free }) => MenuOf([key])
-			_ => NoRow
+		opens = match rows_at(place, picks, list_, selectable) {
+			[] => NoRow
+			keys => MenuOf(keys)
 		}
 		{ picks, place: NoPlace, opens }
+	}
+	Lift(place) => {
+		lifted = match rows_at(place, picks, list_, selectable) {
+			[] => NoRows
+			keys => Lifted({ list: where_.list, keys })
+		}
+		{ picks: picks.with_lifted(lifted), place: NoPlace, opens: NoRow }
+	}
+	Drop(gap) => {
+		opens = match picks.lifted_of() {
+			Lifted({ list, keys }) => dropped(keys, gap, if (list == where_.list) Same else Other, list_)
+			NoRows => NoRow
+		}
+		{ picks: picks.with_lifted(NoRows), place: NoPlace, opens }
 	}
 	Step({ by: 0, .. }) => { picks, place: NoPlace, opens: NoRow }
 	Step({ by, extend: True }) => grown(picks, by, where_, list_, selectable)
@@ -420,6 +434,71 @@ chosen_keys = |picks, list_| match places_of(picks, list_) {
 		}
 		$keys
 	}
+}
+
+## The keys that a gesture on the row at a place is for: those of the selected
+## rows that the list shows if the row is one of them, and otherwise that row
+## alone. None if the row can't be selected.
+rows_at : U64, SelectionCore.Picks(k), Gestures.Listing(k, v, s), (k, v -> Bool) -> List(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+rows_at = |place, picks, list_, selectable| match row_at(place, picks, list_, selectable) {
+	Ok({ state: Selected, .. }) => chosen_keys(picks, list_)
+	Ok({ key, state: Free }) => [key]
+	_ => []
+}
+
+## Where the lifted rows go that are still in the table: before the next row
+## from the gap down that isn't one of them, or last. Nothing is dropped if
+## they are there already, in the list that they came from. The cost is that
+## of the lifted rows, however long the list is.
+dropped : List(k), [At(U64), End], [Same, Other], Gestures.Listing(k, v, s) -> [Row(k), MenuOf(List(k)), Dropped({ keys : List(k), place : [First, Last, Before(k), After(k)] }), NoRow]
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+dropped = |lifted, gap, from, list_| {
+	table = rows_of(list_)
+	var $keys = List.with_capacity(lifted.len())
+	for key in lifted {
+		if table.contains(key) {
+			$keys = $keys.append(key)
+		}
+	}
+	keys = $keys
+	{ place, at } = next_staying(gap, Set.from_list(keys), list_)
+	if (keys.is_empty() or (from == Same and ends_at(at, keys, list_))) NoRow else Dropped({ keys, place })
+}
+
+## The first row from the gap down that isn't one of `lifted`, with its place.
+next_staying : [At(U64), End], Set(k), Gestures.Listing(k, v, s) -> { place : [First, Last, Before(k), After(k)], at : U64 }
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+next_staying = |gap, lifted, list_| {
+	total = length(list_)
+	var $at = match gap {
+		At(place) => U64.min(place, total)
+		End => total
+	}
+	var $place = Last
+	var $look = first_look
+	while $place == Last and $at < total {
+		for key in keys_at(list_, [{ start: $at, count: U64.min($look, total - $at) }]).first() ?? [] {
+			if $place == Last {
+				if lifted.contains(key) {
+					$at = $at + 1
+				} else {
+					$place = Before(key)
+				}
+			}
+		}
+		$look = U64.min($look * 2, last_look)
+	}
+	{ place: $place, at: $at }
+}
+
+## Whether the list shows these rows next to each other, in this order, with
+## the last of them just above a place.
+ends_at : U64, List(k), Gestures.Listing(k, v, s) -> Bool
+	where [k.is_eq : k, k -> Bool]
+ends_at = |at, keys, list_| {
+	count = keys.len()
+	count <= at and (keys_at(list_, [{ start: at - count, count }]).first() ?? []) == keys
 }
 
 ## Where the first or the last block of selected rows starts and ends.
@@ -839,5 +918,5 @@ extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, o
 	{ picks: next.with_ends(ends), place: At(place), opens: NoRow }
 }
 
-expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0)), Menu(0)].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
-expect [Everything, Nothing, Step({ by: 1, extend: False }), Activate(Focus), Show].all(|gesture| Gestures.fits(gesture, { saw: 1, now: 2 }))
+expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0)), Menu(0), Lift(0), Drop(At(0))].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
+expect [Everything, Nothing, Step({ by: 1, extend: False }), Activate(Focus), Show, Drop(End)].all(|gesture| Gestures.fits(gesture, { saw: 1, now: 2 }))

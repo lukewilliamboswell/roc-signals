@@ -25,7 +25,8 @@ import harness.EngineTurn
 ## and the range ends outside them. Here T is the table alone, so this case also
 ## holds in a build that is not specialized. `key-press-headings` is that with
 ## the range beside headings, half the table of them: the press before has read
-## them to find where the range ends, and this one doesn't again.
+## them to find where the range ends, and this one doesn't again. `lift-row` begins
+## to drag a row of a long list, and `drop-row` lets it go in the middle of it, where the app writes a text.
 ##
 ## The property measures each case at T = n and 4n: exactly 2 evaluations
 ## for a selection that moves (the row it leaves and the row it selects)
@@ -33,7 +34,7 @@ import harness.EngineTurn
 ## commands, no more retained and at most a fixed 64 more bytes requested.
 ## The workloads fit retired instructions over T from 1,536 to 12,288 rows
 ## drawn against `Constant`.
-Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled, KeyPressHeadings]
+Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled, KeyPressHeadings, LiftRow, DropRow]
 
 Input : { op : Op, rows : U64 }
 
@@ -46,6 +47,7 @@ store = Engine.store(
 		picked: Engine.table(Engine.Table.empty({})),
 		selected: Engine.cell(3.U64),
 		focus: Engine.cell(Selected(3.U64)),
+		dropped: Engine.cell(0.U64),
 	}.Engine.Cells,
 )
 
@@ -67,7 +69,7 @@ writes = |op| match op {
 	KeyedTable => [cells.picked.update(|table| table.insert(7, {}))]
 	SelectRow => [cells.items.selection.select([7])]
 	AddRow => [cells.items.selection.add([7])]
-	KeyPress | KeyPressScrolled | KeyPressHeadings => []
+	KeyPress | KeyPressScrolled | KeyPressHeadings | LiftRow | DropRow => []
 }
 
 program : Input -> Engine.Program(_)
@@ -85,31 +87,62 @@ program = |{ op, rows: n }| {
 			[
 				Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does(writes(op)))], []),
 				Engine.element("button", [Engine.test_id("half"), Engine.on("click", Engine.does([cells.items.selection.select(if (op == KeyPressHeadings) [n // 2] else (0.U64).until(n // 2).fold([], |acc, key| acc.append(key)))]))], []),
+				Engine.element("p", [Engine.attr_s("title", cells.dropped.signal().map(|count| count.to_str()))], []),
 				Engine.element(
 					"ul",
 					[Engine.test_id("list")],
 					[
 						Engine.table_view(
 							cells.items.rows,
-							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(if (op == KeyPressScrolled or op == KeyPressHeadings) { start: 0, count: 40 } else Engine.every_row), ranges: Selecting(Engine.row_gestures(cells.items, { event: "click", order: "data-order", answer: "data-answer", read: |_| { number: 1, order: 0, gesture: Step({ by: 1, extend: True }) } })) },
+							{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const(if (draws_all(op)) Engine.every_row else { start: 0, count: 40 }), ranges: Selecting(Engine.row_gestures(cells.items, { event: "click", order: "data-order", answer: "data-answer", read: |_| { number: 1, order: 0, gesture: if (op == DropRow) Drop(At(n // 2)) else Step({ by: 1, extend: True }) }, on_move: Runs(Engine.handle(|{ keys, .. }| [cells.dropped.set(keys.len())])) })) },
 							|_key, _row| Engine.element("li", [Engine.class_s(selected.select()), Engine.attr_s("data-focus", focused.select()), Engine.attr_s("data-picked", picked.select()), Engine.attr_s("data-row", in_rows.select().map(|is| if (is) "selected" else ""))], []),
 						),
 					],
 				),
-			],
+			].concat(if (is_drag(op)) [other_list] else []),
 		),
 	)
 }
 
+## The list that a row is dragged from.
+other_list = Engine.element(
+	"ul",
+	[Engine.test_id("other")],
+	[
+		Engine.table_view(
+			cells.items.rows,
+			{ query: Engine.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: Engine.const({ start: 0, count: 40 }), ranges: Selecting(Engine.row_gestures(cells.items, { event: "click", order: "data-order", answer: "data-answer", read: |_| { number: 1, order: 0, gesture: Lift(3) } })) },
+			|_, _| Engine.element("li", [], []),
+		),
+	],
+)
+
+is_drag : Op -> Bool
+is_drag = |op| op == LiftRow or op == DropRow
+
+draws_all : Op -> Bool
+draws_all = |op| match op {
+	KeyPressScrolled | KeyPressHeadings | LiftRow | DropRow => False
+	_ => True
+}
+
 is_press : Op -> Bool
 is_press = |op| match op {
-	KeyPress | KeyPressScrolled | KeyPressHeadings => True
+	KeyPress | KeyPressScrolled | KeyPressHeadings | LiftRow | DropRow => True
 	_ => False
 }
 
 ## A page of `n` rows, aimed at the measured turn.
 mounted : Op -> (U64 -> EngineTurn.Mounted(_))
-mounted = |op| |n| EngineTurn.mount(program({ op, rows: n }), if (is_press(op)) { before: ["half", "list"], aimed: "list" } else { before: [], aimed: "turn" })
+mounted = |op| |n| EngineTurn.mount(
+	program({ op, rows: n }),
+	match op {
+		KeyPress | KeyPressScrolled | KeyPressHeadings => { before: ["half", "list"], aimed: "list" }
+		LiftRow => { before: [], aimed: "other" }
+		DropRow => { before: ["other"], aimed: "list" }
+		_ => { before: [], aimed: "turn" }
+	},
+)
 
 name_of : Op -> Str
 name_of = |op| match op {
@@ -121,14 +154,16 @@ name_of = |op| match op {
 	KeyPress => "key-press"
 	KeyPressScrolled => "key-press-scrolled"
 	KeyPressHeadings => "key-press-headings"
+	LiftRow => "lift-row"
+	DropRow => "drop-row"
 }
 
 ## The rows a case's selection names.
 evaluations : Op -> U64
 evaluations = |op| match op {
 	Keyed | KeyedMaybe => 2
-	KeyedTable | SelectRow | AddRow | KeyPress => 1
-	KeyPressScrolled | KeyPressHeadings => 0
+	KeyedTable | SelectRow | AddRow | KeyPress | DropRow => 1
+	KeyPressScrolled | KeyPressHeadings | LiftRow => 0
 }
 
 test! : Input => Fuzz.Outcome
@@ -146,7 +181,7 @@ test! = |{ op, rows: n }| {
 }
 
 ops : List(Op)
-ops = [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled, KeyPressHeadings]
+ops = [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled, KeyPressHeadings, LiftRow, DropRow]
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-selection-scaling",

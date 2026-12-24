@@ -387,12 +387,14 @@ every row, drawn or not, so a range can end far outside the window. Give it
 | `Activate(Focus)` | Return | Opens the row that the user went to last |
 | `Show` | A key on a row that the page has not drawn | Answers the place of the row that `Activate(Focus)` opens, and changes nothing. The page can then draw the row before it handles the key |
 | `Menu(place)` | Secondary click | Asks for the menu of the row and changes nothing |
+| `Lift(place)` | A press that begins to move | Begins to drag the row, or every selected row that the query shows if it is one of them |
+| `Drop(At(place))`, `Drop(End)` | The release | Lets the rows go above the row at the place, or at the end of the list |
 
 A place counts from 0 in the view's order. Places mean other rows once the
 order has changed, so the page must send a gesture before it takes the
 next turn; a gesture that names a place in another order stops the app. `Step`,
-`ToggleFocus`, `Activate(Focus)` and `Show` name no place, and go on from the row itself wherever
-it is now. A row is known by its key: if the app sets the whole table again,
+`ToggleFocus`, `Activate(Focus)`, `Show` and `Drop(End)` name no place. All but the
+last go on from the row itself wherever it is now. A row is known by its key: if the app sets the whole table again,
 Down still goes on from the row with the same key. If that row is gone, it
 goes on from where the row was.
 
@@ -411,6 +413,22 @@ for. If the row is selected, those are the selected rows that the query shows, i
 their order, and otherwise that row alone. Nothing runs for a row that can't be
 selected. Keep the keys in a cell or a state while the menu is open, because the
 selection can change behind it.
+
+`on_move` runs for `Drop`, with the keys of the dragged rows in their order and the
+place where they go. That is `Before` the next row that the query shows, or `Last`,
+the end of the table, also behind rows that the query hides. The app moves them, as in
+`table.apply(keys.map(|key| Move(key, place)))`. `Move` is a write of an ordered table. A
+list sorted by a value can take rows from another list, and then `place` means nothing
+to it.
+
+The page sends nothing while the pointer moves, and nothing if the user gives the
+drag up. `on_move` doesn't run if the rows left the table, or if they are there
+already in the list that they come from.
+
+If two lists show one table, such as the columns of a board, send `Lift` to the list
+that the rows come from and `Drop` to the other. `Engine.table_number(table)` tells
+whether they do. The handler of the other list always runs. It must also write what its
+query reads, or the rows go back.
 
 A click or key press costs the same in a long list as in a short one. A range
 costs the rows it adds or takes out. The first Shift key press after the order

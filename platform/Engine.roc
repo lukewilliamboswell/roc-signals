@@ -300,7 +300,9 @@ Engine := [].{
 	## for Return the one that the user selected last. `Show` answers the place of
 	## that row and does no more, for a list that has to draw the row before it
 	## can answer a key. `Menu` asks for the menu of
-	## the row at a place, and changes nothing. A place counts from 0
+	## the row at a place, and changes nothing. `Lift` says that the user begins
+	## to drag the row at a place, and `Drop` where they let go: above the row at a
+	## place, or at the end of the list. A place counts from 0
 	## in the view's order, also outside the window.
 	Gesture : SharedEngine.Gesture
 
@@ -310,6 +312,13 @@ Engine := [].{
 
 	## The selection that a gesture leaves.
 	Chosen(k) : SharedEngine.Chosen(k)
+
+	## The rows that the user dragged ([row_gestures]), and where they go. `keys`
+	## are in the order of the list that they came from. `place` is `Before` the
+	## next row that the list shows, never one of `keys`, or `Last`, the end of the
+	## table, also behind rows that the query hides. It is never `First` or
+	## `After`, so a `Move` of each key to `place` keeps their order.
+	Moved(k) : SharedEngine.Moved(k)
 
 	## What a list does with gestures ([row_gestures]).
 	RowGesturesProps(ctx, k) : SharedEngine.RowGesturesProps(ctx, k)
@@ -339,11 +348,34 @@ Engine := [].{
 	## for a row that can't be selected. A menu on a few selected rows costs a
 	## lookup for each, and on more one pass over the view.
 	##
+	## `on_move` gets the rows that the user dragged, chosen at `Lift` as for a
+	## menu, once `Drop` says where. The page sends nothing while the pointer moves, and
+	## nothing for a drag that is given up. Rows that left the table meanwhile are
+	## not among them. It doesn't run if none is left, or if the rows are there
+	## already in the view that they came from. The writes are the app's. `Move` is
+	## one of an ordered table; a sorted view has no use for `place`:
+	##
+	## ```
+	## on_move: Runs(Engine.handle(|{ keys, place }| [steps.rows.update(|table| table.apply(keys.map(|key| Move(key, place))))]))
+	## ```
+	##
+	## Two views of one selectable table take each other's rows: `Lift` goes to
+	## the one and `Drop` to the other, whose `on_move` runs. [table_number] tells
+	## the page which lists those are. If their queries show different rows, that
+	## `on_move` must also write what the query reads, or the rows go back to the
+	## first list.
+	##
 	## The table must be the one that the view shows. If it is another, the
 	## page stops when it is built.
 	row_gestures : Selectable(st, tb, k, v), RowGesturesProps(ctx, k) -> RowGestures(ctx, k, v)
 		where [ctx.store : () -> Reach(ctx, st)]
 	row_gestures = SharedEngine.row_gestures
+
+	## A number for the table of a selection, the same for each list that shows
+	## it and another for every other table of the store. A page that drags rows
+	## between lists compares it.
+	table_number : Selectable(st, tb, k, v) -> U64
+	table_number = SharedEngine.table_number
 
 	## What a page asks of a view's order: the order it saw, as the view's
 	## `order` attribute names it, and the windows of it to read. `tag` says

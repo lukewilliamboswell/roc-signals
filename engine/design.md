@@ -622,7 +622,7 @@ table. `selectable_ordered_table` is the same for an ordered table.
     another event, so the two orders are always the same, and a page that
     breaks this would select other rows than the user clicked. `apply` gives
     no selection for such a gesture, so the site can't miss it. `Step`,
-    `ToggleFocus`, `Activate(Focus)` and `Show` name no place.
+    `ToggleFocus`, `Activate(Focus)`, `Show` and `Drop(End)` name no place.
   - *One table.* The site compares the cell of its rows with the one that the
     gestures select in when it is built. The types can't: two tables can hold
     the same types.
@@ -639,7 +639,18 @@ table. `selectable_ordered_table` is the same for an ordered table.
   - *A menu.* `Menu` answers the keys that a context menu is for, because only
     the site knows which row is at a place and which selected rows the query
     shows. It changes neither the selection nor the two ends.
-  - *The app's part.* `on_change`, `on_activate` and `on_menu` run after the
+  - *Dragged rows.* `Lift` puts the keys that a menu would get in the
+    selection's cell, where no reader sees them, with the site of the list. The
+    page can drop the view of the row that was pressed while the user scrolls to a
+    far place, so it can't name the rows at the end. `Drop` names a gap in the order
+    that its own list shows. The site turns it into `Before` the next row that isn't
+    dragged, or `Last`, because a dragged row moves away from its place. Two sites
+    that show one table share its selection, so `Drop` finds what `Lift` left at the
+    other. `on_move` doesn't run if every row has left, or if the rows stand there
+    already in the list that they came from. In another list they always go: its app
+    has to write what its query reads. A drag that is given up sends nothing, and its
+    keys stay until the next one.
+  - *The app's part.* `on_change`, `on_activate`, `on_menu` and `on_move` run after the
     selection is written and before readers refresh, in the same event.
 
 ### Tables and views
@@ -1884,7 +1895,7 @@ keys a turn wrote in a table.
 | Change an `ordered_view_where`'s query, rewrite its table, mount it | O(T) with `keep`, in order, no sort | — |
 | Change a table view's window | O(old window + new window), plus the chunk count to find the position | touching the ordered keys or the table |
 | Read the keys at windows of a view's order (`view_ranges`) | O(keys returned), plus one pass over the chunks of the order for windows in ascending order; one evaluation, of the page's handler | reading the table; evaluating, creating or moving a row; an array of the whole order |
-| A gesture on a view that selects rows (`row_gestures`) | O(keys selected or taken out), plus a lookup of each end of the range, O(log T), when the order changed; looking for the next row that can be selected reads the keys it passes over; `Everything` is O(T); `Activate(Focus)`, `Show`, `ToggleFocus` and a step from the last block read the keys up to the last selected row that the view shows, O(T) if it is far away or the query hides them all, when more than 16 keys are selected and the focus row is not selected or not shown; `Menu` on a selected row is a lookup of each selected key, or O(T) when more than 16 are | reading the range or the table, except the selected rows and the headings around the range at the first extending step after the order, the table or the selection was changed otherwise, or at a new end; evaluating a row that did not change |
+| A gesture on a view that selects rows (`row_gestures`) | O(keys selected or taken out), plus a lookup of each end of the range, O(log T), when the order changed; looking for the next row that can be selected reads the keys it passes over; `Everything` is O(T); `Activate(Focus)`, `Show`, `ToggleFocus` and a step from the last block read the keys up to the last selected row that the view shows, O(T) if it is far away or the query hides them all, when more than 16 keys are selected and the focus row is not selected or not shown; `Menu` on a selected row is a lookup of each selected key, or O(T) when more than 16 are; `Lift` is the same, and `Drop` reads the keys that were lifted and those that stand below the gap | reading the range or the table, except the selected rows and the headings around the range at the first extending step after the order, the table or the selection was changed otherwise, or at a new end; evaluating a row that did not change |
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |
