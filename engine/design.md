@@ -630,8 +630,11 @@ table. `selectable_ordered_table` is the same for an ordered table.
     number and the place of its row, and no other turn writes it. It is the
     order for the page to scroll there, so an order, a query or a write by
     the app can't move the list under the user.
-  - *The app's part.* `on_change` and `on_activate` run after the selection is
-    written and before readers refresh, in the same event.
+  - *A menu.* `Menu` answers the keys that a context menu is for, because only
+    the site knows which row is at a place and which selected rows the query
+    shows. It changes neither the selection nor the two ends.
+  - *The app's part.* `on_change`, `on_activate` and `on_menu` run after the
+    selection is written and before readers refresh, in the same event.
 
 ### Tables and views
 
@@ -1875,7 +1878,7 @@ keys a turn wrote in a table.
 | Change an `ordered_view_where`'s query, rewrite its table, mount it | O(T) with `keep`, in order, no sort | — |
 | Change a table view's window | O(old window + new window), plus the chunk count to find the position | touching the ordered keys or the table |
 | Read the keys at windows of a view's order (`view_ranges`) | O(keys returned), plus one pass over the chunks of the order for windows in ascending order; one evaluation, of the page's handler | reading the table; evaluating, creating or moving a row; an array of the whole order |
-| A gesture on a view that selects rows (`row_gestures`) | O(keys selected or taken out), plus a lookup of each end of the range, O(log T), when the order changed; looking for the next row that can be selected reads the keys it passes over; `Everything` is O(T); `Activate(Focus)`, `ToggleFocus` and a step from the last block read the keys up to the last selected row that the view shows, O(T) if it is far away or the query hides them all, when more than 16 keys are selected and the focus row is not selected or not shown | reading the range or the table, except the selected rows and the headings around the range at the first extending step after the order, the table or the selection was changed otherwise, or at a new end; evaluating a row that did not change |
+| A gesture on a view that selects rows (`row_gestures`) | O(keys selected or taken out), plus a lookup of each end of the range, O(log T), when the order changed; looking for the next row that can be selected reads the keys it passes over; `Everything` is O(T); `Activate(Focus)`, `ToggleFocus` and a step from the last block read the keys up to the last selected row that the view shows, O(T) if it is far away or the query hides them all, when more than 16 keys are selected and the focus row is not selected or not shown; `Menu` on a selected row is a lookup of each selected key, or O(T) when more than 16 are | reading the range or the table, except the selected rows and the headings around the range at the first extending step after the order, the table or the selection was changed otherwise, or at a new end; evaluating a row that did not change |
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |

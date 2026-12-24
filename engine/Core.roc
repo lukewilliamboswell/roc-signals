@@ -1577,10 +1577,11 @@ Core := [].{
 
 	## The gestures of a list on the rows of a selectable table. `on_change`
 	## runs after a gesture that changed the selection, and can change it again
-	## in the same turn. `on_activate` gets the row that a gesture opens.
-	row_gestures : Selectable(st, wrapped, k, v), { event : Str, order : Web.AttrName, answer : Web.AttrName, read : (Str -> { number : U64, order : U64, gesture : Gestures.Gesture }), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))], on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] } -> RowGestures(ctx, k, v)
+	## in the same turn. `on_activate` gets the row that a gesture opens, and
+	## `on_menu` the rows that a menu is for.
+	row_gestures : Selectable(st, wrapped, k, v), { event : Str, order : Web.AttrName, answer : Web.AttrName, read : (Str -> { number : U64, order : U64, gesture : Gestures.Gesture }), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))], on_activate : [NoHandler, Runs(HandlerOf(ctx, k))], on_menu : [NoHandler, Runs(HandlerOf(ctx, List(k)))] } -> RowGestures(ctx, k, v)
 		where [ctx.store : () -> StoreReach(ctx, st)]
-	row_gestures = |{ rows, selection, lets, keys_of, keeps }, { event: heard, order, answer, read, on_change, on_activate }| {
+	row_gestures = |{ rows, selection, lets, keys_of, keeps }, { event: heard, order, answer, read, on_change, on_activate, on_menu }| {
 		## The context's type, named so its methods can be called.
 		Ctx : ctx
 		{ get: store_get, over: store_over } = Ctx.store()
@@ -1622,9 +1623,16 @@ Core := [].{
 					}
 					_ => True
 				}
-				(env3, wrote3) = match (on_activate, opens) {
-					(Runs({ run }), Row(key)) => run(env2, key, at)
-					_ => (env2, Sig.none)
+				(env3, wrote3) = match opens {
+					Row(key) => match on_activate {
+						Runs({ run }) => run(env2, key, at)
+						NoHandler => (env2, Sig.none)
+					}
+					MenuOf(keys) => match on_menu {
+						Runs({ run }) => run(env2, keys, at)
+						NoHandler => (env2, Sig.none)
+					}
+					NoRow => (env2, Sig.none)
 				}
 				{ env: env3, wrote: Sig.union(wrote1, Sig.union(wrote2, wrote3)), place: if (kept) place else NoPlace }
 			},

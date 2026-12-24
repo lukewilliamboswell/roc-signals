@@ -20,8 +20,9 @@ Gestures := [].{
 
 	## What a list sends. The places are of the order it saw. `by` counts the
 	## rows that can be selected, up if it is negative. A drag goes from the row
-	## that the user pressed to the one at the release.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+	## that the user pressed to the one at the release. `Menu` asks for the menu
+	## of the row at a place.
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Menu(U64)]
 
 	## A list on the page: a view of a table, sorted by the rows' values or in
 	## the table's own order. `s` is what the first sorts by.
@@ -32,13 +33,14 @@ Gestures := [].{
 	## does only in the same order.
 	fits : Gesture, { saw : U64, now : U64 } -> Bool
 	fits = |gesture, { saw, now }| match gesture {
-		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Drag(_) | Activate(At(_)) => saw == now
+		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Drag(_) | Activate(At(_)) | Menu(_) => saw == now
 		Everything | Nothing | Step(_) | ToggleFocus | Activate(Focus) => True
 	}
 
 	## What a gesture did: the selection, the place of the focus if the
-	## gesture set one, and the row that it opens.
-	Done(k) : { picks : SelectionCore.Picks(k), place : [At(U64), NoPlace], opens : [Row(k), NoRow] }
+	## gesture set one, and the row that it opens or the rows that its menu is
+	## for.
+	Done(k) : { picks : SelectionCore.Picks(k), place : [At(U64), NoPlace], opens : [Row(k), MenuOf(List(k)), NoRow] }
 
 	## The selection after `gesture`, and the rest that it did. `list` names
 	## the view's site, `order` its order, and `saw` the order that the user
@@ -105,6 +107,14 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 			}
 		}
 		{ picks, place: NoPlace, opens: at_focus }
+	}
+	Menu(place) => {
+		opens = match row_at(place, picks, list_, selectable) {
+			Ok({ state: Selected, .. }) => MenuOf(chosen_keys(picks, list_))
+			Ok({ key, state: Free }) => MenuOf([key])
+			_ => NoRow
+		}
+		{ picks, place: NoPlace, opens }
 	}
 	Step({ by: 0, .. }) => { picks, place: NoPlace, opens: NoRow }
 	Step({ by, extend: True }) => grown(picks, by, where_, list_, selectable)
@@ -357,6 +367,35 @@ places_of = |picks, list_| match picks.few_of() {
 		Places($places)
 	}
 	Lots => Lots
+}
+
+## The keys of the selected rows that the list shows, in its order: a lookup
+## for each of a few, or else one pass over the list.
+chosen_keys : SelectionCore.Picks(k), Gestures.Listing(k, v, s) -> List(k)
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+chosen_keys = |picks, list_| match places_of(picks, list_) {
+	Places(places) => {
+		var $before = Err(None)
+		var $windows = List.with_capacity(places.len())
+		for place in places.sort_with(|a, b| a.order_relative_to(b)) {
+			# A key can stand there twice.
+			if $before != Ok(place) {
+				$windows = $windows.append({ start: place, count: 1 })
+				$before = Ok(place)
+			}
+		}
+		keys_at(list_, $windows).join()
+	}
+	Lots => {
+		table = rows_of(list_)
+		var $keys = []
+		for key in keys_at(list_, [{ start: 0, count: length(list_) }]).first() ?? [] {
+			if picks.holds(table, key) {
+				$keys = $keys.append(key)
+			}
+		}
+		$keys
+	}
 }
 
 ## Where the first or the last block of selected rows starts and ends.
@@ -776,5 +815,5 @@ extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, o
 	{ picks: next.with_ends(ends), place: At(place), opens: NoRow }
 }
 
-expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0))].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
+expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0)), Menu(0)].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
 expect [Everything, Nothing, Step({ by: 1, extend: False }), Activate(Focus)].all(|gesture| Gestures.fits(gesture, { saw: 1, now: 2 }))

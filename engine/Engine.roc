@@ -810,9 +810,10 @@ Engine := [].{
 	## `Step` moves by
 	## that many rows that can be selected, up if `by` is negative, and stops
 	## at the ends of the list. `Activate` opens a row: the one at a place, or
-	## for Return the one that the user selected last. A place counts from 0
+	## for Return the one that the user selected last. `Menu` asks for the menu of
+	## the row at a place, and changes nothing. A place counts from 0
 	## in the view's order, also outside the window.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Menu(U64)]
 
 	## A gesture as the page sends it: with a number, which comes back in the
 	## answer, and the order that it saw, as in [AskedRanges].
@@ -832,7 +833,7 @@ Engine := [].{
 	}
 
 	## What a list does with gestures ([row_gestures]).
-	RowGesturesProps(ctx, k) := { event : EventType, order : AttrName, answer : AttrName, read : (Str -> AskedGesture), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))] ?? NoHandler, on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] ?? NoHandler }
+	RowGesturesProps(ctx, k) := { event : EventType, order : AttrName, answer : AttrName, read : (Str -> AskedGesture), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))] ?? NoHandler, on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] ?? NoHandler, on_menu : [NoHandler, Runs(HandlerOf(ctx, List(k)))] ?? NoHandler }
 
 	## `row_gestures(contacts, { event, order, answer, read })` lets the user
 	## select the rows of a selectable table in a view of it. Give the view
@@ -853,7 +854,11 @@ Engine := [].{
 	##
 	## `on_change` runs when a gesture changed the selection, before the page
 	## sees it, so it can refuse rows by selecting others. `on_activate` gets
-	## the key of a row that the user opens.
+	## the key of a row that the user opens. `on_menu` gets the keys that a menu
+	## is for: the selected rows that the view shows, in its order, if the
+	## clicked row is one of them, and otherwise that row alone. It doesn't run
+	## for a row that can't be selected. A menu on a few selected rows costs a
+	## lookup for each, and on more one pass over the view.
 	##
 	## The table must be the one that the view shows. If it is another, the
 	## page stops when it is built.
@@ -871,7 +876,11 @@ Engine := [].{
 			NoHandler => NoHandler
 			Runs(handler) => Runs(HandlerCore.unwrap(handler))
 		}
-		{ g: Core.row_gestures({ rows: rows.c, selection: selection.c, lets: rules.lets, keys_of: rules.keys_of, keeps: rules.keeps }, { event: props.event.text(), order: props.order, answer: props.answer, read: props.read, on_change, on_activate }) }
+		on_menu = match props.on_menu {
+			NoHandler => NoHandler
+			Runs(handler) => Runs(HandlerCore.unwrap(handler))
+		}
+		{ g: Core.row_gestures({ rows: rows.c, selection: selection.c, lets: rules.lets, keys_of: rules.keys_of, keeps: rules.keeps }, { event: props.event.text(), order: props.order, answer: props.answer, read: props.read, on_change, on_activate, on_menu }) }
 	}
 
 	## What a page asks of a view's order: the order it saw, as the view's

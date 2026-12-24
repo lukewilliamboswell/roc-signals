@@ -380,6 +380,7 @@ every row, drawn or not, so a range can end far outside the window. Give it
 | `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows and no others, or none |
 | `Activate(At(place))` | Double-click | Selects the row and opens it |
 | `Activate(Focus)` | Return | Opens the row that the user went to last |
+| `Menu(place)` | Secondary click | Asks for the menu of the row and changes nothing |
 
 A place counts from 0 in the view's order. Places mean other rows once the
 order has changed, so the page must send a gesture before it takes the
@@ -399,10 +400,17 @@ them, and the page never shows ten:
 
 {{ sample(file="selection/main.roc", region="nine") }}
 
+`on_menu` runs for `Menu(place)`, with the keys of the rows that the menu is
+for. If the row is selected, those are the selected rows that the query shows, in
+their order, and otherwise that row alone. Nothing runs for a row that can't be
+selected. Keep the keys in a cell or a state while the menu is open, because the
+selection can change behind it.
+
 A click or key press costs the same in a long list as in a short one. A range
 costs the rows it adds or takes out. The first Shift key press after the order
 changed, or after the app selected rows itself, also reads the selected rows
-around it once. `keys_with_hidden()` passes over the table.
+around it once. `keys_with_hidden()` passes over the table, and so does a menu for
+more than a few selected rows.
 
 A selected row stays selected when the list is sorted or a search hides it.
 It leaves the selection when it leaves the table, or when `selectable` no

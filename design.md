@@ -5501,9 +5501,10 @@ AskedRanges(t) : { order : U64, windows : List({ tag : t, window : Window }) }
 RangeKeys(t, k) : { tag : t, keys : List(k) }
 row_gestures : Selectable(st, tb, k, v), RowGesturesProps(ctx, k) -> RowGestures(ctx, k, v)   # select the rows of a view by clicks and keys
 RowGesturesProps(ctx, k) := { event : EventType, order : AttrName, answer : AttrName, read : (Str -> AskedGesture),
-            on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))] ?? NoHandler, on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] ?? NoHandler }
+            on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))] ?? NoHandler, on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] ?? NoHandler,
+            on_menu : [NoHandler, Runs(HandlerOf(ctx, List(k)))] ?? NoHandler }
 AskedGesture : { number : U64, order : U64, gesture : Gesture }
-Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)])]
+Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Menu(U64)]
 Chosen.len_with_hidden : Chosen(k) -> U64
 Chosen.keys_with_hidden : Chosen(k) -> List(k)
 table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),

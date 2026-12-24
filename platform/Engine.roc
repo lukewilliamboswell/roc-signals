@@ -297,7 +297,8 @@ Engine := [].{
 	## `Step` moves by
 	## that many rows that can be selected, up if `by` is negative, and stops
 	## at the ends of the list. `Activate` opens a row: the one at a place, or
-	## for Return the one that the user selected last. A place counts from 0
+	## for Return the one that the user selected last. `Menu` asks for the menu of
+	## the row at a place, and changes nothing. A place counts from 0
 	## in the view's order, also outside the window.
 	Gesture : SharedEngine.Gesture
 
@@ -330,7 +331,11 @@ Engine := [].{
 	##
 	## `on_change` runs when a gesture changed the selection, before the page
 	## sees it, so it can refuse rows by selecting others. `on_activate` gets
-	## the key of a row that the user opens.
+	## the key of a row that the user opens. `on_menu` gets the keys that a menu
+	## is for: the selected rows that the view shows, in its order, if the
+	## clicked row is one of them, and otherwise that row alone. It doesn't run
+	## for a row that can't be selected. A menu on a few selected rows costs a
+	## lookup for each, and on more one pass over the view.
 	##
 	## The table must be the one that the view shows. If it is another, the
 	## page stops when it is built.
