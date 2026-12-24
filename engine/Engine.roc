@@ -825,10 +825,12 @@ Engine := [].{
 	## `Step` moves by
 	## that many rows that can be selected, up if `by` is negative, and stops
 	## at the ends of the list. `Activate` opens a row: the one at a place, or
-	## for Return the one that the user selected last. `Menu` asks for the menu of
+	## for Return the one that the user selected last. `Show` answers the place of
+	## that row and does no more, for a list that has to draw the row before it
+	## can answer a key. `Menu` asks for the menu of
 	## the row at a place, and changes nothing. A place counts from 0
 	## in the view's order, also outside the window.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Menu(U64)]
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Show, Menu(U64)]
 
 	## A gesture as the page sends it: with a number, which comes back in the
 	## answer, and the order that it saw, as in [AskedRanges].

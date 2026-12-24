@@ -297,7 +297,9 @@ Engine := [].{
 	## `Step` moves by
 	## that many rows that can be selected, up if `by` is negative, and stops
 	## at the ends of the list. `Activate` opens a row: the one at a place, or
-	## for Return the one that the user selected last. `Menu` asks for the menu of
+	## for Return the one that the user selected last. `Show` answers the place of
+	## that row and does no more, for a list that has to draw the row before it
+	## can answer a key. `Menu` asks for the menu of
 	## the row at a place, and changes nothing. A place counts from 0
 	## in the view's order, also outside the window.
 	Gesture : SharedEngine.Gesture

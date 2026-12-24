@@ -385,12 +385,13 @@ every row, drawn or not, so a range can end far outside the window. Give it
 | `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows and no others, or none |
 | `Activate(At(place))` | Double-click | Selects the row and opens it |
 | `Activate(Focus)` | Return | Opens the row that the user went to last |
+| `Show` | A key on a row that the page has not drawn | Answers the place of the row that `Activate(Focus)` opens, and changes nothing. The page can then draw the row before it handles the key |
 | `Menu(place)` | Secondary click | Asks for the menu of the row and changes nothing |
 
 A place counts from 0 in the view's order. Places mean other rows once the
 order has changed, so the page must send a gesture before it takes the
 next turn; a gesture that names a place in another order stops the app. `Step`,
-`ToggleFocus` and `Activate(Focus)` name no place, and go on from the row itself wherever
+`ToggleFocus`, `Activate(Focus)` and `Show` name no place, and go on from the row itself wherever
 it is now. A row is known by its key: if the app sets the whole table again,
 Down still goes on from the row with the same key. If that row is gone, it
 goes on from where the row was.

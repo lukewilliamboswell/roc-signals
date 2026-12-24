@@ -33,7 +33,7 @@ import star.Star
 Row : { name : U64, heading : Bool }
 
 ## A step takes a row by its key or, as `at`, by its place in the list.
-Op : [Gesture([Only, Toggle, ToggleAlone, ToggleFocus, Extend, Drag, Everything, Nothing]), Open([AtPlace, AtFocus, ItsMenu]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Refresh, SetAgain, Turn, Rename, Move, Query]
+Op : [Gesture([Only, Toggle, ToggleAlone, ToggleFocus, Extend, Drag, Everything, Nothing]), Open([AtPlace, AtFocus, ItsPlace, ItsMenu]), Step(I64, Bool), Choose([Select, Add, Remove]), Insert, Delete, Return, Refresh, SetAgain, Turn, Rename, Move, Query]
 
 Event : { kind : U8, a : U64, b : U64 }
 
@@ -52,7 +52,7 @@ op_of = |{ kind, a, b }| match kind % 24 {
 	8 | 9 | 10 | 11 => Step(if (a % 2 == 0) 1 else -1, b % 4 != 0)
 	12 | 13 => Step(if (a % 2 == 0) (b % 9).to_i64_wrap() else 0 - (b % 9).to_i64_wrap(), a % 4 < 2)
 	14 => Step(if (a % 2 == 0) I64.highest else I64.lowest, b % 2 == 0)
-	15 => if (b % 3 == 0) Choose(Select) else if (b % 3 == 1) Open(AtPlace) else Open(AtFocus)
+	15 => if (b % 3 == 0) Choose(Select) else if (b % 3 == 1) Open(AtPlace) else if (a % 2 == 0) Open(AtFocus) else Open(ItsPlace)
 	16 => if (b % 2 == 0) Choose(Add) else Choose(Remove)
 	17 => Insert
 	18 => Delete
@@ -343,6 +343,10 @@ gestured = |model, gesture, shown, order| {
 			{ model: { ..model, stands: model.stands and same, chosen, focus: model.focus.map_ok(|focus| { ..focus, was: Beside(Last) }) }, place: NoPlace }
 		}
 		Activate(Focus) | Menu(_) => still
+		Show => match opened_by(model, Activate(Focus), shown) {
+			Row(key) => { model, place: place_in(shown.keys, key).map_ok(|place| At(place)) ?? NoPlace }
+			_ => still
+		}
 		Only(place) | Activate(At(place)) => if (can(place)) only_at(model, shown, order, place) else still
 		ToggleFocus => {
 			at_focus = match model.focus {
@@ -566,6 +570,7 @@ act_of = |event, shown| {
 		Gesture(Nothing) => Send(Nothing)
 		Open(AtPlace) => Send(Activate(At(at)))
 		Open(AtFocus) => Send(Activate(Focus))
+		Open(ItsPlace) => Send(Show)
 		Open(ItsMenu) => Send(Menu(at))
 		Step(by, extend) => Send(Step({ by, extend }))
 		Choose(Select) => Ask(Select(if (key == other) [key] else [key, other]))
@@ -744,6 +749,7 @@ sent = |gesture| match gesture {
 	Nothing => "nothing"
 	Step({ by, extend }) => "${if (extend) "stretch" else "step"} ${by.to_str()}"
 	Activate(Focus) => "open"
+	Show => "show"
 	Activate(At(at)) => "open ${at.to_str()}"
 	Menu(at) => "menu ${at.to_str()}"
 }
@@ -768,6 +774,7 @@ read_sent = |text| match text.split_on(" ") {
 			["step", n] => Step({ by: by(n), extend: False })
 			["stretch", n] => Step({ by: by(n), extend: True })
 			["open"] => Activate(Focus)
+			["show"] => Show
 			["open", at] => Activate(At(place(at)))
 			["menu", at] => Menu(place(at))
 			_ => crash "selection-gestures: ${text} is no gesture"
@@ -1025,6 +1032,7 @@ sessions = {
 		{ name: "a range beside a row that became a heading", rows: short, acts: [Send(Toggle(6)), Send(Toggle(2)), Send(Extend(4)), Send(Extend(3)), Write(Turn(5)), Send(Extend(4)), Send(Extend(3))], chosen: [2, 3] },
 		{ name: "a range goes on past a heading that became a row", rows: numbered(12, { from: 2, headings: 1 }), acts: [Send(Only(0)), Send(Extend(4)), Write(Turn(2)), Send(Extend(5))], chosen: [0, 1, 3, 4, 5] },
 		{ name: "a range in a list that has another order", rows: short, acts: [Send(Only(6)), Write(Refresh(50)), Send(Extend(5))], chosen: from_to(4, 6) },
+		{ name: "the place of a selected row, of a hidden one and of none", rows: short, acts: [Send(Only(4)), Send(Show), Send(Toggle(7)), Write(Delete(2)), Send(Show), Query(1), Send(Show), Send(Nothing), Send(Show)], chosen: [] },
 		{ name: "Return opens no hidden row", rows: short, acts: [Send(Only(4)), Query(1), Send(Activate(Focus))], chosen: [4] },
 		{ name: "a menu for some rows, some of them hidden", rows: short, acts: [Send(Toggle(6)), Send(Toggle(3)), Send(Toggle(2)), Query(1), Send(Menu(0)), Send(Menu(1)), Send(Menu(2)), Send(Menu(3))], chosen: [2, 3, 6] },
 		{ name: "a menu for many rows, some of them hidden", rows: long, acts: [Send(Only(5)), Send(Extend(45)), Query(1), Send(Menu(0)), Send(Menu(9)), Send(Menu(10)), Send(Menu(99))], chosen: from_to(5, 45) },

@@ -21,8 +21,9 @@ Gestures := [].{
 	## What a list sends. The places are of the order it saw. `by` counts the
 	## rows that can be selected, up if it is negative. A drag goes from the row
 	## that the user pressed to the one at the release. `Menu` asks for the menu
-	## of the row at a place.
-	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Menu(U64)]
+	## of the row at a place. `Show` asks where the row is that `Activate(Focus)`
+	## opens.
+	Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Show, Menu(U64)]
 
 	## A list on the page: a view of a table, sorted by the rows' values or in
 	## the table's own order. `s` is what the first sorts by.
@@ -34,7 +35,7 @@ Gestures := [].{
 	fits : Gesture, { saw : U64, now : U64 } -> Bool
 	fits = |gesture, { saw, now }| match gesture {
 		Only(_) | Toggle(_) | ToggleAlone(_) | Extend(_) | Drag(_) | Activate(At(_)) | Menu(_) => saw == now
-		Everything | Nothing | Step(_) | ToggleFocus | Activate(Focus) => True
+		Everything | Nothing | Step(_) | ToggleFocus | Activate(Focus) | Show => True
 	}
 
 	## What a gesture did: the selection, the place of the focus if the
@@ -99,19 +100,14 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 		_ => { picks, place: NoPlace, opens: NoRow }
 	}
 	# The row at the focus, or else the last selected row that is shown.
-	Activate(Focus) => {
-		at_focus = match picks.ends_of() {
-			Ends({ list: of, focus, .. }) if of == where_.list and picks.holds(rows_of(list_), focus.key) and place_of(list_, focus.key).is_ok() => Row(focus.key)
-			_ => match block_at(Last, picks, list_, selectable) {
-				Ok({ last, .. }) => match row_at(last, picks, list_, selectable) {
-					Ok({ key, .. }) => Row(key)
-					Err(_) => NoRow
-				}
-				Err(_) => NoRow
-			}
+	Activate(Focus) => match opened_place(picks, where_, list_, selectable) {
+		At(place) => match row_at(place, picks, list_, selectable) {
+			Ok({ key, .. }) => { picks, place: NoPlace, opens: Row(key) }
+			Err(_) => { picks, place: NoPlace, opens: NoRow }
 		}
-		{ picks, place: NoPlace, opens: at_focus }
+		NoPlace => { picks, place: NoPlace, opens: NoRow }
 	}
+	Show => { picks, place: opened_place(picks, where_, list_, selectable), opens: NoRow }
 	Menu(place) => {
 		opens = match row_at(place, picks, list_, selectable) {
 			Ok({ state: Selected, .. }) => MenuOf(chosen_keys(picks, list_))
@@ -125,6 +121,23 @@ applied = |picks, gesture, where_, list_, selectable| match gesture {
 	Step({ by, extend: False }) => match stepped(started(picks, where_, list_, selectable), by, picks, list_, selectable) {
 		Err(_) => { picks, place: NoPlace, opens: NoRow }
 		Ok(place) => only(picks, place, where_, list_, selectable)
+	}
+}
+
+## Where the row is that Return opens.
+opened_place : SelectionCore.Picks(k), { list : List(U32), order : U64 }, Gestures.Listing(k, v, s), (k, v -> Bool) -> [At(U64), NoPlace]
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+opened_place = |picks, where_, list_, selectable| {
+	at_focus = match picks.ends_of() {
+		Ends({ list: of, focus, .. }) if of == where_.list and picks.holds(rows_of(list_), focus.key) => place_of(list_, focus.key).map_err(|_| None)
+		_ => Err(None)
+	}
+	match at_focus {
+		Ok(place) => At(place)
+		Err(_) => match block_at(Last, picks, list_, selectable) {
+			Ok({ last, .. }) => At(last)
+			Err(_) => NoPlace
+		}
 	}
 }
 
@@ -827,4 +840,4 @@ extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, o
 }
 
 expect [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0)), Menu(0)].all(|gesture| Gestures.fits(gesture, { saw: 2, now: 2 }) and !Gestures.fits(gesture, { saw: 1, now: 2 }))
-expect [Everything, Nothing, Step({ by: 1, extend: False }), Activate(Focus)].all(|gesture| Gestures.fits(gesture, { saw: 1, now: 2 }))
+expect [Everything, Nothing, Step({ by: 1, extend: False }), Activate(Focus), Show].all(|gesture| Gestures.fits(gesture, { saw: 1, now: 2 }))
