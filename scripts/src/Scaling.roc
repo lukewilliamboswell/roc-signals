@@ -81,9 +81,9 @@ Scaling := [].{
 			compiler: "0.1.0",
 			suites: [Scaling.suite, "fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["cell-turn-scaling list-cell", "cell-turn-scaling fan-out", "cell-turn list-cell"],
+			subjects: ["cell-turn-scaling list-cell", "cell-turn-scaling fan-out", "cell-turn list-cell", "cell-turn fan-out"],
 			excuses: Allocations,
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, a cell's written list, or costs bytes for each reader of a cell, under Boxy; fixed after 0.1.0",
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, a cell's written list, or the list of the sites in a written state's block, under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",

@@ -6499,28 +6499,35 @@ Layer(ctx, s) : [State(U64), StateWaits(U64), Outbox(OutboxEnd(ctx, s)), OutboxW
 
 ## What the end of a turn needs of a local outbox: its `Outbox.id`, whether it
 ## holds posts, its value without any, and its site, which an error names. When the
-## layer has gone, also what an answer that came later posted (`lower_in`). It is one function,
-## because a turn below any state copies the state's block while a record that
-## depends on the state's type is held beside it (Roc 0.1.0; `turn-cost` counts it).
-OutboxEnd(ctx, s) : (AskedEnd(ctx, s) -> ToldEnd(ctx, s))
+## layer has gone, also what an answer that came later posted (`lower_in`). It is one function
+## in a box, because of what a turn below any state otherwise copies of the state's
+## block (Roc 0.1.0): the block, beside a record that depends on the state's type
+## (`turn-cost` counts it), and the list of its sites, beside a function that is in
+## no box, in a specialized build (design.md, compiler limitations).
+OutboxEnd(ctx, s) : Box((AskedEnd(ctx, s) -> ToldEnd(ctx, s)))
 
 AskedEnd(ctx, s) : [Depth, Id, Holds(s), Empty, Late(In(ctx, s))]
 
 ToldEnd(ctx, s) : [At(U64), Holding(List(U32)), HoldsNone, Emptied(s), Posted(List(Late(In(ctx, s))))]
 
 outbox_end : Core.Sender(ctx, a), { depth : U64, id : U64 }, List(U32) -> OutboxEnd(ctx, Core.Posts(a))
-outbox_end = |sender, { depth, id }, path| |asked| match asked {
-	Depth => At(depth)
-	Id => At(id)
-	Late(env) => Posted((sender.late)(env, id, path))
-	Holds({ lists }) => if (lists.is_empty()) HoldsNone else Holding(path)
-	Empty => Emptied(no_posts())
-}
+outbox_end = |sender, { depth, id }, path| Box.box(
+	|asked| match asked {
+		Depth => At(depth)
+		Id => At(id)
+		Late(env) => Posted((sender.late)(env, id, path))
+		Holds({ lists }) => if (lists.is_empty()) HoldsNone else Holding(path)
+		Empty => Emptied(no_posts())
+	},
+)
+
+ask_end : OutboxEnd(ctx, s), AskedEnd(ctx, s) -> ToldEnd(ctx, s)
+ask_end = |end, asked| (Box.unbox(end))(asked)
 
 depth_of : Layer(ctx, s) -> U64
 depth_of = |layer| match layer {
 	State(depth) | StateWaits(depth) => depth
-	Outbox(end) | OutboxWaits(end) => match end(Depth) {
+	Outbox(end) | OutboxWaits(end) => match ask_end(end, Depth) {
 		At(depth) => depth
 		_ => crash "internal: Core.depth_of: an outbox without a depth"
 	}
@@ -6547,7 +6554,7 @@ layer_waiting = |layer| match layer {
 }
 
 outbox_id : OutboxEnd(ctx, s) -> U64
-outbox_id = |end| match end(Id) {
+outbox_id = |end| match ask_end(end, Id) {
 	At(id) => id
 	_ => crash "internal: Core.outbox_id: an outbox without an id"
 }
@@ -6560,7 +6567,7 @@ turn_sent = |layer, s, tx| match layer {
 	State(_) | StateWaits(_) => False
 	Outbox(end) | OutboxWaits(end) => if FxCore.is_sent(tx.fx.life.used.posts, outbox_id(end)) {
 		True
-	} else match end(Holds(s)) {
+	} else match ask_end(end, Holds(s)) {
 		Holding(path) => crash "internal: Core.turn_sent: the outbox at site ${show_path(path)} still holds posts"
 		_ => False
 	}
@@ -6568,7 +6575,7 @@ turn_sent = |layer, s, tx| match layer {
 
 emptied_layer : Layer(ctx, s), s, Bool -> s
 emptied_layer = |layer, s, sent| match layer {
-	Outbox(end) | OutboxWaits(end) if sent => match end(Empty) {
+	Outbox(end) | OutboxWaits(end) if sent => match ask_end(end, Empty) {
 		Emptied(empty) => empty
 		_ => crash "internal: Core.emptied_layer: an outbox without an empty value"
 	}
@@ -11706,7 +11713,7 @@ lower_layer = |orphans, v, layer| if orphans.is_empty() {
 			depth: depth_of(layer),
 			posted: |env| match layer {
 				State(_) | StateWaits(_) => NoOutbox
-				Outbox(end) | OutboxWaits(end) => match end(Late(env)) {
+				Outbox(end) | OutboxWaits(end) => match ask_end(end, Late(env)) {
 					Posted(late) => Late(late)
 					_ => crash "internal: Core.lower_layer: an outbox without what it would send"
 				}
