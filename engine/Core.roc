@@ -2,6 +2,7 @@ import Web
 import EntryRoutes
 import Readers
 import IdIndex
+import PostStack
 import Spelling
 import Text
 import Layout
@@ -470,26 +471,26 @@ Core := [].{
 	## each stands for something that was done.
 	outbox_cell : {} -> Cells(whole, Posts(a), OutboxCell(whole, a))
 	outbox_cell = |_| {
-		init: { items: [] },
+		init: no_posts(),
 		count: 1,
 		make: |base, get, modify| { cell: base, get, modify },
 		restart: |posts| posts,
 		tables: |base, get, modify| [
 			{
 				cell: base,
-				clear: |w| modify(w, |_| { items: [] }),
+				clear: |w| modify(w, |_| no_posts()),
 				stamp: |w| w,
 				live: |w| w,
 				finish: |w| w,
-				ready: |w| get(w).items.is_empty(),
+				ready: |w| get(w).lists.is_empty(),
 				follow: Outbox,
 			},
 		],
 	}
 
-	## What an outbox holds: the posts of this turn, in order. When the turn ends
-	## they were sent.
-	Posts(a) := { items : List(a) }
+	## What an outbox holds: the posts of this turn, a list for each time that
+	## something posted. When the turn ends they were sent.
+	Posts(a) := { lists : PostStack.PostStack(List(a)) }
 
 	## An outbox of the store `st`. It is not a [Cell], so nothing reads it but the
 	## site that sends it, and nothing replaces it.
@@ -581,7 +582,7 @@ Core := [].{
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
 				(id, t1) = life_step(tx, FxCore.new_id)
-				mount_layer({ items: [] }, with_sender(sender, body, { depth, id }), Outbox(outbox_end(sender, { depth, id }, args.path)), env, args, t1)
+				mount_layer(no_posts(), with_sender(sender, body, { depth, id }), Outbox(outbox_end(sender, { depth, id }, args.path)), env, args, t1)
 			},
 		),
 		|d| {
@@ -863,7 +864,7 @@ Core := [].{
 
 		## What the last `after` posted to `box`, in order.
 		posted : Store(st, h), OutboxCell(st, a) -> List(a)
-		posted = |s, box| (box.get)(s.init).items
+		posted = |s, box| (box.get)(s.init).lists.joined()
 	}
 
 	## What a root site starts with (see `Store.initial`).
@@ -6497,8 +6498,8 @@ outbox_end = |sender, { depth, id }, path| |asked| match asked {
 	Depth => At(depth)
 	Id => At(id)
 	Late(env) => Posted((sender.late)(env, id, path))
-	Holds({ items }) => if (items.is_empty()) HoldsNone else Holding(path)
-	Empty => Emptied({ items: [] })
+	Holds({ lists }) => if (lists.is_empty()) HoldsNone else Holding(path)
+	Empty => Emptied(no_posts())
 }
 
 depth_of : Layer(ctx, s) -> U64
@@ -7242,12 +7243,15 @@ end_tables = |st, tables, wrote| {
 	}
 }
 
+no_posts : () -> Core.Posts(a)
+no_posts = || { lists: PostStack.PostStack.empty() }
+
 ## Add a post to what an outbox holds.
 posted_one : Core.Posts(a), a -> Core.Posts(a)
-posted_one = |{ items }, item| { items: items.append(item) }
+posted_one = |{ lists }, item| { lists: lists.push([item]) }
 
 posted_all : Core.Posts(a), List(a) -> Core.Posts(a)
-posted_all = |{ items }, more| { items: items.concat(more) }
+posted_all = |{ lists }, more| { lists: lists.push(more) }
 
 ## An outbox whose posts are in `posts`.
 outbox_of : State(ctx, Core.Posts(a)), U64 -> Core.Outbox(ctx, a)
@@ -7436,6 +7440,8 @@ store_writes = |store_over, env, writes, by| {
 writes_cells : List(Core.Write(st)), Decider -> Sig.Wrote
 writes_cells = |writes, by| {
 	var $cells = Sig.none
+	# `Sig.union` would copy the posts so far for each one more.
+	var $posts = []
 	var $i = 0.U64
 	for w in writes {
 		if w.kind == Replace {
@@ -7457,11 +7463,14 @@ writes_cells = |writes, by| {
 				$j = $j + 1
 			}
 		}
-		cells = Sig.cells_span(w.first, w.count)
-		$cells = Sig.union($cells, if (w.kind == Post) Sig.posting(cells, { outbox: w.first, count: 1 }) else cells)
+		$cells = Sig.union($cells, Sig.cells_span(w.first, w.count))
+		if w.kind == Post {
+			$posts = $posts.append({ outbox: w.first, count: 1 })
+		}
 		$i = $i + 1
 	}
-	$cells
+	posts = $posts
+	{ ..$cells, posts }
 }
 
 ## ------------------------------------------------------------------
@@ -11831,13 +11840,13 @@ effect_reading = |v, initial, plan, step, react, delivery| Site(
 ## Fixed for an `on_post` site: the outbox, what it holds, and what to do
 ## with each post. Only these requests may wait for a slot, because each stands for
 ## something that was done once. The other sites follow a value and ask again.
-PostCfg(ctx, a, h) : { id : U64, mask : Sig.Mask, items : (ctx -> List(a)), plan : (ctx, a -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32) }
+PostCfg(ctx, a, h) : { id : U64, mask : Sig.Mask, posts : (ctx -> Core.Posts(a)), plan : (ctx, a -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32) }
 
 post_site : Core.Outbox(ctx, item), (ctx, item -> List(Core.Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
 post_site = |{ posts: { mask, get, .. }, id }, plan, react| Site(
 	Mount(
 		|env, args, tx| {
-			cfg = { id, mask, items: |e| get(e).items, plan: |e, item| hold_asks(item, plan(e, item)), react: held_reaction(react), path: args.path }
+			cfg = { id, mask, posts: get, plan: |e, item| hold_asks(item, plan(e, item)), react: held_reaction(react), path: args.path }
 			(t1, owned) = send_posts(cfg, env, no_waits(), acts_on(count_evals(tx, 1), Sig.mask_or(args.over, mask)))
 			(post_inst(cfg, owned), mask, t1)
 		},
@@ -11849,7 +11858,7 @@ sender_of : (ctx, item -> List(Core.Ask(output, error))), Reaction(ctx, item, Tr
 sender_of = |plan, react| {
 	here: |box| post_site(box, plan, react),
 	inside: |box| post_site(box, |{ outer, .. }, item| plan(outer, item), lifted_reaction(react)),
-	late: |{ outer, value }, outbox, path| value.items.map(|item| late_post(outbox, hold_asks(item, plan(outer, item)), held_reaction(lifted_reaction(react)), path)),
+	late: |{ outer, value }, outbox, path| value.lists.joined().map(|item| late_post(outbox, hold_asks(item, plan(outer, item)), held_reaction(lifted_reaction(react)), path)),
 }
 
 ## What a sender would do for a post, had its layer not gone.
@@ -11908,10 +11917,11 @@ with_sender = |sender, body, { depth, id }| {
 ## empties it when the pass is over (`empty_sent`, `emptied_layer`).
 send_posts : PostCfg(ctx, a, h), ctx, Waits(h), Tx -> (Tx, Waits(h))
 send_posts = |cfg, env, owned, tx| {
-	items = (cfg.items)(env)
-	if items.is_empty() or FxCore.is_sent(tx.fx.life.used.posts, cfg.id) {
+	lists = (cfg.posts)(env).lists
+	if lists.is_empty() or FxCore.is_sent(tx.fx.life.used.posts, cfg.id) {
 		(tx, owned)
 	} else {
+		items = lists.joined()
 		plan = cfg.plan
 		progress_ms = progress_interval(cfg.react)
 		first = tx.fx.life.inner
@@ -11970,7 +11980,7 @@ post_inst = |cfg0, owned0| {
 				Asks(hit) => {
 					reads = Sig.intersects(hit, cfg.mask)
 					asked = count_asked(tx, reads)
-					acts = reads and !(cfg.items)(env).is_empty()
+					acts = reads and !(cfg.posts)(env).lists.is_empty()
 					(post_inst(cfg, owned), Done, if (acts) answers_due(asked) else asked)
 				}
 				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: cfg.mask, cap: Sig.empty })), Owns(wait_ids(owned))))
@@ -14485,7 +14495,7 @@ posting = |dispose, max, steps| {
 	}
 	(st, _) = Core.split($page)
 	{ issued, refused, cancelled, live, waited, dropped, waiting, .. } = Core.fx_stats($page)
-	{ steps: $commands, log: (cells.log.get)(st), stats: { issued, refused, cancelled, live, waited, dropped, waiting }, settled: Core.settled($page).is_ok(), kept: (cells.box.get)(st).items }
+	{ steps: $commands, log: (cells.log.get)(st), stats: { issued, refused, cancelled, live, waited, dropped, waiting }, settled: Core.settled($page).is_ok(), kept: (cells.box.get)(st).lists.joined() }
 }
 
 ## Every post of a turn is sent in it, in order and once, and the outbox is empty

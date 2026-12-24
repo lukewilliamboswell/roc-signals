@@ -51,8 +51,11 @@ import harness.EngineTurn
 ## nearly all of them wait for a slot. `admit` is then one more post, which waits
 ## behind them, `deliver` an answer that lets the first of them go, `dispose`
 ## leaves them all waiting for an ancestor, and `remove` drops them. `mix` is a turn
-## that makes k posts by turns to two outboxes, and `late` the answer that comes
-## after its part of the page has gone and posts k times to the outbox there.
+## that makes k posts by turns to two outboxes, `posts` one that makes them all to
+## one outbox in one decision, a write each, and `late` the answer that comes
+## after its part of the page has gone and posts k times to the outbox there. Along
+## `Flight`, `posts` is k answers that arrive together, and the reaction of each posts
+## once. The sender reads the outbox, so each of them settles before the next.
 ##
 ## The other axes are two. Along `Flight`, k grows (n is 8), with the
 ## program's in-flight cap raised above it (`max_inflight`, a per-program
@@ -72,11 +75,11 @@ import harness.EngineTurn
 ## follows k, and are not compared), no more retained and at most a fixed
 ## 64 more bytes requested (216 where one owner holds all k: see `slack`).
 ## `dispose`, `remove` and `supersede` handle k requests, `last` gives k
-## outputs, `together` takes k answers, `mix` and `late` send k posts, and they stay linear in them (`linear!`). What the readers of answered and cancelled requests held
+## outputs, `together` takes k answers, `mix`, `posts` and `late` send k posts, and they stay linear in them (`linear!`, and `even!` for `posts`). What the readers of answered and cancelled requests held
 ## is released in the same turn (`releases!`). At both sizes the effect counters move by exactly what the turn did
 ## (`dispose` reparents exactly k). The workloads fit retired instructions
 ## over five sizes against the budget's class.
-Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Remove, Supersede, Focus, Key, Oldest, Newest, Between, NextToLast, Last, Together, Mix, Late]
+Op : [Admit, Deliver, Cancel, Stale, Tick, Refuse, Dispose, Remove, Supersede, Focus, Key, Oldest, Newest, Between, NextToLast, Last, Together, Mix, Posts, Late]
 
 Axis : [Flight, Layers, Sites, Watched, Latest, Kept, Resource, Gathered, Adopted, Waiting]
 
@@ -93,7 +96,7 @@ started = |keep| store.sending([cells.left, cells.right].map(|box| box.sent_by(E
 ## The page's shape: `holders` requests in flight from mount, subscriptions
 ## or one-shots kept on disposal, `rows` unrelated rows, the cap, and the
 ## bytes that the reader of each holder's request keeps, as it would a file.
-Shape : { holders : U64, owner : [Each, EachResource, Watch, WatchLatest, KeepCurrent, InResource, InGather, OnPost], rows : U64, sub : Bool, keep : Bool, cap : U64, weight : U64 }
+Shape : { holders : U64, owner : [Each, EachResource, Watch, WatchLatest, KeepCurrent, InResource, InGather, OnPost], rows : U64, sub : Bool, keep : Bool, posts : Bool, cap : U64, weight : U64 }
 
 ## A request of the test platform's service 1000, which this harness
 ## answers itself: an answer with tag 1 and no payload.
@@ -124,12 +127,14 @@ answer = |final| [32, if (final) 1 else 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 ## Every reaction counts its result in `got`, which one text reads.
 counted = |_| Engine.react(|_, _| [cells.got.update(|g| g + 1)])
 
+posted = |_| Engine.react(|_, _| [cells.left.post(1.U64)])
+
 button = |id, writes| Engine.element("button", [Engine.test_id(id), Engine.on("click", Engine.does(writes))], [])
 
 holding : Shape -> Engine.Ask(U64, [Refused])
 holding = |shape| weighed(shape.sub, shape.keep, List.repeat(1.U8, shape.weight))
 
-holder = |shape, index| Engine.watch(Engine.const(index), |_| [holding(shape)], counted({}))
+holder = |shape, index| Engine.watch(Engine.const(index), |_| [holding(shape)], if (shape.posts) posted({}) else counted({}))
 
 ## The holders' requests: a site for each, or all of them at one site.
 held_by = |shape| {
@@ -175,7 +180,8 @@ program = |shape| Engine.program_store(
 			button("cancel", [cells.stop.set(Bool.True)]),
 			button("dispose", [cells.show.set(Bool.False)]),
 			button("supersede", [cells.asks.set(Bool.False)]),
-			button("mix", (0.U64).until(shape.holders).map(|at| if (at % 2 == 0) cells.left.post({}) else cells.right.post({})).collect()),
+			button("mix", (0.U64).until(shape.holders).map(|at| if (at % 2 == 0) cells.left.post(1.U64) else cells.right.post(1.U64)).collect()),
+			button("posts", List.repeat(cells.left.post(1.U64), shape.holders)),
 			button("focus", [cells.focus.update(|f| f + 1)]),
 			Engine.element("p", [Engine.test_id("keys"), Engine.on_document_key({ keymap: Engine.const(Engine.Keymap.keep([Engine.Chord.plain("k")])) }, Engine.does([cells.got.update(|g| g + 1)]))], [Engine.text_s(cells.got.signal().map(U64.to_str))]),
 			Engine.watch_changes(cells.asked.signal(), |a| if (a == 0) [] else [ask(Bool.False, Bool.False)], counted({})),
@@ -213,7 +219,7 @@ shape_of = |op, axis, size| {
 	# The holders and the cancelling site are live after mount; a refusal
 	# needs the table exactly full, every other op room for two admissions.
 	cap = if (op == Refuse) holders + 1 else if (axis == Sites) 32 else if (axis == Waiting) 8 else holders + 8
-	{ holders, owner, rows, sub, keep, cap, weight: 0 }
+	{ holders, owner, rows, sub, keep, posts: op == Posts and axis == Flight, cap, weight: 0 }
 }
 
 ## The key the document handler hears: `k`, no modifiers.
@@ -269,6 +275,7 @@ weighing = |op, axis, weight| |size| {
 			EngineTurn.result(warm, newest(warm), answer(Bool.True))
 		}
 		Mix => EngineTurn.mount(page, { before: [], aimed: "mix" })
+		Posts if axis == Waiting => EngineTurn.mount(page, { before: [], aimed: "posts" })
 		Late => {
 			at = EngineTurn.mount(page, { before: ["ask", "dispose"], aimed: "admit" })
 			EngineTurn.result(at, Core.fx_live(at.page).last() ?? crash "effects-scaling: no request in flight", answer(Bool.True))
@@ -299,7 +306,7 @@ weighing = |op, axis, weight| |size| {
 			warm = jobs.drop_last(1).fold(at, |held, id| EngineTurn.turn(EngineTurn.result(held, id, answer(Bool.True))))
 			EngineTurn.result(warm, jobs.last() ?? crash "effects-scaling: no request in flight", answer(Bool.True))
 		}
-		Together => {
+		Together | Posts => {
 			at = EngineTurn.mount(page, { before: [], aimed: "admit" })
 			EngineTurn.answers(at, Core.fx_live(at.page).take_first(size), answer(Bool.True))
 		}
@@ -322,7 +329,8 @@ expected = |op, shape, c| match op {
 	Cancel if shape.owner == OnPost => { ..c, cancelled: c.cancelled + 1, issued: c.issued + 1, waiting: c.waiting - 1 }
 	Remove if shape.owner == OnPost => { ..c, cancelled: c.cancelled + 7, live: c.live - 7, dropped: c.dropped + c.waiting, waiting: 0 }
 	# One of the 8 slots is the cancelling site's.
-	Mix => { ..c, issued: c.issued + 7, live: c.live + 7, waited: c.waited + shape.holders - 7, waiting: c.waiting + shape.holders - 7 }
+	Posts if shape.posts => { ..c, delivered: c.delivered + shape.holders, issued: c.issued + shape.holders }
+	Mix | Posts => { ..c, issued: c.issued + 7, live: c.live + 7, waited: c.waited + shape.holders - 7, waiting: c.waiting + shape.holders - 7 }
 	Late => { ..c, delivered: c.delivered + 1, issued: c.issued + 7, live: c.live + 6, waited: c.waited + shape.holders - 7, waiting: c.waiting + shape.holders - 7 }
 	Admit => { ..c, issued: c.issued + 1, live: c.live + 1 }
 	Deliver | Oldest | Newest | Between | NextToLast | Last => { ..c, delivered: c.delivered + 1, live: c.live - 1 }
@@ -369,6 +377,7 @@ op_name = |op| match op {
 	Last => "last"
 	Together => "together"
 	Mix => "mix"
+	Posts => "posts"
 	Late => "late"
 }
 
@@ -491,6 +500,8 @@ test! = |{ op, axis: drawn, size }| {
 		(Dispose, Waiting) => Waiting
 		(Remove, Waiting) => Waiting
 		(Mix, _) => Waiting
+		(Posts, Flight) => Flight
+		(Posts, _) => Waiting
 		(Late, _) => Waiting
 		(_, Waiting) => Flight
 		_ => drawn
@@ -508,7 +519,9 @@ test! = |{ op, axis: drawn, size }| {
 	} else if (op == Remove or op == Supersede) and axis != Sites or op == Together {
 		releases!(op, axis, { size: size.min(64), requests: size.min(64) })
 	}
-	if op == Dispose or op == Remove or op == Supersede or op == Last or op == Together or op == Mix or op == Late {
+	if op == Posts {
+		even!(label(op, axis), size, mounted(op, axis))
+	} else if op == Dispose or op == Remove or op == Supersede or op == Last or op == Together or op == Mix or op == Late {
 		linear!(label(op, axis), size, mounted(op, axis))
 	} else {
 		# A `gather` shows how many jobs work.
@@ -564,6 +577,19 @@ linear! = |name, n, setup| {
 	Fuzz.keep
 }
 
+## A turn of `k` posts costs the same for each, however many there are. The other
+## work of a post hides a list that each of them copies from `linear!` until
+## there are many, so a post may cost at most a quarter more at four times the size.
+even! : Str, U64, (U64 -> EngineTurn.Mounted(st)) => Fuzz.Outcome
+even! = |name, n, setup| {
+	small = measured!(setup(n)).requested_bytes
+	large = measured!(setup(4 * n)).requested_bytes
+	if large > 5 * small {
+		crash "${name}: bytes grew: a turn at ${(4 * n).to_str()} requested ${large.to_str()} bytes against ${small.to_str()} at ${n.to_str()}, beyond Below(5)"
+	}
+	linear!(name, n, setup)
+}
+
 ## One measured turn; the page it leaves is released after the measurement.
 measured! : EngineTurn.Mounted(st) => Star.Stats
 measured! = |m| {
@@ -589,23 +615,23 @@ owned_cases = [(Oldest, Watched), (Newest, Watched), (Between, Watched), (Oldest
 
 ## One owner of k requests is disposed or gets a new value.
 ended_cases : List((Op, Axis))
-ended_cases = [Watched, Latest, Kept, Resource, Gathered].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Supersede, Latest), (Supersede, Resource), (Supersede, Gathered), (NextToLast, Gathered), (Last, Gathered)]).concat([Flight, Layers, Watched, Resource, Gathered].map(|axis| (Together, axis))).concat([Admit, Deliver, Cancel, Dispose, Remove, Mix, Late].map(|op| (op, Waiting)))
+ended_cases = [Watched, Latest, Kept, Resource, Gathered].map(|axis| [(Dispose, axis), (Remove, axis)]).join().concat([(Remove, Flight), (Posts, Flight), (Supersede, Latest), (Supersede, Resource), (Supersede, Gathered), (NextToLast, Gathered), (Last, Gathered)]).concat([Flight, Layers, Watched, Resource, Gathered].map(|axis| (Together, axis))).concat([Admit, Deliver, Cancel, Dispose, Remove, Mix, Posts, Late].map(|op| (op, Waiting)))
 
 ## Example sizes: small along `Flight`, where every holder is a site that
 ## mounts and a request in flight, and larger along `Sites`. `together` takes
 ## more answers, because the bytes of each hide a small copy for every
-## earlier one until there are many.
+## earlier one until there are many, and `posts` makes more for the same reason.
 example_size : Op, Axis -> U64
 example_size = |op, axis| match axis {
-	_ if op == Together => 256
+	_ if op == Together or op == Posts => 256
 	Flight | Layers | Watched | Latest | Kept | Resource | Gathered | Adopted | Waiting => 64
 	Sites => 256
 }
 
-## The turns of one owner also at the ends of the range, 16 and 64, and 1,024
+## The posts at 64 too. The turns of one owner also at the ends of the range, 16 and 64, and 1,024
 ## and 4,096 requests, and where four times as many add most forks (`slack`).
 ends : List({ op : Op, axis : Axis, size : U64 })
-ends = [16, 62, 1024].fold([], |all, size| all.concat(owned_cases.map(|(op, axis)| { op, axis, size })))
+ends = [16, 62, 1024].fold([], |all, size| all.concat(owned_cases.map(|(op, axis)| { op, axis, size }))).concat([Waiting, Flight].map(|axis| { op: Posts, axis, size: 64 }))
 
 fuzz_target = Fuzz.target_with!({
 	name: "effects-scaling",
@@ -613,7 +639,7 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 17 {
+			|byte| match byte % 18 {
 				0 => Admit
 				1 => Deliver
 				2 => Cancel
@@ -630,6 +656,7 @@ fuzz_target = Fuzz.target_with!({
 				13 => Together
 				14 => Mix
 				15 => Late
+				16 => Posts
 				_ => Dispose
 			},
 		),
@@ -665,7 +692,7 @@ sizes = |axis| match axis {
 growth : Op, Axis -> Target.Growth
 growth = |op, axis| match op {
 	Admit | Deliver | Cancel if axis == Waiting => Logarithmic
-	Dispose | Remove | Supersede | Last | Together | Mix | Late => Linear
+	Dispose | Remove | Supersede | Last | Together | Mix | Posts | Late => Linear
 	Oldest | Newest | Between | NextToLast => Logarithmic
 	_ => Constant
 }
