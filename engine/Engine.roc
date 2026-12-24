@@ -913,7 +913,7 @@ Engine := [].{
 			NoHandler => NoHandler
 			Runs(handler) => {
 				{ run } = HandlerCore.unwrap(handler)
-				Runs({ run: |env, chosen, at| run(env, { c: chosen }, at) })
+				Runs({ run: |env, chosen| run(env, { c: chosen }) })
 			}
 		}
 		on_activate = match props.on_activate {

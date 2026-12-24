@@ -339,7 +339,7 @@ Core := [].{
 		## The context's type, named so its method can be called.
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |e, p, _| store_writes(store_over, e, decide(p)) }
+		{ run: |e, p| store_writes(store_over, e, decide(p)) }
 	}
 
 	## As `store_handler`, where `decide` also receives `v`, read once when
@@ -354,7 +354,7 @@ Core := [].{
 		store_over = Ctx.store().over
 		read = v.read
 		{
-			run: |e, p, _| {
+			run: |e, p| {
 				writes = decide(read(e), p)
 				store_writes(store_over, e, writes)
 			},
@@ -544,7 +544,7 @@ Core := [].{
 		post_by = |box, reading, items| {
 			read = reading.read
 			{
-				run: |env, payload, _| {
+				run: |env, payload| {
 					value = read(env)
 					post_all(box, env, items(value, payload))
 				},
@@ -995,21 +995,21 @@ Core := [].{
 	## is the handler's answer, not a property known before it runs, so a
 	## handler that decides what to write from what it reads (`store_handler`)
 	## reports only the writes it made.
-	HandlerOf(ctx, p) := { run : (ctx, p, HandlerAt -> (ctx, Sig.Wrote)) }.{
+	HandlerOf(ctx, p) := { run : (ctx, p -> (ctx, Sig.Wrote)) }.{
 
 		## Map an incoming payload using a reading taken before this handler writes.
 		from_payload_by : HandlerOf(ctx, q), Signal(ctx, b), (b, p -> q) -> HandlerOf(ctx, p)
 		from_payload_by = |{ run }, { read, .. }, convert| {
-			run: |env, payload, site| run(env, convert(read(env), payload), site),
+			run: |env, payload| run(env, convert(read(env), payload)),
 		}
 
 		## Use a handler from the enclosing context inside a `state` or `derive` body
 		## nested in it.
 		lift : HandlerOf(ctx, p) -> HandlerOf(In(ctx, s), p)
 		lift = |{ run }| {
-			run: |e, p, site| {
+			run: |e, p| {
 				{ outer, value } = e
-				(next, wrote) = run(outer, p, site)
+				(next, wrote) = run(outer, p)
 				(In.{ outer: next, value }, wrote)
 			},
 		}
@@ -1022,7 +1022,7 @@ Core := [].{
 			## The row context's type, named so its method can be called.
 			Row : row
 			swap = Row.row_key().swap
-			{ run: |e, p, site| swap(e, |outer| run(outer, p, site)) }
+			{ run: |e, p| swap(e, |outer| run(outer, p)) }
 		}
 
 		## One handler that runs `first` and then `second` for the same
@@ -1039,9 +1039,9 @@ Core := [].{
 			run_first = first.run
 			run_second = second.run
 			{
-				run: |e, p, site| {
-					(e1, w1) = run_first(e, p, site)
-					(e2, w2) = run_second(e1, p, site)
+				run: |e, p| {
+					(e1, w1) = run_first(e, p)
+					(e2, w2) = run_second(e1, p)
 					(e2, Sig.union(w1, w2))
 				},
 			}
@@ -1071,7 +1071,7 @@ Core := [].{
 		## payload.
 		update : State(ctx, s), (s -> s) -> HandlerOf(ctx, p)
 		update = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, _, _| (modify(e, f), Sig.written_by(wrote)) }
+			{ run: |e, _| (modify(e, f), Sig.written_by(wrote)) }
 		}
 
 		## A handler whose reducer also receives `v`, read in the handler's context
@@ -1081,7 +1081,7 @@ Core := [].{
 		update_by = |{ mask: _, writes: wrote, get: _, modify }, v, f| {
 			read = v.read
 			{
-				run: |e, _, _| {
+				run: |e, _| {
 					b = read(e)
 					(modify(e, |s| f(s, b)), Sig.written_by(wrote))
 				},
@@ -1106,7 +1106,7 @@ Core := [].{
 		## file handles, or another kind chosen by its attach function.
 		set_value : State(ctx, s), (s, p -> s) -> HandlerOf(ctx, p)
 		set_value = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, p, _| (modify(e, |s| f(s, p)), Sig.written_by(wrote)) }
+			{ run: |e, p| (modify(e, |s| f(s, p)), Sig.written_by(wrote)) }
 		}
 
 		## A handler whose reducer receives both `v`, read when the event fires, and
@@ -1115,7 +1115,7 @@ Core := [].{
 		set_value_by = |{ mask: _, writes: wrote, get: _, modify }, v, f| {
 			read = v.read
 			{
-				run: |e, p, _| {
+				run: |e, p| {
 					b = read(e)
 					(modify(e, |s| f(s, b, p)), Sig.written_by(wrote))
 				},
@@ -1565,7 +1565,7 @@ Core := [].{
 	## scroll. The attribute `answer` of the parent then holds the gesture's
 	## number and that place. `cell` is the table's, which must be the view's, and
 	## `chosen` the selection's.
-	RowGestures(ctx, k, v) : { cell : U64, chosen : U64, order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k), HandlerAt -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
+	RowGestures(ctx, k, v) : { cell : U64, chosen : U64, order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k) -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
 
 	## What a gesture leaves selected: how many rows, and their keys when they
 	## are asked for.
@@ -1595,7 +1595,7 @@ Core := [].{
 			lets,
 			read: |payload, site| read((text_kind.decode)(payload, site)),
 			picks: |env| (selection.get)(Box.unbox(store_get(env))),
-			answered: |env, { picks, place, opens }, at| {
+			answered: |env, { picks, place, opens }| {
 				# The ends of the range are kept too, which no reader sees.
 				env1 = store_over(env, |st| (selection.put)(st, picks))
 				changed = SelectionCore.Picks.is_changed(picks)
@@ -1609,7 +1609,7 @@ Core := [].{
 								keys_of((rows.get)(st), (selection.get)(st))
 							},
 						}
-						run(env1, chosen, at)
+						run(env1, chosen)
 					}
 					_ => (env1, Sig.none)
 				}
@@ -1627,15 +1627,15 @@ Core := [].{
 				}
 				(env3, wrote3) = match opens {
 					Row(key) => match on_activate {
-						Runs({ run }) => run(env2, key, at)
+						Runs({ run }) => run(env2, key)
 						NoHandler => (env2, Sig.none)
 					}
 					MenuOf(keys) => match on_menu {
-						Runs(handler) => (holding(handler).run)(env2, keys, at)
+						Runs(handler) => (holding(handler).run)(env2, keys)
 						NoHandler => (env2, Sig.none)
 					}
 					Dropped(moved) => match on_move {
-						Runs(handler) => (holding(handler).run)(env2, moved, at)
+						Runs(handler) => (holding(handler).run)(env2, moved)
 						NoHandler => (env2, Sig.none)
 					}
 					NoRow => (env2, Sig.none)
@@ -1649,7 +1649,7 @@ Core := [].{
 	## `ask` reads the event's text into the order it was made against, the
 	## windows, and the handler that takes their keys. The windows' tags stay
 	## inside `ask`, so a site needs no type for them.
-	ViewRanges(ctx, k) : { order : Web.AttrName, event : Str, ask : (Payload, List(U32) -> { order : U64, windows : List(Window), answer : (ctx, Try(List(List(k)), [OrderChanged]), HandlerAt -> (ctx, Sig.Wrote)) }) }
+	ViewRanges(ctx, k) : { order : Web.AttrName, event : Str, ask : (Payload, List(U32) -> { order : U64, windows : List(Window), answer : (ctx, Try(List(List(k)), [OrderChanged]) -> (ctx, Sig.Wrote)) }) }
 
 	## Keys at windows of a view's order, for an event that names rows by
 	## position. The site sets the attribute `order` of its parent element to
@@ -1665,7 +1665,7 @@ Core := [].{
 			{
 				order: asked.order,
 				windows: asked.windows.map(|{ window, .. }| window),
-				answer: |env, found, at| run(env, found.map_ok(|lists| List.map2(asked.windows, lists, |{ tag, .. }, keys| { tag, keys })), at),
+				answer: |env, found| run(env, found.map_ok(|lists| List.map2(asked.windows, lists, |{ tag, .. }, keys| { tag, keys }))),
 			}
 		},
 	}
@@ -2043,7 +2043,7 @@ Core := [].{
 		{ get: store_get, over: store_over } = Ctx.store()
 		read = query.read
 		{
-			run: |env, payload, _| {
+			run: |env, payload| {
 				st = Box.unbox(store_get(env))
 				keys = listed((selection.get)(st), (rows.get)(st), read(env))
 				store_writes(store_over, env, decide(keys.iter(), payload))
@@ -3630,7 +3630,7 @@ Core := [].{
 			phase: if (expect_initial) AwaitingInitial else LaterOnly,
 			run: |env, phase, record, handles| {
 				match decode(phase, record, handles) {
-					Ok(payload) => run_handler(env, payload, ProgramIngress)
+					Ok(payload) => run_handler(env, payload)
 					Err(reason) => crash "contract: malformed record at program root ingress: ${reason}"
 				}
 			},
@@ -4297,7 +4297,7 @@ EventDecl : { event : Str, kind : U8, policies : U32 }
 attach_open : U8, Str, Core.HandlerOf(ctx, Bool) -> Core.Attr(ctx)
 attach_open = |property, showing, { run }| On(
 	{ event: if (property == 6) "close" else "toggle", kind: 5, policies: 0 },
-	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site), Site(site)), echo: Echo(Box.box({ property, hole: 0, showing })) },
+	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site)), echo: Echo(Box.box({ property, hole: 0, showing })) },
 )
 
 ## Whether an attribute, or one of several that follow one reading, is an `href`.
@@ -4316,7 +4316,7 @@ names_destination = |name| name.namespace() == None and (if (name.is_qualified()
 ## that varies, that an edit sets, and among attributes that follow one reading
 ## or a constant.
 expect {
-	edited = |name| Core.attr_edited({ name, value: Core.const("/y"), event: "edit", shown: |sent| sent, on_edit: { run: |env, _, _| (env, Sig.none) } })
+	edited = |name| Core.attr_edited({ name, value: Core.const("/y"), event: "edit", shown: |sent| sent, on_edit: { run: |env, _| (env, Sig.none) } })
 	given = |names, values| [Core.attrs_named(names, values), Core.attrs_named_s(names, Core.const(values))]
 	[Core.attr("href", "/y"), Core.attr_s("Href", Core.const("/y")), edited("HREF")].concat(given(["title", "HREF"], [Present("Go"), Present("/y")])).all(sets_destination)
 		and ![edited("value")].concat(given(["title"], [Present("Go")])).any(sets_destination)
@@ -4396,7 +4396,7 @@ taken_apart = |out, attribute| match attribute {
 	EditedOn(pair) => {
 		{ name, value, event, shown, handler: { run } } = Box.unbox(pair)
 		text = Box.box(value.map(|held| Present(held)))
-		edit = { run: |env, payload, site| run(env, (text_kind.decode)(payload, site), Site(site)), echo: Edit(Box.box({ hole: 0, shown })) }
+		edit = { run: |env, payload, site| run(env, (text_kind.decode)(payload, site)), echo: Edit(Box.box({ hole: 0, shown })) }
 		out.append(Dyn(name, text)).append(On({ event, kind: text_kind.code, policies: edited_policy }, edit))
 	}
 	_ => out.append(attribute)
@@ -4537,7 +4537,7 @@ attach_key = |map, phase, stop, document, handler| {
 	KeyOn(
 		Box.box({
 			event: { event: if (phase == Down) "keydown" else "keyup", kind: 4, policies: (if (stop) 2.U32 else 0).bitwise_or(if (document) 16 else 0) },
-			handler: { run: |env, payload, site| run(env, (key_kind.decode)(payload, site), Site(site)), echo: NoEcho },
+			handler: { run: |env, payload, site| run(env, (key_kind.decode)(payload, site)), echo: NoEcho },
 			keymap: map.map(encode_keymap),
 		}),
 	)
@@ -4651,7 +4651,7 @@ policy_bits = |{ prevent, stop }| (if (prevent) 1.U32 else 0).bitwise_or(if (sto
 
 ## A codec probe constructs declarations without keeping or running app state.
 protocol_handler : {} -> Core.HandlerOf(Core.Root({}), p)
-protocol_handler = |_| { run: |context, _, _| (context, Sig.none) }
+protocol_handler = |_| { run: |context, _| (context, Sig.none) }
 
 ## Observe the policies the real attachment path would put on the wire.
 protocol_policy : Core.Attr(ctx) -> U32
@@ -4682,7 +4682,7 @@ protocol_property_index = |elem| match elem {
 attach_kind : Str, Core.Kind(p), U32, Core.HandlerOf(ctx, p) -> Attr(ctx)
 attach_kind = |event, { code, decode }, policies, { run }| On(
 	{ event, kind: code, policies },
-	{ run: |env, payload, site| run(env, decode(payload, site), Site(site)), echo: NoEcho },
+	{ run: |env, payload, site| run(env, decode(payload, site)), echo: NoEcho },
 )
 
 ## `Describe` is the probe's question ([Core.probe_tree]), a harness's and
@@ -7402,9 +7402,9 @@ store_settle = |block, shelf, before, out, tx, ingress| match out {
 ## (`kept_until`).
 holding : Core.HandlerOf(ctx, p) -> Core.HandlerOf(ctx, p)
 holding = |{ run }| {
-	run: |env, payload, site| {
+	run: |env, payload| {
 		holder = [payload]
-		kept_until(holder, run(env, payload, site))
+		kept_until(holder, run(env, payload))
 	},
 }
 
@@ -7424,9 +7424,6 @@ pair_first = |(a, _)| a
 
 pair_second : (a, b) -> b
 pair_second = |(_, b)| b
-
-## Where a handler runs: at the site with this path, or at the program's root.
-HandlerAt : [Site(List(U32)), ProgramIngress]
 
 ## Apply a decision's writes to the store the context reaches (through
 ## `store_over`, its [StoreReach]'s `over`), in order, and report the cells
@@ -10269,7 +10266,7 @@ view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
 										next = view_inst(cfg, shows, asked, drawn, adopted, cols, slots)
 										{ order, windows, answer } = (ranges.ask)(payload, cfg.path)
 										found = if (order == revision) Ok((shows.parts.keys_at)(Box.unbox(drawn), (shows.get)(env), windows)) else Err(OrderChanged)
-										(env2, wrote) = answer(env, found, Site(cfg.path))
+										(env2, wrote) = answer(env, found)
 										(next, Pending(env2, wrote), tx)
 									}
 									Rows(gestures) => {
@@ -10280,7 +10277,7 @@ view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
 												crash "contract: a gesture at site ${show_path(cfg.path)} names a place in order ${order.to_str()}, and the list has order ${revision.to_str()}: the page must send a gesture before it takes the next turn"
 											}
 										}
-										{ env: env2, wrote, place } = (gestures.answered)(env, did, Site(cfg.path))
+										{ env: env2, wrote, place } = (gestures.answered)(env, did)
 										scroll = match place {
 											At(at) => " ${at.to_str()}"
 											NoPlace => ""
@@ -13245,7 +13242,7 @@ expect {
 ## for an event is what mounting refuses, whatever lies between them.
 expect {
 	h : Handler({})
-	h = { run: |e, _, _| (e, Sig.none) }
+	h = { run: |e, _| (e, Sig.none) }
 	distinct : List(Attr({}))
 	distinct = [Core.on("click", h), Core.attr("class", "x"), Core.on("input", h), Ref(Box.box(Core.const("r")))]
 	twice : List(Attr({}))
@@ -13333,7 +13330,7 @@ expect {
 ## leaving the existing evaluation counters untouched.
 expect {
 	handler : Handler(Root({}))
-	handler = { run: |env, _payload, _site| (env, Sig.none) }
+	handler = { run: |env, _payload| (env, Sig.none) }
 	mounted = Core.mount(
 		Core.element(
 			"input",
@@ -13830,7 +13827,7 @@ expect {
 ## An ignored browser close revisits a constant shown hole through the
 ## ordinary path settlement, without manufacturing a state write.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	mounted = Core.mount(Core.controlled_dialog({ label: "Settings", open: Core.const(True), on_close: handler, modal: Modal, attrs: [], children: [] }))
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
@@ -13842,7 +13839,7 @@ expect {
 ## Row-constant shown properties own a cache column and use the same echo
 ## settlement even though their declared read signature is empty.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	mounted = Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] }))]))
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
@@ -14166,7 +14163,7 @@ expect {
 ## Moving a row reasserts the shown template descendants of that row at
 ## their HPROP addresses, immediately after each MOVE in stream order.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	view = Core.state(["a", "b", "c"], |rows| Core.element("main", [Core.on("click", rows.update(|_| ["c", "b", "a"]))], [Core.each(rows.signal().map(|items| Core.Rows.distinct(items, |key| key)), |_| Core.element("article", [Core.attr_presence("title", Core.const(Absent))], [Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] })]))]))
 	mounted = Core.mount(view)
 	(clean, _) = Core.take_cmds(mounted, [])
@@ -14202,7 +14199,7 @@ expect {
 ## Disposing a nested shown node removes its address from the owning row.
 ## Recycled ids used by the closed branch must not receive a later re-show.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	view = Core.state(
 		{ phase: 0.U64, rows: ["a", "b"] },
 		|st| Core.element(
@@ -14247,7 +14244,7 @@ expect {
 ## Reopened template addresses and nested plain owners share one row order.
 ## Grouping by owner would move the last popover ahead of the nested one.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	view = Core.state(
 		{ phase: 0.U64, rows: ["a", "b"] },
 		|st| Core.element(
@@ -14979,11 +14976,11 @@ expect {
 ## writes it, and preserves that handler's exact write set.
 expect {
 	handler : Core.HandlerOf({ count : U64 }, U64)
-	handler = { run: |env, amount, _| ({ count: env.count + amount }, { ..Sig.one_layer(1), cells: 4 }) }
+	handler = { run: |env, amount| ({ count: env.count + amount }, { ..Sig.one_layer(1), cells: 4 }) }
 	reading : Core.Signal({ count : U64 }, U64)
 	reading = { mask: Sig.bit(0), read: |env| env.count, sel: NoSel }
 	mapped = handler.from_payload_by(reading, |before, text| before + (U64.from_str(text) ?? 0))
-	(after, wrote) = (mapped.run)({ count: 10 }, "2", Site([]))
+	(after, wrote) = (mapped.run)({ count: 10 }, "2")
 	after.count == 22 and wrote.lo == 2 and wrote.cells == 4
 }
 
@@ -15304,7 +15301,7 @@ expect {
 	open = Web.AttrName.from_str("OPEN")?.in_namespace({ namespace: None })?
 	popover = Web.AttrName.from_str("PoPoVeR")?.in_namespace({ namespace: None })?
 	close : HandlerOf(Root({}), Bool)
-	close = { run: |env, _, _| (env, Sig.none) }
+	close = { run: |env, _| (env, Sig.none) }
 	program = Core.driver(Core.program(|| Core.controlled_dialog({ label: "Exact attributes", open: Core.const(False), on_close: close, modal: Modal, attrs: [Core.attr_named(open, ""), Core.attr_named_s(popover, Core.const("manual"))], children: [] })))
 	(state, _, _) = (program.init)([])
 	Core.settled(state).is_ok()
@@ -16507,7 +16504,7 @@ expect {
 ## A row's field whose value never changes still sends it back after an edit.
 expect {
 	name = Web.AttrName.from_str("value")?
-	row = |_| Core.element("ui-field", [Core.attr_edited({ name, value: Core.const("fixed"), event: "input", shown: |sent| sent, on_edit: { run: |env, _, _| (env, Sig.none) } })], [])
+	row = |_| Core.element("ui-field", [Core.attr_edited({ name, value: Core.const("fixed"), event: "input", shown: |sent| sent, on_edit: { run: |env, _| (env, Sig.none) } })], [])
 	(clean, _) = Core.take_cmds(Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), row)])), [])
 	(after, commands) = Core.take_cmds(Core.event(clean, 2, 0, "typed"), [])
 	commands.take_last(5) == "fixed".to_utf8() and Core.settled(after).is_ok()
