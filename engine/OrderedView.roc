@@ -327,7 +327,6 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 					$reached = $reached or reaches($seq, key)
 					$seq = $seq.remove(key)
 				}
-				precedes = |key| |other| OrderedTableCore.compare_order(table, other, key) == Before
 				var $placed = 0
 				var $touched = []
 				for key in written {
@@ -349,7 +348,7 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 							$seq = $seq.remove(key)
 							$reordered = True
 						} else if now {
-							$seq = $seq.insert_by(key, precedes(key))
+							$seq = placed_in($seq, table, key)
 							$reordered = True
 							$reached = $reached or reaches($seq, key)
 						}
@@ -361,7 +360,7 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 						Ok(row) => {
 							$placed = $placed + 1
 							if keep(key, row) {
-								$seq = $seq.insert_by(key, precedes(key))
+								$seq = placed_in($seq, table, key)
 								$again = $again + 1
 								$reached = $reached or reaches($seq, key)
 							}
@@ -386,6 +385,17 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 			}
 		}
 	}
+}
+
+## Insert `key` where the table has it. The other keys are in the table's
+## order. If the table's key just before it is among them, as it is for rows that
+## move together, `key` goes behind that one. Only otherwise is the place searched,
+## which compares the places of two keys at every step.
+placed_in : PosSeq(k), OrderedTable(k, v), k -> PosSeq(k) where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+placed_in = |seq, table, key| match table.neighbours(key) {
+	Ok({ before: Err(First), .. }) => seq.insert(key, First)
+	Ok({ before: Ok(above), .. }) if seq.contains(above) => seq.insert(key, After(above))
+	_ => seq.insert_by(key, |other| OrderedTableCore.compare_order(table, other, key) == Before)
 }
 
 ## The key just before `key`, which the sequence holds.
