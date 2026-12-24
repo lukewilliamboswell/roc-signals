@@ -4804,7 +4804,7 @@ know nothing of the platform.
   more retained and at most a fixed few more bytes. Its turn is driven as
   the host drives one (`fuzz/scaling-harness`), with the instance uniquely
   held. `fuzz/ordered-write-scaling` holds 32 writes of each kind to an
-  ordered table, and `fuzz/ordered-turn-scaling` turns through an
+  ordered table, one at a time and as a list for `apply`, and `fuzz/ordered-turn-scaling` turns through an
   `ordered_view` (one key inserted, moved, removed or written; a mount; a
   scroll) and an `ordered_view_where` (one key placed; a change of query,
   linear in T), to the budget of each: the same commands at T and 4T, the

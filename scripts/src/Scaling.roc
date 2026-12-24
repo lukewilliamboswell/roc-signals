@@ -305,7 +305,7 @@ Scaling := [].{
 	per_row_bounds : List(PerRow)
 	per_row_bounds = [
 		{
-			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "remove"].map(|op| "ordered-write ${op}"),
+			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "remove", "apply-inserts", "apply-held", "apply-moves-and-removes"].map(|op| "ordered-write ${op}"),
 			writes: 32,
 		},
 		{

@@ -271,14 +271,17 @@ OrderedTableCore := [].{
 		## Apply writes in list order, recording each.
 		apply : OrderedTable(k, v), List(Write(k, v)) -> OrderedTable(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		apply = |ordered, writes| writes.fold(
-			ordered,
-			|acc, write| match write {
-				Put(key, row, place) => acc.put_at(key, row, place)
-				Move(key, place) => acc.move(key, place)
-				Remove(key) => acc.remove(key)
-			},
-		)
+		apply = |ordered, writes| {
+			var $table = ordered
+			for write in writes {
+				$table = match write {
+					Put(key, row, place) => $table.put_at(key, row, place)
+					Move(key, place) => $table.move(key, place)
+					Remove(key) => $table.remove(key)
+				}
+			}
+			$table
+		}
 	}
 
 	## For the engine and its tests: `from_list` with chunks of at most
