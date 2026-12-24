@@ -1568,8 +1568,9 @@ Core := [].{
 	## applies it to the selection `picks` finds (`Gestures.apply`) and
 	## `answered` writes what it did, and says to which place the list should
 	## scroll. The attribute `answer` of the parent then holds the gesture's
-	## number and that place. `cell` is the table's, which must be the view's.
-	RowGestures(ctx, k, v) : { cell : U64, order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k), HandlerAt -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
+	## number and that place. `cell` is the table's, which must be the view's, and
+	## `chosen` the selection's.
+	RowGestures(ctx, k, v) : { cell : U64, chosen : U64, order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k), HandlerAt -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
 
 	## What a gesture leaves selected: how many rows, and their keys when they
 	## are asked for.
@@ -1587,6 +1588,7 @@ Core := [].{
 		{ get: store_get, over: store_over } = Ctx.store()
 		{
 			cell: rows.cell,
+			chosen: selection.cell,
 			order,
 			answer,
 			event: heard,
@@ -1741,6 +1743,7 @@ Core := [].{
 					}
 				},
 				kept: |view| view.len(),
+				place_of: |view, held, key| view.place_of(held, key),
 				window_of: |view| view.window_of(),
 				shown: |view| view.shown_keys(),
 				keys_at: |view, _held, windows| view.keys_at(windows).keys,
@@ -1825,6 +1828,7 @@ Core := [].{
 					},
 				),
 			kept: |view| view.len(),
+			place_of: |view, held, key| view.place_of(held, key),
 			window_of: |view| view.window_of(),
 			shown: |view| view.shown_keys(),
 			keys_at: |view, held, windows| view.keys_at(held, windows).keys,
@@ -9722,6 +9726,7 @@ ViewParts(ctx, q, k, v, tb, vw) : {
 	follow : (vw, tb, { drawn : (k -> Bool), ranged : Bool } -> { view : vw, placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
 	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
 	kept : (vw -> U64),
+	place_of : (vw, tb, k -> Try(U64, [Missing])),
 	window_of : (vw -> Core.Window),
 	shown : (vw -> List(k)),
 	keys_at : (vw, tb, List(Core.Window) -> List(List(k))),
@@ -9785,7 +9790,7 @@ view_site = |source, parts, template| reporting(
 				# The query, the window, and the rows the build placed with the query.
 				keys = (parts.shown)(view)
 				(cols, slots, tx4) = view_enter(cfg, cols_for(plan, keys.len()), |_, key| ViewRow.{ outer: env, key }, keys, count_evals(tx3, 2 + placed))
-				base_reads = Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window))
+				base_reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), report_reads(parts.report)), eff_mask(parts.query)), eff_mask(parts.window))
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
 				if args.parent == 0 and reports(parts.report) {
 					crash "contract: a counted or ranged ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
@@ -9793,13 +9798,13 @@ view_site = |source, parts, template| reporting(
 				shows = { get, parts: { ..parts, report: revised(parts.report, tx4) } }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
-				told = view_listen(shows, cfg.parent, args.path, view_order(shows, cfg.parent, view_count(shows, cfg.parent, (parts.kept)(view), mounted)))
+				told = view_listen(shows, cfg.parent, args.path, view_show(shows, cfg.parent, view, rows, env, view_order(shows, cfg.parent, view_count(shows, cfg.parent, (parts.kept)(view), mounted))))
 				(view_inst(cfg, shows, Box.box(q), Box.box(view), no_orphans(), cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
 		|d| {
 			d1 = Sig.layer(d)
-			Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window)), Sig.mask_and(elem_reads(template(view_key({}), (source.row)(d1, [])), d1), Sig.above_bits(d1)))
+			Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), report_reads(parts.report)), eff_mask(parts.query)), eff_mask(parts.window)), Sig.mask_and(elem_reads(template(view_key({}), (source.row)(d1, [])), d1), Sig.above_bits(d1)))
 		},
 	),
 )
@@ -9808,7 +9813,18 @@ view_site = |source, parts, template| reporting(
 ## the number of rows it keeps; or, with a number or without, the revision of
 ## its order, and an event that asks for keys at windows of that order. The
 ## last is boxed, so a site without it holds no more than it did.
-ViewReport(ctx, k, v) : [Silent, Counting(Web.AttrName), Ranging(Box({ count : Core.RowCount, order : Web.AttrName, event : Str, hears : [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], revision : U64 }))]
+ViewReport(ctx, k, v) : [Silent, Counting(Web.AttrName), Ranging(Box({ count : Core.RowCount, order : Web.AttrName, event : Str, hears : [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], revision : U64, answered : U64 }))]
+
+## What a view's report reads beside the rows: the selection, for the row that
+## the app wants on screen ([view_show]). The rows needn't read it.
+report_reads : ViewReport(ctx, k, v) -> Sig.Mask
+report_reads = |report| match report {
+	Ranging(boxed) => match Box.unbox(boxed).hears {
+		Rows(gestures) => Sig.cell_bit(gestures.chosen)
+		Keys(_) => Sig.empty
+	}
+	_ => Sig.empty
+}
 
 ## What the parent element's checks need of a view's report.
 Reported : { count : Core.RowCount, ranges : [Unheard, Heard({ event : Str, names : List(Web.AttrName) })] }
@@ -9853,7 +9869,7 @@ ranging = |count, order, event, hears, names| {
 			crash "contract: a view's count and its order cannot both be the attribute ${Str.inspect(name.text())}"
 		}
 	}
-	Ranging(Box.box({ count, order, event, hears, revision: 0 }))
+	Ranging(Box.box({ count, order, event, hears, revision: 0, answered: 0 }))
 }
 
 ## An ordered table has no values to sort by.
@@ -9925,6 +9941,28 @@ view_order = |shows, parent, tx| match shows.parts.report {
 	Ranging(boxed) => {
 		{ order, revision, .. } = Box.unbox(boxed)
 		emit_attribute(tx, parent, order, Present(revision.to_str()))
+	}
+	_ => tx
+}
+
+## Tell the page the place of the row that the app wants on screen
+## (`RowSelection.show`), once the view is up to date. It goes with the number
+## of the last gesture answered, so a page that has sent another since leaves
+## it. A row that the view does not keep has no place.
+view_show : Shows(ctx, q, k, v, tb, vw), U32, vw, tb, ctx, Tx -> Tx
+view_show = |shows, parent, view, table, env, tx| match shows.parts.report {
+	Ranging(boxed) => {
+		{ hears, answered, .. } = Box.unbox(boxed)
+		match hears {
+			Rows(gestures) => match SelectionCore.Picks.to_show((gestures.picks)(env)) {
+				Row(key) => match (shows.parts.place_of)(view, table, key) {
+					Ok(place) => emit_attribute(tx, parent, gestures.answer, Present("${answered.to_str()} ${place.to_str()}"))
+					Err(Missing) => tx
+				}
+				NoRow => tx
+			}
+			Keys(_) => tx
+		}
 	}
 	_ => tx
 }
@@ -10231,7 +10269,8 @@ view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
 						}
 						_ => (shows, t4c)
 					}
-					(c5, t5) = settle(cfg, c4, mk, pass, t4o)
+					t4s = view_show(shows2, cfg.parent, v2, table, env, t4o)
+					(c5, t5) = settle(cfg, c4, mk, pass, t4s)
 					(c6, orph) = take_dropped_view(c5, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
 					(view_inst(cfg, shows2, Box.box(q2), Box.box(v2), adopts(adopted, orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
 				}
@@ -10250,9 +10289,9 @@ view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
 						match shows.parts.report {
 							Ranging(boxed) => {
 								{ hears, revision, .. } = Box.unbox(boxed)
-								next = view_inst(cfg, shows, asked, drawn, adopted, cols, slots)
 								match hears {
 									Keys(ranges) => {
+										next = view_inst(cfg, shows, asked, drawn, adopted, cols, slots)
 										{ order, windows, answer } = (ranges.ask)(payload, cfg.path)
 										found = if (order == revision) Ok((shows.parts.keys_at)(Box.unbox(drawn), (shows.get)(env), windows)) else Err(OrderChanged)
 										(env2, wrote) = answer(env, found, Site(cfg.path))
@@ -10272,7 +10311,8 @@ view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
 											NoPlace => ""
 										}
 										told = emit_attribute(tx, cfg.parent, gestures.answer, Present("${number.to_str()}${scroll}"))
-										(next, Pending(env2, wrote), told)
+										after = { ..shows, parts: { ..shows.parts, report: Ranging(Box.box({ ..Box.unbox(boxed), answered: number })) } }
+										(view_inst(cfg, after, asked, drawn, adopted, cols, slots), Pending(env2, wrote), told)
 									}
 								}
 							}

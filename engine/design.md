@@ -627,9 +627,15 @@ table. `selectable_ordered_table` is the same for an ordered table.
     gestures select in when it is built. The types can't: two tables can hold
     the same types.
   - *The answer.* The site sets the attribute `answer` to the gesture's
-    number and the place of its row, and no other turn writes it. It is the
-    order for the page to scroll there, so an order, a query or a write by
-    the app can't move the list under the user.
+    number and the place of its row. It is the order for the page to scroll
+    there. An order, a query or another write by the app can't move the list
+    under the user. Only `RowSelection.show` writes it besides, for a row that
+    the app moved or added because the user asked. The view looks its place up
+    when it has followed the table, and sends it with the number of the last
+    gesture, so a page that has sent another gesture since leaves it. For this
+    the site reads the selection's cell, whether or not its rows do. The row
+    to show is in the selection's cell until the turn ends, and no reader sees
+    it.
   - *A menu.* `Menu` answers the keys that a context menu is for, because only
     the site knows which row is at a place and which selected rows the query
     shows. It changes neither the selection nor the two ends.

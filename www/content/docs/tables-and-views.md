@@ -315,6 +315,9 @@ is the selection:
 - `select(keys)`, `add(keys)`, `remove(keys)` and `clear()` are writes. They
   are done when the event's other writes are in place, so a handler can
   insert a row and select it in either order.
+- `show(key)` is a write that has the list scroll to a row, if the list takes
+  [gestures](#row-gestures). It selects nothing. If you mount a view again, mount its
+  parent element with it, because the numbers of the gestures start again.
 - `rows()` is what each drawn row sees, a `Bool`: read it with `select()`, as
   above.
 - `len_with_hidden()` is the number of selected rows. A label that stands
@@ -364,8 +367,9 @@ every row, drawn or not, so a range can end far outside the window. Give it
 - `answer` is an attribute that the view sets after each gesture: the
   gesture's number, and after a space the place of the row it went to. The
   page scrolls there. When the gesture went to no row, or to one that `on_change` refused,
-  there is only the number, and nothing but a gesture changes the attribute, so a sort or a
-  search never scrolls the list.
+  there is only the number. A sort or a search writes nothing there, so it never scrolls
+  the list. To have the page scroll to a row that the app moved or added because the user
+  asked, return `selection.show(key)` with the write.
 
 {{ sample(file="selection/main.roc", region="read") }}
 

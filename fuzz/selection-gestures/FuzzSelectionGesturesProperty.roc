@@ -673,8 +673,24 @@ numbers_of = |text| text.split_on(" ").map(|word| U64.from_str(word) ?? crash "s
 turned : Row -> Row
 turned = |row| { ..row, heading: !row.heading }
 
+## The row that the app shows with its write: one that it inserts or moves,
+## also if it was there already or doesn't move.
+shown_with : Act -> Try(U64, [NoRowShown])
+shown_with = |act| match act {
+	Write(Insert(key)) | Write(Move(key, _)) => Ok(key)
+	_ => Err(NoRowShown)
+}
+
+## The row to show is named before the write that places it.
 decided : [OfSorted, OfOrdered], Str -> List(Engine.Write(_))
 decided = |which, text| match (numbers_of(text), which) {
+	([3, key, _], OfSorted) | ([8, key, _], OfSorted) => [cells.sorted.selection.show(key)].concat(written(which, text))
+	([3, key, _], OfOrdered) | ([8, key, _], OfOrdered) => [cells.ordered.selection.show(key)].concat(written(which, text))
+	_ => written(which, text)
+}
+
+written : [OfSorted, OfOrdered], Str -> List(Engine.Write(_))
+written = |which, text| match (numbers_of(text), which) {
 	([0, key, other], OfSorted) => [cells.sorted.selection.select([key, other])]
 	([0, key, other], OfOrdered) => [cells.ordered.selection.select([key, other])]
 	([1, key, _], OfSorted) => [cells.sorted.selection.add([key])]
@@ -832,10 +848,13 @@ open_page = |which, rows| open_with(which, rows, [])
 
 ## The page of a store that starts with the rows of `chosen` selected.
 open_with : [OfSorted, OfOrdered], List({ key : U64, row : Row }), List(U64) -> Page(_)
-open_with = |which, rows, chosen| {
+open_with = |which, rows, chosen| open_of(page(which), rows, chosen)
+
+open_of : Engine.Elem(Engine.StoreRoot(_)), List({ key : U64, row : Row }), List(U64) -> Page(_)
+open_of = |view, rows, chosen| {
 	filled = store.with_initial(cells.sorted.rows, Engine.Table.from_list(rows) ?? Engine.Table.empty({})).with_initial(cells.ordered.rows, Engine.OrderedTable.from_list(rows) ?? Engine.OrderedTable.empty({}))
 	started = if (chosen.is_empty()) filled else filled.after([cells.sorted.selection.select(chosen), cells.ordered.selection.select(chosen)])
-	program = Engine.program_store({ max_inflight: 8 }, || started, || page(which))
+	program = Engine.program_store({ max_inflight: 8 }, || started, || view)
 	(eng, cmds, _) = (Core.driver(program).init)([])
 	{ eng, dom: Dom.apply(Dom.new({}), cmds), sent: 0 }
 }
@@ -914,7 +933,16 @@ does = |kind, before, act| {
 				Write(_) if now.len() < was.len() => 1
 				_ => 0
 			}
-			{ ..before, list, page: page_after, tally: { ..tally, lost: tally.lost + lost } }
+			# The place of a row that the app shows goes with the number of the last
+			# gesture. One that the query hides, and any other write, say nothing.
+			answer = match shown_with(act) {
+				Ok(key) => match place_in((kind.keys)(list.view, list.table), key) {
+					Ok(at) => "${if (before.answer.is_empty()) "0" else before.answer.split_on(" ").first() ?? "0"} ${at.to_str()}"
+					Err(_) => before.answer
+				}
+				Err(_) => before.answer
+			}
+			{ ..before, list, page: page_after, answer, tally: { ..tally, lost: tally.lost + lost } }
 		}
 		Did({ place, opens }) => {
 			list,
@@ -1048,6 +1076,7 @@ sessions = {
 		{ name: "a drag to a refused row ends before it", rows: numbered(12, { from: 5, headings: 1 }), acts: [Send(Drag({ from: 3, to: 5 })), stretch(-1)], chosen: [3] },
 		{ name: "a drag up from a refused row to a refused row", rows: numbered(12, { from: 5, headings: 1 }), acts: [Write(Turn(8)), Send(Drag({ from: 8, to: 5 })), stretch(-1)], chosen: [4, 6, 7] },
 		{ name: "a drag over refused rows only changes nothing", rows: numbered(12, { from: 5, headings: 3 }), acts: [Send(Only(1)), Send(Drag({ from: 5, to: 7 })), stretch(1)], chosen: [1, 2] },
+		{ name: "a row that the app moves is shown where it is now", rows: short, acts: [Write(Move(3, 0)), Send(Only(5)), Write(Move(4, 0)), Write(Move(4, 0)), Query(1), Write(Insert(4)), Write(Insert(20))], chosen: [5] },
 		{ name: "a range over the rows that are chosen already", rows: short, acts: [Send(Only(3)), Send(Extend(5)), Ask(Add([5])), Send(Extend(5))], chosen: from_to(3, 5) },
 	]
 }
@@ -1091,6 +1120,52 @@ barred = |which| {
 	want = ({ rows: from_to(0, 11), chosen: [] }, after.sent.to_str())
 	if got != want {
 		crash "selection-gestures: an app that bars the selected row shows ${Str.inspect(got)}, and must show ${Str.inspect(want)}"
+	}
+}
+
+## A page that opens its list and shows a row in one event, and then only
+## shows rows. Its rows don't read the selection.
+quiet_page : [OfSorted, OfOrdered] -> Engine.Elem(Engine.StoreRoot(_))
+quiet_page = |which| {
+	view = { query: Engine.const(0.U64), window: Engine.const(Engine.every_row) }
+	row = |key, _| Engine.element("li", [Engine.attr_s("data-row", key.map(|k| k.to_str()))], [])
+	list = || Engine.element(
+		"ul",
+		[Engine.test_id("list")],
+		[
+			match which {
+				OfSorted => Engine.table_view(cells.sorted.rows, { query: view.query, plan: |_| { keep: |_, _| Bool.True, sort: |_, at| at.name }, window: view.window, ranges: Selecting(Engine.row_gestures(cells.sorted, { event: "gesture", order: "data-order", answer: "data-answer", read: read_sent })) }, row)
+				OfOrdered => Engine.ordered_view_where(cells.ordered.rows, { query: view.query, keep: |_| |_, _| Bool.True, window: view.window, ranges: Selecting(Engine.row_gestures(cells.ordered, { event: "gesture", order: "data-order", answer: "data-answer", read: read_sent })) }, row)
+			},
+		],
+	)
+	show = |text| {
+		key = U64.from_str(text) ?? crash "selection-gestures: ${text} is no key"
+		[
+			cells.most.set(0),
+			match which {
+				OfSorted => cells.sorted.selection.show(key)
+				OfOrdered => cells.ordered.selection.show(key)
+			},
+		]
+	}
+	Engine.element(
+		"main",
+		[],
+		[
+			Engine.element("input", [Engine.test_id("control"), Engine.on("input", Engine.handle(show))], []),
+			Engine.when(cells.most.signal().map(|most| most == 0), list, || Engine.element("p", [], [])),
+		],
+	)
+}
+
+quiet : [OfSorted, OfOrdered] -> {}
+quiet = |which| {
+	opened = fire(open_of(quiet_page(which), numbered(12, no_headings), []), "control", "input", "5")
+	after = fire(opened, "control", "input", "7")
+	got = [opened, after].map(|shown| text_of(shown.dom, "list", "data-answer"))
+	if got != ["0 5", "0 7"] {
+		crash "selection-gestures: a page whose rows don't read the selection shows ${Str.inspect(got)}, and must show rows 5 and 7"
 	}
 }
 
@@ -1237,6 +1312,8 @@ test! = |{ events, seed, length }| {
 		two_lists(ordered)
 		barred(OfSorted)
 		barred(OfOrdered)
+		quiet(OfSorted)
+		quiet(OfOrdered)
 		old_order(sorted)
 		old_order(ordered)
 	}

@@ -639,6 +639,21 @@ Engine := [].{
 		clear : RowSelection(st, k) -> Write(st)
 		clear = |{ c, .. }| c.update(|picks| picks.ask(Clear))
 
+		## Have each list of the table that takes gestures ([row_gestures])
+		## scroll to the row of `key`, once the event's writes are in place: a
+		## row that the event moved or inserted is shown where it now is. It
+		## changes nothing in the selection. A list whose query hides the row
+		## stays where it is. One that the same event mounts scrolls there too.
+		## Use it for what the user did to one row, and not for a change that
+		## arrives by itself.
+		##
+		## The list must be new on its element, as a list that `when` or
+		## `remount_on` makes again with its element is. If only the view in an
+		## element that stays is mounted again, the numbers of the page and the
+		## view differ, and the page leaves the row until the next gesture.
+		show : RowSelection(st, k), k -> Write(st)
+		show = |{ c, .. }, key| c.update(|picks| picks.showing(key))
+
 		## How many rows are selected, those that a query hides included.
 		len_with_hidden : RowSelection(st, k) -> Signal(ctx, U64)
 			where [ctx.store : () -> Reach(ctx, st)]
@@ -849,7 +864,8 @@ Engine := [].{
 	## Then the parent's attribute `answer` holds the gesture's number, and
 	## after a space the place of the row it went to, which the page should
 	## scroll to. There is no place if the gesture went to no row, or if
-	## `on_change` refused that row. A change by
+	## `on_change` refused that row. `RowSelection.show` writes the place of its
+	## row there too, with the number of the last gesture. Any other change by
 	## the app, a sort or a search writes nothing there.
 	##
 	## `on_change` runs when a gesture changed the selection, before the page

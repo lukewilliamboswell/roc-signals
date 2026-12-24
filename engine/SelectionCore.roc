@@ -59,17 +59,18 @@ SelectionCore := [].{
 	## counts the changes, and `wrote` names the keys changed since `from`, or
 	## `Many` if they are not known. `few` are keys that hold every selected
 	## one, while they are few. `ends` are those of the range that the user
-	## selects, for `Gestures`.
-	Picks(k) :: { held : Selected, asks : Chain(Ask(k)), version : U64, from : U64, wrote : [Keys(Chain(List(k))), Many], few : [Few(List(k)), Lots], ends : Ends(k) }.{
+	## selects, for `Gestures`. `show` is a row that the app wants on screen at
+	## the end of the turn, whether or not it is selected.
+	Picks(k) :: { held : Selected, asks : Chain(Ask(k)), version : U64, from : U64, wrote : [Keys(Chain(List(k))), Many], few : [Few(List(k)), Lots], ends : Ends(k), show : [NoRow, Row(k)] }.{
 
 		## A selection of no row of `table`.
 		none : Table(k, v) -> Picks(k)
-		none = |table| { held: SelectionCore.nothing(table), asks: End, version: 0, from: 0, wrote: Keys(End), few: Few([]), ends: NoEnds }
+		none = |table| { held: SelectionCore.nothing(table), asks: End, version: 0, from: 0, wrote: Keys(End), few: Few([]), ends: NoEnds, show: NoRow }
 
 		## Ask, for the end of the turn. Keys are looked up there, so a handler
 		## can insert a row and select it in either order.
 		ask : Picks(k), Ask(k) -> Picks(k)
-		ask = |{ held, asks, version, from, wrote, few, ends }, wanted| { held, asks: Link(wanted, asks), version, from, wrote, few, ends }
+		ask = |{ held, asks, version, from, wrote, few, ends, show }, wanted| { held, asks: Link(wanted, asks), version, from, wrote, few, ends, show }
 
 		## The ends of the range that the user is selecting.
 		ends_of : Picks(k) -> Ends(k)
@@ -77,7 +78,15 @@ SelectionCore := [].{
 
 		## The same selection with other ends for the next range and step.
 		with_ends : Picks(k), Ends(k) -> Picks(k)
-		with_ends = |{ held, asks, version, from, wrote, few, .. }, ends| { held, asks, version, from, wrote, few, ends }
+		with_ends = |{ held, asks, version, from, wrote, few, show, .. }, ends| { held, asks, version, from, wrote, few, ends, show }
+
+		## Have the lists of this turn show a row. The last one asked for counts.
+		showing : Picks(k), k -> Picks(k)
+		showing = |{ held, asks, version, from, wrote, few, ends, .. }, key| { held, asks, version, from, wrote, few, ends, show: Row(key) }
+
+		## The row that the lists of this turn are to show.
+		to_show : Picks(k) -> [NoRow, Row(k)]
+		to_show = |picks| picks.show
 
 		## Whether no row is selected, known without a look at the table.
 		is_none : Picks(k) -> Bool
@@ -123,9 +132,9 @@ SelectionCore := [].{
 		## lets the table's record start again (`TableCore.followed`).
 		follow : Picks(k), Table(k, v), (k, v -> Bool) -> Picks(k)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		follow = |{ held, asks, version, from, wrote, few, ends }, table, selectable| if SelectionCore.Selected.len(held) == 0 {
+		follow = |{ held, asks, version, from, wrote, few, ends, show }, table, selectable| if SelectionCore.Selected.len(held) == 0 {
 			# No row of any table is selected, so there is none to look for.
-			{ held: SelectionCore.nothing(table), asks, version, from, wrote, few, ends }
+			{ held: SelectionCore.nothing(table), asks, version, from, wrote, few, ends, show }
 		} else {
 			{ past, left, edited } = TableCore.went_through(table)
 			now = SelectionCore.part(table, left)
@@ -141,9 +150,9 @@ SelectionCore := [].{
 			{ selected: after, moved } = settled($held, now, edited, selectable)
 			changed = if ((!past.is_empty() and before > 0) or before != held.len()) Many else moved
 			match changed {
-				Keys([]) => { held: after, asks, version, from, wrote, few, ends }
-				Keys(keys) => { held: after, asks, version: version + 1, from, wrote: also(wrote, keys), few, ends }
-				Many => { held: after, asks, version: version + 1, from, wrote: Many, few, ends }
+				Keys([]) => { held: after, asks, version, from, wrote, few, ends, show }
+				Keys(keys) => { held: after, asks, version: version + 1, from, wrote: also(wrote, keys), few, ends, show }
+				Many => { held: after, asks, version: version + 1, from, wrote: Many, few, ends, show }
 			}
 		}
 
@@ -160,8 +169,8 @@ SelectionCore := [].{
 		## however many writes named it.
 		answer : Picks(k), Table(k, v), (k, v -> Bool) -> Picks(k)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		answer = |{ held, asks, version, from, wrote, few, ends }, table, selectable| if asks.is_empty() {
-			{ held, asks, version, from, wrote, few, ends }
+		answer = |{ held, asks, version, from, wrote, few, ends, show }, table, selectable| if asks.is_empty() {
+			{ held, asks, version, from, wrote, few, ends, show }
 		} else {
 			{ afresh, take, put } = last_words(asks)
 			(start, known, dropped) = if (afresh) (SelectionCore.nothing(table), Few([]), named(few)) else (held, few, Keys(End))
@@ -175,6 +184,7 @@ SelectionCore := [].{
 				wrote: also(also(both(wrote, dropped), take), put),
 				few: few_after(known, take, put),
 				ends,
+				show,
 			}
 		}
 
@@ -311,18 +321,21 @@ SelectionCore := [].{
 
 		## The end of a turn: every reader has seen what changed.
 		rest : Picks(k) -> Picks(k)
-		rest = |{ held, asks, version, few, ends, .. }| { held, asks, version, from: version, wrote: Keys(End), few, ends }
+		rest = |{ held, asks, version, few, ends, .. }| { held, asks, version, from: version, wrote: Keys(End), few, ends, show: NoRow }
 
-		## Whether the last turn ended: nothing asked waits, and nothing changed
-		## is still named.
+		## Whether the last turn ended: nothing asked waits, no row is to be
+		## shown, and nothing changed is still named.
 		is_ready : Picks(k) -> Bool
-		is_ready = |{ asks, version, from, .. }| asks.is_empty() and version == from
+		is_ready = |{ asks, version, from, show, .. }| match show {
+			NoRow => asks.is_empty() and version == from
+			Row(_) => False
+		}
 
 		## The same selection for the same table under another identity, which a
 		## store gives its tables when it starts.
 		owned_by : Picks(k), Table(k, v) -> Picks(k)
-		owned_by = |{ held, asks, version, from, wrote, few, ends }, table| {
-			{ held: selected_in(table, held.set), asks, version, from, wrote, few, ends }
+		owned_by = |{ held, asks, version, from, wrote, few, ends, show }, table| {
+			{ held: selected_in(table, held.set), asks, version, from, wrote, few, ends, show }
 		}
 
 		## What is wrong with the selection of a table between turns, or "".
