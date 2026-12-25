@@ -15,8 +15,8 @@
 ## https://github.com/roc-lang/roc/issues/13194. The standalone reproduction
 ## measures both dev and size; this is a narrow internal workaround, not a
 ## change to public table storage or to placeholder scheduling meaning.
-## TODO(https://github.com/roc-lang/roc/issues/13194): restore Dict there after
-## the fixed compiler passes removal/reinsertion scaling in both Wasm profiles.
+## TODO compiler(https://github.com/roc-lang/roc/issues/13194): restore Dict
+## there after the fixed compiler passes removal/reinsertion scaling in both Wasm profiles.
 IdIndex(a) :: { tree : [Empty, Filled(Node(a))], count : U64 }.{
 
 	## Empty has no retained nodes or earlier owner data.
@@ -243,6 +243,9 @@ any_key = |node| match node {
 
 ## One tree of two that have no key in common. Only the forks above the places
 ## where they meet are new.
+## TODO compiler: match `(first, second)` again once the pinned compiler fixes
+## early box release on tuple matches (design.md, compiler limitations;
+## related open issues roc-lang/roc#14025, #14092, #14337).
 meet : Node(a), Node(a) -> Node(a)
 meet = |first, second| match second {
 	Leaf(entry) => insert_new(first, { entry, bit: split_bit(entry.key, nearest_key(first, entry.key)) })

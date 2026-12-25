@@ -52,8 +52,11 @@ WireCodec := [].{
 	## then copied all that was written. It hands on a list unshared, so the
 	## writing is taken out of it, changed in place and put back (`wrote`).
 	##
-	## TODO(https://github.com/roc-lang/roc/issues/13667): the writing itself is
-	## the state when a derived encoder hands a record on unshared.
+	## TODO compiler(https://github.com/roc-lang/roc/issues/13667): restore the
+	## writing itself as the state once a numbered release fixes both #13667
+	## (closed 2026-12-13, roc-signals#325) and the remaining list-of-records
+	## `put_head` copy seen on `nightly-2026-12-21-7b8f42a` (design.md, compiler
+	## limitations).
 	Enc(scope) :: List(Writing(scope))
 
 	## An open list, tuple or tag's accumulator. Its add callback creates an
@@ -771,11 +774,10 @@ WireCodec := [].{
 	## The last argument is any value of the platform's scope, `{}` for a
 	## payload without attachments. It only says which type the scope is. A
 	## payload need not hold an attachment, and then nothing else would say it.
-	## TODO compiler(open-type-in-hooks): drop the `scope` parameter here and in
+	## TODO compiler: drop the `scope` parameter here and in
 	## `decode_with_handles` once Roc compiles an open attachment scope type
 	## without a memory fault (design.md, compiler limitations; not yet filed
-	## upstream, listed as `open-type-in-hooks` in roc-native-macos'
-	## UPSTREAM_COMPILER_BUGS.md).
+	## upstream).
 	encode_with_handles : Str, a, KeyOrder, scope -> Try({ bytes : List(U8), handles : List(Attachment(scope)) }, [TooDeep, NanKeys])
 		where [a.encoder_for : Format -> (a, Enc(scope) -> Try(Enc(scope), []))]
 	encode_with_handles = |name, value, order, _| match encode_payload(value, order) {

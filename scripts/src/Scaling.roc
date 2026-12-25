@@ -136,7 +136,7 @@ Scaling := [].{
 			lowerings: ["dev"],
 			subjects: ["table-versions Keyed-Put-WithRecord"],
 			excuses: Rows("the kept table of 8 rows changed, now 8 with [{ key: 4, row: \"row number 4 after it was written\" }]"),
-			defect: "design.md compiler limitations, \"a call that gets one value twice (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): a function that gets a record and its table changes the one that it reads",
+			defect: "design.md compiler limitations, \"a call that gets one value twice (Roc 0.1.0)\": a function that gets a record and its table changes the one that it reads",
 		},
 	]
 

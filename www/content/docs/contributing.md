@@ -892,7 +892,8 @@ Every suite is built at speed with `--specialize=no`, and so are the covered
 builds of a campaign. A specialized build (`--specialize=yes`) is checked by none
 of them, neither its results nor its costs. Apps on Roc 0.1.0 ship with
 `--specialize=no`, because a specialized build can write the wrong cell
-(`specialized-wrong-write` in roc-native-macos's `UPSTREAM_COMPILER_BUGS.md`).
+(probably [roc-lang/roc#13391](https://github.com/roc-lang/roc/issues/13391) via
+[roc-lang/roc#13663](https://github.com/roc-lang/roc/pull/13663), link not proven).
 The specialized builds of the largest suites also needed more than 11 GB, and
 later ones ended with CI's runner shut down, probably for want of memory. A
 report names its build in its profile, `fixed-examples-plain-speed-specialize-no`.

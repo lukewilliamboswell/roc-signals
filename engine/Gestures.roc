@@ -14,8 +14,9 @@ import View
 ## The two kinds of list are told apart here, and not by functions that their
 ## sites give, for the reasons in design.md's compiler limitations.
 ## TODO compiler: a function given to `fold` or `map_ok` may reach the table
-## again once it copies no rows then (design.md, "Boxy copies a table for a
-## closure that looks a key up in it").
+## through a local function, copying its rows under Boxy; restore those calls
+## once it copies no rows (design.md, compiler limitations; related open issue
+## roc-lang/roc#14072).
 Gestures := [].{
 
 	## What a list sends. The places are of the order it saw. `by` counts the
@@ -910,8 +911,8 @@ extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, o
 	after = if (named.is_empty()) picks else done(asked.ask(Add(added)), list_, selectable)
 	# A range that comes to the same rows is no change.
 	# TODO compiler: restore `named.any(...)` once Boxy stops copying `table`
-	# for a closure that looks up keys in it (design.md, compiler limitations:
-	# "Boxy copies a table for a closure that looks a key up in it").
+	# (design.md, compiler limitations: "Boxy copies a table for a closure that
+	# looks a key up in it").
 	var $changed = False
 	var $at = 0.U64
 	while !$changed and $at < named.len() {

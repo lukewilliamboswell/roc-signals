@@ -167,8 +167,8 @@ TableCore := [].{
 		## counts as a holder of the rows, so a walk that starts from `table`
 		## itself writes a copy, once.
 		## TODO compiler: fold `table.rows` when a call counts each of its
-		## arguments ("a call that gets one value twice" in design.md's compiler
-		## limitations).
+		## arguments (`design.md`, compiler limitations: "a call that gets one
+		## value twice").
 		fold : Table(k, v), state, (state, k, v -> state) -> state
 		fold = |table, init, step| {
 			held = { rows: table.rows }
@@ -548,6 +548,7 @@ TableCore := [].{
 ## Three compiler defects set its shape. Keep it until they are fixed (see
 ## "Compiler Limitations" in design.md):
 ##
+## TODO compiler(https://github.com/roc-lang/roc/issues/13624):
 ## - The table is taken apart by `match`, and the lookup and the write use its
 ##   parts. Reading a field first (`table.rows.get(key)`), or taking the table
 ##   apart in a statement, keeps the rows shared, so each write copies every
@@ -657,7 +658,9 @@ remember = |record, whole, key, before| match whole {
 }
 
 ## Remove `key` from the rows, as `Dict.remove` would. It calls itself so
-## that it is not inlined into `remove` (roc-lang/roc#13087; see "Compiler
+## that it is not inlined into `remove`.
+## TODO compiler(https://github.com/roc-lang/roc/issues/13087): restore
+## `Dict.remove` once the upstream fix passes the scaling gates (see "Compiler
 ## Limitations" in design.md).
 drop_key : Dict(k, v), k -> Dict(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]

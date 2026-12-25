@@ -5784,12 +5784,33 @@ check_element_attrs = |attrs, resolved| {
 ## would never be answered.
 check_reports : List(Attr(ctx)), List(Elem(ctx)), Web.Tag -> Try({}, Refusal)
 check_reports = |attrs, kids, tag| {
+	var $i = 0.U64
+	var $found = False
+	var $nested = False
+	while $i < kids.len() and !$found {
+		match kids.get($i) ?? crash "internal: Core.check_reports: child" {
+			Reporting(boxed, _) => {
+				if Box.unbox(boxed).ranges != Unheard {
+					$found = True
+				}
+			}
+			Fragment(_) | Placed(_, _) => {
+				$nested = True
+			}
+			_ => {}
+		}
+		$i = $i + 1
+	}
+	if !$found and !$nested {
+		return Ok({})
+	}
 	var $reports = []
 	var $pending = kids
 	while !$pending.is_empty() {
 		var $next = []
-		for kid in $pending {
-			match kid {
+		var $j = 0.U64
+		while $j < $pending.len() {
+			match $pending.get($j) ?? crash "internal: Core.check_reports: pending child" {
 				Reporting(boxed, _) => {
 					$reports = $reports.append(Box.unbox(boxed))
 				}
@@ -5801,6 +5822,7 @@ check_reports = |attrs, kids, tag| {
 				}
 				_ => {}
 			}
+			$j = $j + 1
 		}
 		$pending = $next
 	}
@@ -6213,9 +6235,10 @@ vacant = |{}| Spare([])
 ## whose answer holds exactly one function keeps its own closure to build
 ## that function in, so `Inst` has the `Spare` variant with a list, which makes
 ## the answer hold a list of functions too. Neither half alone keeps the
-## captures owned. Compiler workaround for roc-lang/roc#13374 (see
-## design.md's compiler limitations): bind the call and drop the list of `Spare` once
-## the pinned compiler owns an erased callee's captures.
+## captures owned.
+## TODO compiler(https://github.com/roc-lang/roc/issues/13374): bind the call
+## and drop `Spare` once the pinned compiler owns an erased callee's captures
+## (design.md, compiler limitations).
 call : Inst(ctx), ctx, Msg, Tx -> (Inst(ctx), Out(ctx), Tx)
 call = |inst, env, msg, tx| match inst {
 	Inst(f) => {
@@ -10236,9 +10259,9 @@ view_check = |cfg, shows, q, view, cols, table, env| {
 ## key: how the site finds the row a change of its window names. A view's
 ## row has no text key, so its context's `key` is empty. `adopted`: orphans
 ## reparented here from removed rows.
-## TODO compiler: a Boxy build copies the columns on each write unless the query
-## and the view are in boxes, because their types are open here (design.md,
-## compiler limitations: a record with an open type, Roc 0.1.0 only).
+## TODO compiler: a Boxy build copies the columns on each write unless the
+## query and the view are in boxes, because their types are open here (design.md,
+## compiler limitations).
 view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), Box(q), Box(vw), Adopted(ctx), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
@@ -10479,9 +10502,9 @@ Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32
 ## admitted requests behind; `fresh` is as for a site of branches
 ## ([branches_inst]). Like it, every case returns a rebuilt site
 ## directly (roc-lang/roc#12846).
-## TODO compiler: a Boxy build copies the lists of the block on each write unless
-## the key is in a box, because its type is open here (design.md, compiler
-## limitations: a record with an open type, Roc 0.1.0 only).
+## TODO compiler: a Boxy build copies the lists of the block on each write
+## unless the key is in a box, because its type is open here (design.md,
+## compiler limitations).
 remount_inst : Remount(ctx, k), Box(k), Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool]
 remount_inst = |w0, cur0, adopted0, fresh0, block0| {
@@ -12306,7 +12329,7 @@ latest_deliver = |cfg, last, owned, env, { id, input: res }, tx| {
 ## What a `gather` site holds. The page sees it as a [Core.GatheredOf].
 ## TODO compiler: `all` is in a box, or a Boxy build copies `jobs` on each
 ## write, because the type of `all` is open here (design.md, compiler
-## limitations: a record with an open type, Roc 0.1.0 only).
+## limitations).
 Gathering(job, output, error) : { all : Box(Core.Remote(List(output), error)), jobs : List(job), working : U64 }
 
 gathered_value : Gathering(job, output, error) -> Core.GatheredOf(job, output, error)
@@ -12493,9 +12516,9 @@ ResourceCfg(ctx, a, s, l, h) : {
 ## `gather` writes its list in place. An app's own `resolve` doesn't: `compared`
 ## keeps the layer that it was given to compare it with the new one, so a write
 ## of a list in it is a copy.
-## TODO compiler: a Boxy build copies a list of the layer on each write unless
-## both are in boxes, because their types are open here (design.md, compiler
-## limitations: a record with an open type, Roc 0.1.0 only).
+## TODO compiler: a Boxy build copies a list of the layer on each write
+## unless both are in boxes, because their types are open here (design.md,
+## compiler limitations).
 resource_inst : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting] -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
 resource_inst = |rc0, last0, l0, owned0, block0, waits0| {

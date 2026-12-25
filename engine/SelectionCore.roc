@@ -14,9 +14,9 @@ import TableCore exposing [Table]
 ## tables have stay selected.
 ##
 ## TODO compiler: switch these loops back to `fold` once Boxy stops copying
-## the table for a closure that looks up keys in it (design.md, compiler
-## limitations: "Boxy copies a table for a closure that looks a key up in it";
-## verified by `fuzz/settle-scaling`).
+## `table` (design.md, compiler limitations: "Boxy copies a table for a closure
+## that looks a key up in it"; related open issue roc-lang/roc#14072; verified
+## by `fuzz/settle-scaling`).
 SelectionCore := [].{
 
 	## The selected rows of the table that cell `id` holds, and the epoch of

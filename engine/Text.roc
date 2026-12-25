@@ -1,11 +1,12 @@
 ## Text in a buffer of bytes.
 ##
 ## TODO compiler: this entire module exists only as a Roc 0.1.0 Boxy
-## performance workaround (`design.md`, compiler limitations: "Boxy allocates
-## to walk a range, a list or a text (Roc 0.1.0)"). Inline `bytes.concat(text.to_utf8())`
-## at its callers (`engine/Core.roc`, `engine/WireCodec.roc`), remove `Text.roc`
-## from `scripts/src/Release.roc`, and delete this module once `mount-cost` and
-## `turn-cost` pass in every lowering without it.
+## performance workaround (`design.md`, compiler limitations:
+## roc-lang/roc#12886 for ranges; inline `Str.to_utf8`/iterator allocation).
+## Inline `bytes.concat(text.to_utf8())` at its callers (`engine/Core.roc`,
+## `engine/WireCodec.roc`), remove `Text.roc` from `scripts/src/Release.roc`,
+## and delete this module once `mount-cost` and `turn-cost` pass in every
+## lowering without it.
 Text := [].{
 
 	## Append `text`'s UTF-8 bytes to `bytes` without allocating a list or
