@@ -13,8 +13,10 @@ import TableCore exposing [Table]
 ## of the table ends the turn so far in this sense, and the keys that both
 ## tables have stay selected.
 ##
-## Keys are looked up in loops that fill a list of serials, and one call then
-## writes the set, for the reasons in design.md's compiler limitations.
+## TODO compiler: switch these loops back to `fold` once Boxy stops copying
+## the table for a closure that looks up keys in it (design.md, compiler
+## limitations: "Boxy copies a table for a closure that looks a key up in it";
+## verified by `fuzz/settle-scaling`).
 SelectionCore := [].{
 
 	## The selected rows of the table that cell `id` holds, and the epoch of
@@ -559,9 +561,9 @@ SelectionCore := [].{
 }
 
 ## A list, newest first, that a write makes longer without copying it.
-## TODO: use a list once builds that are not specialized append to one in a
-## store cell in place ("Boxy copies a sparse write of a large value" under
-## "Compiler Limitations" in design.md).
+## TODO compiler: replace `Chain` with a plain `List` once
+## `replaced-turn-scaling` passes with one in every lowering ("Boxy copies a
+## sparse write of a large value" in design.md's compiler limitations).
 Chain(a) := [End, Link(a, Chain(a))].{
 	is_empty : Chain(a) -> Bool
 	is_empty = |chain| match chain {

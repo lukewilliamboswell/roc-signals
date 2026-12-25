@@ -771,10 +771,11 @@ WireCodec := [].{
 	## The last argument is any value of the platform's scope, `{}` for a
 	## payload without attachments. It only says which type the scope is. A
 	## payload need not hold an attachment, and then nothing else would say it.
-	## TODO: drop the argument, here and in `decode_with_handles`, when a caller
-	## may leave the type open. Roc 0.1.0 compiles such a call to a program that
-	## ends with a memory fault (`open-type-in-hooks` in roc-native-macos'
-	## UPSTREAM_COMPILER_BUGS.md, not reported upstream yet).
+	## TODO compiler(open-type-in-hooks): drop the `scope` parameter here and in
+	## `decode_with_handles` once Roc compiles an open attachment scope type
+	## without a memory fault (design.md, compiler limitations; not yet filed
+	## upstream, listed as `open-type-in-hooks` in roc-native-macos'
+	## UPSTREAM_COMPILER_BUGS.md).
 	encode_with_handles : Str, a, KeyOrder, scope -> Try({ bytes : List(U8), handles : List(Attachment(scope)) }, [TooDeep, NanKeys])
 		where [a.encoder_for : Format -> (a, Enc(scope) -> Try(Enc(scope), []))]
 	encode_with_handles = |name, value, order, _| match encode_payload(value, order) {

@@ -1,11 +1,20 @@
 ## Text in a buffer of bytes.
+##
+## TODO compiler: this entire module exists only as a Roc 0.1.0 Boxy
+## performance workaround (`design.md`, compiler limitations: "Boxy allocates
+## to walk a range, a list or a text (Roc 0.1.0)"). Inline `bytes.concat(text.to_utf8())`
+## at its callers (`engine/Core.roc`, `engine/WireCodec.roc`), remove `Text.roc`
+## from `scripts/src/Release.roc`, and delete this module once `mount-cost` and
+## `turn-cost` pass in every lowering without it.
 Text := [].{
 
-	## Add the bytes of a text to a buffer, with no list or iterator of its own.
-	## A long text shares its bytes with the list that `to_utf8` gives. A short
-	## one lies in the string itself, and `to_utf8` would copy it into a new list.
-	## Write the length first, as each caller does: a long text added to an empty
-	## buffer gives a list without room for more.
+	## Append `text`'s UTF-8 bytes to `bytes` without allocating a list or
+	## iterator for short inline strings.
+	##
+	## Long strings share their bytes through `to_utf8`; short strings (up to
+	## `longest_inline` bytes on 64-bit targets, 11 bytes on Wasm32) lie inline,
+	## so `to_utf8` would copy them into a new list. Callers write the length
+	## first so a long string appended to an empty buffer keeps capacity.
 	append : List(U8), Str -> List(U8)
 	append = |bytes, text|
 		if text.count_utf8_bytes() > longest_inline {

@@ -31,6 +31,9 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		var $start = 0
 		while $start < total {
 			part = entries.sublist({ start: $start, len: fill })
+			# TODO compiler(https://github.com/roc-lang/roc/issues/13607): use
+			# `List.with_capacity(limit.min(total) + 1).concat(part)` once Roc
+			# preserves capacity through `concat` (design.md, compiler limitations).
 			$chunks = $chunks.append(part.reserve(limit.min(total) + 1 - part.len()))
 			$start = $start + fill
 		}
@@ -79,6 +82,7 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 			next_chunks =
 				if grown.len() > limit {
 					half = grown.len() // 2
+					# TODO compiler(https://github.com/roc-lang/roc/issues/13607): see `from_sorted`.
 					right = grown.sublist({ start: half, len: grown.len() - half }).reserve(limit + 1 - (grown.len() - half))
 					left = grown.take_first(half)
 					match list.set(at_chunk, left) {

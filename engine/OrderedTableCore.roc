@@ -100,8 +100,9 @@ OrderedTableCore := [].{
 			ordered.seq.slice(window).map(|key| { key, row: row_of(table, key) })
 		}
 
-		## Visit every row in order. The record counts as a holder, as in
-		## `Table.fold`.
+		## TODO compiler: remove `held` and walk `ordered.table`/`ordered.seq`
+		## directly once `fuzz/table-walk-scaling` passes without it (design.md,
+		## compiler limitations: "a call that gets one value twice").
 		fold : OrderedTable(k, v), s, (s, k, v -> s) -> s
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		fold = |ordered, init, step| {
@@ -221,8 +222,8 @@ OrderedTableCore := [].{
 		replace_all = |ordered, next| match ordered {
 			{ table, seq, log } => {
 				{ table: next_table, seq: next_seq, .. } = next
-				# Hold `next_seq` in a record around `rewound` so `t.replace_all(t)`
-				# keeps its holder count under Roc 0.1.0 (design.md, compiler limitations:
+				# TODO compiler: remove `held_next` once `t.replace_all(t)` passes
+				# without it under Roc 0.1.0 (design.md, compiler limitations:
 				# "a call that gets one value twice").
 				held_next = { seq: next_seq }
 				began = match log {

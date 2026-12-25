@@ -50,6 +50,9 @@ PosSeq(k) :: {
 			for key in part {
 				$key_chunk = $key_chunk.insert(key, cid)
 			}
+			# TODO compiler(https://github.com/roc-lang/roc/issues/13607): use
+			# `List.with_capacity(limit.min(total) + 1).concat(part)` once Roc
+			# preserves capacity through `concat` (design.md, compiler limitations).
 			$chunks = $chunks.append(part.reserve(limit.min(total) + 1 - part.len()))
 			$order = $order.append(cid)
 			$start = $start + fill
@@ -465,6 +468,7 @@ place_in = |chunks, rest, key, cid, spot| match rest {
 		indexed = key_chunk.insert(key, cid)
 		if grown.len() > limit {
 			half = grown.len() // 2
+			# TODO compiler(https://github.com/roc-lang/roc/issues/13607): see `from_list`.
 			right = grown.sublist({ start: half, len: grown.len() - half }).reserve(limit + 1 - (grown.len() - half))
 			left = grown.take_first(half)
 			kept = match list.set(cid.to_u64(), left) {

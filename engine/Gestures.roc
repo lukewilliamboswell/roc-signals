@@ -909,7 +909,9 @@ extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, o
 	named = taken.concat(added)
 	after = if (named.is_empty()) picks else done(asked.ask(Add(added)), list_, selectable)
 	# A range that comes to the same rows is no change.
-	# Loop instead of `List.any` so no closure captures `table` (Roc 0.1.0 Boxy copy).
+	# TODO compiler: restore `named.any(...)` once Boxy stops copying `table`
+	# for a closure that looks up keys in it (design.md, compiler limitations:
+	# "Boxy copies a table for a closure that looks a key up in it").
 	var $changed = False
 	var $at = 0.U64
 	while !$changed and $at < named.len() {

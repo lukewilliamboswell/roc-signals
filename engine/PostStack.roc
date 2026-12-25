@@ -9,9 +9,11 @@
 ## twice that. A plain chain of posts would be let go of one inside the other,
 ## which overflows the stack when a turn makes many.
 ## Most turns post once, and `One` holds that post without a tree.
-## TODO: use a list once builds that are not specialized append to one in a
-## store cell in place ("Boxy copies a sparse write of a large value" under
-## "Compiler Limitations" in design.md).
+## TODO compiler: this entire module exists only to avoid copying a list on
+## each post under Roc 0.1.0 Boxy. Replace it with a plain `List` and delete
+## this module (and its `scripts/src/Release.roc` entry) once `effects-scaling`'s
+## `posts-waiting` passes without it ("Boxy copies a sparse write of a large
+## value" in design.md's compiler limitations).
 PostStack(a) :: [Empty, One(a), Tree(Box({ size : U64, root : Node(a), older : PostStack(a) }))].{
 
 	## A stack without items.

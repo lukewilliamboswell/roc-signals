@@ -5195,7 +5195,9 @@ emit_op : Tx, U8, (List(U8) -> List(U8)) -> Tx
 emit_op = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, op, write| { cmds: write(cmds.append(op)), next, free, routes, work: add_work(work, if (op == 21) 41 else if (op == 22) 42 else if (op == 23) 43 else if (op == 25) 46 else if (op == 26) 48 else if (op >= 28 and op <= 31) op.to_u64() + 21 else if (op >= 34) 0 else op.to_u64(), 1), paths, site_free, observations, fx, probe }
 
 ## The commands that an element, an attribute, a text node and a listener are made of.
-## See engine/design.md, "Cost of a mounted view".
+## TODO compiler: go through `emit_op` once `fuzz/mount-cost` passes in every
+## lowering ("Boxy allocates a function given to a generic function" in
+## design.md's compiler limitations).
 emit_element : Tx, { id : U32, parent : U32, at : U32 }, Web.Tag, U8 -> Tx
 emit_element = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, { id, parent, at }, tag, container| { cmds: put_element_name(put_u32(put_u32(put_u32(cmds.append(8), id), parent), at), tag).append(container), next, free, routes, work: add_work(work, 8, 1), paths, site_free, observations, fx, probe }
 
@@ -6563,11 +6565,14 @@ Layer(ctx, s) : [State(U64), StateWaits(U64), Outbox(OutboxEnd(ctx, s)), OutboxW
 
 ## What the end of a turn needs of a local outbox: its `Outbox.id`, whether it
 ## holds posts, its value without any, and its site, which an error names. When the
-## layer has gone, also what an answer that came later posted (`lower_in`). It is one function
-## in a box, because of what a turn below any state otherwise copies of the state's
-## block (Roc 0.1.0): the block, beside a record that depends on the state's type
-## (`turn-cost` counts it), and the list of its sites, beside a function that is in
-## no box, in a specialized build (design.md, compiler limitations).
+## layer has gone, also what an answer that came later posted (`lower_in`).
+##
+## TODO compiler: remove the `Box` around this function once Roc 0.1.0 stops
+## copying a state block's sites beside an unboxed function (`turn-cost` holds
+## the unspecialized copy of the block beside a record depending on the state's
+## type, and `design.md` compiler limitations tracks the specialized copy:
+## "in a specialized build a state site's list of sites was copied while its
+## layer could hold a function").
 OutboxEnd(ctx, s) : Box((AskedEnd(ctx, s) -> ToldEnd(ctx, s)))
 
 AskedEnd(ctx, s) : [Depth, Id, Holds(s), Empty, Late(In(ctx, s))]
