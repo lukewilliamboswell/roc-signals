@@ -607,7 +607,10 @@ table. `selectable_ordered_table` is the same for an ordered table.
     row that arrived in it. A range from the anchor to a clicked row
     takes the place of the blocks at its two ends. After `Toggle` took a row out,
     or after `Everything`, a step goes on from the last block, or from the first
-    if the range had gone up.
+    if the range had gone up. In four edge cases listed in `ours` in
+    `fuzz/selection-gestures/FuzzSelectionGesturesProperty.roc`, extending moves
+    the range edge instead of doing nothing (diverging deliberately from
+    `appkit-selection.tsv`).
   - *Rows that are apart.* AppKit has no key that takes a row out. After
     `ToggleFocus` did, a step that extends leaves the row out and starts another
     range at the next row, so the keyboard can select rows that are apart.
@@ -1286,12 +1289,9 @@ State lives in three places, and each is written in its own way:
   imply that no observation can distinguish the two values. A conservative
   comparison that reports a difference only costs extra work.
 
-**Target:** issuing a request is an occurrence, not a value. Today an effect
-site issues requests when its watched value changes, so a repeated submission
-with an equal payload must carry an app-level serial to issue again. That is a
-workaround encoding under Goals 1 and 10; the target is a handler-level
-request primitive whose occurrences are distinct by construction, entering the
-same effect table and lifetime rules.
+Handler-level posts go through outboxes (`outbox(sender, body)` and
+`outbox_cell` in `design.md`): each post of a turn is an occurrence queued in
+issue order, so equal posts are sent without an app-level serial.
 
 ## Identity: Construction Site Within Explicit Scopes
 

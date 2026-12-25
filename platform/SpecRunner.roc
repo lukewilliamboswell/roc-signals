@@ -1196,6 +1196,7 @@ SpecRunner := [].{
 			{ b, command } = match c {
 				ServiceAsk(request) => { b: { ..$b, service_routes: $b.service_routes.insert(request.id, request.kind) }, command: Dom.web_service_ask(request) }
 				ServiceCommand(request) => { b: $b, command: Dom.web_service_command(request) }
+				ServiceWait(request) if $b.waiting.contains(request.id) => { b: { ..$b, deferred_error: "ticket ${request.id.to_str()} already waits" }, command: c }
 				ServiceWait(request) => { b: { ..$b, waiting: $b.waiting.insert(request.id, request) }, command: c }
 				ServiceDrop(ticket) if $b.waiting.contains(ticket) => { b: { ..$b, waiting: $b.waiting.remove(ticket) }, command: c }
 				ServiceDrop(ticket) => { b: { ..$b, deferred_error: "no request waits under ticket ${ticket.to_str()}" }, command: c }
@@ -6535,12 +6536,22 @@ SpecRunner := [].{
 			|(prior, held), effect| {
 				(command, waits) = match effect {
 					ServiceAsk(request) => (Dom.web_service_ask(request), held)
-					ServiceWait(request) => (effect, held.insert(request.id, request))
+					ServiceWait(request) =>
+						if held.contains(request.id) {
+							crash "contract: ticket ${request.id.to_str()} already waits"
+						} else {
+							(effect, held.insert(request.id, request))
+						}
 					ServiceSend({ ticket, id }) => match held.get(ticket) {
 						Ok(request) => (Dom.web_service_ask({ ..request, id }), held.remove(ticket))
 						Err(_) => crash "contract: no request waits under ticket ${ticket.to_str()}"
 					}
-					ServiceDrop(ticket) => (effect, held.remove(ticket))
+					ServiceDrop(ticket) =>
+						if held.contains(ticket) {
+							(effect, held.remove(ticket))
+						} else {
+							crash "contract: no request waits under ticket ${ticket.to_str()}"
+						}
 					_ => (effect, held)
 				}
 				match command {
@@ -9413,7 +9424,7 @@ expect {
 ## it, by their index in the record; a counter the record lacks reads 0.
 expect {
 	record = |values| SpecRunner.put_u32(values.fold(SpecRunner.put_u32([], values.len().to_u32_wrap()), SpecRunner.put_u64), 0)
-	counters = List.repeat(0.U64, 59).map_with_index(|_, i| i)
+	counters = List.repeat(0.U64, 62).map_with_index(|_, i| i)
 	earlier = SpecRunner.round_trip_work(record(counters))
 	later = SpecRunner.round_trip_work(record(counters.map_with_index(|value, i| if (i == 1 or i == 30) value + 1 else value)))
 	{ earlier, work: SpecRunner.work_between(earlier, later), short: SpecRunner.round_trip_work(record([7, 8])) } == { earlier: [1, 22, 25, 26, 30, 32, 33, 53, 54, 55, 56], work: [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], short: [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }

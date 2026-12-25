@@ -108,8 +108,9 @@ SelectionCore := [].{
 
 		## Whether no row is selected, known without a look at the table.
 		is_none : Picks(k) -> Bool
-		is_none = |picks| match picks.few {
+		is_none = |picks| picks.held.set.len() == 0 and match picks.few {
 			Few([]) => True
+			Lots => True
 			_ => False
 		}
 
@@ -312,17 +313,27 @@ SelectionCore := [].{
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 		listed_ordered = |picks, ordered, keep| {
 			set = picks.held.set
+			if set.len() == 0 {
+				return []
+			}
 			table = OrderedTableCore.rows_of(ordered)
+			chunks = OrderedTableCore.chunk_count(ordered)
 			var $out = []
-			for place in (0.U64).until(OrderedTableCore.chunk_count(ordered)) {
-				for key in OrderedTableCore.keys_in_chunk(ordered, place) {
+			var $place = 0.U64
+			while $place < chunks {
+				keys = OrderedTableCore.keys_in_chunk(ordered, $place)
+				var $at = 0.U64
+				while $at < keys.len() {
+					key = keys.get($at) ?? crash "internal: SelectionCore.listed_ordered: key index"
 					match TableCore.entry_get(table, key) {
 						Ok({ row, serial }) if set.contains(serial) and keep(key, row) => {
 							$out = $out.append(key)
 						}
 						_ => {}
 					}
+					$at = $at + 1
 				}
+				$place = $place + 1
 			}
 			$out
 		}

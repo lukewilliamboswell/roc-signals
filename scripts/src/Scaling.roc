@@ -128,7 +128,7 @@ Scaling := [].{
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["Insert", "Put", "Replace", "Update", "Remove"].map(|op| "table-write-scaling Texts-${op}"),
 			excuses: Allocations,
-			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): each write of a table copies its rows when the caller holds the text of the row",
+			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (a form of roc-lang/roc#13624): each write of a table copies its rows when the caller holds the text of the row",
 		},
 		{
 			compiler: "0.1.0",
@@ -139,6 +139,14 @@ Scaling := [].{
 			defect: "design.md compiler limitations, \"a call that gets one value twice (Roc 0.1.0)\" (`one-value-twice` in roc-native-macos's UPSTREAM_COMPILER_BUGS.md): a function that gets a record and its table changes the one that it reads",
 		},
 	]
+
+	## Every `Rows` excuse names exactly one subject in one lowering.
+	expect Scaling.known_defects.all(
+		|entry| match entry.excuses {
+			Rows(_) => entry.subjects.len() == 1 and entry.lowerings.len() == 1
+			Allocations => True
+		},
+	)
 
 	## The known defects of `subject` in one build.
 	expected : List(Known), { compiler : Str, suite : Str, lowering : Str, subject : Str } -> List(Known)
@@ -451,24 +459,39 @@ Scaling := [].{
 ## The regions `mount <part> <count>` of a report's first example that has
 ## them, in order.
 mounts_of : Str, Str -> List({ count : U64, allocs : U64, bytes : U64 })
-mounts_of = |report, part| match report.split_on("\"observations\":").find_first(|example| example.contains("\"name\":\"mount ${part} ")) {
-	Err(_) => []
-	Ok(example) => {
-		observed = example.split_on("\"diagnostics\":").first() ?? ""
-		observed.split_on("\"name\":\"mount ${part} ").drop_first(1).fold(
-			[],
-			|found, region| match (U64.from_str(region.split_on("\"").first() ?? ""), number_after(region, "\"allocs\":"), number_after(region, "\"requested_bytes\":")) {
-				(Ok(count), Ok(allocs), Ok(bytes)) => found.append({ count, allocs, bytes })
-				_ => found
-			},
-		)
+mounts_of = |report, part| {
+	prefix = "mount ${part} "
+	match report.split_on("\"observations\":").find_first(|example| example.contains("\"name\":\"${prefix}")) {
+		Err(_) => []
+		Ok(example) => {
+			observed = example.split_on("\"diagnostics\":").first() ?? ""
+			observed.split_on("\"name\":\"${prefix}").drop_first(1).fold(
+				[],
+				|found, region| match (U64.from_str(region.split_on("\"").first() ?? ""), number_after(region, "\"allocs\":"), number_after(region, "\"requested_bytes\":")) {
+					(Ok(count), Ok(allocs), Ok(bytes)) => found.append({ count, allocs, bytes })
+					_ => found
+				},
+			)
+		}
 	}
 }
 
-## The whole number that follows `name` in `text`.
+## The whole number that follows `name` in `text`, stopping at `,`, `}`, or whitespace.
 number_after : Str, Str -> Try(U64, [NotThere])
 number_after = |text, name| match text.split_on(name).get(1) {
-	Ok(rest) => U64.from_str(rest.split_on(",").first() ?? "").map_err(|_| NotThere)
+	Ok(rest) => {
+		bytes = rest.trim_start().to_utf8()
+		var $end = 0.U64
+		while $end < bytes.len() {
+			byte = bytes.get($end) ?? 0
+			if byte >= '0' and byte <= '9' {
+				$end = $end + 1
+			} else {
+				break
+			}
+		}
+		U64.from_str(Str.from_utf8_lossy(bytes.take_first($end))).map_err(|_| NotThere)
+	}
 	Err(_) => Err(NotThere)
 }
 

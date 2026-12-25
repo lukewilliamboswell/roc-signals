@@ -37,6 +37,7 @@ const TIMER = 3, INTERVAL = 4;
 const fixture = () => {
   const memory = new WebAssembly.Memory({ initial: 2 });
   const turns = [];
+  const bigTurns = [];
   let cmdLen = 0;
   const x = {
     memory, protocol_version: () => PROTOCOL_VERSION, dbg_ptr: () => 0, dbg_len: () => 0,
@@ -44,7 +45,7 @@ const fixture = () => {
     cmd_ptr: () => 0, cmd_len: () => cmdLen, payload_reserve: () => 65536,
     init() { cmdLen = 0; return 0; }, fault: () => 0, err_ptr: () => 0, err_len: () => 0,
     handles_begin() {}, handles_stage: (_kind, count) => count, handles_tokens: () => 128,
-    event_service(id) { turns.push(Number(id)); cmdLen = 0; return 0; },
+    event_service(id) { assert.equal(typeof id, "bigint"); bigTurns.push(id); turns.push(Number(id)); cmdLen = 0; return 0; },
     handles_released: () => 0, work_len: () => 0, metric: () => 0n, drop() {},
   };
   const events = { addEventListener() {}, removeEventListener() {} };
@@ -79,7 +80,7 @@ const fixture = () => {
     runtime.drainQueue();
     assert.equal(runtime.poisoned, null);
   };
-  return { runtime, turns, issue, whileBusy };
+  return { runtime, turns, bigTurns, issue, whileBusy };
 };
 
 for (const [name, kind, answer] of [
@@ -104,6 +105,22 @@ for (const [name, kind, answer] of [
 check("a request id of 0 or past the largest exact number is refused", () => {
   const f = fixture();
   for (const id of [0, 2 ** 53]) assert.throws(() => f.issue(id, TIMER, 10), /request id out of range/);
+  const maxU64 = Uint8Array.from([0, 32, 255, 255, 255, 255, 255, 255, 255, 255, TIMER, 0, ...word(0), ...word(0), ...word(4), ...word(10)]);
+  assert.throws(() => {
+    const view = new Uint8Array(f.runtime.x.memory.buffer);
+    view.set(maxU64);
+    f.runtime.x.cmd_len = () => maxU64.length;
+    f.runtime.apply();
+  }, /request id out of range/);
+});
+
+check("the largest exact request id crosses as a BigInt", () => {
+  const f = fixture();
+  const maxSafe = Number.MAX_SAFE_INTEGER;
+  f.issue(maxSafe, TIMER, 10);
+  assert.equal(f.runtime.runEffect(maxSafe), true);
+  assert.deepEqual(f.bigTurns, [BigInt(maxSafe)]);
+  f.runtime.unmount();
 });
 
 check("answers that wait and are not cancelled arrive in order", () => {
@@ -124,8 +141,10 @@ check("a report of a transfer goes to its request, and leaves it open", () => {
   const f = fixture();
   f.issue(1, TIMER, 10);
   const progress = new Uint8Array(19); progress[0] = 26; progress[1] = 1; progress[2] = 1;
-  f.runtime.result(1, progress);
+  f.runtime.report(1, progress);
+  f.runtime.drainQueue(true);
   assert.equal(f.runtime.poisoned, null);
+  assert.equal(f.runtime.serviceRoutes.has(1), true);
   assert.equal(f.runtime.runEffect(1), true);
   assert.deepEqual(f.turns, [1, 1]);
   f.runtime.unmount();

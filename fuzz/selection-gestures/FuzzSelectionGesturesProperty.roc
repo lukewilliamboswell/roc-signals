@@ -1329,8 +1329,8 @@ old_order : Kind(tb, vw) -> {}
 old_order = |kind| {
 	{ table, view } = (kind.start)(start_rows)
 	refused = |gesture| Gestures.apply(SelectionCore.Picks.none((kind.rows_of)(table)), gesture, { list: [1], order: 2, saw: 1 }, (kind.list)(view, table), selectable).is_err()
-	got = [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0)), Menu(0), Lift(0), Drop(At(0)), Drop(End), Everything, Nothing, ToggleFocus, Step({ by: 1, extend: False }), Activate(Focus)].map(refused)
-	if got != [True, True, True, True, True, True, True, True, True, False, False, False, False, False, False] {
+	got = [Only(0), Toggle(0), ToggleAlone(0), Extend(0), Drag({ from: 0, to: 1 }), Activate(At(0)), Menu(0), Lift(0), Drop(At(0)), Drop(End), Everything, Nothing, ToggleFocus, Step({ by: 1, extend: False }), Activate(Focus), Show].map(refused)
+	if got != [True, True, True, True, True, True, True, True, True, False, False, False, False, False, False, False] {
 		crash "selection-gestures: of the gestures made in an old order, these are refused: ${Str.inspect(got)}"
 	}
 }

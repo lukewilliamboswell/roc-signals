@@ -4287,6 +4287,8 @@ export class RocEngineRuntime {
       this.files.clear();
       this.keys.clear();
       this.saveTargets.clear();
+      this.waiting.clear();
+      this.serviceRoutes.clear();
       this.revokeUrls();
       this.root.textContent = "";
       clearPictureBootstrap(this);
@@ -6138,7 +6140,7 @@ export class RocEngineRuntime {
         this.stopWaiting(fx.ticket);
         return;
       case "notice":
-        console.warn(`roc engine: ${fx.text}`);
+        try { console.warn(`roc engine: ${fx.text}`); } catch (_) {}
         return;
       case "opportunity":
         this.requestOpportunity(fx.action, fx.generation);

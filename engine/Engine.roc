@@ -42,9 +42,11 @@ import Sig
 ## ("Representation: Sites That Own Their Storage") describes the model;
 ## Appendix B specifies the command stream and the host protocol.
 ##
-## Every type here is opaque: an app builds values with the functions below
-## and never sees their representation. The engine itself is the platform's
-## internal `Core` module.
+## Most types here are opaque: an app builds values with the functions below
+## and never sees their representation (except the nominal props records such
+## as [TableViewProps] and transparent result/record aliases such as
+## [Selectable], [AskedGesture] and [Moved]). The engine itself is the
+## platform's internal `Core` module.
 Engine := [].{
 
 	## Validated names are owned by the public Web module; these aliases keep
@@ -606,7 +608,7 @@ Engine := [].{
 	SelectableOrderedTable(st, k, v) : Selectable(st, OrderedTable(k, v), k, v)
 
 	## The value that a selection's cell holds. Nothing but the engine reads it.
-	RowPicks(k) : SelectionCore.Picks(k)
+	RowPicks(k) :: SelectionCore.Picks(k)
 
 	## What the engine keeps of a selectable table's description, for the
 	## gestures of a list ([row_gestures]).
@@ -649,8 +651,8 @@ Engine := [].{
 		##
 		## The list must be new on its element, as a list that `when` or
 		## `remount_on` makes again with its element is. If only the view in an
-		## element that stays is mounted again, the numbers of the page and the
-		## view differ, and the page leaves the row until the next gesture.
+		## element that stays is mounted again, the gesture numbers of the page
+		## and the view differ, and the page leaves the row until the next gesture.
 		show : RowSelection(st, k), k -> Write(st)
 		show = |{ c, .. }, key| c.update(|picks| picks.showing(key))
 
@@ -690,7 +692,8 @@ Engine := [].{
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	selectable_table = |{ rows, selectable }| {
 		followed = |held, selected| outer(TableCore.followed(inner(held), selected))
-		{ d: Core.selectable(Core.table_of(TableCore.watch(rows.t), outer, inner), inner, followed, selectable).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(inner(held), key))) }
+		picks_wrap = { wrap: |picks| RowPicks.(picks), unwrap: |RowPicks.(picks)| picks }
+		{ d: Core.selectable(Core.table_of(TableCore.watch(rows.t), outer, inner), inner, followed, selectable, picks_wrap).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(inner(held), key))) }
 	}
 
 	## `selectable_table` for rows in the order the user placed them.
@@ -699,7 +702,8 @@ Engine := [].{
 	selectable_ordered_table = |{ rows, selectable }| {
 		followed = |held, selected| ordered_outer(OrderedTableCore.followed(ordered_inner(held), selected))
 		rows_of = |held| OrderedTableCore.rows_of(ordered_inner(held))
-		{ d: Core.selectable(Core.ordered_table_of(OrderedTableCore.watch(rows.t), ordered_outer, ordered_inner), rows_of, followed, selectable).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(rows_of(held), key))) }
+		picks_wrap = { wrap: |picks| RowPicks.(picks), unwrap: |RowPicks.(picks)| picks }
+		{ d: Core.selectable(Core.ordered_table_of(OrderedTableCore.watch(rows.t), ordered_outer, ordered_inner), rows_of, followed, selectable, picks_wrap).map(|cells| wrap_selectable(cells, |held, key| TableCore.serial_of(rows_of(held), key))) }
 	}
 
 	## What a `selected_in` body's context adds to the one around it.
@@ -932,8 +936,9 @@ Engine := [].{
 	}
 
 	## A number for the table of a selection, the same for each list that shows
-	## it and another for every other table of the store. A page that drags rows
-	## between lists compares it.
+	## it and another for every other table of the same store. Only compare it
+	## for equality (never do arithmetic on it or compare numbers from different
+	## stores). A page that drags rows between lists compares it.
 	table_number : Selectable(st, tb, k, v) -> U64
 	table_number = |{ rows, .. }| rows.c.cell
 
@@ -1010,7 +1015,8 @@ Engine := [].{
 	## `plan` turns it into the [QueryPlan] that selects and orders rows;
 	## `window` is the part of that order to draw. `count` and `ranges` can be
 	## left out: they let the parent element know how many rows there are
-	## ([RowCount]) and ask which rows are at positions ([view_ranges]).
+	## ([RowCount]) and ask which rows are at positions or handle row gestures
+	## ([view_ranges], [row_gestures]).
 	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## `table_view(table, props, template)` renders one row for each
@@ -1843,7 +1849,7 @@ Engine := [].{
 	##
 	## When as many requests are in flight as the app may have, the request waits
 	## and is sent as soon as another is answered, in the order of the posts. It
-	## is never answered `Refused` for that. A subscription doesn't wait.
+	## never fails with `Refused` for that. A subscription doesn't wait.
 	##
 	## All posts of a turn are sent in the order in which they were made, whichever
 	## outbox they went to. The place of an outbox on the page, or of its sender in

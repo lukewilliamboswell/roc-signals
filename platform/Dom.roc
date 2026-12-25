@@ -980,6 +980,9 @@ Dom := [].{
 		if kind == 4 and policies.bitwise_and(1) != 0 {
 			crash "executor: key prevention belongs to its keymap"
 		}
+		if policies.bitwise_and(64) != 0 and kind != 1 {
+			crash "executor: edited policy requires a text handler"
+		}
 		if policies.bitwise_and(known.bitwise_not()) != 0 {
 			crash "executor: unknown event policy bits ${policies.to_str()}"
 		}

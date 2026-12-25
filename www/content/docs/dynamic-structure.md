@@ -55,11 +55,11 @@ value. `Engine.Rows` holds the items with their keys:
 
 {{ sample(file="structure.roc", region="each") }}
 
-The key function gives each row its identity. Keys are compared as exact
-strings, and no two rows have the same one. `Rows.distinct` keeps the first
-item of each key, and `Rows.from_list` answers `Err(DuplicateKey(key))`
-instead. Choose a key from the domain (an id). `Rows.by_position` is for items
-that have none.
+Each row carries its key in `Rows`. Keys are compared as exact strings, and no
+two rows share one. `Rows.from_list` takes a key function and returns
+`Err(DuplicateKey(key))` if two items collide; `Rows.distinct` keeps the first
+item of each key. Choose a key from the domain (an id). `Rows.by_position` is
+for items that have none.
 
 The template runs once per list and receives a `RowRef` rather than an item:
 

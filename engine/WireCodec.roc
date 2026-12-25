@@ -325,7 +325,8 @@ WireCodec := [].{
 		encode_tuple : Enc(scope), U64, (Items(scope), (Items(scope), (Enc(scope) -> Try(Enc(scope), err)) -> Try(Items(scope), err)) -> Try(Items(scope), err)) -> Try(Enc(scope), err)
 		encode_tuple = |enc, count, write| nest(enc, Head(4, count), Full, write, add_item)
 
-		## Write a tag, and count each item that the callback adds.
+		## Write a tag, and count each item that the callback adds. When `count`
+		## is 0, `write` is skipped and the tag name is written as a text item.
 		encode_tag : Enc(scope), Str, U64, (Items(scope), (Items(scope), (Enc(scope) -> Try(Enc(scope), err)) -> Try(Items(scope), err)) -> Try(Items(scope), err)) -> Try(Enc(scope), err)
 		encode_tag = |enc, name, count, write| if count == 0 {
 			Enc.(writing) = enc

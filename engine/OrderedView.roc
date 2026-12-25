@@ -246,7 +246,7 @@ again = |view, table, why, wrote, ranged| {
 	before = view.filter
 	next = rebuilt(view, table)
 	reordered = match (before, next.view.filter) {
-		(Kept(old), Kept(new)) => !old.seq.same_keys(new.seq)
+		(Kept(old), Kept(new)) => ranged and !old.seq.same_keys(new.seq)
 		_ => ranged and (why == Behind or OrderedTableCore.reordered(table))
 	}
 	{ view: next.view, how: Rebuilt(why), placed: next.placed, reached: True, touched: [], reordered, wrote }
@@ -305,7 +305,18 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 				}
 			}
 			Kept({ keep, seq }) => {
-				moving = Set.from_list(placed_keys)
+				# Deduplicate in move order so reinserted neighbours stay adjacent
+				# for `beside` instead of following hash order from `Set.to_list`.
+				var $moving = Set.empty()
+				var $ordered_moving = []
+				for key in placed_keys {
+					if !$moving.contains(key) {
+						$moving = $moving.insert(key)
+						$ordered_moving = $ordered_moving.append(key)
+					}
+				}
+				moving = $moving
+				ordered_moving = $ordered_moving
 				reaches = |seq_now, key| match seq_now.index_of(key) {
 					Ok(at_index) => at_index < window_end
 					Err(Missing) => False
@@ -318,7 +329,7 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 				# followed: the order is the old one exactly when no key enters
 				# or leaves and each of them follows that key again.
 				var $stood = []
-				for key in moving.to_list() {
+				for key in ordered_moving {
 					if seq.contains(key) {
 						$stood = $stood.append((key, key_before(seq, key)))
 					}
@@ -356,7 +367,7 @@ absorb = |view, table, record, placed_keys, { drawn, ranged }| match view {
 					}
 				}
 				var $again = 0
-				for key in moving.to_list() {
+				for key in ordered_moving {
 					match table.get(key) {
 						Ok(row) => {
 							$placed = $placed + 1
@@ -546,4 +557,17 @@ expect {
 		},
 	)
 	actual == [(Ok(0), Ok(1)), (Ok(1), Ok(1)), (Ok(1), Ok(1)), (Ok(0), Ok(1))]
+}
+
+## Absorbing a move of many rows keeps them in move order and produces the
+## table's exact filtered sequence even when duplicates appear in `placed_keys`.
+expect {
+	hides = |key| key % 5 == 4
+	start = OrderedTableCore.begin_changes(OrderedTableCore.from_list_limit(upto(40), 8)?)
+	moved = [10.U64, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+	dropped = moved.fold(start, |table, key| table.move(key, Before(35)))
+	built = OrderedView.build(start, { filter: Kept(|key, _| !hides(key)), window: { start: 0, count: 40 }, limit: 8, site: "test" })
+	followed = OrderedView.follow(built.view, dropped, { drawn: |_| True, ranged: True })
+	expected = dropped.fold([], |keys, key, _| if (hides(key)) keys else keys.append(key))
+	OrderedView.keys(followed.view, dropped) == expected and followed.reordered
 }

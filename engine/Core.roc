@@ -710,9 +710,9 @@ Core := [].{
 	## them are in place, and then what they asked of the selection is done,
 	## so the order of the two in a decision doesn't matter. A reset gives the
 	## table its first rows again and keeps the selected keys among them.
-	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped, Bool -> wrapped), (k, v -> Bool) -> Cells(whole, (wrapped, SelectionCore.Picks(k)), Selectable(whole, wrapped, k, v))
+	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped, Bool -> wrapped), (k, v -> Bool), { wrap : (SelectionCore.Picks(k) -> picks), unwrap : (picks -> SelectionCore.Picks(k)) } -> Cells(whole, (wrapped, picks), Selectable(whole, wrapped, k, v))
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	selectable = |table_cells, rows_of, next, lets| {
+	selectable = |table_cells, rows_of, next, lets, { wrap: wrap_picks, unwrap: unwrap_picks }| {
 		make_table = table_cells.make
 		list_tables = table_cells.tables
 		restart_table = table_cells.restart
@@ -721,17 +721,17 @@ Core := [].{
 		# The first row that is selected starts the table's record.
 		with_record = |t, picks| if (picks.selected().len() > 0 and !TableCore.is_recorded(rows_of(t))) next(t, True) else t
 		{
-			init: (next(table_cells.init, False), SelectionCore.Picks.none(rows_of(table_cells.init))),
+			init: (next(table_cells.init, False), wrap_picks(SelectionCore.Picks.none(rows_of(table_cells.init)))),
 			count: 2,
 			make: |base, get, modify| {
 				rows: make_table(base, first_of(get), change_first(modify)),
 				selection: {
 					cell: base + 1,
-					get: |w| pair_second(get(w)),
-					modify: |w, f| modify(w, |(a, b)| (a, f(b))),
+					get: |w| unwrap_picks(pair_second(get(w))),
+					modify: |w, f| modify(w, |(a, b)| (a, wrap_picks(f(unwrap_picks(b))))),
 					# A gesture has worked out its rows on the table as it is now,
 					# and what the app then writes must be followed.
-					put: |w, value| modify(w, |(a, _)| (with_record(a, value), value)),
+					put: |w, value| modify(w, |(a, _)| (with_record(a, value), wrap_picks(value))),
 				},
 				lets,
 				keys_of: |held, picks| picks.keys_in(rows_of(held)),
@@ -747,22 +747,22 @@ Core := [].{
 				stepped = |change| Follow({
 					due: |w| {
 						(t, picks) = get(w)
-						!SelectionCore.Picks.is_idle(picks, rows_of(t))
+						!SelectionCore.Picks.is_idle(unwrap_picks(picks), rows_of(t))
 					},
 					step: |w| {
 						after = modify(w, change)
-						{ wrote: if (SelectionCore.Picks.is_changed(pair_second(get(after)))) Sig.one_cell(base + 1) else Sig.none, st: after }
+						{ wrote: if (SelectionCore.Picks.is_changed(unwrap_picks(pair_second(get(after))))) Sig.one_cell(base + 1) else Sig.none, st: after }
 					},
 				})
 				follow_table = |(t, picks)| {
-					followed = SelectionCore.Picks.follow(picks, rows_of(t), lets)
-					(next(t, followed.selected().len() > 0), followed)
+					followed = SelectionCore.Picks.follow(unwrap_picks(picks), rows_of(t), lets)
+					(next(t, followed.selected().len() > 0), wrap_picks(followed))
 				}
 				owned = |change| |w| modify(
 					change(w),
 					|(t, picks)| {
-						mine = SelectionCore.Picks.owned_by(picks, rows_of(t))
-						(t, mine)
+						mine = SelectionCore.Picks.owned_by(unwrap_picks(picks), rows_of(t))
+						(t, wrap_picks(mine))
 					},
 				)
 				list_tables(base, first_of(get), change_first(modify)).map(
@@ -781,18 +781,19 @@ Core := [].{
 				).append({
 					cell: base + 1,
 					# The table's own step comes first and can change the selection.
-					clear: |w| modify(w, |(t, picks)| (t, SelectionCore.Picks.rest(picks))),
+					clear: |w| modify(w, |(t, picks)| (t, wrap_picks(SelectionCore.Picks.rest(unwrap_picks(picks))))),
 					stamp: |w| w,
 					live: |w| w,
-					finish: |w| modify(w, |(t, picks)| (t, SelectionCore.Picks.rest(picks))),
+					finish: |w| modify(w, |(t, picks)| (t, wrap_picks(SelectionCore.Picks.rest(unwrap_picks(picks))))),
 					ready: |w| {
 						(t, picks) = get(w)
-						SelectionCore.Picks.is_ready(picks) and SelectionCore.Picks.drift(picks, rows_of(t), lets).is_empty()
+						unwrapped = unwrap_picks(picks)
+						SelectionCore.Picks.is_ready(unwrapped) and SelectionCore.Picks.drift(unwrapped, rows_of(t), lets).is_empty()
 					},
 					follow: stepped(
 						|(t, picks)| {
-							answered = SelectionCore.Picks.answer(picks, rows_of(t), lets)
-							(with_record(t, answered), answered)
+							answered = SelectionCore.Picks.answer(unwrap_picks(picks), rows_of(t), lets)
+							(with_record(t, answered), wrap_picks(answered))
 						},
 					),
 				})
@@ -1600,6 +1601,13 @@ Core := [].{
 				env1 = store_over(env, |st| (selection.put)(st, picks))
 				changed = SelectionCore.Picks.is_changed(picks)
 				wrote1 = if (changed) Sig.one_cell(selection.cell) else Sig.none
+				had_focus = match (on_change, picks.ends_of()) {
+					(Runs(_), Ends({ focus, .. })) if place != NoPlace and changed => {
+						st = Box.unbox(store_get(env1))
+						keeps((rows.get)(st), (selection.get)(st), focus.key)
+					}
+					_ => False
+				}
 				(env2, wrote2) = match on_change {
 					Runs({ run }) if changed => {
 						chosen = {
@@ -1617,11 +1625,8 @@ Core := [].{
 				# to scroll to.
 				kept = match (on_change, picks.ends_of()) {
 					(Runs(_), Ends({ focus, .. })) if place != NoPlace and changed => {
-						holds = |reached| {
-							st = Box.unbox(store_get(reached))
-							keeps((rows.get)(st), (selection.get)(st), focus.key)
-						}
-						holds(env2) or !holds(env1)
+						st = Box.unbox(store_get(env2))
+						keeps((rows.get)(st), (selection.get)(st), focus.key) or !had_focus
 					}
 					_ => True
 				}
@@ -1665,7 +1670,11 @@ Core := [].{
 			{
 				order: asked.order,
 				windows: asked.windows.map(|{ window, .. }| window),
-				answer: |env, found| run(env, found.map_ok(|lists| List.map2(asked.windows, lists, |{ tag, .. }, keys| { tag, keys }))),
+				answer: |env, found| {
+					range_result = found.map_ok(|lists| List.map2(asked.windows, lists, |{ tag, .. }, keys| { tag, keys }))
+					holder = [range_result]
+					kept_until(holder, run(env, range_result))
+				},
 			}
 		},
 	}
@@ -3368,8 +3377,12 @@ Core := [].{
 	settle_collected : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
 	settle_collected = |instance, buf, wbuf| {
 		App.(AppBody.({ store, root, tx, programs })) = settle_answers(instance)
-		if tx.cmds.is_empty() {
-			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs }), tx.cmds, wbuf)
+		# A no-op collected batch starts with the single header byte `[0]`
+		# (`start_batch`); keeping `tx.cmds` out of the host return avoids
+		# sidelining a larger recycled `buf` across later turns.
+		if tx.cmds.len() <= 1 and !tx.fx.batch.asked {
+			cleared = tx.cmds.clear()
+			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs }), cleared, wbuf)
 		} else {
 			finish(App.(AppBody.{ store, root, tx, programs }), buf, wbuf)
 		}
@@ -4106,7 +4119,7 @@ eff_mask = |v| Sig.mask_or(v.mask, sel_mask(v.sel))
 ## `sole`: the site is the only child of `parent` and sits at its end.
 ## `cap` non-empty: a known superset of what the site can read; the site may
 ## report it instead of computing its reads (set inside each rows).
-Args : { depth : U64, path : List(U32), parent : U32, before : U32, sole : Bool, cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
+Args : { depth : U64, path : List(U32), parent : U32, reports_to : U32, before : U32, sole : Bool, cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## Actual parent identity and the raw constructor's child namespace travel
 ## through sites, never recovered by walking the engine tree or the DOM.
@@ -5769,23 +5782,28 @@ check_element_attrs = |attrs, resolved| {
 ## would never be answered.
 check_reports : List(Attr(ctx)), List(Elem(ctx)), Web.Tag -> Try({}, Refusal)
 check_reports = |attrs, kids, tag| {
-	ranged = kids.any(
-		|kid| match kid {
-			Reporting(boxed, _) => Box.unbox(boxed).ranges != Unheard
-			_ => False
-		},
-	)
-	if !ranged {
-		return Ok({})
-	}
 	var $reports = []
-	for kid in kids {
-		match kid {
-			Reporting(boxed, _) => {
-				$reports = $reports.append(Box.unbox(boxed))
+	var $pending = kids
+	while !$pending.is_empty() {
+		var $next = []
+		for kid in $pending {
+			match kid {
+				Reporting(boxed, _) => {
+					$reports = $reports.append(Box.unbox(boxed))
+				}
+				Fragment(children) => {
+					$next = $next.concat(children)
+				}
+				Placed(_, child) => {
+					$next = $next.append(child)
+				}
+				_ => {}
 			}
-			_ => {}
 		}
+		$pending = $next
+	}
+	if !$reports.any(|report| report.ranges != Unheard) {
+		return Ok({})
 	}
 	element = "on one <${tag.local()}>"
 	var $heard = []
@@ -5820,7 +5838,20 @@ check_reports = |attrs, kids, tag| {
 			}
 		}
 	}
+	controlled_dialog = tag.local() == "dialog" and attrs.any(
+		|attribute| match attribute {
+			PropertyV(index, _) => index == 6 or index == 7
+			_ => False
+		},
+	)
 	for order in $orders {
+		if controlled_dialog and ordinary_attribute_is(order, "open") {
+			return Err({ fault: Contract, what: "attribute open is owned by the controlled dialog", then: "" })
+		}
+		match Core.attribute_claim(tag, order) {
+			Claimed(_) => return Err({ fault: Contract, what: "attribute \"${order.text()}\" on <${tag.local()}> is claimed by a property", then: "; use another attribute for a view's `ranges`" })
+			Unclaimed => {}
+		}
 		if $others.contains(order) or $orders.keep_if(|other| other == order).len() > 1 {
 			return Err({ fault: Contract, what: "the attribute ${Str.inspect(order.text())} is set twice ${element}", then: ": a view's `ranges` sets it, so nothing else on its parent element can set it" })
 		}
@@ -5854,6 +5885,36 @@ expect {
 		]
 }
 
+## `check_reports` inspects `Reporting` children nested inside `Fragment` and
+## `Placed`, and rejects `order`/`answer` names claimed by properties or by a
+## controlled dialog's `open`.
+expect {
+	order_name = Web.AttrName.from_str("data-order") ?? crash "internal: Core.expect: order attr"
+	value_name = Web.AttrName.from_str("value") ?? crash "internal: Core.expect: value attr"
+	open_name = Web.AttrName.from_str("open") ?? crash "internal: Core.expect: open attr"
+	report = |names| Reporting(Box.box({ count: Uncounted, ranges: Heard({ event: "pick", names }) }), Text(""))
+	say = |tag, attrs, kids| {
+		name = resolve_element(Web.Tag.from_str(tag) ?? crash "internal: Core.expect: test tag", root_enclosing)
+		match check_reports(attrs, kids, name) {
+			Ok(_) => "ok"
+			Err({ what, .. }) => what
+		}
+	}
+	handler = protocol_handler({})
+	[
+		say("ul", [Core.on("pick", handler)], [Fragment([report([order_name])])]),
+		say("ul", [Core.on("pick", handler)], [Placed([Svg], report([order_name]))]),
+		say("select", [], [report([value_name])]),
+		say("dialog", [PropertyV(6, Box.box(Core.const("false")))], [report([open_name])]),
+	]
+		== [
+			"two handlers for the \"pick\" event on one <ul>",
+			"two handlers for the \"pick\" event on one <ul>",
+			"attribute \"value\" on <select> is claimed by a property",
+			"attribute open is owned by the controlled dialog",
+		]
+}
+
 ## Mount one authored node into the block. The block is taken apart with
 ## `match` and put back together before anything else reads it: without
 ## that, `--opt=speed` builds of some programs (nightly-2026-11-30-67e986d,
@@ -5881,12 +5942,12 @@ mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sol
 		TextV(v) => mount_text_v(block, env, v, path, parent, at, top, scope, tx)
 		Site(Mount(mount), _) => {
 			k = block.children.len().to_u32_wrap()
-			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
+			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, reports_to: if (top) 0 else parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
 			(add_child(block, inst, reads, top), tx1)
 		}
 		Branching(branches) => {
 			k = block.children.len().to_u32_wrap()
-			(inst, reads, tx1) = mount_branches(branches, env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
+			(inst, reads, tx1) = mount_branches(branches, env, { depth, path: path.append(k), parent, reports_to: if (top) 0 else parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
 			(add_child(block, inst, reads, top), tx1)
 		}
 	}
@@ -6045,7 +6106,10 @@ mount_part : Block(ctx), { id : U32, name : Web.AttrName, nth : U64, all : Box(S
 mount_part = |block, { id, name, nth, all, value }, tx| {
 	whole = Box.unbox(all)
 	tx1 = emit_attribute(tx, id, name, value)
-	(add_hole(block, { node: id, mask: eff_mask(whole), attr: Attribute(name), reference: NotReference, property: 0, part: Part(narrow(nth, "attributes of one reading")), read: whole.read, last: value, dirty: False }), tx1)
+	if nth > 255 {
+		crash "resource_limit: one reading produced ${nth.to_str()} attributes; at most 256 are supported"
+	}
+	(add_hole(block, { node: id, mask: eff_mask(whole), attr: Attribute(name), reference: NotReference, property: 0, part: Part(nth.to_u8_wrap()), read: whole.read, last: value, dirty: False }), tx1)
 }
 
 ## The value for the name at `nth`, of those a reading gives several
@@ -7456,7 +7520,15 @@ writes_cells = |writes| {
 	for w in writes {
 		$cells = Sig.union($cells, Sig.cells_span(w.first, w.count))
 		if w.kind == Post {
-			$posts = $posts.append({ outbox: w.first, count: 1 })
+			match $posts.last() {
+				Ok({ outbox, count }) if outbox == w.first => {
+					at = $posts.len() - 1
+					$posts = $posts.set(at, { outbox, count: count + 1 }) ?? crash "internal: Core.writes_cells: last post"
+				}
+				_ => {
+					$posts = $posts.append({ outbox: w.first, count: 1 })
+				}
+			}
 		}
 	}
 	posts = $posts
@@ -7958,7 +8030,7 @@ free_made = |made, tx| made.fold(
 place_nested : Nested(r), List(Made(r)), r, RowScope, Place, Tx -> (Kid(r), Sig.Mask, List(Made(r)), Tx)
 place_nested = |nested, made, env, scope, place, tx| match nested {
 	Whole(Mount(mount)) => {
-		(inst, reads, tx1) = mount(env, { depth: scope.depth, path: path_of(place), parent: 0, before: place.anchor, sole: False, cap: scope.cap, over: scope.over, enclosing: root_enclosing }, tx)
+		(inst, reads, tx1) = mount(env, { depth: scope.depth, path: path_of(place), parent: 0, reports_to: 0, before: place.anchor, sole: False, cap: scope.cap, over: scope.over, enclosing: root_enclosing }, tx)
 		(Plain(inst), reads, made, tx1)
 	}
 	Choice(choice) => {
@@ -9770,13 +9842,13 @@ view_site = |source, parts, template| reporting(
 				(cols, slots, tx4) = view_enter(cfg, cols_for(plan, keys.len()), |_, key| ViewRow.{ outer: env, key }, keys, count_evals(tx3, 2 + placed))
 				base_reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), report_reads(parts.report)), eff_mask(parts.query)), eff_mask(parts.window))
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
-				if args.parent == 0 and reports(parts.report) {
-					crash "contract: a counted or ranged ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
+				if args.reports_to == 0 and reports(parts.report) {
+					crash "contract: a counted or ranged ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it directly inside an element, outside any wrapper site (`state`, `derive`, `selected_in`, `outbox`, `resource`), branch, or row"
 				}
 				shows = { get, parts: { ..parts, report: revised(parts.report, tx4) } }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
-				told = view_listen(shows, cfg.parent, args.path, view_show(shows, cfg.parent, view, rows, env, view_order(shows, cfg.parent, view_count(shows, cfg.parent, (parts.kept)(view), mounted))))
+				told = view_listen(shows, args.reports_to, args.path, view_show(shows, args.reports_to, view, rows, env, view_order(shows, args.reports_to, view_count(shows, args.reports_to, (parts.kept)(view), mounted))))
 				(view_inst(cfg, shows, Box.box(q), Box.box(view), no_orphans(), cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
@@ -9824,7 +9896,7 @@ view_report = |count, ranges, cell| {
 			Uncounted => Silent
 			Counted(name) => Counting(name)
 		}
-		Ranged(asked) => ranging(count, asked.order, asked.event, Keys(asked), [asked.order])
+		Ranged(asked) => ranging(count, asked.order, asked.event, Keys(asked), [{ role: "order", name: asked.order }])
 		Selecting(asked) => {
 			if asked.order == asked.answer {
 				crash "contract: a list's order and its answers cannot both be the attribute ${Str.inspect(asked.order.text())}"
@@ -9832,19 +9904,19 @@ view_report = |count, ranges, cell| {
 			if asked.cell != cell {
 				crash "contract: a view shows the rows of one table, and its gestures select rows of another: give `row_gestures` the table that the view shows"
 			}
-			ranging(count, asked.order, asked.event, Rows(asked), [asked.order, asked.answer])
+			ranging(count, asked.order, asked.event, Rows(asked), [{ role: "order", name: asked.order }, { role: "answer", name: asked.answer }])
 		}
 	}
 }
 
-ranging : Core.RowCount, Web.AttrName, Str, [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], List(Web.AttrName) -> ViewReport(ctx, k, v)
+ranging : Core.RowCount, Web.AttrName, Str, [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], List({ role : Str, name : Web.AttrName }) -> ViewReport(ctx, k, v)
 ranging = |count, order, event, hears, names| {
-	for name in names {
+	for { role, name } in names {
 		if Core.attribute_reserved(name) {
 			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
 		}
 		if count == Counted(name) {
-			crash "contract: a view's count and its order cannot both be the attribute ${Str.inspect(name.text())}"
+			crash "contract: a view's count and its ${role} cannot both be the attribute ${Str.inspect(name.text())}"
 		}
 	}
 	Ranging(Box.box({ count, order, event, hears, revision: 0, answered: 0 }))
@@ -11436,8 +11508,13 @@ fx_refuse = |tx, path, res| {
 
 ## Ids are never given twice, so an instance ends with its last one.
 check_request_ids : Tx -> {}
-check_request_ids = |tx| if !FxCore.has_request(tx.fx.life.next) {
-	crash "resource_limit: the instance issued ${FxCore.last_request.to_str()} requests, and an id is never used twice"
+check_request_ids = |tx| {
+	if !FxCore.has_request(tx.fx.life.next) {
+		crash "resource_limit: the instance issued ${FxCore.last_request.to_str()} requests, and an id is never used twice"
+	}
+	if !FxCore.has_ticket(tx.fx.life.inner) {
+		crash "resource_limit: the instance issued ${FxCore.last_request.to_str()} internal ids, and a ticket is never used twice"
+	}
 }
 
 ## Queue reference resolution or a check against the platform's declarations.

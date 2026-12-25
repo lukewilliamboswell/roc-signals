@@ -236,14 +236,18 @@ Checks := [].{
 			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a held view at site /0"] }) },
 			{ name: "row-gestures", expectation: Compiles },
 			{ name: "row-gestures-one-attribute", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a list's order and its answers cannot both be the attribute \"data-order\""] }) },
+			{ name: "row-gestures-count-answer", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view's count and its answer cannot both be the attribute \"data-answer\""] }) },
 			{ name: "row-gestures-other-table", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view shows the rows of one table, and its gestures select rows of another"] }) },
 			{ name: "view-ranges", expectation: Compiles },
 			{ name: "view-ranges-second-handler", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },
+			{ name: "view-ranges-in-outbox", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "outside any wrapper site"] }) },
 			{ name: "view-ranges-two-views-one-event", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },
 			{ name: "view-ranges-two-views-one-order", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>", "a view's `ranges` sets it"] }) },
 			{ name: "view-ranges-order-counted", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>"] }) },
 			{ name: "view-ranges-order-on-element", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>"] }) },
-			{ name: "view-ranges-no-parent", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "place it inside an element"] }) },
+			{ name: "view-ranges-claimed-order", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: attribute \"value\" on <select> is claimed by a property"] }) },
+			{ name: "view-ranges-no-parent", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "place it directly inside an element"] }) },
+			{ name: "view-ranges-in-wrapper", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "outside any wrapper site"] }) },
 			{ name: "view-ranges-one-attribute", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view's count and its order cannot both be the attribute \"data-order\""] }) },
 			{ name: "construction-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now at site /0"] }) },
 			{ name: "construction-row-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now in the row template of an each at site /0"] }) },
@@ -963,31 +967,34 @@ shared_write_problems = |path, text| {
 	var $matches = []
 	var $line_no = 1.U64
 	for line in text.split_on("\n") {
-		code = without_texts(line.trim_start())
-		if !code.is_empty() {
-			indent = line.count_utf8_bytes() - line.trim_start().count_utf8_bytes()
-			closed = if (code.starts_with(")")) $open.keep_if(|call| call.indent == indent and falls_back_to(code.drop_prefix(")"), call.list)) else []
-			calls = writes_of(code, [".set(", ".update(", ".swap("])
-			shared = calls.keep_if(
-				|{ list, rest }| match after_call(rest) {
-					Ok(after) => falls_back_to(after, list)
-					Err(_) => Bool.False
-				},
-			)
-			# A branch for `Err` begins one step inside its `match`, and goes on deeper.
-			$matches = $matches
-				.drop_if(|match_on| match_on.indent >= indent)
-				.map(|match_on| if (indent == match_on.indent + 1) { ..match_on, failed: code.starts_with("Err(") or code.starts_with("_ =>") } else match_on)
-			held = $matches.keep_if(|{ failed, list, .. }| failed and names_value(code, list))
-			if code.contains("match ") and code.ends_with("{") {
-				$matches = $matches.concat(writes_of(code, [".set(", ".update(", ".swap(", ".replace("]).keep_if(|{ list, .. }| code.contains("match ${list}.")).map(|{ list, .. }| { indent, list, failed: Bool.False }))
+		code = line.trim_start()
+		if !code.starts_with("\\\\") {
+			code_only = without_texts(code)
+			if !code_only.is_empty() {
+				indent = line.count_utf8_bytes() - code.count_utf8_bytes()
+				closed = if (code_only.starts_with(")")) $open.keep_if(|call| call.indent == indent and falls_back_to(code_only.drop_prefix(")"), call.list)) else []
+				calls = writes_of(code_only, [".set(", ".update(", ".swap("])
+				shared = calls.keep_if(
+					|{ list, rest }| match after_call(rest) {
+						Ok(after) => falls_back_to(after, list)
+						Err(_) => Bool.False
+					},
+				)
+				# A branch for `Err` begins one step inside its `match`, and goes on deeper.
+				$matches = $matches
+					.drop_if(|match_on| match_on.indent >= indent)
+					.map(|match_on| if (indent == match_on.indent + 1) { ..match_on, failed: code_only.starts_with("Err(") or code_only.starts_with("_ =>") } else match_on)
+				held = $matches.keep_if(|{ failed, list, .. }| failed and names_value(code_only, list))
+				if code_only.contains("match ") and code_only.ends_with("{") {
+					$matches = $matches.concat(writes_of(code_only, [".set(", ".update(", ".swap(", ".replace("]).keep_if(|{ list, .. }| code_only.contains("match ${list}.")).map(|{ list, .. }| { indent, list, failed: Bool.False }))
+				}
+				for list in closed.map(|call| call.list).concat(shared.map(|call| call.list)).concat(held.map(|match_on| match_on.list)) {
+					$problems = $problems.append("${path}:${$line_no.to_str()}: the fallback of a write to ${list} is ${list}, so the whole list is copied; test the index first, or crash where it can't be out of bounds")
+				}
+				$open = $open
+					.drop_if(|call| call.indent >= indent)
+					.concat(calls.keep_if(|{ rest, .. }| after_call(rest).is_err()).map(|{ list, .. }| { indent, list }))
 			}
-			for list in closed.map(|call| call.list).concat(shared.map(|call| call.list)).concat(held.map(|match_on| match_on.list)) {
-				$problems = $problems.append("${path}:${$line_no.to_str()}: the fallback of a write to ${list} is ${list}, so the whole list is copied; test the index first, or crash where it can't be out of bounds")
-			}
-			$open = $open
-				.drop_if(|call| call.indent >= indent)
-				.concat(calls.keep_if(|{ rest, .. }| after_call(rest).is_err()).map(|{ list, .. }| { indent, list }))
 		}
 		$line_no = $line_no + 1
 	}
@@ -1137,7 +1144,11 @@ bound : Str -> List(Str)
 bound = |pattern| {
 	in_pattern = |byte| (byte >= 'a' and byte <= 'z') or (byte >= '0' and byte <= '9') or [' ', ',', ':', '_', '.', '{', '}', '(', ')'].contains(byte)
 	if pattern.to_utf8().all(in_pattern) {
-		pattern.split_on(",").map(|part| part.split_on(":").last() ?? "").map(|part| Str.from_utf8_lossy(part.to_utf8().drop_if(|byte| [' ', '{', '}', '(', ')'].contains(byte))))
+		pattern
+			.split_on(",")
+			.map(|part| part.split_on(":").last() ?? "")
+			.map(|part| Str.from_utf8_lossy(part.to_utf8().drop_if(|byte| [' ', '{', '}', '(', ')'].contains(byte))))
+			.drop_if(|name| name.is_empty() or name == "_")
 	} else {
 		[]
 	}

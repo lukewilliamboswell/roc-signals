@@ -221,12 +221,16 @@ OrderedTableCore := [].{
 		replace_all = |ordered, next| match ordered {
 			{ table, seq, log } => {
 				{ table: next_table, seq: next_seq, .. } = next
+				# Hold `next_seq` in a record around `rewound` so `t.replace_all(t)`
+				# keeps its holder count under Roc 0.1.0 (design.md, compiler limitations:
+				# "a call that gets one value twice").
+				held_next = { seq: next_seq }
 				began = match log {
 					Steps(steps) => Began(rewound(steps, seq))
 					Began(start) => Began(start)
 					Lost => Lost
 				}
-				{ table: table.replace_all(next_table), seq: next_seq, log: began }
+				{ table: table.replace_all(next_table), seq: held_next.seq, log: began }
 			}
 		}
 

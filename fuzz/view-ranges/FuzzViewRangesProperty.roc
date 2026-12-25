@@ -311,6 +311,10 @@ fire : Core.App(st), Dom.Model, Str, Str, Str -> { eng : Core.App(st), dom : Dom
 fire = |eng, dom, id, event, payload| {
 	target = Dom.target(dom, list_node(dom, id), event, Bool.True) ?? crash "view-ranges: ${id} does not handle ${event}"
 	(next, cmds) = Core.take_cmds(Core.event(eng, target.node, target.handler, payload), [])
+	match Core.settled(next) {
+		Ok(_) => {}
+		Err({ note, .. }) => crash "view-ranges: ${id} ${event} left the engine unsettled: ${note}"
+	}
 	{ eng: next, dom: Dom.apply(dom, cmds) }
 }
 

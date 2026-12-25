@@ -408,10 +408,10 @@ fn dropPending() void {
     pending_payload = RocList.empty;
 }
 
-/// One DOM event (or effect result) = one turn. The previous command
-/// bytes are handed back to Roc for reuse; the staged payload (if any) moves
-/// into Roc, which owns and frees it. The new commands are readable until the
-/// next call.
+/// One DOM event = one turn. Effect results enter through `event_service`.
+/// The previous command bytes are handed back to Roc for reuse; the staged
+/// payload (if any) moves into Roc, which owns and frees it. The new commands
+/// are readable until the next call.
 export fn event(node: u32, handler: u32) callconv(.c) u32 {
     refuseIfPoisoned();
     dbg.clear();

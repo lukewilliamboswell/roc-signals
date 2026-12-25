@@ -12,11 +12,11 @@ import pf.Dom
 ## one whose text never changes. The app stores an edit as typed, trims it,
 ## puts another text in its place or refuses it, by a rule on the text alone.
 ##
-## The test keeps the host's side of the contract. Before it sends an edit,
-## the field's attribute takes the typed text. When the user types on before
-## the host has applied an earlier turn, of an edit or of a button, it leaves
-## this field's attribute out of that turn's commands. It keeps the app's side
-## in a plain record, which the page must equal after each turn.
+## The test drives the host's side of setting the typed text on the field's
+## attribute before sending the edit and keeps the app's side in a plain record,
+## which the page must equal after each turn. It does not simulate dropping an
+## earlier turn's attribute command from the wire batch, and every field uses
+## identity `shown`.
 ##
 ## The low three bits of `step` say what one step does: an edit, a write or an
 ## edit answered after the user typed on, a branch or a row that comes or
@@ -299,10 +299,9 @@ type_in = |place, text| { step: place * 8 + 5, text }
 type_twice : U8, U8, U8 -> { step : U8, text : U8 }
 type_twice = |place, first, second| { step: place * 8 + 4, text: second * 8 + first }
 
-## A write of every text, applied after the user has typed into a field. To
-## the engine this is a write and then an edit, an order other steps reach
-## too. It shows the host's side: the write's text for this field may be left
-## out, and the field still ends with what the app holds.
+## A write of every text, followed by an edit of one field. This tests the
+## write-then-edit order on the engine; dropping the write's attribute command
+## from the batch before applying the edit is not simulated here.
 write_then_type : U8, U8, U8 -> { step : U8, text : U8 }
 write_then_type = |place, first, second| { step: place * 8 + 3, text: second * 8 + first }
 

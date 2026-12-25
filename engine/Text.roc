@@ -21,6 +21,6 @@ longest_inline = 23
 
 expect {
 	long = "a text of more than twenty-three bytes: 鹏 🐦"
-	texts = ["", "\"", "鹏", "22 bytes in this text.", "23 bytes in this text!!", "24 bytes in this text!!!", long, long.drop_first_bytes(7) ?? "", long.drop_first_bytes(40) ?? ""]
+	texts = ["", "\"", "\\", "\n", "\r", "\t", "\u(0)", "鹏", "22 bytes in this text.", "23 bytes in this text!!", "24 bytes in this text!!!", long, long.drop_first_bytes(7) ?? "", long.drop_first_bytes(40) ?? ""]
 	texts.all(|text| Text.append([7, 8], text) == [7, 8].concat(text.to_utf8()))
 }

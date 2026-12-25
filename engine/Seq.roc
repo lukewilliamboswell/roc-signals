@@ -324,13 +324,16 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 	## before.
 	index_of : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> Try(U64, [Missing])
 	index_of = |seq, place, compare| {
+		if seq.chunks.is_empty() {
+			return Err(Missing)
+		}
 		at_chunk = chunk_for(seq.chunks, place, compare)
 		match seq.chunks.get(at_chunk) {
 			Err(_) => Err(Missing)
 			Ok(chunk) => {
 				at = lower_bound(chunk, place, compare)
 				match chunk.get(at) {
-					Ok({ serial, .. }) if serial == place.serial => {
+					Ok({ sort, serial, .. }) if compare_place({ sort, serial }, place, compare) == Same => {
 						var $before = 0.U64
 						var $i = 0.U64
 						while $i < at_chunk {
@@ -348,6 +351,21 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 	## Every entry in order, for tests.
 	to_list : Seq(k, s) -> List({ sort : s, serial : U64, key : k })
 	to_list = |seq| seq.chunks.fold([], |acc, chunk| acc.concat(chunk))
+}
+
+## `index_of` returns `Err(Missing)` on an empty sequence and when a serial
+## matches under a different sort value.
+expect {
+	compare = |a, b| if (a < b) Before else if (a > b) After else Same
+	empty : Seq(Str, U64)
+	empty = Seq.empty(4)
+	seq = Seq.from_sorted([{ sort: 10.U64, serial: 1.U64, key: "a" }, { sort: 20.U64, serial: 2.U64, key: "b" }], 4)
+	actual = {
+		on_empty: empty.index_of({ sort: 10, serial: 1 }, compare),
+		exact: seq.index_of({ sort: 10, serial: 1 }, compare),
+		wrong_sort: seq.index_of({ sort: 5, serial: 1 }, compare),
+	}
+	actual == { on_empty: Err(Missing), exact: Ok(0), wrong_sort: Err(Missing) }
 }
 
 ## Compare two entry places by sort value, breaking ties by entry serial.

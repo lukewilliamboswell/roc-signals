@@ -449,8 +449,8 @@ rows_at = |place, picks, list_, selectable| match row_at(place, picks, list_, se
 
 ## Where the lifted rows go that are still in the table: before the next row
 ## from the gap down that isn't one of them, or last. Nothing is dropped if
-## they are there already, in the list that they came from. The cost is that
-## of the lifted rows, however long the list is.
+## they are there already, in the list that they came from. Costs the lifted
+## rows plus the chunk-size walk to `gap` (`keys_at`).
 dropped : List(k), [At(U64), End], [Same, Other], Gestures.Listing(k, v, s) -> [Row(k), MenuOf(List(k)), Dropped({ keys : List(k), place : [First, Last, Before(k), After(k)] }), NoRow]
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 dropped = |lifted, gap, from, list_| {
@@ -909,7 +909,15 @@ extended = |picks, { anchor: anchor_at, focus: was_at, clear }, place, { list, o
 	named = taken.concat(added)
 	after = if (named.is_empty()) picks else done(asked.ask(Add(added)), list_, selectable)
 	# A range that comes to the same rows is no change.
-	next = if (named.any(|key| picks.holds(table, key) != after.holds(table, key))) after else picks
+	# Loop instead of `List.any` so no closure captures `table` (Roc 0.1.0 Boxy copy).
+	var $changed = False
+	var $at = 0.U64
+	while !$changed and $at < named.len() {
+		key = named.get($at) ?? crash "internal: Gestures.extended: named index"
+		$changed = picks.holds(table, key) != after.holds(table, key)
+		$at = $at + 1
+	}
+	next = if ($changed) after else picks
 	key_at = |at| match row_at(at, picks, list_, selectable) {
 		Ok({ key, .. }) => key
 		Err(_) => crash "internal: Gestures.extended: an end of the range has no row"

@@ -64,7 +64,16 @@ Release := [].{
 	unequal = |{ name, listed, found }| {
 		left_out = found.drop_if(|file| listed.contains(file)).map(|file| "Release.${name} leaves out ${file}, so a release would not carry it")
 		gone = listed.drop_if(|file| found.contains(file)).map(|file| "Release.${name} names ${file}, which is not there")
-		left_out.concat(gone)
+		var $seen = Set.empty()
+		var $duplicates = []
+		for file in listed {
+			if $seen.contains(file) {
+				$duplicates = $duplicates.append("Release.${name} lists ${file} more than once")
+			} else {
+				$seen = $seen.insert(file)
+			}
+		}
+		left_out.concat(gone).concat($duplicates)
 	}
 
 	engine_bundle! : SpecSuite.Options, Str => Try(Str, _)

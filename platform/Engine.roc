@@ -341,7 +341,9 @@ Engine := [].{
 	## the app, a sort or a search writes nothing there.
 	##
 	## `on_change` runs when a gesture changed the selection, before the page
-	## sees it, so it can refuse rows by selecting others. `on_activate` gets
+	## sees it, so it can refuse rows by selecting others. `RowSelection.show`
+	## also writes the row's place to `answer` with the last gesture's number.
+	## `on_activate` gets
 	## the key of a row that the user opens. `on_menu` gets the keys that a menu
 	## is for: the selected rows that the view shows, in its order, if the
 	## clicked row is one of them, and otherwise that row alone. It doesn't run
@@ -372,8 +374,9 @@ Engine := [].{
 	row_gestures = SharedEngine.row_gestures
 
 	## A number for the table of a selection, the same for each list that shows
-	## it and another for every other table of the store. A page that drags rows
-	## between lists compares it.
+	## it and another for every other table of the same store. Only compare it
+	## for equality (never do arithmetic on it or compare numbers from different
+	## stores). A page that drags rows between lists compares it.
 	table_number : Selectable(st, tb, k, v) -> U64
 	table_number = SharedEngine.table_number
 
@@ -1484,7 +1487,7 @@ Engine := [].{
 	##
 	## When as many requests are in flight as the app may have, the request waits
 	## and is sent as soon as another is answered, in the order of the posts. It
-	## is never answered `Refused` for that. A subscription doesn't wait.
+	## never fails with `Refused` for that. A subscription doesn't wait.
 	##
 	## All posts of a turn are sent in the order in which they were made, whichever
 	## outbox they went to. The place of an outbox on the page, or of its sender in

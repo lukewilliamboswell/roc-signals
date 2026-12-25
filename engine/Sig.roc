@@ -90,8 +90,9 @@ Sig :: [].{
 	## `hi[i / 64 - 1]`; store cell `c` is bit `c % 64` of `cells` when
 	## `c < 64`, else of `more[c / 64 - 1]`. Neither list has a trailing zero
 	## word, so a set whose layers and cells are all below 64 holds two empty
-	## lists, an empty set is all zero, and `==` is equality of the sets. `posts`
-	## has the order of the posts among the writes, which no set tells.
+	## lists, and an empty set has all zero words (checked by [is_empty]).
+	## `posts` records post order among the writes, which also participates in
+	## structural `==`.
 	##
 	## Only the root settles cells, so every site hands them up untouched. The
 	## root refreshes their readers by the signature (`mask_of`), in which
@@ -269,7 +270,18 @@ Sig :: [].{
 	## the first is the bitwise or of the two, so no trailing zero word is
 	## made.
 	union : Wrote, Wrote -> Wrote
-	union = |a, b| { lo: a.lo.bitwise_or(b.lo), hi: words_or(a.hi, b.hi), cells: a.cells.bitwise_or(b.cells), more: words_or(a.more, b.more), posts: if (a.posts.is_empty()) b.posts else if (b.posts.is_empty()) a.posts else a.posts.concat(b.posts) }
+	union = |a, b| {
+		posts = match (a.posts.last(), b.posts.first()) {
+			(Err(_), _) => b.posts
+			(_, Err(_)) => a.posts
+			(Ok(left), Ok(right)) if left.outbox == right.outbox =>
+				a.posts.set(a.posts.len() - 1, { outbox: left.outbox, count: left.count + right.count })
+					.map_ok(|merged| merged.concat(b.posts.drop_first(1)))
+					?? a.posts.concat(b.posts)
+			_ => a.posts.concat(b.posts)
+		}
+		{ lo: a.lo.bitwise_or(b.lo), hi: words_or(a.hi, b.hi), cells: a.cells.bitwise_or(b.cells), more: words_or(a.more, b.more), posts }
+	}
 
 	## The cells of a set alone, which the root keeps from an event to the end of its
 	## turn: it is made again for each turn, so it is small.

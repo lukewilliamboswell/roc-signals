@@ -37,6 +37,7 @@ import src/Walks
 main! = |raw_args| {
 	args = raw_args.map(OsStr.display).drop_if(|a| a == "--")
 	var $time = "600"
+	var $has_time = Bool.False
 	var $timeout = "300"
 	var $walks = Err(NoWalks)
 	var $names = []
@@ -46,6 +47,7 @@ main! = |raw_args| {
 		if a == "--time" {
 			$i = $i + 1
 			$time = args.get($i) ?? ""
+			$has_time = Bool.True
 		} else if a == "--walks" {
 			$i = $i + 1
 			$walks = Ok(args.get($i) ?? "")
@@ -59,6 +61,10 @@ main! = |raw_args| {
 			return Err(Exit(2))
 		}
 		$i = $i + 1
+	}
+	if $has_time and $walks.is_ok() {
+		Proc.warn!("--time and --walks cannot be combined")
+		return Err(Exit(2))
 	}
 	if (U64.from_str($time) ?? 0) == 0 or (U64.from_str($timeout) ?? 0) == 0 {
 		Proc.warn!("--time and --timeout take a positive number of seconds, got ${$time} and ${$timeout}")
