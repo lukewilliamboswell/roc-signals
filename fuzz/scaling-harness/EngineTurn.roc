@@ -54,7 +54,10 @@ EngineTurn := [].{
 		driver = EngineHost.driver(program)
 		(page, cmds, wbuf) = (driver.init)([])
 		var $dom = Dom.apply(Dom.new({}), cmds)
-		var $mounted = { page, buf: cmds, wbuf, node: 0, handler: 0, event: driver.event, answer: driver.answer, request: NoRequest }
+		# The commands of the mount grow with the page. The engine lets go of
+		# them in its first call after the mount and starts a new buffer, so the
+		# setup lets go of them here, and no measured turn pays for that.
+		var $mounted = { page, buf: [], wbuf, node: 0, handler: 0, event: driver.event, answer: driver.answer, request: NoRequest }
 		for id in before {
 			$mounted = aim($mounted, $dom, id, "click")
 			$mounted = EngineTurn.turn($mounted)

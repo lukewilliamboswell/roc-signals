@@ -4854,7 +4854,8 @@ know nothing of the platform.
   slope that no class tells apart from a pass over the rows; its
   workloads declare `Linear`, and the scaling task also holds their
   growth per row, from the smallest case to the largest, to a quarter of
-  a pass over an order's keys a write, measured in the same build (a
+  a pass over an order's keys a write (a sixteenth for a gesture that only
+  finds rows by their place), measured in the same build (a
   closure costs many times more under Boxy), and to a requested byte a
   row (`Scaling.per_row_bounds`), which a pass over the rows or a copy of
   the table exceeds. A linear budget that forbids a sort (a filtered

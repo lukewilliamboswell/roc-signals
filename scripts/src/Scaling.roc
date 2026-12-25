@@ -314,6 +314,12 @@ Scaling := [].{
 		},
 		# 64 rows that move together may cost what 16 single moves may.
 		{ subjects: ["ordered-turn where-move-many"], writes: 16 },
+		# A key press and a drop write no row of the table. They only find rows by
+		# their place, a few times, so a sixteenth of a pass is enough.
+		{
+			subjects: ["key-press", "key-press-scrolled", "key-press-headings", "drop-row"].map(|op| "view-selection ${op}"),
+			writes: 0.25,
+		},
 	]
 
 	## The workload a `PerRow` bound is measured against: one pass over the
@@ -341,7 +347,7 @@ Scaling := [].{
 				(Ok(slopes), Ok(pass)) => {
 					allowed = writes * pass.instructions / 4
 					{
-						instructions: if (slopes.instructions > allowed) ["instructions grow ${F64.to_str(slopes.instructions)} a row of the table, over ${F64.to_str(allowed)}: a quarter of a pass over the keys (${F64.to_str(pass.instructions)} a row) for each of ${F64.to_str(writes)} writes"] else [],
+						instructions: if (slopes.instructions > allowed) ["instructions grow ${F64.to_str(slopes.instructions)} a row of the table, over ${F64.to_str(allowed)}, where a pass over the keys costs ${F64.to_str(pass.instructions)} a row"] else [],
 						bytes: if (slopes.bytes > 1) ["requested bytes grow ${F64.to_str(slopes.bytes)} a row of the table, over 1: a copy"] else [],
 					}
 				}

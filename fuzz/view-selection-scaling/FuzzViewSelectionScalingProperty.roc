@@ -33,7 +33,10 @@ import harness.EngineTurn
 ## and 1 for a picked key, no row created, moved or removed, the same
 ## commands, no more retained and at most a fixed 64 more bytes requested.
 ## The workloads fit retired instructions over T from 1,536 to 12,288 rows
-## drawn against `Constant`.
+## drawn against `Constant`. A key press and a drop find rows by their place
+## in the order, which passes over the sizes of its chunks (`Seq.read_windows`).
+## Those are fitted against `Linear` over more rows, and `Scaling.per_row_bounds`
+## holds their growth to far less than a pass over the rows.
 Op : [Keyed, KeyedMaybe, KeyedTable, SelectRow, AddRow, KeyPress, KeyPressScrolled, KeyPressHeadings, LiftRow, DropRow]
 
 Input : { op : Op, rows : U64 }
@@ -199,10 +202,25 @@ fuzz_target = Fuzz.target_with!({
 drawn_sizes : List(U64)
 drawn_sizes = [1536, 3072, 6144, 12288]
 
-## One `bench` workload per selection: one turn on a page drawing every row
-## of `drawn_sizes`, its instructions constant in them.
+## The rows of the table for a turn that finds rows by their place. An order
+## of fewer rows has so few chunks that one more shows as a step.
+placed_sizes : List(U64)
+placed_sizes = [6144, 12288, 24576, 49152, 98304]
+
+finds_places : Op -> Bool
+finds_places = |op| match op {
+	KeyPress | KeyPressScrolled | KeyPressHeadings | DropRow => True
+	_ => False
+}
+
+## One `bench` workload per selection: one turn on a page of each size.
 bench_workloads : List(Target)
-bench_workloads = ops.map(|op| EngineTurn.workload({ name: "view-selection ${name_of(op)}", cases: drawn_sizes, setup: mounted(op), max_growth: Constant }))
+bench_workloads = ops.map(
+	|op| {
+		(cases, max_growth) = if (finds_places(op)) (placed_sizes, Linear) else (drawn_sizes, Constant)
+		EngineTurn.workload({ name: "view-selection ${name_of(op)}", cases, setup: mounted(op), max_growth })
+	},
+)
 
 ## The same property, model and saved inputs used by the standalone app and
 ## suite, and the workloads `fuzz/suites/EngineBench.roc` runs.
