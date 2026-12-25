@@ -17,9 +17,9 @@ Failure : { slot : U64, reason : Engine.HttpFailure }
 
 S : { question : U64, shown : Bool, answered : U64, progress : U64 }
 
-Live : { id : U32, question : U64, slot : U64, step : U64, orphan : Bool, standing : Bool }
+Live : { id : U64, question : U64, slot : U64, step : U64, orphan : Bool, standing : Bool }
 
-Queued : { id : U32, question : U64, slot : U64, step : U64, kind : [Follow, Refused] }
+Queued : { id : U64, question : U64, slot : U64, step : U64, kind : [Follow, Refused] }
 
 M : {
 	question : U64,
@@ -27,8 +27,8 @@ M : {
 	answered : U64,
 	progress : U64,
 	step : U64,
-	next : U32,
-	inner : U32,
+	next : U64,
+	inner : U64,
 	live : List(Live),
 	queue : List(Queued),
 	issued : U64,
@@ -86,7 +86,7 @@ page = |_| Core.state(
 )
 
 initial : M
-initial = { question: 0, shown: True, answered: 0, progress: 0, step: 1, next: 1, inner: 2147483648, live: [], queue: [], issued: 0, delivered: 0, stale: 0, refused: 0, reparented: 0, reports: 0, fx: [] }
+initial = { question: 0, shown: True, answered: 0, progress: 0, step: 1, next: 1, inner: 9223372036854775808, live: [], queue: [], issued: 0, delivered: 0, stale: 0, refused: 0, reparented: 0, reports: 0, fx: [] }
 
 ## A changed question starts one step. Two independent Self answers model a
 ## redirect-shaped command/follow-up: the first changes the question, so the
@@ -152,7 +152,7 @@ toggle = |model| if (model.shown) hide(model, model.question) else issue_step({ 
 can_apply : M, Live -> Bool
 can_apply = |model, entry| if (entry.orphan) entry.standing and entry.question == model.question else entry.step == model.step
 
-answer : M, { id : U32, status : U64 } -> M
+answer : M, { id : U64, status : U64 } -> M
 answer = |model, { id, status }| match model.live.find_first(|entry| entry.id == id) {
 	Err(_) => { ..model, stale: model.stale + 1 }
 	Ok(entry) => {
@@ -163,7 +163,7 @@ answer = |model, { id, status }| match model.live.find_first(|entry| entry.id ==
 	}
 }
 
-report : M, { id : U32, done : U64 } -> M
+report : M, { id : U64, done : U64 } -> M
 report = |model, { id, done }| match model.live.find_first(|entry| entry.id == id) {
 	Err(_) => { ..model, stale: model.stale + 1 }
 	Ok(entry) => { ..model, reports: model.reports + 1, progress: model.progress + if (can_apply(model, entry)) entry.question * 100 + done else 0 }
@@ -210,7 +210,7 @@ run_sequence = |bytes| {
 		op = byte % 6
 		argument = (byte // 6).to_u64()
 		m = { ..$model, fx: [] }
-		id = if (argument % 4 == 0 or m.live.is_empty()) argument.to_u32_wrap() % m.next else (m.live.get(argument % m.live.len()) ?? crash "CurrentModel: bounded live selection").id
+		id = if (argument % 4 == 0 or m.live.is_empty()) argument.to_u64() % m.next else (m.live.get(argument % m.live.len()) ?? crash "CurrentModel: bounded live selection").id
 		status = 200 + argument
 		before_evaluations = Core.evals($engine)
 		var $withheld = False

@@ -610,19 +610,19 @@ expect {
 		and reach.equal > 0
 }
 
-edit : Fuzz.Generator(Edit)
-edit = { kind: Fuzz.u64_in(0, 11), a: Fuzz.u64_in(0, 4095), b: Fuzz.u64_in(0, 4095) }.Fuzz
+any_edit : Fuzz.Generator(Edit)
+any_edit = { kind: Fuzz.u64_in(0, 11), a: Fuzz.u64_in(0, 4095), b: Fuzz.u64_in(0, 4095) }.Fuzz
 
 ## A size from one of four scales, so small lists are as common as long ones.
-size : Fuzz.Generator(U64)
-size = Fuzz.map2(Fuzz.u64_in(0, 3), Fuzz.u64_in(0, 3000), |scale, n| if (scale == 0) n % 8 else if (scale == 1) n % 64 else if (scale == 2) n % 512 else n)
+any_size : Fuzz.Generator(U64)
+any_size = Fuzz.map2(Fuzz.u64_in(0, 3), Fuzz.u64_in(0, 3000), |scale, n| if (scale == 0) n % 8 else if (scale == 1) n % 64 else if (scale == 2) n % 512 else n)
 
 example : Str, Input -> Fuzz.Example(Input)
 example = |name, input| Fuzz.example({ name, revision: "1", make: || input })
 
 fuzz_target = Fuzz.target_with({
 	name: "reconcile",
-	generator: { size, edits: Fuzz.list(edit, 8) }.Fuzz,
+	generator: { size: any_size, edits: Fuzz.list(any_edit, 8) }.Fuzz,
 	test,
 	show: |input| "${old_of(input).len().to_str()} old rows into ${Str.inspect(new_of(input))} by ${Str.inspect(input.edits)}",
 	examples: [

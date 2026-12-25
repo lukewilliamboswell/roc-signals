@@ -5,24 +5,25 @@ import engine.TableCore
 ## Every single-key keyed write, from every state one key of a table can
 ## be in, against a pure reference. A case is the key's row (absent, 0 or
 ## 1), what the turn's changes say of it (a whole rewrite, nothing yet, or
-## its state when the turn began: absent, 0 or 1), one write (`insert` or
-## `put` of 2, `replace` with 2, `update` adding 1, `remove`) and the
+## its state when the turn began: absent, 0 or 1), one write (`insert` of
+## 2, `put` or `replace` of 2 or 1, `update` adding 1, `remove`) and the
 ## table's recording phase. After the write the key's row, the changes'
 ## entry for it, the kind of changes, the count of writes, the start of
 ## the changes, the cell identity and the phase must be the reference's:
 ## the first write of a key in a turn records its state, a later one
 ## records nothing, and an `insert` of a held key or a `replace`,
 ## `update` or `remove` of an absent one changes nothing and counts no
-## write. Another row of the table is neither changed nor recorded.
+## write. A write of a row equal to the held one is a write like any other.
+## Another row of the table is neither changed nor recorded.
 ##
 ## Each case runs on `TableCore.Table` in both phases and, from the public
 ## operations alone (which reach only the ready phase), on `Engine.Table`.
-## The one example runs all 150 cases; a generated input runs one.
+## The one example runs all 210 cases; a generated input runs one.
 Existing : [Absent, Present(U64)]
 
 Record : [Rewritten, NotRecorded, Recorded([Absent, Was(U64)])]
 
-Op : [Insert, Put, Replace, Update, Remove]
+Op : [Insert, Put(U64), Replace(U64), Update, Remove]
 
 Case : { existing : Existing, record : Record, op : Op, writing : Bool }
 
@@ -39,7 +40,7 @@ records : List(Record)
 records = [Rewritten, NotRecorded, Recorded(Absent), Recorded(Was(0)), Recorded(Was(1))]
 
 op_list : List(Op)
-op_list = [Insert, Put, Replace, Update, Remove]
+op_list = [Insert, Put(2), Put(1), Replace(2), Replace(1), Update, Remove]
 
 cases : List(Case)
 cases = existings.map(|existing| records.map(|record| op_list.map(|op| [False, Bool.True].map(|writing| { existing, record, op, writing })).join()).join()).join()
@@ -78,8 +79,8 @@ reference = |{ existing, record, op, .. }| {
 	after = match (op, existing) {
 		(Insert, Absent) => Ok(Present(2))
 		(Insert, Present(_)) => Err(Unchanged)
-		(Put, _) => Ok(Present(2))
-		(Replace, Present(_)) => Ok(Present(2))
+		(Put(v), _) => Ok(Present(v))
+		(Replace(v), Present(_)) => Ok(Present(v))
 		(Update, Present(v)) => Ok(Present(v + 1))
 		(Remove, Present(_)) => Ok(Absent)
 		(_, Absent) => Err(Unchanged)
@@ -103,8 +104,8 @@ reference = |{ existing, record, op, .. }| {
 write_core : TableCore.Table(U64, U64), Op -> TableCore.Table(U64, U64)
 write_core = |table, op| match op {
 	Insert => table.insert(key, 2)
-	Put => table.put(key, 2)
-	Replace => table.replace(key, 2)
+	Put(v) => table.put(key, v)
+	Replace(v) => table.replace(key, v)
 	Update => table.update(key, |row| row + 1)
 	Remove => table.remove(key)
 }
@@ -112,8 +113,8 @@ write_core = |table, op| match op {
 write_engine : Engine.Table(U64, U64), Op -> Engine.Table(U64, U64)
 write_engine = |table, op| match op {
 	Insert => table.insert(key, 2)
-	Put => table.put(key, 2)
-	Replace => table.replace(key, 2)
+	Put(v) => table.put(key, v)
+	Replace(v) => table.replace(key, v)
 	Update => table.update(key, |row| row + 1)
 	Remove => table.remove(key)
 }
@@ -212,7 +213,7 @@ test = |input| match input {
 }
 
 ## The matrix holds every combination once.
-expect cases.len() == 150
+expect cases.len() == 210
 
 fuzz_target = Fuzz.target_with({
 	name: "table-write-matrix",

@@ -168,8 +168,7 @@ job's result as `Try(output, Worker.Error(error))`:
 - "Count words" puts a new `Count` in state, and `watch_latest` asks for a job on
   it. The press number makes each press a new value, so pressing again for
   the same text counts again. (A request that must never be cancelled by a
-  later press, a save say, is posted to an outbox and sent with
-  `Engine.on_post` instead; see
+  later press, a save say, is posted to an outbox instead; see
   [Effects and the Browser](@/docs/effects-and-browser.md#sending-when-the-user-acts).)
 - Pressing it while a count runs stops that job and starts a new one.
 - "Cancel" puts `Idle` in state. Its plan is `[]`, so the change only stops
@@ -198,6 +197,8 @@ input and gives `body` an `Engine.Gathered(output, Worker.Error(error))`:
   the first failure in input order once none works. It keeps the previous
   question's answer while a new one works, so `all.answered()` still gives
   the last total.
+- `working` counts the jobs that have yet to answer. Read it to show progress:
+  a view that goes through `jobs` does so at each answer.
 - A new, unequal list of inputs stops every job of the old question and
   asks again, as `resource` does; an equal list asks nothing. With
   `on_cancel: Finish` a stopped job runs to its end, so a worker keeps its
@@ -664,8 +665,10 @@ a payload one instance sends another:
 
 {{ sample(file="wire.roc", region="bytes") }}
 
-Payloads use the pinned roc-cbor format. Records carry field names, dictionaries
-have sorted keys, and every number uses the writer's preferred representation.
+Payloads use the pinned roc-cbor format. Records carry field names, and every
+number uses the writer's preferred representation. Fields and dictionary entries
+keep their order, except in a preparation's input, where they are sorted so that
+equal inputs have the same bytes.
 The two instances are the same compiled module; payload bytes are not a format
 for an app to persist across releases. A float keeps its zero sign, while all
 NaN payloads become one canonical NaN. A dictionary with `F32` or `F64` keys

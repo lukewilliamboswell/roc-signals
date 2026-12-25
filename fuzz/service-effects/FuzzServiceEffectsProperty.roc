@@ -13,7 +13,7 @@ Slot : [None, Held(EngineHost.HostHandle)]
 
 Ui : { shown : Bool, step : U64, slot : Slot }
 
-Event : [Toggle, Answer(U32), Progress(U32), Handle(U8)]
+Event : [Toggle, Answer(U64), Progress(U64), Handle(U8)]
 
 token : { generation : U64, kind : U64, index : U64 } -> U64
 token = |{ generation, kind, index }| generation * 16777216 + kind * 65536 + index
@@ -102,11 +102,11 @@ view = |keep| {
 	)
 }
 
-Stats : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64 }
+Stats : { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64, waited : U64, dropped : U64, waiting : U64 }
 
-Lease : [Vacant, Occupied({ id : U32, orphan : Bool, generation : U8 })]
+Lease : [Vacant, Occupied({ id : U64, orphan : Bool, generation : U8 })]
 
-Oracle : { stats : Stats, progress : U64, shown : Bool, keep : Bool, step : U64, next : U32, next_handle : U8, lease : Lease }
+Oracle : { stats : Stats, progress : U64, shown : Bool, keep : Bool, step : U64, next : U64, next_handle : U8, lease : Lease }
 
 Fixture := { page : EngineHost.App({}), model : Oracle, command_ok : Bool }.{
 	# Model.apply compares its states only to detect a rest state at the end
@@ -168,7 +168,7 @@ advance = |{ page, model, .. }, event| {
 			}
 			boxed = Box.box(token({ generation: 1, kind, index: id.to_u64() % 64 }))
 			frame = [32, 1, 2, 0, 1, 0, 0, 0, 1, 0, 0, 0, generation]
-			(next, _, _) = Core.handle_ingress(page, [], [], 0xffffffff, id, frame, [boxed])
+			(next, _, _) = Core.deliver_answer(page, [], [], id, frame, [boxed])
 			Fixture.{ page: next, model: expected, command_ok: True }
 		}
 		Progress(id) => {
@@ -191,7 +191,7 @@ machine = |keep| {
 			page,
 			command_ok: True,
 			model: {
-				stats: { issued: 1, live: 1, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0 },
+				stats: { issued: 1, live: 1, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0, waited: 0, dropped: 0, waiting: 0 },
 				progress: 0,
 				shown: True,
 				keep,
@@ -224,8 +224,8 @@ decode : List(U8) -> List(Event)
 decode = |bytes| bytes.take_first(64).map(
 	|byte| match byte % 4 {
 		0 => Toggle
-		1 => Answer((byte // 4).to_u32())
-		2 => Progress((byte // 4).to_u32())
+		1 => Answer((byte // 4).to_u64())
+		2 => Progress((byte // 4).to_u64())
 		_ => Handle(byte // 4)
 	},
 )
@@ -276,11 +276,11 @@ UpdateLayer : { phase : [Idle, Wait(U8), Run(U64)], answer : [Unanswered, OkVal(
 
 UpdateJob : [Wait(U8), Run(U64), Done(U8), Failed(U8)]
 
-UpdateEvent : [ToggleScope, BumpInput, NonFinal(U32, U8, U8), Finish(U32, Bool, U8)]
+UpdateEvent : [ToggleScope, BumpInput, NonFinal(U64, U8, U8), Finish(U64, Bool, U8)]
 
 UpdateKind : [Res, Gather(U64)]
 
-LiveReq : { id : U32, kind : UpdateKind, orphan : Bool }
+LiveReq : { id : U64, kind : UpdateKind, orphan : Bool }
 
 UpdateOracle : {
 	stats : Stats,
@@ -288,7 +288,7 @@ UpdateOracle : {
 	shown : Bool,
 	keep : Bool,
 	step : U64,
-	next : U32,
+	next : U64,
 	live : List(LiveReq),
 	res_layer : UpdateLayer,
 	gather_jobs : List(UpdateJob),
@@ -439,7 +439,7 @@ update_envelope = |final, tag, payload, handle_count| {
 	].concat(payload)
 }
 
-live_ids_of : List(LiveReq) -> List(U32)
+live_ids_of : List(LiveReq) -> List(U64)
 live_ids_of = |reqs| reqs.map(|r| r.id)
 
 admit_triple : UpdateOracle -> UpdateOracle
@@ -546,7 +546,7 @@ advance_updates = |{ page, model, .. }, event| {
 				}
 				_ => (update_envelope(False, 12, [], 0), [], { tag: 12.U16, payload: [], handles: [] })
 			}
-			(next, commands, _) = Core.handle_ingress(page, [], [], 0xffffffff, id, frame_bytes, boxes)
+			(next, commands, _) = Core.deliver_answer(page, [], [], id, frame_bytes, boxes)
 			match model.live.find_first(|r| r.id == id) {
 				Err(_) =>
 					UpdateFixture.{
@@ -587,7 +587,7 @@ advance_updates = |{ page, model, .. }, event| {
 		Finish(id, is_ok, val) => {
 			tag = if (is_ok) 1.U16 else 2.U16
 			frame_bytes = update_envelope(True, tag, [val % 4], 0)
-			(next, commands, _) = Core.handle_ingress(page, [], [], 0xffffffff, id, frame_bytes, [])
+			(next, commands, _) = Core.deliver_answer(page, [], [], id, frame_bytes, [])
 			match model.live.find_first(|r| r.id == id) {
 				Err(_) =>
 					UpdateFixture.{
@@ -640,7 +640,7 @@ updates_machine = |keep| {
 			page,
 			commands_ok: True,
 			model: {
-				stats: { issued: 3, live: 3, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0 },
+				stats: { issued: 3, live: 3, delivered: 0, stale: 0, refused: 0, cancelled: 0, reparented: 0, skipped: 0, waited: 0, dropped: 0, waiting: 0 },
 				progress: 0,
 				shown: True,
 				keep,
@@ -673,8 +673,8 @@ decode_updates = |bytes| bytes.take_first(48).map(
 	|byte| match byte % 6 {
 		0 => ToggleScope
 		1 => BumpInput
-		2 | 3 => NonFinal(((byte // 6) % 10 + 1).to_u32(), (byte // 60) % 3, (byte // 18) % 4)
-		_ => Finish(((byte // 6) % 10 + 1).to_u32(), (byte // 60) % 2 == 0, (byte // 18) % 4)
+		2 | 3 => NonFinal(((byte // 6) % 10 + 1).to_u64(), (byte // 60) % 3, (byte // 18) % 4)
+		_ => Finish(((byte // 6) % 10 + 1).to_u64(), (byte // 60) % 2 == 0, (byte // 18) % 4)
 	},
 )
 

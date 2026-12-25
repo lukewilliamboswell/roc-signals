@@ -42,7 +42,7 @@ const runtimeWith = batch => {
 };
 
 // Keep ordered handles in the generic envelope; the worker body carries ranges.
-const frame = (payload, tokens = []) => [0, FX, ...word(1), 8, 0, ...word(0), ...word(tokens.length), ...tokens.flatMap(natural), ...word(payload.length), ...payload];
+const frame = (payload, tokens = []) => [0, FX, ...natural(1), 8, 0, ...word(0), ...word(tokens.length), ...tokens.flatMap(natural), ...word(payload.length), ...payload];
 const work = ({ input = [1, 2, 3], files = [], tokens = [], cancel = 1, flag = 0, prep = [], task = text("sum") } = {}) =>
   frame([...task, ...word(input.length), ...input, ...word(files.length), ...files.flat(), ...word(0), cancel, flag, ...prep], tokens);
 
@@ -79,7 +79,7 @@ const invalidName = [...word(2), 0xc3, 0x28];
 contract("an unheld Blob handle is a contract fault", work({ tokens: [0x1010001], files: [[...natural(0), ...natural(0)]] }), /unheld handle/);
 contract("a task name that is not UTF-8 is a contract fault", work({ task: invalidName }), /invalid Web service text/);
 contract("a preparation name that is not UTF-8 is a contract fault", work({ flag: 1, prep: [...invalidName, ...word(0), ...word(0)] }), /invalid Web service text/);
-contract("the retired worker FX layout is rejected", [0, legacyFx, ...word(1), 8, ...text("sum"), ...word(0), ...word(0), ...word(0), 1, 0]);
+contract("the retired worker FX layout is rejected", [0, legacyFx, ...natural(1), 8, ...text("sum"), ...word(0), ...word(0), ...word(0), 1, 0]);
 
 // onWorkerFault is the page's own observer, called just before a lost
 // job's WorkLost result is delivered: one that throws must not keep that
@@ -90,4 +90,53 @@ check("an onWorkerFault observer that throws changes nothing", () => {
   const error = console.error; console.error = () => {};
   try { assert.equal(runtime.reportLost({ id: 1, task: "sum" }, 4, "app_crash: boom"), "app_crash"); }
   finally { console.error = error; }
+});
+
+// A posted request without a slot (design.md, "Posts that wait") is held as it
+// was decoded and starts under the id that SERVICE_SEND gives it.
+const code = name => protocolFixtureFacts.ops.find(row => row.name === name).code;
+const waiting = ticket => [code("SERVICE_WAIT"), ...natural(ticket), ...work().slice(10)];
+const send = (ticket, id) => [code("SERVICE_SEND"), ...natural(ticket), ...natural(id)];
+const drop = ticket => [code("SERVICE_DROP"), ...natural(ticket)];
+check("a waiting request starts under its id once it is sent, and a dropped one never does", () => {
+  const held = runtimeWith([0, ...waiting(1), ...waiting(2), ...waiting(3)]);
+  assert.equal(held.poisoned, null);
+  assert.equal(held.pendingEffects().length, 0);
+  assert.equal(held.waiting.size, 3);
+  const runtime = runtimeWith([0, ...waiting(1), ...waiting(2), ...waiting(3), ...drop(1), ...send(2, 7)]);
+  assert.equal(runtime.poisoned, null);
+  assert.deepEqual([...runtime.waiting.keys()], [3]);
+  assert.deepEqual([...runtime.live.keys()], [7]);
+  assert.equal(runtime.live.get(7).req.id, 7);
+  assert.deepEqual([...runtime.live.get(7).req.input], [1, 2, 3]);
+});
+contract("sending a ticket that nothing holds is a contract fault", [0, ...send(1, 1)], /no request waits under ticket 1/);
+contract("dropping a ticket that nothing holds is a contract fault", [0, ...drop(1)], /no request waits under ticket 1/);
+contract("a request can't wait twice under one ticket", [0, ...waiting(1), ...waiting(1)], /ticket 1 already waits/);
+check("a notice goes to the log and changes nothing", () => {
+  const said = []; const warn = console.warn; console.warn = text => said.push(text);
+  try { assert.equal(runtimeWith([0, code("NOTICE"), ...text("Too many.")]).poisoned, null); } finally { console.warn = warn; }
+  assert.deepEqual(said, ["roc engine: Too many."]);
+});
+check("a throwing console.warn on a notice does not poison the runtime", () => {
+  const warn = console.warn; console.warn = () => { throw new Error("log broke"); };
+  try { assert.equal(runtimeWith([0, code("NOTICE"), ...text("Too many.")]).poisoned, null); } finally { console.warn = warn; }
+});
+check("unmount clears waiting requests and service routes", () => {
+  const runtime = runtimeWith([0, ...waiting(1), ...waiting(2), ...send(2, 7)]);
+  assert.equal(runtime.waiting.size, 1);
+  assert.equal(runtime.serviceRoutes.size, 1);
+  runtime.unmount();
+  assert.equal(runtime.waiting.size, 0);
+  assert.equal(runtime.serviceRoutes.size, 0);
+});
+check("a waiting request uses wide 64-bit ticket and request ids", () => {
+  const bigTicket = 2n ** 32n + 5n;
+  const bigId = 2n ** 32n + 9n;
+  const u64 = n => { const out = []; for (let i = 0; i < 8; i++) out.push(Number((n >> BigInt(i * 8)) & 255n)); return out; };
+  const runtime = runtimeWith([0, code("SERVICE_WAIT"), ...u64(bigTicket), ...work().slice(10), code("SERVICE_SEND"), ...u64(bigTicket), ...u64(bigId)]);
+  assert.equal(runtime.poisoned, null);
+  assert.equal(runtime.waiting.size, 0);
+  assert.equal(runtime.live.has(Number(bigId)), true);
+  assert.equal(runtime.live.get(Number(bigId)).req.id, Number(bigId));
 });

@@ -26,7 +26,7 @@ import pf.Html
 ## row's, so neither its commands nor its allocations grow with them; and
 ## the cycle (`EngineTurn.cycle!`) leaves
 ## exactly as many live allocations and bytes as it found. The workloads
-## fit the turn's retired instructions over w from 1,536 to 24,576 against
+## fit the turn's retired instructions over w from 1,536 to 6,144 against
 ## `Linear`.
 Case : [Mount, Dispose]
 

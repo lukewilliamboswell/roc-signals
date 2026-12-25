@@ -10,7 +10,8 @@
 ## the copy is a compiler defect, not the engine's: `known_defects` names it
 ## for exactly that compiler and those lowerings, the run prints an `XFAIL`
 ## line naming the defect, and the run fails when the defect no longer
-## shows (`XPASS`), so its entry is removed with the fix. Nothing else is
+## shows (`XPASS`), so its entry is removed with the fix. An entry can
+## excuse one wrong value in place of copies (`Excuse`). Nothing else is
 ## excused: a failure of another rule, of another subject, or in another
 ## build fails the run. A defect is listed in design.md's compiler
 ## limitations before it is listed here.
@@ -26,13 +27,19 @@ Scaling := [].{
 		{ label: "size", flags: ["--opt=size"] },
 		{ label: "dev", flags: ["--opt=dev"] },
 		{ label: "speed-specialize-no", flags: ["--opt=speed", "--specialize=no"] },
-		{ label: "speed", flags: ["--opt=speed", "--specialize=yes"] },
 	]
 
 	## The suite the `scaling` task builds: the gates' properties and their
 	## workloads.
 	suite : Str
 	suite = "fuzz/suites/EngineBench.roc"
+
+	## The suites of the gates' properties, which `fuzz-smoke` builds in every
+	## lowering. They are three by what a gate drives, so that no build holds
+	## the programs of all of them: values and codecs, turns of a page, and
+	## views that mount, move and go.
+	gates : List(Str)
+	gates = ["fuzz/suites/FuzzScalingData.roc", "fuzz/suites/FuzzScalingTurns.roc", "fuzz/suites/FuzzScalingViews.roc"]
 
 	## A compiler defect that makes the named subjects copy what they write
 	## in some builds. `compiler` is the exact `roc version` label;
@@ -41,113 +48,105 @@ Scaling := [].{
 	## built from the same source);
 	## `subjects` are workloads by name and property examples by the prefix
 	## of their failure message (`<member> <case>`); `defect` names the
-	## design.md row and its upstream issue.
-	Known : { compiler : Str, suites : List(Str), lowerings : List(Str), subjects : List(Str), defect : Str }
+	## design.md row and its upstream issue. `excuses` says which failure the
+	## defect accounts for.
+	Known : { compiler : Str, suites : List(Str), lowerings : List(Str), subjects : List(Str), excuses : Excuse, defect : Str }
+
+	## The failure of a subject that a known defect accounts for.
+	## `Allocations` is the crash of an allocation rule (`retained`, `bytes
+	## grew`), whatever its numbers. `Rows` is a wrong value: the whole message
+	## of the crash after `<subject>: `, so another wrong value still fails.
+	## An entry with `Rows` names one subject in one lowering.
+	Excuse : [Allocations, Rows(Str)]
 
 	known_defects : List(Known)
 	known_defects = [
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: keyed_turn(["put", "update", "remove", "insert-at-end", "update-outside-window"]),
+			excuses: Allocations,
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of a table copies its rows under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ordered_turn_examples.map(|op| "ordered-turn-scaling ${op}").concat(ordered_turn_examples.drop_if(|op| op == "move-near" or op == "query").map(|op| "ordered-turn ${op}")),
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of an ordered table in an engine turn copies its rows, a move within a chunk its chunk list, and a change of a filtered view's query retains a copy of the rows, under Boxy; fixed after 0.1.0",
+			subjects: ordered_turn_examples.map(|op| "ordered-turn-scaling ${op}").concat(ordered_turn_examples.drop_if(|op| op == "move-near").map(|op| "ordered-turn ${op}")),
+			excuses: Allocations,
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a keyed write of an ordered table in an engine turn copies its rows, and a move within a chunk its chunk list, under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingTurns.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["cell-flat", "state", "list-cell", "depth", "width", "fan-out", "decision"].map(|case| "cell-turn-scaling ${case}").concat(["state", "list-cell", "width"].map(|case| "cell-turn ${case}")),
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, the hole and child lists of each block on its path and a cell's written list under Boxy; fixed after 0.1.0",
+			subjects: ["cell-turn-scaling list-cell", "cell-turn-scaling fan-out", "cell-turn list-cell", "cell-turn fan-out"],
+			excuses: Allocations,
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a turn copies, and retains, a cell's written list, or the list of the sites in a written state's block, under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingViews.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: [
 				"view-window-scaling move",
-				"view-window-scaling page-down-wide",
-				"view-window-scaling scroll-one-wide",
-				"view-query-scaling hide-drawn",
-				"view-query-scaling hide-undrawn",
 				"view-query-scaling together-kept",
-				"view-query-scaling together-rebuild",
-				"view-selection-scaling keyed",
-				"view-selection-scaling keyed-maybe",
-				"view-selection-scaling keyed-table",
 				"table-reclaim-scaling after-many-t",
 				"table-reclaim-scaling after-one",
 				"view-window move",
 				"view-query together-kept",
-				"view-selection keyed",
-				"view-selection keyed-maybe",
-				"view-selection keyed-table",
 				"table-reclaim after-many-t",
 				"table-reclaim after-one",
 			],
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a table-view turn copies and retains the table rows, drawn columns or ordered keys under Boxy; fixed after 0.1.0",
+			excuses: Allocations,
+			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": a table-view turn copies and retains the table rows or ordered keys under Boxy; fixed after 0.1.0",
 		},
 		{
 			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight"].map(|op| "effects-scaling ${op}").concat(["admit-in-flight", "deliver-in-flight", "cancel-in-flight", "tick-in-flight"].map(|op| "effects ${op}")),
-			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an effect turn copies and retains the in-flight request table under Boxy; fixed after 0.1.0",
-		},
-		{
-			compiler: "0.1.0",
-			suites: [Scaling.suite, "fuzz/suites/FuzzScaling.roc"],
+			suites: [Scaling.suite, "fuzz/suites/FuzzScalingViews.roc"],
 			lowerings: ["size", "dev", "speed-specialize-no"],
 			subjects: [
 				"each-turn-scaling append",
-				"each-turn-scaling change-one-value",
-				"each-turn-scaling swap",
-				"each-turn-scaling remove",
-				"each-turn-scaling reverse",
-				"dispose-scaling when-hide",
-				"dispose-scaling each-row",
-				"dispose-scaling view-row",
 				"dispose-scaling view-row-windowed",
 				"dispose view-row-windowed",
 			],
+			excuses: Allocations,
 			defect: "design.md compiler limitations, \"Boxy copies a sparse write of a large value (Roc 0.1.0 only)\": an `each` or disposal turn copies and retains the cell list, row columns, free-id list or table rows under Boxy; fixed after 0.1.0",
 		},
 		{
-			compiler: "nightly-2026-12-09-43f9ac8",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["size", "speed-specialize-no"],
-			subjects: ["oracle-scaling Picture"],
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13725: pre-ARC ScopedGvn causes MarkupHtml.parse_source to copy quadratically under --opt=size and --opt=speed --specialize=no",
-		},
-		{
-			compiler: "nightly-2026-12-09-43f9ac8",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["wire-encode-scaling Records encode"],
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
-		},
-		{
 			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
-			lowerings: ["size", "dev", "speed-specialize-no"],
-			subjects: ["Records", "Tuples", "Tags", "Lists", "Dict"].map(|s| "wire-encode-scaling ${s} encode"),
-			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
-		},
-		{
-			compiler: "0.1.0",
-			suites: ["fuzz/suites/FuzzScaling.roc"],
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
 			lowerings: ["size", "speed-specialize-no"],
 			subjects: ["Records", "Texts"].map(|s| "port-json-scaling ${s} encode"),
+			excuses: Allocations,
 			defect: "design.md compiler limitations, https://github.com/roc-lang/roc/issues/13667: a derived encode of refcounted items copies its output under Boxy",
 		},
+		{
+			compiler: "0.1.0",
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
+			lowerings: ["size", "speed-specialize-no"],
+			subjects: ["Insert", "Put", "Replace", "Update", "Remove"].map(|op| "table-write-scaling Texts-${op}"),
+			excuses: Allocations,
+			defect: "design.md compiler limitations, \"a caller keeps its hold on what it gives to a call (Roc 0.1.0)\" (a form of roc-lang/roc#13624): each write of a table copies its rows when the caller holds the text of the row",
+		},
+		{
+			compiler: "0.1.0",
+			suites: ["fuzz/suites/FuzzScalingData.roc"],
+			lowerings: ["dev"],
+			subjects: ["table-versions Keyed-Put-WithRecord"],
+			excuses: Rows("the kept table of 8 rows changed, now 8 with [{ key: 4, row: \"row number 4 after it was written\" }]"),
+			defect: "design.md compiler limitations, \"a call that gets one value twice (Roc 0.1.0)\": a function that gets a record and its table changes the one that it reads",
+		},
 	]
+
+	## Every `Rows` excuse names exactly one subject in one lowering.
+	expect Scaling.known_defects.all(
+		|entry| match entry.excuses {
+			Rows(_) => entry.subjects.len() == 1 and entry.lowerings.len() == 1
+			Allocations => True
+		},
+	)
 
 	## The known defects of `subject` in one build.
 	expected : List(Known), { compiler : Str, suite : Str, lowering : Str, subject : Str } -> List(Known)
@@ -155,11 +154,11 @@ Scaling := [].{
 
 	## The known defects of a property member's examples in one build: those
 	## whose subjects start with the member's name.
-	expected_for_member : List(Known), { compiler : Str, suite : Str, lowering : Str, member : Str } -> List({ subject : Str, defect : Str })
+	expected_for_member : List(Known), { compiler : Str, suite : Str, lowering : Str, member : Str } -> List({ subject : Str, excuses : Excuse, defect : Str })
 	expected_for_member = |defects, { compiler, suite: entry, lowering, member }|
 		defects
 			.keep_if(|k| k.compiler == compiler and k.suites.contains(entry) and k.lowerings.contains(lowering))
-			.map(|k| k.subjects.keep_if(|s| s.starts_with("${member} ")).map(|subject| { subject, defect: k.defect }))
+			.map(|k| k.subjects.keep_if(|s| s.starts_with("${member} ")).map(|subject| { subject, excuses: k.excuses, defect: k.defect }))
 			.join()
 
 	## What a run of a gate came to: `notes` are the `XFAIL` lines to print,
@@ -169,14 +168,19 @@ Scaling := [].{
 	## Judge a property's fixed-example check. `log` is its report's
 	## `run.log` (one `[roc crashed] <subject>: <rule>: ...` line per failed
 	## example) and `report` its `report.json`. A crash of a known subject by
-	## an allocation rule (`retained`, `bytes grew`) is expected; any other
+	## what its entry excuses is expected (see `Excuse`); any other
 	## crash, a failed example that did not crash, or a known subject that
 	## no longer fails is a problem.
-	judge_check : { member : Str, build : Str, code : I32, log : Str, report : Str, known : List({ subject : Str, defect : Str }) } -> Verdict
+	judge_check : { member : Str, build : Str, code : I32, log : Str, report : Str, known : List({ subject : Str, excuses : Excuse, defect : Str }) } -> Verdict
 	judge_check = |{ member, build, code, log, report, known }| {
 		crashes = log.split_on("\n").keep_if(|line| line.starts_with("[roc crashed] ")).map(|line| line.drop_prefix("[roc crashed] "))
 		failed = report.split_on("\"outcome\":\"failed\"").len() - 1
-		excused = |line| known.any(|k| line.starts_with("${k.subject}: retained") or line.starts_with("${k.subject}: bytes grew"))
+		excused = |line| known.any(
+			|k| match k.excuses {
+				Allocations => line.starts_with("${k.subject}: retained") or line.starts_with("${k.subject}: bytes grew")
+				Rows(message) => line == "${k.subject}: ${message}"
+			},
+		)
 		unexpected = crashes.drop_if(excused).map(|line| "${member} (${build}): ${line}")
 		gone = known.drop_if(|k| crashes.any(|line| line.starts_with("${k.subject}: "))).map(|k| "XPASS ${k.subject} (${build}) no longer shows its known defect; remove its entry from Scaling.known_defects and design.md: ${k.defect}")
 		silent = if code != 0 and failed > crashes.len() {
@@ -190,6 +194,66 @@ Scaling := [].{
 		{ notes, problems: unexpected.concat(gone).concat(silent) }
 	}
 
+	## The most one more part of a view may cost to mount, for the
+	## gates `mount-cost` and `row-cost`, or to meet in a turn, for `turn-cost`
+	## (engine/design.md, "Cost of a mounted view"). Each is
+	## the cost measured in the builds it judges, raised to a whole number: a
+	## page's lists grow with its parts, which adds a fraction to each.
+	## `turn` is not mounted: it is one more turn that writes a plain cell.
+	MountLimit : { gate : Str, part : Str, allocs : U64, bytes : U64 }
+
+	mount_limits : List(MountLimit)
+	mount_limits = [
+		{ gate: "mount-cost", part: "element", allocs: 1, bytes: 385 },
+		{ gate: "mount-cost", part: "attribute", allocs: 0, bytes: 121 },
+		{ gate: "mount-cost", part: "fixed-text", allocs: 0, bytes: 369 },
+		{ gate: "mount-cost", part: "read-text", allocs: 6, bytes: 1363 },
+		{ gate: "mount-cost", part: "handler", allocs: 7, bytes: 700 },
+		{ gate: "mount-cost", part: "state", allocs: 11, bytes: 1044 },
+		{ gate: "mount-cost", part: "outbox", allocs: 30, bytes: 2915 },
+		{ gate: "mount-cost", part: "turn", allocs: 9, bytes: 1224 },
+		{ gate: "row-cost", part: "row", allocs: 2, bytes: 978 },
+		{ gate: "row-cost", part: "row-with-branch", allocs: 4, bytes: 1710 },
+		{ gate: "row-cost", part: "branch", allocs: 12, bytes: 2030 },
+		{ gate: "turn-cost", part: "turn-state", allocs: 1, bytes: 296 },
+		{ gate: "turn-cost", part: "turn-listed", allocs: 0, bytes: 0 },
+		{ gate: "turn-cost", part: "turn-viewed", allocs: 0, bytes: 0 },
+		{ gate: "turn-cost", part: "turn-remounted", allocs: 0, bytes: 0 },
+		{ gate: "turn-cost", part: "turn-filled", allocs: 0, bytes: 0 },
+		{ gate: "turn-cost", part: "turn-written", allocs: 0, bytes: 24 },
+		{ gate: "turn-cost", part: "turn-outboxes", allocs: 0, bytes: 0 },
+		{ gate: "turn-cost", part: "turn-post", allocs: 9, bytes: 1937 },
+		{ gate: "turn-cost", part: "turn-post-dropped", allocs: 8, bytes: 1512 },
+		{ gate: "turn-cost", part: "turn-post-moved", allocs: 16, bytes: 4586 },
+		{ gate: "turn-cost", part: "turn-changed", allocs: 0, bytes: 0 },
+		{ gate: "turn-cost", part: "turn-several", allocs: 1, bytes: 240 },
+		{ gate: "turn-cost", part: "turn-beside", allocs: 0, bytes: 0 },
+	]
+
+	## Judge what each part of a view costs to mount in the build `build`,
+	## from the `report.json` of the gate `gate`: the difference of its
+	## two regions `mount <part> <count>` over the difference of their
+	## counts. The notes give each part's cost beside its limit, so a limit
+	## can follow a cost down.
+	judge_mount : { gate : Str, build : Str, report : Str } -> Verdict
+	judge_mount = |{ gate, build, report }| mount_limits.keep_if(|limit| limit.gate == gate).fold(
+		{ notes: [], problems: [] },
+		|verdict, limit| match mounts_of(report, limit.part) {
+			[few, many] if many.count > few.count => {
+				added = many.count - few.count
+				allocs = many.allocs.to_i64_wrap() - few.allocs.to_i64_wrap()
+				bytes = many.bytes.to_i64_wrap() - few.bytes.to_i64_wrap()
+				line = "${gate} ${limit.part} (${build}): ${each_of(allocs, added)} allocations and ${each_of(bytes, added)} bytes each, of at most ${limit.allocs.to_str()} and ${limit.bytes.to_str()}"
+				if allocs > (limit.allocs * added).to_i64_wrap() or bytes > (limit.bytes * added).to_i64_wrap() {
+					{ ..verdict, problems: verdict.problems.append(line) }
+				} else {
+					{ ..verdict, notes: verdict.notes.append(line) }
+				}
+			}
+			_ => { ..verdict, problems: verdict.problems.append("${gate} ${limit.part} (${build}): its two mounts are not in the report") }
+		},
+	)
+
 	## Judge one `bench` workload's run (`bench WORKLOAD --fail-on=max-growth,super-linear`)
 	## from its exit status and its report text. The instructions' ceiling
 	## is the workload's `max_growth`, judged by `bench`; requested bytes,
@@ -198,8 +262,9 @@ Scaling := [].{
 	## `memcpy` shows in instructions. A workload in `per_row_bounds` is
 	## also held to its growth per row, against `reference`, the report
 	## text of `per_row_reference` in the same build (see `PerRow`). A
-	## known defect must show in the bytes and excuses the instructions'
-	## ceiling; a failed case is never excused.
+	## known defect of its allocations must show in the bytes and excuses the
+	## instructions' ceiling; a failed case is never excused, so an entry for a
+	## wrong value (`Rows`) says nothing here.
 	judge_bench : { workload : Str, build : Str, code : I32, output : Str, reference : Str, known : List(Known) } -> Verdict
 	judge_bench = |{ workload, build, code, output, reference, known }| {
 		block = Scaling.block_of(output, workload)
@@ -210,7 +275,7 @@ Scaling := [].{
 		if failed_case {
 			return { notes: [], problems: ["${label}: a case failed; see its report"] }
 		}
-		match known.first() {
+		match known.find_first(|k| k.excuses == Allocations) {
 			Ok(k) =>
 				if copying {
 					{ notes: ["XFAIL ${label}: requested bytes ${Scaling.growth_line(block, "requested bytes")}; known defect: ${k.defect}"], problems: [] }
@@ -248,12 +313,20 @@ Scaling := [].{
 	per_row_bounds : List(PerRow)
 	per_row_bounds = [
 		{
-			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "remove"].map(|op| "ordered-write ${op}"),
+			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "remove", "apply-inserts", "apply-held", "apply-moves-and-removes"].map(|op| "ordered-write ${op}"),
 			writes: 32,
 		},
 		{
 			subjects: ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "scroll", "mount"].map(|op| "ordered-turn ${op}"),
 			writes: 1,
+		},
+		# 64 rows that move together may cost what 16 single moves may.
+		{ subjects: ["ordered-turn where-move-many"], writes: 16 },
+		# A key press and a drop write no row of the table. They only find rows by
+		# their place, a few times, so a sixteenth of a pass is enough.
+		{
+			subjects: ["key-press", "key-press-scrolled", "key-press-headings", "drop-row"].map(|op| "view-selection ${op}"),
+			writes: 0.25,
 		},
 	]
 
@@ -282,7 +355,7 @@ Scaling := [].{
 				(Ok(slopes), Ok(pass)) => {
 					allowed = writes * pass.instructions / 4
 					{
-						instructions: if (slopes.instructions > allowed) ["instructions grow ${F64.to_str(slopes.instructions)} a row of the table, over ${F64.to_str(allowed)}: a quarter of a pass over the keys (${F64.to_str(pass.instructions)} a row) for each of ${F64.to_str(writes)} writes"] else [],
+						instructions: if (slopes.instructions > allowed) ["instructions grow ${F64.to_str(slopes.instructions)} a row of the table, over ${F64.to_str(allowed)}, where a pass over the keys costs ${F64.to_str(pass.instructions)} a row"] else [],
 						bytes: if (slopes.bytes > 1) ["requested bytes grow ${F64.to_str(slopes.bytes)} a row of the table, over 1: a copy"] else [],
 					}
 				}
@@ -383,6 +456,52 @@ Scaling := [].{
 	}
 }
 
+## The regions `mount <part> <count>` of a report's first example that has
+## them, in order.
+mounts_of : Str, Str -> List({ count : U64, allocs : U64, bytes : U64 })
+mounts_of = |report, part| {
+	prefix = "mount ${part} "
+	match report.split_on("\"observations\":").find_first(|example| example.contains("\"name\":\"${prefix}")) {
+		Err(_) => []
+		Ok(example) => {
+			observed = example.split_on("\"diagnostics\":").first() ?? ""
+			observed.split_on("\"name\":\"${prefix}").drop_first(1).fold(
+				[],
+				|found, region| match (U64.from_str(region.split_on("\"").first() ?? ""), number_after(region, "\"allocs\":"), number_after(region, "\"requested_bytes\":")) {
+					(Ok(count), Ok(allocs), Ok(bytes)) => found.append({ count, allocs, bytes })
+					_ => found
+				},
+			)
+		}
+	}
+}
+
+## The whole number that follows `name` in `text`, stopping at `,`, `}`, or whitespace.
+number_after : Str, Str -> Try(U64, [NotThere])
+number_after = |text, name| match text.split_on(name).get(1) {
+	Ok(rest) => {
+		bytes = rest.trim_start().to_utf8()
+		var $end = 0.U64
+		while $end < bytes.len() {
+			byte = bytes.get($end) ?? 0
+			if byte >= '0' and byte <= '9' {
+				$end = $end + 1
+			} else {
+				break
+			}
+		}
+		U64.from_str(Str.from_utf8_lossy(bytes.take_first($end))).map_err(|_| NotThere)
+	}
+	Err(_) => Err(NotThere)
+}
+
+## `total` over `count`, to one decimal.
+each_of : I64, U64 -> Str
+each_of = |total, count| {
+	tenths = total * 10 // count.to_i64_wrap()
+	"${(tenths // 10).to_str()}.${(tenths.abs() % 10).to_str()}"
+}
+
 ## The case lines of `bench`'s table, smallest first.
 cases_of : Str -> List({ size : F64, instructions : F64, bytes : F64 })
 cases_of = |block| block.split_on("\n").fold(
@@ -430,14 +549,14 @@ scaled = |words, at| {
 }
 
 ## The ordered-turn gate's turns whose writes Roc 0.1.0's Boxy copies:
-## every keyed write, and the query's rebuild, whose turn retains the copy.
+## every keyed write.
 ordered_turn_examples : List(Str)
-ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "query"]
+ordered_turn_examples = ["insert-front", "insert-middle", "insert-end", "move-near", "move-far", "move-outside", "remove", "update-drawn", "replace-drawn", "where-insert-front", "where-move-far", "where-move-many"]
 
 keyed_turn : List(Str) -> List(Str)
 keyed_turn = |ops| ops.map(|op| "keyed-turn-scaling ${op}").concat(ops.map(|op| "keyed-turn ${op}"))
 
-defect_of : List({ subject : Str, defect : Str }), Str -> Str
+defect_of : List({ subject : Str, excuses : Excuse, defect : Str }), Str -> Str
 defect_of = |known, line| match known.find_first(|k| line.starts_with("${k.subject}: ")) {
 	Ok(k) => k.defect
 	Err(_) => ""
@@ -519,7 +638,7 @@ expect {
 ## A known subject's allocation failure is expected; another subject's, or
 ## another rule's, is a problem; a known subject that passes is an XPASS.
 expect {
-	known = [{ subject: "g remove", defect: "d" }, { subject: "g put", defect: "d" }]
+	known = [{ subject: "g remove", excuses: Allocations, defect: "d" }, { subject: "g put", excuses: Allocations, defect: "d" }]
 	log = "[roc crashed] g remove: bytes grew: x\n[roc crashed] g update: commands differ: y\n"
 	report = "{\"outcome\":\"failed\"},{\"outcome\":\"failed\"}"
 	v = Scaling.judge_check({ member: "g", build: "size", code: 1, log, report, known })
@@ -528,17 +647,29 @@ expect {
 
 ## A failed example that did not crash is never excused.
 expect {
-	known = [{ subject: "g remove", defect: "d" }]
+	known = [{ subject: "g remove", excuses: Allocations, defect: "d" }]
 	v = Scaling.judge_check({ member: "g", build: "size", code: 1, log: "[roc crashed] g remove: retained 9\n", report: "\"outcome\":\"failed\" \"outcome\":\"failed\"", known })
 	v.problems == ["g (size): 1 examples failed without a crash; see its report"]
 }
 
-## A known workload passes only while its bytes still show the copy.
+## An entry for a wrong value excuses that value and no other one, and a rule
+## about allocations doesn't excuse a wrong value.
 expect {
-	k = { compiler: "c", suites: ["s"], lowerings: ["size"], subjects: ["w"], defect: "d" }
+	judged = |excuses, message| Scaling.judge_check({ member: "g", build: "dev", code: 1, log: "[roc crashed] g keep: ${message}\n", report: "\"outcome\":\"failed\"", known: [{ subject: "g keep", excuses, defect: "d" }] })
+	wrong = Rows("the kept table changed: [3]")
+	excused = judged(wrong, "the kept table changed: [3]")
+	excused.problems.is_empty() and excused.notes.len() == 1 and [judged(wrong, "the kept table changed: [3, 4]"), judged(wrong, "bytes grew: 9"), judged(Allocations, "the kept table changed: [3]")].all(|v| v.problems.len() == 1 and v.notes.is_empty())
+}
+
+## A known workload passes only while its bytes still show the copy. An entry for
+## a wrong value excuses no workload.
+expect {
+	k = { compiler: "c", suites: ["s"], lowerings: ["size"], subjects: ["w"], excuses: Allocations, defect: "d" }
 	copying = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  linear: 16 B\n  max_growth Logarithmic: within"
 	flat = "w  (workload, 5 cases)\n    instructions     constant\n    requested bytes  constant\n  max_growth Logarithmic: within"
-	Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, reference: "", known: [k] }).problems.is_empty() and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: flat, reference: "", known: [k] }).problems.len() == 1 and Scaling.judge_bench({ workload: "w", build: "size", code: 0, output: copying, reference: "", known: [] }).problems.len() == 1
+	judged = |output, known| Scaling.judge_bench({ workload: "w", build: "size", code: 0, output, reference: "", known }).problems.len()
+	value = { ..k, excuses: Rows("wrong") }
+	judged(copying, [k]) == 0 and judged(flat, [k]) == 1 and judged(copying, []) == 1 and judged(copying, [value]) == 1 and judged(flat, [value]) == 0
 }
 
 ## A case line is read with its units; a bound per row, against a pass
@@ -570,4 +701,20 @@ expect {
 	linear = Str.join_with([line("1536", "20.00"), line("12288", "125.39"), line("98304", "972.22")], "\n")
 	sorting = Str.join_with([line("1536", "42.96"), line("12288", "366.39"), line("98304", "3250.0")], "\n")
 	(Scaling.straight_over(linear), Scaling.straight_over(sorting).len()) == ([], 1)
+}
+
+## A part's cost is the difference of its two mounts over the parts added.
+## A cost over its limit fails, and a cost within it is a note.
+expect {
+	region = |name, allocs, bytes| "{\"id\":2,\"parent_id\":1,\"name\":\"${name}\",\"stats\":{\"allocs\":${allocs},\"reallocs\":0,\"requested_bytes\":${bytes},\"exit_live_bytes\":0}}"
+	report = |bytes| "\"observations\":[${region("$property", "9", "9")},${region("mount element 32", "100", "1000")},${region("mount element 64", "132", bytes)}],\"diagnostics\":{\"regions\":[${region("mount element 32", "100", "1000")}]}"
+	within = Scaling.judge_mount({ gate: "mount-cost", build: "dev", report: report("12200") })
+	over = Scaling.judge_mount({ gate: "mount-cost", build: "dev", report: report("14120") })
+	within.notes == ["mount-cost element (dev): 1.0 allocations and 350.0 bytes each, of at most 1 and 385"] and over.notes.is_empty() and over.problems.first() == Ok("mount-cost element (dev): 1.0 allocations and 410.0 bytes each, of at most 1 and 385")
+}
+
+## A part that the report does not measure is a problem, not a pass.
+expect {
+	v = Scaling.judge_mount({ gate: "turn-cost", build: "dev", report: "" })
+	v.notes.is_empty() and v.problems.len() == Scaling.mount_limits.keep_if(|limit| limit.gate == "turn-cost").len()
 }

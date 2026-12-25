@@ -334,7 +334,7 @@
   ordering, two writes of one event met together by a reader of both (in
   both directions: a `derive` of the outer write, and of the inner one),
   equality cutoffs, identity reuse, scope disposal, reparenting,
-  a decision's write set and its same-cell rule, a reset, keyed writes and
+  a decision's write set and write order, a reset, keyed writes and
   whole rewrites of a table, changes of a table view's query and window, an event
   that writes several of a table view's table, query and window,
   refusal at the in-flight bound, stale results, cancellation and

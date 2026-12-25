@@ -49,10 +49,10 @@ AppStore := [Editor].{
 			revision: Engine.cell(0.U64),
 			saved_revision: Engine.cell(AppStore.initial_saved),
 			elsewhere: Engine.cell(AppStore.initial_elsewhere),
-			drafts: Engine.cell(Engine.outbox({})),
-			saves: Engine.cell(Engine.outbox({})),
-			copies: Engine.cell(Engine.outbox({})),
-			apply_source: Engine.cell(Engine.outbox({})),
+			drafts: Engine.outbox_cell({}),
+			saves: Engine.outbox_cell({}),
+			copies: Engine.outbox_cell({}),
+			apply_source: Engine.outbox_cell({}),
 			draft_status: Engine.cell(AppStore.initial_draft_status),
 			copy_status: Engine.cell(AppStore.initial_copy_status),
 			save_status: Engine.cell(AppStore.initial_draft_status),
@@ -61,6 +61,20 @@ AppStore := [Editor].{
 	)
 
 	## The store's cells, handed to the decisions and the page's panels.
+	cells : {
+		source : Engine.Cell(_, Str),
+		revision : Engine.Cell(_, U64),
+		saved_revision : Engine.Cell(_, SavedRevision),
+		elsewhere : Engine.Cell(_, Elsewhere),
+		drafts : Engine.OutboxCell(_, {}),
+		saves : Engine.OutboxCell(_, {}),
+		copies : Engine.OutboxCell(_, CopyFormat),
+		apply_source : Engine.OutboxCell(_, {}),
+		draft_status : Engine.Cell(_, DraftStatus),
+		copy_status : Engine.Cell(_, CopyStatus),
+		save_status : Engine.Cell(_, DraftStatus),
+		paste_too_large : Engine.Cell(_, Bool),
+	}
 	cells = AppStore.store.cells()
 
 	## A restored session draft wins over the saved document. It starts dirty:
@@ -92,7 +106,7 @@ AppStore := [Editor].{
 	replaced = |text| [
 		AppStore.cells.source.set(text),
 		AppStore.cells.revision.update(next_revision),
-		AppStore.cells.drafts.update(|box| box.post({})),
+		AppStore.cells.drafts.post({}),
 		AppStore.cells.paste_too_large.set(Bool.False),
 		AppStore.cells.draft_status.set(Ready),
 		AppStore.cells.save_status.set(Ready),
@@ -104,7 +118,7 @@ AppStore := [Editor].{
 	edited = |command| [
 		AppStore.cells.source.update(command),
 		AppStore.cells.revision.update(next_revision),
-		AppStore.cells.drafts.update(|box| box.post({})),
+		AppStore.cells.drafts.post({}),
 		AppStore.cells.paste_too_large.set(Bool.False),
 		AppStore.cells.draft_status.set(Ready),
 		AppStore.cells.save_status.set(Ready),
@@ -116,7 +130,7 @@ AppStore := [Editor].{
 	saved : U64 -> List(Engine.Write(_))
 	saved = |revision| [
 		AppStore.cells.saved_revision.set(Saved(revision)),
-		AppStore.cells.saves.update(|box| box.post({})),
+		AppStore.cells.saves.post({}),
 		AppStore.cells.elsewhere.set(Same),
 		AppStore.cells.save_status.set(Ready),
 	]
@@ -157,7 +171,7 @@ AppStore := [Editor].{
 	## the outbox never keeps a document snapshot after the request is sent.
 	copied_as : CopyFormat -> List(Engine.Write(_))
 	copied_as = |format| [
-		AppStore.cells.copies.update(|box| box.post(format)),
+		AppStore.cells.copies.post(format),
 		AppStore.cells.copy_status.set(Working),
 	]
 
@@ -178,7 +192,7 @@ AppStore := [Editor].{
 	## source, revisions and draft untouched and gives the reader a message.
 	pasted : Engine.Paste -> List(Engine.Write(_))
 	pasted = |paste| match paste {
-		Text(text) => AppStore.replaced(text).append(AppStore.cells.apply_source.update(|box| box.post({})))
+		Text(text) => AppStore.replaced(text).append(AppStore.cells.apply_source.post({}))
 		TooLarge => [AppStore.cells.paste_too_large.set(Bool.True)]
 	}
 
@@ -224,8 +238,8 @@ accept_theirs = |{ revision, text }| {
 		AppStore.cells.revision.set(next),
 		AppStore.cells.saved_revision.set(Saved(next)),
 		AppStore.cells.elsewhere.set(Same),
-		AppStore.cells.drafts.update(|box| box.post({})),
-		AppStore.cells.apply_source.update(|box| box.post({})),
+		AppStore.cells.drafts.post({}),
+		AppStore.cells.apply_source.post({}),
 		AppStore.cells.draft_status.set(Ready),
 		AppStore.cells.save_status.set(Ready),
 	]
@@ -234,21 +248,21 @@ accept_theirs = |{ revision, text }| {
 ## Replacing a document writes its source, revision and a small draft marker together.
 expect {
 	store = AppStore.store.after(AppStore.replaced("# Draft"))
-	(store.read(AppStore.cells.source), store.read(AppStore.cells.revision), store.read(AppStore.cells.drafts).last()) == ("# Draft", 1, Posted({}))
+	(store.read(AppStore.cells.source), store.read(AppStore.cells.revision), store.posted(AppStore.cells.drafts)) == ("# Draft", 1, [{}])
 }
 
 ## Toolbar commands update the current source, and each decision names one draft.
 expect {
 	draft = AppStore.store.after(AppStore.replaced("# One"))
 	store = draft.after(AppStore.edited(Edit.append_word))
-	(store.read(AppStore.cells.source), store.read(AppStore.cells.revision), store.read(AppStore.cells.drafts).last()) == ("# One extra", 2, Posted({}))
+	(store.read(AppStore.cells.source), store.read(AppStore.cells.revision), store.posted(AppStore.cells.drafts)) == ("# One extra", 2, [{}])
 }
 
-## Saving records the revision and posts a small marker, without dropping its draft.
+## Saving records the revision and posts a small marker. Its draft went before.
 expect {
 	draft = AppStore.store.after(AppStore.replaced("mine"))
 	saved = draft.after(AppStore.saved(1))
-	(saved.read(AppStore.cells.source), saved.read(AppStore.cells.saved_revision), saved.read(AppStore.cells.saves).last(), saved.read(AppStore.cells.drafts).last()) == ("mine", Saved(1), Posted({}), Posted({}))
+	(saved.read(AppStore.cells.source), saved.read(AppStore.cells.saved_revision), draft.posted(AppStore.cells.drafts), saved.posted(AppStore.cells.saves), saved.posted(AppStore.cells.drafts)) == ("mine", Saved(1), [{}], [{}], [])
 }
 
 ## A clean document takes the reported version and advances its saved revision too.
@@ -263,26 +277,26 @@ expect {
 	offered = mine.after(AppStore.heard_elsewhere({ revision: 1, saved_revision: Saved(0) }, Ok(Set("theirs"))))
 	kept = offered.after(AppStore.kept_mine({}))
 	taken = offered.after(AppStore.took_theirs({ revision: 1, elsewhere: Changed("theirs") }))
-	(kept.read(AppStore.cells.source), kept.read(AppStore.cells.elsewhere), taken.read(AppStore.cells.source), taken.read(AppStore.cells.saved_revision), taken.read(AppStore.cells.drafts).last()) == ("mine", Same, "theirs", Saved(2), Posted({}))
+	(kept.read(AppStore.cells.source), kept.read(AppStore.cells.elsewhere), taken.read(AppStore.cells.source), taken.read(AppStore.cells.saved_revision), taken.posted(AppStore.cells.drafts)) == ("mine", Same, "theirs", Saved(2), [{}])
 }
 
 ## Copy intents hold only their format, and leave the document and revision alone.
 expect {
 	store = AppStore.store.after(AppStore.copied_as(Html))
-	(store.read(AppStore.cells.copies).last(), store.read(AppStore.cells.copy_status), store.read(AppStore.cells.source), store.read(AppStore.cells.revision)) == (Posted(Html), Working, AppStore.sample_document, 0)
+	(store.posted(AppStore.cells.copies), store.read(AppStore.cells.copy_status), store.read(AppStore.cells.source), store.read(AppStore.cells.revision)) == ([Html], Working, AppStore.sample_document, 0)
 }
 
 ## A failed local save preserves its draft and restores the leave warning.
 expect {
 	draft = AppStore.store.after(AppStore.replaced("mine"))
 	store = draft.after(AppStore.saved(1)).after(AppStore.storage_failed(Ok({ store: Local, key: "md.document", reason: Quota }))).after(AppStore.copy_answered(Err(Refused)))
-	(store.read(AppStore.cells.source), store.read(AppStore.cells.drafts).last(), store.read(AppStore.cells.saved_revision), store.read(AppStore.cells.copy_status), AppStore.is_dirty({ revision: 1, saved_revision: store.read(AppStore.cells.saved_revision) })) == ("mine", Posted({}), NotSaved, Refused, True)
+	(store.read(AppStore.cells.source), draft.posted(AppStore.cells.drafts), store.read(AppStore.cells.saved_revision), store.read(AppStore.cells.copy_status), AppStore.is_dirty({ revision: 1, saved_revision: store.read(AppStore.cells.saved_revision) })) == ("mine", [{}], NotSaved, Refused, True)
 }
 
 ## An oversized paste does not change the document or post a new draft.
 expect {
 	store = AppStore.store.after(AppStore.pasted(TooLarge))
-	(store.read(AppStore.cells.source), store.read(AppStore.cells.drafts).last(), store.read(AppStore.cells.paste_too_large)) == (AppStore.sample_document, Unposted, Bool.True)
+	(store.read(AppStore.cells.source), store.posted(AppStore.cells.drafts), store.read(AppStore.cells.paste_too_large)) == (AppStore.sample_document, [], Bool.True)
 }
 
 ## A session draft starts dirty, while a saved document alone starts clean.
@@ -311,5 +325,5 @@ expect {
 	draft = AppStore.store.after(AppStore.replaced("a draft the browser refused"))
 	failed = draft.after(AppStore.storage_failed(Ok({ store: Session, key: "md.draft", reason: Quota })))
 	accepted = failed.after(AppStore.took_theirs({ revision: 1, elsewhere: Changed("small") }))
-	(failed.read(AppStore.cells.draft_status), accepted.read(AppStore.cells.draft_status), accepted.read(AppStore.cells.source), accepted.read(AppStore.cells.saved_revision), accepted.read(AppStore.cells.drafts).last()) == (TooLarge, Ready, "small", Saved(2), Posted({}))
+	(failed.read(AppStore.cells.draft_status), accepted.read(AppStore.cells.draft_status), accepted.read(AppStore.cells.source), accepted.read(AppStore.cells.saved_revision), accepted.posted(AppStore.cells.drafts)) == (TooLarge, Ready, "small", Saved(2), [{}])
 }

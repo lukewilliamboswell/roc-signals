@@ -130,8 +130,8 @@ Several holders can keep a file longer than you might expect:
   asked about stays until its input changes, and its answer holds the
   files it names until the next answer. A request kept in state for an
   effect site holds its files the same way, until the state is written
-  without it, and an outbox holds its last post's files until the next
-  post.
+  without it. An outbox lets go of a post's files in the turn that sends
+  them, also when the request waited for a slot.
 - A table keeps earlier rows from its last writing turn. Removing a row
   containing a file can leave that file held in the changes until the next
   write of the table or disposal of its holder. Unrelated turns keep it,

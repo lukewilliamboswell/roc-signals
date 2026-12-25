@@ -40,6 +40,21 @@ StatusStore := [StatusPage].{
 	)
 
 	## The store's cells.
+	cells : {
+		serial : Engine.Cell(_, U64),
+		requests : Engine.Cell(_, U64),
+		visible : Engine.Cell(_, Bool),
+		seed : Engine.Cell(_, U128),
+		ready : Engine.Cell(_, Bool),
+		checks : {
+			api : Engine.Cell(_, Status.Check),
+			web : Engine.Cell(_, Status.Check),
+			database : Engine.Cell(_, Status.Check),
+			notifications : Engine.Cell(_, Status.Check),
+		},
+		feed : Engine.Cell(_, Status.Feed),
+		history : Engine.Cell(_, List(Status.Round)),
+	}
 	cells = StatusStore.store.cells()
 
 	## The environment determines initial polling and seeds retry jitter.

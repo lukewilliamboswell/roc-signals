@@ -15,9 +15,10 @@ import engine.Wire
 ## type, decoding never crashes and its peak memory stays within a constant
 ## factor of the input's length. A decoded `Rich` re-encodes to a payload that
 ## decodes again to the same encoding. For the canonical types the decoder
-## must also be strict: an input it accepts is exactly the encoding of the
-## value it decodes to, so a lax rule (a non-minimal count, unsorted keys, a
-## field out of order) is caught as soon as mutation reaches it.
+## must also be strict: an input it accepts is as long as the encoding of the
+## value it decodes to, and that encoding decodes to the same value, so a lax
+## rule (a non-minimal count, a key met twice) is caught as soon as mutation
+## reaches it. The order of a record's fields is not such a rule.
 ##
 ## Every input is also decoded as `Filed`, a value holding files, against a
 ## table of two handles: decoding stays within the bound, every decoded file
@@ -161,7 +162,7 @@ table_of = |_| [
 ]
 
 decode_filed : List(U8), List(Slot) -> Try(Filed, WireCodec.Error)
-decode_filed = |input, table| WireCodec.decode_with_handles(input, table)
+decode_filed = |input, table| WireCodec.decode_with_handles(input, table, First)
 
 Canon : {
 	id : U64,
@@ -228,8 +229,9 @@ check_bound! = |label, input, stats| {
 }
 
 ## Decode `input` as the canonical type `a`, within the memory bound. An
-## accepted input must be exactly the encoding of the value it decodes to.
-canonical! : Str, List(U8), (List(U8) -> Try(a, WireCodec.Error)) => {} where [a.Wire.Sendable]
+## accepted input must be the encoding of the value it decodes to, but for the
+## order of the fields.
+canonical! : Str, List(U8), (List(U8) -> Try(a, WireCodec.Error)) => {} where [a.Wire.Sendable, a.is_eq : a, a -> Bool]
 canonical! = |label, input, decode| {
 	measured = Star.measure!(label, || decode(input))
 	check_bound!(label, input, measured.stats)
@@ -241,7 +243,8 @@ canonical! = |label, input, decode| {
 		# one canonical form, so an accepted input never holds two NaN keys
 		# in one dictionary.
 		Ok(value) => match WireCodec.try_encode(value) {
-			Ok(bytes) if bytes != input => crash "an accepted ${label} input is not the encoding of the value it decodes to"
+			Ok(bytes) if bytes.len() != input.len() => crash "an accepted ${label} input is not as long as the encoding of the value it decodes to"
+			Ok(bytes) if bytes != input and decode(bytes) != Ok(value) => crash "the encoding of an accepted ${label} input decodes to another value"
 			Ok(_) => {}
 			Err(TooDeep) => {}
 			Err(NanKeys) => crash "an accepted ${label} input holds two NaN keys in one dictionary"
@@ -252,6 +255,11 @@ canonical! = |label, input, decode| {
 
 test! : List(U8) => Fuzz.Outcome
 test! = |input| {
+	# A value of every field is written for a lookup in a built program too, as
+	# the `expect`s below do in `roc test`.
+	if input == Saved.canon and decode_canon(input).map_ok(looked_up) != Ok(Ok(input)) {
+		crash "the full Canon is written for a lookup as other bytes"
+	}
 	rich = Star.measure!("Rich", || decode_rich(input))
 	check_bound!("Rich", input, rich.stats)
 	match rich.value {
@@ -291,7 +299,7 @@ test! = |input| {
 			if !all.all(|f| within(f.facts)) {
 				crash "a decoded file's range lies outside its size"
 			}
-			again = match WireCodec.encode_with_handles("wire fuzz", value) {
+			again = match WireCodec.encode_with_handles("wire fuzz", value, AsGiven, First) {
 				Ok(encoded) => encoded
 				Err(TooDeep) => crash "a decoded Filed, which cannot nest, is refused as too deep"
 				Err(NanKeys) => crash "a decoded Filed, which has no dictionary, holds two NaN keys"
@@ -372,7 +380,7 @@ sample_filed = {
 	# not the `Try` the derivation omits as an absent optional field.
 	seed : Filed
 	seed = { title: "t", docs: [empty], extra: Err(Missing) }
-	match WireCodec.encode_with_handles("wire fuzz", seed) {
+	match WireCodec.encode_with_handles("wire fuzz", seed, AsGiven, First) {
 		Ok(encoded) => encoded.bytes
 		Err(TooDeep) => crash "a seed Filed, which cannot nest, is refused as too deep"
 		Err(NanKeys) => crash "a seed Filed, which has no dictionary, holds two NaN keys"
@@ -402,24 +410,29 @@ fuzz_target = Fuzz.target_with!({
 	show: |input| Str.inspect(input),
 })
 
+## The payload of `value` with its keys in order, by which a kept state is found.
+looked_up : Canon -> Try(List(U8), [TooDeep, NanKeys])
+looked_up = |value| WireCodec.encode_with_handles("wire fuzz", value, ForLookup, {}).map_ok(|{ bytes, .. }| bytes)
+
 ## A saved full Canon with floating money must be refused without weakening canonical equality.
 expect decode_canon(Saved.canon_money_float).is_err()
 
 ## Independent complete Rich seed reaches every maintained derived shape.
 expect decode_rich(Saved.rich) == Ok(sample_rich)
 
-## Independent complete Canon seed is accepted and re-encodes byte-for-byte.
-expect decode_canon(Saved.canon) == Ok(sample_canon) and WireCodec.encode(sample_canon) == Saved.canon
+## The independent, complete Canon seed is accepted, and is the encoding of its
+## value for a lookup. Only that encoding promises an order of the keys.
+expect decode_canon(Saved.canon) == Ok(sample_canon) and looked_up(sample_canon) == Ok(Saved.canon)
 
 ## A `Try(a, [Missing])` field holding `Err(Missing)` has one encoding: no
 ## entry. The Canon seed without its `note` entry decodes to that value and
-## re-encodes byte for byte, and the same field spelled as the tag `Err`
+## is encoded for a lookup byte for byte, and the same field spelled as the tag `Err`
 ## holding `Missing` is refused.
 expect {
 	absent = { ..sample_canon, note: Err(Missing) }
 	spelled : Try({ note : Try(Str, [Missing]) }, WireCodec.Error)
 	spelled = WireCodec.decode([0xa1, 0x64, 0x6e, 0x6f, 0x74, 0x65, 0xa1, 0x63, 0x45, 0x72, 0x72, 0x67, 0x4d, 0x69, 0x73, 0x73, 0x69, 0x6e, 0x67])
-	decode_canon(Saved.canon_absent_note) == Ok(absent) and WireCodec.encode(absent) == Saved.canon_absent_note and spelled.is_err()
+	decode_canon(Saved.canon_absent_note) == Ok(absent) and looked_up(absent) == Ok(Saved.canon_absent_note) and spelled.is_err()
 }
 
 ## The six-item file metadata array agrees with the owned-handle encoder.

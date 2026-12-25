@@ -1,3 +1,5 @@
+import Seq
+
 ## The order of a hand-ordered table: its keys in the order the app placed
 ## them, as chunks of at most `limit` keys, each found by a stable id.
 ##
@@ -48,7 +50,10 @@ PosSeq(k) :: {
 			for key in part {
 				$key_chunk = $key_chunk.insert(key, cid)
 			}
-			$chunks = $chunks.append(List.with_capacity(limit + 1).concat(part))
+			# TODO compiler(https://github.com/roc-lang/roc/issues/13607): use
+			# `List.with_capacity(limit.min(total) + 1).concat(part)` once Roc
+			# preserves capacity through `concat` (design.md, compiler limitations).
+			$chunks = $chunks.append(part.reserve(limit.min(total) + 1 - part.len()))
 			$order = $order.append(cid)
 			$start = $start + fill
 		}
@@ -193,6 +198,38 @@ PosSeq(k) :: {
 		$out
 	}
 
+	## The keys of the chunk at `place` in the order. A loop over the
+	## chunks passes over every key and copies none, and needs no function
+	## that captures what the loop reads.
+	keys_in_chunk : PosSeq(k), U64 -> List(k)
+	keys_in_chunk = |{ chunks, order, .. }, place| match order.get(place) {
+		Ok(spot) => chunk_at(chunks, spot)
+		Err(_) => []
+	}
+
+	## The keys at each of `windows`, in the order asked (`Seq.keys_at`,
+	## whose costs these are).
+	keys_at : PosSeq(k), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	keys_at = |seq, windows| {
+		chunks = seq.chunks
+		order = seq.order
+		Seq.read_windows({ count: seq.count, chunk: |spot| chunk_at(chunks, order.get(spot) ?? crash "internal: PosSeq.keys_at: order"), key: |key| key }, windows)
+	}
+
+	## Whether two sequences hold the same keys in the same order
+	## (`Seq.same_keys`, whose cost this is).
+	same_keys : PosSeq(k), PosSeq(k) -> Bool where [k.is_eq : k, k -> Bool]
+	same_keys = |a, b| {
+		chunks_a = a.chunks
+		order_a = a.order
+		chunks_b = b.chunks
+		order_b = b.order
+		Seq.same_order(
+			{ count: a.count, chunk: |spot| chunk_at(chunks_a, order_a.get(spot) ?? crash "internal: PosSeq.same_keys: order"), key: |key| key },
+			{ count: b.count, chunk: |spot| chunk_at(chunks_b, order_b.get(spot) ?? crash "internal: PosSeq.same_keys: order"), key: |key| key },
+		)
+	}
+
 	## Every key in order.
 	to_list : PosSeq(k) -> List(k)
 	to_list = |seq| seq.order.fold(List.with_capacity(seq.count), |acc, cid| acc.concat(chunk_at(seq.chunks, cid)))
@@ -209,7 +246,7 @@ PosSeq(k) :: {
 	insert = |seq, key, place| match seq {
 		{ chunks, free, order, key_chunk, count, limit } =>
 			if count == 0 {
-				{ list, cid } = alloc_chunk(chunks, free, [key], limit)
+				{ list, cid } = alloc_chunk(chunks, free, [key])
 				{ chunks: list.chunks, free: list.free, order: order.append(cid), key_chunk: key_chunk.insert(key, cid), count: 1, limit }
 			} else {
 				{ cid, spot } = target(chunks, order, key_chunk, place)
@@ -227,7 +264,7 @@ PosSeq(k) :: {
 	insert_by = |seq, key, precedes| match seq {
 		{ chunks, free, order, key_chunk, count, limit } =>
 			if count == 0 {
-				{ list, cid } = alloc_chunk(chunks, free, [key], limit)
+				{ list, cid } = alloc_chunk(chunks, free, [key])
 				{ chunks: list.chunks, free: list.free, order: order.append(cid), key_chunk: key_chunk.insert(key, cid), count: 1, limit }
 			} else {
 				# The first chunk whose last key does not precede `key`, or
@@ -310,7 +347,7 @@ PosSeq(k) :: {
 				match shrunk {
 					{ chunks: c2, free: f2, order: o2, key_chunk: k2, count: n2, limit: l2 } =>
 						if n2 == 0 {
-							{ list, cid } = alloc_chunk(c2, f2, [key], l2)
+							{ list, cid } = alloc_chunk(c2, f2, [key])
 							{ chunks: list.chunks, free: list.free, order: o2.append(cid), key_chunk: k2.insert(key, cid), count: 1, limit: l2 }
 						} else {
 							{ cid, spot } = target(c2, o2, k2, place)
@@ -431,13 +468,14 @@ place_in = |chunks, rest, key, cid, spot| match rest {
 		indexed = key_chunk.insert(key, cid)
 		if grown.len() > limit {
 			half = grown.len() // 2
-			right = List.with_capacity(limit + 1).concat(grown.sublist({ start: half, len: grown.len() - half }))
+			# TODO compiler(https://github.com/roc-lang/roc/issues/13607): see `from_list`.
+			right = grown.sublist({ start: half, len: grown.len() - half }).reserve(limit + 1 - (grown.len() - half))
 			left = grown.take_first(half)
 			kept = match list.set(cid.to_u64(), left) {
 				Ok(back) => back
 				Err(_) => crash "internal: PosSeq.place_in: chunk id"
 			}
-			{ list: made, cid: new_cid } = alloc_chunk(kept, free, right, limit)
+			{ list: made, cid: new_cid } = alloc_chunk(kept, free, right)
 			var $index = indexed
 			for moved in right {
 				$index = $index.insert(moved, new_cid)
@@ -472,8 +510,8 @@ take_key = |chunks, cid, key| {
 }
 
 ## A chunk id for `keys`: a freed one, or a new one at the end.
-alloc_chunk : List(List(k)), List(U32), List(k), U64 -> { list : { chunks : List(List(k)), free : List(U32) }, cid : U32 }
-alloc_chunk = |chunks, free, keys, limit| match free.last() {
+alloc_chunk : List(List(k)), List(U32), List(k) -> { list : { chunks : List(List(k)), free : List(U32) }, cid : U32 }
+alloc_chunk = |chunks, free, keys| match free.last() {
 	Ok(cid) => {
 		placed = match chunks.set(cid.to_u64(), keys) {
 			Ok(back) => back
@@ -483,7 +521,7 @@ alloc_chunk = |chunks, free, keys, limit| match free.last() {
 	}
 	Err(_) => {
 		cid = chunks.len().to_u32_wrap()
-		{ list: { chunks: chunks.append(List.with_capacity(limit + 1).concat(keys)), free }, cid }
+		{ list: { chunks: chunks.append(keys), free }, cid }
 	}
 }
 
@@ -573,8 +611,7 @@ insert_at = |list, spot, item| {
 
 ## Remove `key` from the index, as `Dict.remove` would. It is spelled
 ## through `Dict.update` in a function of its own because `Dict.remove`
-## copies the dictionary on every removal under Boxy (roc-lang/roc#13087);
-## see `TableCore.keyed_write`.
+## copies the dictionary on every removal under Boxy (roc-lang/roc#13087).
 drop_key : Dict(k, U32), k -> Dict(k, U32)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 drop_key = |index, key| index.update(key, |_| Err(Missing))
@@ -648,6 +685,7 @@ expect {
 		\\neighbours 8: ${Str.inspect(seq.neighbours(8))}
 		\\compare 7 3: ${Str.inspect(seq.compare_order(7, 3))}
 		\\slice: ${Str.inspect(seq.slice({ start: 2, count: 3 }))}
+		\\windows: ${Str.inspect(seq.keys_at([{ start: 1, count: 3 }, { start: 5, count: 9 }, { start: 0, count: 1 }]).keys)}
 		\\evens: ${Str.inspect(evens.to_list())}
 	expected =
 		\\neighbours 9: Ok({ after: Ok(1), before: Ok(3) })
@@ -655,6 +693,7 @@ expect {
 		\\neighbours 8: Ok({ after: Err(Last), before: Ok(2) })
 		\\compare 7 3: After
 		\\slice: [9, 1, 7]
+		\\windows: [[3, 9, 1], [2, 8], [5]]
 		\\evens: [2, 4, 6, 8]
 	actual == expected
 }

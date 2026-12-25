@@ -4,8 +4,8 @@ import Proc
 import SpecSuite
 
 ## Measure shipped bytes with Node's zlib module. Only the platform
-## JavaScript has recorded figures: example modules also follow the floating
-## compiler, and development-only scripts do not add bytes to a production
+## JavaScript has recorded figures: example modules also follow the Roc
+## release, and development-only scripts do not add bytes to a production
 ## page. The recorded figure is the Brotli quality 11 size, which every Node
 ## build measured gives for the same bytes. The gzip size is reported beside
 ## it and never gated: Node's gzip output depends on the deflate library it

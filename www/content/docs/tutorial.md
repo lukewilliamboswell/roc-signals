@@ -120,7 +120,8 @@ its to-dos, the key the next one takes, and the title being typed:
 
 - The store is the app's shared state, described once. Each field is a
   *cell*, and `Todos.cells` holds each cell, which the rest of the app
-  reads and writes through.
+  reads and writes through. [Shared State](@/docs/shared-state.md#describe-the-store)
+  says why `cells` has its type written out.
 - The to-dos are a *table*: a cell that holds rows by key. The user changes
   them one at a time (checks one off, removes one), and a table's writes say
   which row they touch, so the list on the page follows a change by touching

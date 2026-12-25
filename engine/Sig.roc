@@ -28,7 +28,8 @@
 ## a written layer, what a site hands up, what an orphan's write may still
 ## touch, which tables' turns end. A refresh pass is then driven by the
 ## signature of what a site settles, and costs one fixed-width bitwise test
-## per hole.
+## for each reader it goes over: every one of a small block, and in a wide one
+## those its index names (`engine/Readers.roc`).
 ##
 ## Everything here is pure and shares nothing with the sites, so the
 ## `fuzz/masks` target checks it directly against exact sets.
@@ -89,13 +90,32 @@ Sig :: [].{
 	## `hi[i / 64 - 1]`; store cell `c` is bit `c % 64` of `cells` when
 	## `c < 64`, else of `more[c / 64 - 1]`. Neither list has a trailing zero
 	## word, so a set whose layers and cells are all below 64 holds two empty
-	## lists, an empty set is all zero, and `==` is equality of the sets.
+	## lists, and an empty set has all zero words (checked by [is_empty]).
+	## `posts` records post order among the writes, which also participates in
+	## structural `==`.
 	##
 	## Only the root settles cells, so every site hands them up untouched. The
 	## root refreshes their readers by the signature (`mask_of`), in which
 	## cells 256 apart share a bit, and rearms each table's next writing turn
 	## by the exact cells.
-	Wrote : { lo : U64, hi : List(U64), cells : U64, more : List(U64) }
+	Wrote : { lo : U64, hi : List(U64), cells : U64, more : List(U64), posts : List(Posts) }
+
+	## Posts that an event made one after another: how many to which outbox
+	## (`Outbox.id`).
+	Posts : { outbox : U64, count : U64 }
+
+	## Whether the posts went to more than one outbox.
+	is_mixed : List(Posts) -> Bool
+	is_mixed = |posts| {
+		var $at = 1.U64
+		while $at < posts.len() {
+			if posts.get($at).map_ok(|run| run.outbox) != posts.get($at - 1).map_ok(|run| run.outbox) {
+				return True
+			}
+			$at = $at + 1
+		}
+		False
+	}
 
 	## What a `Changed` message is for. `Turn(mask)` is a pass of a turn: it
 	## refreshes the readers of what `mask` names and descends only where a
@@ -116,6 +136,14 @@ Sig :: [].{
 	meets = |pass, reads| match pass {
 		Turn(mask) => Sig.intersects(mask, reads)
 		Check => Sig.any_bit(reads)
+	}
+
+	## Whether a pass goes into a block whose readers read `reads`: a turn
+	## when it reaches one of them, and the check always.
+	enters : Pass, Mask -> Bool
+	enters = |pass, reads| match pass {
+		Turn(mask) => Sig.intersects(mask, reads)
+		Check => True
 	}
 
 	## A pass that also carries `bits` from here down: what a layer's site
@@ -186,20 +214,20 @@ Sig :: [].{
 
 	## No layer and no cell.
 	none : Wrote
-	none = { lo: 0, hi: [], cells: 0, more: [] }
+	none = { lo: 0, hi: [], cells: 0, more: [], posts: [] }
 
 	## The one layer at index `i`.
 	one_layer : U64 -> Wrote
 	one_layer = |i| {
 		{ lo, hi } = index_words(i)
-		{ lo, hi, cells: 0, more: [] }
+		{ lo, hi, cells: 0, more: [], posts: [] }
 	}
 
 	## The one store cell `c`.
 	one_cell : U64 -> Wrote
 	one_cell = |c| {
 		{ lo, hi } = index_words(c)
-		{ lo: 0, hi: [], cells: lo, more: hi }
+		{ lo: 0, hi: [], cells: lo, more: hi, posts: [] }
 	}
 
 	## The `total` store cells from `first`: what a write of a group names.
@@ -215,6 +243,25 @@ Sig :: [].{
 		$set
 	}
 
+	## What a handle writes: a layer, a cell, or an outbox by its id, which is in the
+	## cell of that number or in a layer. Each mounted handler holds it, so it is small,
+	## and the set is made when an event writes.
+	Target : [LayerAt(U64), CellAt(U64), PostAt(U64, [OfCell, OfLayer(U64)])]
+
+	## The set of what one write to `target` writes: its layer or its cell, and the
+	## post when it is an outbox.
+	written_by : Target -> Wrote
+	written_by = |target| match target {
+		LayerAt(depth) => Sig.one_layer(depth)
+		CellAt(cell) => Sig.one_cell(cell)
+		PostAt(id, OfCell) => Sig.posting(Sig.one_cell(id), { outbox: id, count: 1 })
+		PostAt(id, OfLayer(depth)) => Sig.posting(Sig.one_layer(depth), { outbox: id, count: 1 })
+	}
+
+	## The same set as the write of `count` posts to `outbox`.
+	posting : Wrote, Posts -> Wrote
+	posting = |{ lo, hi, cells, more, posts: _ }, made| { lo, hi, cells, more, posts: [made] }
+
 	## Whether a set names no layer and no cell.
 	is_empty : Wrote -> Bool
 	is_empty = |a| a.lo == 0 and a.cells == 0 and a.hi.is_empty() and a.more.is_empty()
@@ -223,11 +270,38 @@ Sig :: [].{
 	## the first is the bitwise or of the two, so no trailing zero word is
 	## made.
 	union : Wrote, Wrote -> Wrote
-	union = |a, b| { lo: a.lo.bitwise_or(b.lo), hi: words_or(a.hi, b.hi), cells: a.cells.bitwise_or(b.cells), more: words_or(a.more, b.more) }
+	union = |a, b| {
+		posts = match (a.posts.last(), b.posts.first()) {
+			(Err(_), _) => b.posts
+			(_, Err(_)) => a.posts
+			(Ok(left), Ok(right)) if left.outbox == right.outbox =>
+				a.posts.set(a.posts.len() - 1, { outbox: left.outbox, count: left.count + right.count })
+					.map_ok(|merged| merged.concat(b.posts.drop_first(1)))
+					?? a.posts.concat(b.posts)
+			_ => a.posts.concat(b.posts)
+		}
+		{ lo: a.lo.bitwise_or(b.lo), hi: words_or(a.hi, b.hi), cells: a.cells.bitwise_or(b.cells), more: words_or(a.more, b.more), posts }
+	}
 
-	## The store cells of a set, without its layers.
+	## The cells of a set alone, which the root keeps from an event to the end of its
+	## turn: it is made again for each turn, so it is small.
+	Cells : { cells : U64, more : List(U64) }
+
+	## No cell.
+	no_cells : Cells
+	no_cells = { cells: 0, more: [] }
+
+	## The cells of a set, without its layers and posts.
+	only_cells : Wrote -> Cells
+	only_cells = |{ cells, more, .. }| { cells, more }
+
+	## The set that names these cells and no layer.
+	of_cells : Cells -> Wrote
+	of_cells = |{ cells, more }| { lo: 0, hi: [], cells, more, posts: [] }
+
+	## The store cells of a set, without its layers, and the posts.
 	cells_of : Wrote -> Wrote
-	cells_of = |a| { lo: 0, hi: [], cells: a.cells, more: a.more }
+	cells_of = |a| { lo: 0, hi: [], cells: a.cells, more: a.more, posts: a.posts }
 
 	## Whether a set names layer index `i`.
 	has_layer : Wrote, U64 -> Bool
@@ -238,43 +312,50 @@ Sig :: [].{
 	has_cell = |a, c| words_have(a.cells, a.more, c)
 
 	## The indices of `a` below `i`: the layers above index `i` on its path,
-	## and every cell (the store is above every layer).
+	## and every cell (the store is above every layer), and the posts.
 	below : Wrote, U64 -> Wrote
 	below = |a, i| {
 		w = i.shr_zf_wrap(6)
 		low = wbit(i) - 1
 		if w == 0 {
-			{ lo: a.lo.bitwise_and(low), hi: [], cells: a.cells, more: a.more }
+			{ lo: a.lo.bitwise_and(low), hi: [], cells: a.cells, more: a.more, posts: a.posts }
 		} else if a.hi.len() < w {
 			a
 		} else {
 			kept = a.hi.take_first(w)
 			last = (kept.get(w - 1) ?? 0).bitwise_and(low)
-			{ lo: a.lo, hi: trim(kept.set(w - 1, last) ?? kept), cells: a.cells, more: a.more }
+			{ lo: a.lo, hi: trim(kept.set(w - 1, last) ?? crash "internal: Sig.below: word"), cells: a.cells, more: a.more, posts: a.posts }
 		}
 	}
 
 	## The indices of `a` at or above `i`: index `i` and the layers below it.
-	## No cell: a cell is never below a layer.
+	## No cell: a cell is never below a layer. No posts either.
 	from : Wrote, U64 -> Wrote
 	from = |a, i| {
 		w = i.shr_zf_wrap(6)
 		high = (wbit(i) - 1).bitwise_not()
 		if w == 0 {
-			{ lo: a.lo.bitwise_and(high), hi: a.hi, cells: 0, more: [] }
+			{ lo: a.lo.bitwise_and(high), hi: a.hi, cells: 0, more: [], posts: [] }
 		} else if a.hi.len() < w {
 			Sig.none
 		} else {
 			var $hi = a.hi
 			var $k = 0.U64
 			while $k + 1 < w {
-				$hi = $hi.set($k, 0) ?? $hi
+				$hi = $hi.set($k, 0) ?? crash "internal: Sig.from: word"
 				$k = $k + 1
 			}
 			cut = ($hi.get(w - 1) ?? 0).bitwise_and(high)
-			{ lo: 0, hi: trim($hi.set(w - 1, cut) ?? $hi), cells: 0, more: [] }
+			{ lo: 0, hi: trim($hi.set(w - 1, cut) ?? crash "internal: Sig.from: word"), cells: 0, more: [], posts: [] }
 		}
 	}
+
+	## Whether a write set names a cell of `cells`, the signature of the cells
+	## of one kind in a store. A store with none of that kind answers without
+	## the write set's own signature, which costs an allocation in a build of
+	## general functions.
+	reaches : Wrote, Mask -> Bool
+	reaches = |wrote, cells| Sig.any_bit(cells) and Sig.intersects(Sig.mask_of(wrote), cells)
 
 	## The read signature of a write set: what a refresh pass for it tests
 	## holes and children against. Its cells fold across the four cell words

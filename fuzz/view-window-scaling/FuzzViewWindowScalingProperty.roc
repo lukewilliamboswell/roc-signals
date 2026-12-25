@@ -1,6 +1,8 @@
 import star.Fuzz
 import star.Target
 import engine.Engine
+import engine.TableCore
+import engine.View
 import harness.EngineTurn
 
 ## A change of a table view's window, and a move of a row within it, cost
@@ -27,20 +29,28 @@ import harness.EngineTurn
 ## sizes. The `W` cases page down and scroll by one a window of W = n and
 ## 4n rows of a table of 6,144: linear in W (fewer than 5 times the bytes).
 ##
+## The `AskFar` case asks a ranged view for the keys of three windows, two of
+## them at the end of its order: at n, 4n and 16n rows the turn creates no
+## row, evaluates only the page's reader of the answer and requests as many
+## bytes. The view's own reading of those windows then passes over exactly
+## the chunks of its order, 2, 8 and 32 for the fixed example, and once more
+## for each window that starts in a chunk another has read. That pass is
+## linear in the chunks, not in the rows, and is the one a scroll makes.
+##
 ## The workloads fit retired instructions: a window change over T from
-## 1,536 to 24,576 against `Constant` (the chunk count the position is
-## found by, 2 to 32 here, is a pass of a few instructions per chunk beside
+## 1,536 to 6,144 against `Constant` (the chunk count the position is
+## found by, 2 to 8 here, is a pass of a few instructions per chunk beside
 ## the thousands a drawn row costs; a pass over the rows of the table is
 ## not), a move against `Logarithmic` (the binary search of the chunks a
 ## keyed write makes), and a window change over W from 64 to 1,024 against
 ## `Linear`.
-Op : [ScrollOne, PageDown, JumpFar, Shrink, Grow, Move, PageDownWide, ScrollOneWide]
+Op : [ScrollOne, PageDown, JumpFar, Shrink, Grow, Move, AskFar, PageDownWide, ScrollOneWide]
 
 Input : { op : Op, size : U64 }
 
 ViewWindow := [ViewWindow]
 
-store = Engine.store(ViewWindow.ViewWindow, { items: Engine.table(Engine.Table.empty({})), query: Engine.cell({}), window: Engine.cell({ start: 0, count: 0 }) }.Engine.Cells)
+store = Engine.store(ViewWindow.ViewWindow, { items: Engine.table(Engine.Table.empty({})), query: Engine.cell({}), window: Engine.cell({ start: 0, count: 0 }), answered: Engine.cell(0.U64) }.Engine.Cells)
 
 cells = store.cells()
 
@@ -73,6 +83,33 @@ writes = |op, { t, w }| match op {
 	Grow => [cells.window.set({ start: 0, count: 2 * w })]
 	# Key 5 (row 10) moves between keys 15 and 16 (rows 30 and 32).
 	Move => [cells.items.update(|table| table.update(5, |_| 31))]
+	# This case fires the list's own event, not the control.
+	AskFar => []
+}
+
+## The windows `AskFar` reads: a row near the start, and two near the end.
+asked_windows : U64 -> List(Engine.Window)
+asked_windows = |t| [{ start: 3, count: 1 }, { start: t - 30, count: 10 }, { start: t - 10, count: 10 }]
+
+## The view's ranges in the `AskFar` case. The warm-up turn is the page's
+## first and inserts a row, so it gives the order revision 1.
+ranges : Op, U64 -> Engine.RowRanges(ctx, U64, _)
+	where [ctx.store : () -> Engine.Reach(ctx, _)]
+ranges = |op, t| match op {
+	AskFar => Ranged(
+		Engine.view_ranges({
+			event: "pick",
+			order: "data-order",
+			read: |_| { order: 1, windows: asked_windows(t).map(|window| { tag: {}, window }) },
+			on_keys: Engine.handle(
+				|found| match found {
+					Ok(windows) => [cells.answered.set(windows.map(|{ keys, .. }| keys).join().len())]
+					Err(OrderChanged) => crash "view-window-scaling ask-far: the order is not the one the warm-up turn left"
+				},
+			),
+		}),
+	)
+	_ => Unranged
 }
 
 program : Input -> Engine.Program(_)
@@ -88,15 +125,16 @@ program = |{ op, size }| {
 				Engine.element("button", [Engine.test_id("warm"), Engine.on("click", Engine.does([cells.items.update(|table| table.insert(t + 1, 2 * t + 2))]))], []),
 				Engine.element("button", [Engine.test_id("back"), Engine.on("click", Engine.does([cells.window.set({ start: 0, count: w })]))], []),
 				Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does(writes(op, { t, w })))], []),
+				Engine.element("p", [], [Engine.text_s(cells.answered.signal().map(|n| n.to_str()))]),
 				Engine.element(
 					"ul",
-					[],
+					[Engine.test_id("list")],
 					[
 						# A row's text is its row modulo 3,072, so the rows at
 						# the end of tables of 1,536 k rows read alike.
 						Engine.table_view(
 							cells.items,
-							{ query: cells.query.signal(), plan: |_| { keep: |_, _| Bool.True, sort: |_, row| row }, window: cells.window.signal() },
+							{ query: cells.query.signal(), plan: |_| { keep: |_, _| Bool.True, sort: |_, row| row }, window: cells.window.signal(), ranges: ranges(op, t) },
 							|_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(|r| (r % 3072).to_str()))]),
 						),
 					],
@@ -109,7 +147,7 @@ program = |{ op, size }| {
 ## A page of a case of size `size` after the warm-up turn, aimed at the
 ## measured turn.
 mounted : Op -> (U64 -> EngineTurn.Mounted(_))
-mounted = |op| |size| EngineTurn.mount(program({ op, size }), { before: if (op == PageDownWide) ["warm", "turn", "back"] else ["warm"], aimed: "turn" })
+mounted = |op| |size| if (op == AskFar) EngineTurn.mount_on(program({ op, size }), { before: ["warm"], aimed: "list", event: "pick", payload: "ask".to_utf8() }) else EngineTurn.mount(program({ op, size }), { before: if (op == PageDownWide) ["warm", "turn", "back"] else ["warm"], aimed: "turn" })
 
 name_of : Op -> Str
 name_of = |op| match op {
@@ -119,6 +157,7 @@ name_of = |op| match op {
 	Shrink => "shrink"
 	Grow => "grow"
 	Move => "move"
+	AskFar => "ask-far"
 	PageDownWide => "page-down-wide"
 	ScrollOneWide => "scroll-one-wide"
 }
@@ -135,6 +174,8 @@ expected = |op, size| match op {
 	Shrink => { evals: 1, created: 0, moved: 0, removed: drawn // 2 }
 	Grow => { evals: 1 + drawn, created: drawn, moved: 0, removed: 0 }
 	Move => { evals: 2 + 1, created: 0, moved: 1, removed: 0 }
+	# The page's reader of the answer.
+	AskFar => { evals: 1, created: 0, moved: 0, removed: 0 }
 	PageDownWide => { evals: 1 + size, created: size, moved: 0, removed: size }
 }
 
@@ -156,6 +197,19 @@ test! = |{ op, size: n }| {
 			crash "${name}: work: a turn at ${at.to_str()} did ${Str.inspect(got)}, but the window's change names ${Str.inspect(expected(op, at))}"
 		}
 	}
+	if op == AskFar {
+		for size in [n, 4 * n, 16 * n] {
+			table = TableCore.Table.from_list((0.U64).until(size).fold(List.with_capacity(size), |acc, key| acc.append({ key, row: 2 * key }))) ?? crash "view-window-scaling: distinct keys refused"
+			view = View.build(table, { query: { keep: |_, _| Bool.True, sort: |_, row| row }, window: { start: 0, count: drawn }, limit: 1024, site: name })
+			{ keys, passed } = view.keys_at(asked_windows(size))
+			# The first and second windows each leave the pass in a chunk that
+			# the next one reads on from.
+			if keys.join().len() != 21 or view.chunk_count() != size.div_ceil_by(768) or passed != view.chunk_count() + 2 {
+				crash "${name}: steps: windows of ${size.to_str()} rows passed ${passed.to_str()} chunks of ${view.chunk_count().to_str()} for ${keys.join().len().to_str()} keys"
+			}
+		}
+		_ = EngineTurn.gate!({ name, n: 4 * n, setup: mounted(op), bytes: Flat(64), commands: Same })
+	}
 	if by_window(op) {
 		EngineTurn.gate!({ name, n, setup: mounted(op), bytes: Below(5), commands: Any })
 	} else {
@@ -164,7 +218,7 @@ test! = |{ op, size: n }| {
 }
 
 ops : List(Op)
-ops = [ScrollOne, PageDown, JumpFar, Shrink, Grow, Move, PageDownWide, ScrollOneWide]
+ops = [ScrollOne, PageDown, JumpFar, Shrink, Grow, Move, AskFar, PageDownWide, ScrollOneWide]
 
 ## The two sizes a case's fixed examples measure.
 example_sizes : Op -> List(U64)
@@ -191,7 +245,7 @@ window_sizes = [64, 128, 256, 512, 1024]
 
 growth : Op -> Target.Growth
 growth = |op| match op {
-	Move | JumpFar => Logarithmic
+	Move | JumpFar | AskFar => Logarithmic
 	PageDownWide | ScrollOneWide => Linear
 	_ => Constant
 }

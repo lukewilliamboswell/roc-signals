@@ -95,9 +95,27 @@ ProgramCore := [].{
 		),
 	)
 
-	## The same driver underlies the browser and native spec turn adapters.
-	driver : Program(st) -> EngineHost.Driver(st)
-	driver = |Program.({ shared, snapshot_declarations, has_handoffs, ports, worker_names, .. })| {
+	## The entries of `EngineHost.Driver` that this platform calls. It gives each
+	## answer a turn of its own, so it has no `collect` and `settle`, whose
+	## records would also need the preparation that `answer` does.
+	Driver(st) : {
+		version : U32,
+		keys : () -> List(U8),
+		init : List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
+		event : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
+		handles : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		answer : EngineHost.App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		ingress : EngineHost.App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		settled : EngineHost.App(st) -> Try({}, { cmds : List(U8), note : Str }),
+		live : EngineHost.App(st) -> List(U64),
+	}
+
+	## The driver that the native spec runner calls. The page's own entries mount
+	## with it, and then call the engine and `deliver_answer` directly, as
+	## this driver does.
+	driver : Program(st) -> Driver(st)
+	driver = |held| {
+		Program.({ shared, has_handoffs, ports, worker_names, .. }) = held
 		handoffs = if (has_handoffs) shared else EngineHost.with_declaration(shared, { section: 16, bytes: Handoff.empty_declaration, entries: [] })
 		ports_declared = EngineHost.with_declaration(handoffs, { section: 5, bytes: ports.bytes, entries: [] })
 		declared = if worker_names.is_empty() {
@@ -115,35 +133,28 @@ ProgramCore := [].{
 		)
 		plain = EngineHost.driver(checked)
 		do_init = plain.init
-		do_event = plain.event
-		do_handles = plain.handles
 		{
-			..plain,
+			version: plain.version,
+			keys: plain.keys,
+			ingress: plain.ingress,
+			settled: plain.settled,
+			live: plain.live,
 			init: |boot| {
 				if boot.first() == Ok(13) {
 					crash "contract: boot section 1 (location) missing section"
 				}
 				do_init(boot)
 			},
-			event: |state, cmds, work, node, handler, record| do_event(
-				state,
-				cmds,
-				work,
-				node,
-				handler,
-				if (node == 0xffffffff) WebEnvironment.prepare_result(snapshot_declarations, record) else record,
-			),
-			handles: |state, cmds, work, node, handler, record, handles| do_handles(
-				state,
-				cmds,
-				work,
-				node,
-				handler,
-				if (node == 0xffffffff) WebEnvironment.prepare_result(snapshot_declarations, record) else record,
-				handles,
-			),
+			event: EngineHost.deliver_event,
+			handles: EngineHost.deliver_handles,
+			answer: |state, cmds, work, id, record, handles| ProgramCore.deliver_answer(held, state, cmds, work, { id, record, handles }),
 		}
 	}
+
+	## Give an answer to its request, after the platform has added to an answer of
+	## its environment service what this program declared.
+	deliver_answer : Program(st), EngineHost.App(st), List(U8), List(U8), { id : U64, record : List(U8), handles : List(Box(U64)) } -> (EngineHost.App(st), List(U8), List(U8))
+	deliver_answer = |Program.({ snapshot_declarations, .. }), state, cmds, work, { id, record, handles }| EngineHost.deliver_answer(state, cmds, work, id, WebEnvironment.prepare_result(snapshot_declarations, record), handles)
 
 	## The Web catalogue a worker instance uses without mounting a page.
 	workers : Program(st) -> List(WorkerRuntime.Registration)

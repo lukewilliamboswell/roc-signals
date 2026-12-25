@@ -125,9 +125,9 @@ op_from = |payload| {
 	}
 }
 
-## The picks with every key of `written` toggled, one keyed write each.
+## The picks with every key of `keys` toggled, one keyed write each.
 toggled : Table(U64, {}), List(U64) -> Table(U64, {})
-toggled = |table, written| written.fold(table, |held, key| if (held.contains(key)) held.remove(key) else held.insert(key, {}))
+toggled = |table, keys| keys.fold(table, |held, key| if (held.contains(key)) held.remove(key) else held.insert(key, {}))
 
 ## The writes a decision makes, given the picks before it writes.
 writes_of : Op, Table(U64, {}) -> List(Engine.Write(_))

@@ -11,11 +11,8 @@
     (stub-http "kept" :url "/notes/kept" :status 200 :body "done")
     (run-effect 1)
     (expect-text (test-id "log") "kept:done")
-    ; While the site is gone a post is not sent, and mounting it again
-    ; sends nothing for the post it missed.
-    (fill (label "Note") "missed")
-    (click (role button :name "Send"))
-    (expect-pending-effects 0)
+    ; The outbox went with the button that posts to it. A new one starts empty.
+    (expect-absent (role button :name "Send"))
     (check (label "Sending"))
     (expect-pending-effects 0)
     (fill (label "Note") "after")

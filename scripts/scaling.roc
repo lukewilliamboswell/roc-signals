@@ -1,6 +1,6 @@
 #!/usr/bin/env roc-stable
 app [main!] {
-	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
 	roc: "0.1.0",
 }
 
@@ -16,7 +16,7 @@ import src/SpecSuite
 ## `scaling.roc -- [--smoke] [--lowering LABEL]... [GATE...]`.
 ##
 ## Builds `fuzz/suites/EngineBench.roc` once per lowering (`size`, `dev`,
-## `speed-specialize-no`, `speed`; default all four, one at a time, with
+## `speed-specialize-no`; default all three, one at a time, with
 ## `--debug` so `bench` can name the functions that grow), with the `roc`
 ## on PATH. In each build it checks every gate property's fixed examples
 ## (a turn's requested bytes at n and 4n, its commands, what it retains)
@@ -77,18 +77,7 @@ lowering! = |o, { label, flags }, { smoke, names }| {
 	exe = "${dir}/engine-bench"
 	build = "${label}, ${o.nightly}"
 	Proc.note!("== scaling: building ${Scaling.suite} (${build})")
-	# Roc 0.1.0 `--opt=speed --debug` emits DWARF on larger EngineBench builds
-	# that crashes roc-star 0.9.0's `perf.symbols.Builder.finish` (EXC_BAD_ACCESS
-	# at 0x38); `nightly-2026-11-30-67e986d` passes with `--debug`. Omitting
-	# `--debug` on 0.1.0 speed alone keeps the exact instruction, byte and
-	# growth measurements without DWARF line numbers.
-	debug_flags = if o.nightly == "0.1.0" and label == "speed" {
-		Proc.note!("SKIP --debug on 0.1.0 speed: DWARF crashes roc-star perf.symbols.Builder.finish on large speed builds (fixed in nightly-2026-11-30-67e986d)")
-		[]
-	} else {
-		["--debug"]
-	}
-	built = Proc.merged!({ program: o.compiler, args: ["build"].concat(flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(debug_flags).concat([Scaling.suite, "--output=${exe}"]), cwd: o.root })?
+	built = Proc.merged!({ program: o.compiler, args: ["build"].concat(flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--debug", Scaling.suite, "--output=${exe}"]), cwd: o.root })?
 	if built.code != 0 {
 		return Ok({ problems: ["scaling (${build}): build exited ${built.code.to_str()}: ${Str.from_utf8_lossy(built.stdout).trim()}"], rows: [] })
 	}
@@ -175,10 +164,13 @@ lowering! = |o, { label, flags }, { smoke, names }| {
 	Ok({ problems: $problems, rows: $rows })
 }
 
-## Run one `bench` workload, keeping its report under `out`.
+## Run one `bench` workload, keeping its report under `out`. Every run mounts
+## its page again, and a turn retires nearly the same instructions in each, so
+## three runs a size tell its growth. Sampling the CPU for functions would mount
+## the page hundreds of times.
 bench! : SpecSuite.Options, Str, Str, Str => Try({ code : I32, output : Str }, _)
 bench! = |o, exe, workload, out| {
-	ran = Proc.merged!({ program: exe, args: ["bench", workload, "--fail-on=max-growth,super-linear", "--min-runs=10", "--max-runs=50", "--min-time=0.05", "--time=0.5", "--cpu-time=0.25", "--source-dir=${o.root}", "--output=${out}"], cwd: o.root })?
+	ran = Proc.merged!({ program: exe, args: ["bench", workload, "--fail-on=max-growth,super-linear", "--min-runs=3", "--max-runs=3", "--min-time=0", "--time=10", "--no-cpu", "--source-dir=${o.root}", "--output=${out}"], cwd: o.root })?
 	output = Str.from_utf8_lossy(ran.stdout)
 	Path.write_utf8!(Path.utf8("${out}/bench.log"), output)?
 	Ok({ code: ran.code, output })

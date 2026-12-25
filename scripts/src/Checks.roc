@@ -9,10 +9,10 @@ import PlatformTest
 ## The steps `check_all.roc` and `spec.roc` share.
 Checks := [].{
 
-	## The tools Blueprint.roc puts on PATH, and the package compiler: `roc`, the
-	## latest Roc nightly, which the environment expects on PATH and never pins
-	## (roc-automation's model). `roc-stable`, pinned in Blueprint.roc, runs and
-	## checks the scripts only. Native spec runners are built for `x64musl`,
+	## The tools Blueprint.roc puts on PATH, and the package compiler: `roc`, which
+	## the environment expects on PATH. CI installs the release that Blueprint.roc
+	## pins under that name. The same release as `roc-stable` runs and checks the
+	## scripts. Native spec runners are built for `x64musl`,
 	## the system CI runs on; `spec.roc` replaces the target with the one it
 	## was given or the system's own.
 	options! : { filter : Str } => Try(SpecSuite.Options, _)
@@ -29,7 +29,7 @@ Checks := [].{
 		if !cache.notice.is_empty() {
 			Proc.note!(cache.notice)
 		}
-		Ok({ root, build_dir, compiler: "roc", nightly, tooling: "roc-stable", zig: "zig", node: "node", chrome: "google-chrome", filter, target: "x64musl" })
+		Ok({ root, build_dir, compiler: "roc", nightly, tooling: "roc-stable", zig: "zig", node: "node", chrome: "google-chrome", filter, target: "x64musl", fuzz_opt: "speed" })
 	}
 
 	prepare_platform! : SpecSuite.Options => Try({}, _)
@@ -99,6 +99,8 @@ Checks := [].{
 			{ name: "vocabulary-uncalled", expectation: Rejected(["did you mean \"div\"", "Web.Tag.from_str"]) },
 			{ name: "vocabulary-escape", expectation: Compiles },
 			{ name: "vocabulary-tag-colon-case", expectation: Rejected(["<Data:Point-x> holds a colon, which SVG keeps as local text only in a name that starts with an ASCII letter and holds no ASCII capitals", "write \"data:point-x\""]) },
+			{ name: "outbox-in-state", expectation: Rejected(["This function expects 2 arguments", "Engine.Sender(ctx, a)"]) },
+			{ name: "outbox-without-sender", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["has no sender", "Store.sending"] }) },
 			{ name: "missing-keymap", expectation: Rejected(["Engine.KeyProps"]) },
 			{ name: "key-prevent", expectation: Rejected(["Engine.KeyProps"]) },
 			{ name: "document-row", expectation: Rejected(["outside_rows"]) },
@@ -232,6 +234,21 @@ Checks := [].{
 			{ name: "construction-raw-svg-colon", expectation: Compiles },
 			{ name: "construction-raw-svg-colon-refused", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: raw <:foo> cannot be created under <svg>", "must begin with an ASCII letter", "at site / (element /0)"] }) },
 			{ name: "construction-empty-table-view", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: <tr> inside <table>: the HTML parser would insert a table section first in the row template of a held view at site /0"] }) },
+			{ name: "row-gestures", expectation: Compiles },
+			{ name: "row-gestures-one-attribute", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a list's order and its answers cannot both be the attribute \"data-order\""] }) },
+			{ name: "row-gestures-count-answer", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view's count and its answer cannot both be the attribute \"data-answer\""] }) },
+			{ name: "row-gestures-other-table", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view shows the rows of one table, and its gestures select rows of another"] }) },
+			{ name: "view-ranges", expectation: Compiles },
+			{ name: "view-ranges-second-handler", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },
+			{ name: "view-ranges-in-outbox", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "outside any wrapper site"] }) },
+			{ name: "view-ranges-two-views-one-event", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: two handlers for the \"select-range\" event on one <ul>", "a view's `ranges` handles it"] }) },
+			{ name: "view-ranges-two-views-one-order", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>", "a view's `ranges` sets it"] }) },
+			{ name: "view-ranges-order-counted", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>"] }) },
+			{ name: "view-ranges-order-on-element", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: the attribute \"data-order\" is set twice on one <ul>"] }) },
+			{ name: "view-ranges-claimed-order", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: attribute \"value\" on <select> is claimed by a property"] }) },
+			{ name: "view-ranges-no-parent", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "place it directly inside an element"] }) },
+			{ name: "view-ranges-in-wrapper", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a counted or ranged held view sets an attribute of its parent element", "outside any wrapper site"] }) },
+			{ name: "view-ranges-one-attribute", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: a view's count and its order cannot both be the attribute \"data-order\""] }) },
 			{ name: "construction-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now at site /0"] }) },
 			{ name: "construction-row-text-hole", expectation: ConstantCrash({ at: "mounted = Engine.mounts(main)", rules: ["contract: text inside <table>: the HTML parser would move the text outside the table; a text hole here can hold text, whatever it holds now in the row template of an each at site /0"] }) },
 		]
@@ -308,7 +325,7 @@ Checks := [].{
 			{ name: "oracle-transition-truncated", rejection: "short command", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "oracle-leading-zero", rejection: "leading zero", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "oracle-apply-file", rejection: "value property on file input", prefix: "contract:", code: 70, program: Oracle },
-			{ name: "document-bound", rejection: "32", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "document-many", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "apply-noncontrol", rejection: "ApplyValue", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "apply-without-value", rejection: "ApplyValue", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "dialog-open", rejection: "owned by the controlled dialog", prefix: "contract:", code: 70, program: Contracts },
@@ -324,7 +341,7 @@ Checks := [].{
 			{ name: "media-undeclared", rejection: "missing-media", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "table-order-same", rejection: "", prefix: "", code: 0, program: Contracts },
 			{ name: "signal-text-manual-arity", rejection: "Signal.from_interpolation", prefix: "contract:", code: 70, program: Contracts },
-			{ name: "keep-current-subscription", rejection: "keep_current cannot issue a subscription", prefix: "contract:", code: 70, program: Contracts },
+			{ name: "keep-current-subscription", rejection: "keep_current cannot issue a request that is answered more than once", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-latest", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-current", rejection: "service request forbids keep_current at site /0", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "picker-resource", rejection: "service request forbids supersession at site /0", prefix: "contract:", code: 70, program: Contracts },
@@ -337,10 +354,15 @@ Checks := [].{
 			{ name: "oracle-content-container", rejection: "invalid child container", prefix: "executor:", code: 70, program: Oracle },
 			{ name: "raw-uppercase-value", rejection: "claimed by a property", prefix: "contract:", code: 70, program: Contracts },
 			{ name: "construction-later-branch", rejection: "close the paragraph first", prefix: "contract:", code: 70, program: Oracle },
-			{ name: "construction-later-row", rejection: "close the paragraph first", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "construction-later-row", rejection: "close the paragraph first at site /0/0/0/0", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "construction-later-state", rejection: "close the paragraph first", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "construction-later-text", rejection: "move the text outside the table; a text hole here can hold text", prefix: "contract:", code: 70, program: Oracle },
 			{ name: "construction-later-row-text", rejection: "move the text outside the table; a text hole here can hold text", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "answers-then-event", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "answers-then-handles", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "answers-then-answer", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "answers-then-ingress", rejection: "collected answers must be settled before another input", prefix: "contract:", code: 70, program: Oracle },
+			{ name: "answers-settled-then-event", rejection: "", prefix: "", code: 0, program: Oracle },
 		]
 		dir = "${o.build_dir}/key-contracts"
 		SpecSuite.fresh_dir!(dir)?
@@ -407,15 +429,22 @@ Checks := [].{
 			}
 		}
 		for test in cases {
-			{ code, message } = run_case!(test.program, test.name, "/${test.name}")?
-			if code != test.code or !message.contains(test.prefix) or !message.contains(test.rejection) {
-				$problems = $problems.append("native key contract ${test.name}: expected ${test.prefix} ${test.rejection}, got ${code.to_str()}: ${message}")
+			match run_case!(test.program, test.name, "/${test.name}") {
+				Ok({ code, message }) =>
+					if code != test.code or !message.contains(test.prefix) or !message.contains(test.rejection) {
+						$problems = $problems.append("native key contract ${test.name}: expected ${test.prefix} ${test.rejection}, got ${code.to_str()}: ${message}")
+					}
+				# One case that a signal ended says nothing about the others.
+				Err(CommandFailed(problem)) => {
+					$problems = $problems.append("native key contract ${test.name}: expected ${test.prefix} ${test.rejection}, got no exit code: ${problem}")
+				}
+				Err(other) => return Err(other)
 			}
 		}
 		if in_browser.listed.is_empty() {
 			return Ok($problems)
 		}
-		{ code, .. } = Proc.output!({ program: o.node, args: [browser_test, "--wasm", wasm, "--runtime", SpecSuite.runtime, "--chrome", o.chrome], cwd: o.root })?
+		code = Proc.status!({ program: o.node, args: [browser_test, "--wasm", wasm, "--runtime", SpecSuite.runtime, "--chrome", o.chrome], cwd: o.root })?
 		Ok(if (code == 0) $problems else $problems.append("browser key contracts failed (see above)"))
 	}
 
@@ -555,7 +584,7 @@ Checks := [].{
 	login_spec = "examples/conduit/specs/login-422-envelope-renders-success-persists-the-session.scm"
 
 	## The broken specs whose bad step breaks a contract the engine refuses
-	## by poisoning the instance: an outbox posted twice in one turn. In
+	## by poisoning the instance: a port that the app does not declare. In
 	## Chrome the replay fails the spec with the contract's message. The
 	## native runner shares the page's process, so there the refusal is a
 	## crash that ends the run (exit 70) before the spec has a result; the
@@ -563,7 +592,7 @@ Checks := [].{
 	## count it as a shorter run that passed.
 	crashing_specs : List(Broken)
 	crashing_specs = [
-		{ example: "outbox", spec: "tests/apps/outbox/specs/list.scm", good: "(click (role button :name \"Send both\"))", bad: "(click (role button :name \"Send twice\"))", rejection: "posted 2 times in one turn" },
+		{ example: "ports", spec: "tests/apps/ports/specs/call.scm", good: "(expect-port-call 1 ", bad: "(click (role button :name \"Undeclared\"))\n    (expect-port-call 1 ", rejection: "is not declared; add it to its module's record of ports" },
 	]
 
 	## Each runner must reject each deliberately broken spec. With
@@ -705,6 +734,34 @@ Checks := [].{
 			}
 		}
 		Ok(crash_prefix_problems($files))
+	}
+
+	## No local of the engine, the platform, the scripts or the fuzz targets may
+	## have the name of a definition of its module. A newer Roc warns about it,
+	## which fails a build, and Roc 0.1.0 says nothing.
+	hidden_names! : Str => Try(List(Str), _)
+	hidden_names! = |root| {
+		var $problems = []
+		for dir in ["engine", "platform", "scripts", "fuzz"] {
+			for path in SpecSuite.roc_files!("${root}/${dir}")? {
+				$problems = $problems.concat(hidden_name_problems(path.drop_prefix("${root}/"), Path.read_utf8!(Path.utf8(path))?))
+			}
+		}
+		Ok($problems)
+	}
+
+	## No `set`, `update` or `swap` of a list in the engine, the platform or the tool may
+	## fall back to the list that it writes. The fallback keeps the list shared, so
+	## Roc copies all of it for one entry.
+	shared_writes! : Str => Try(List(Str), _)
+	shared_writes! = |root| {
+		var $problems = []
+		for dir in ["engine", "platform", "cli"] {
+			for path in SpecSuite.roc_files!("${root}/${dir}")? {
+				$problems = $problems.concat(shared_write_problems(path.drop_prefix("${root}/"), Path.read_utf8!(Path.utf8(path))?))
+			}
+		}
+		Ok($problems)
 	}
 
 	## Add a stage's problems to those a gate has collected. A stage that
@@ -877,6 +934,226 @@ crash_prefix_problems = |files| {
 	$problems
 }
 
+## Each local of a source whose name the module defines at its top level. It reads a
+## line at a time, so it misses a `match` within one line, a pattern over several
+## lines or with a text in it, and a tag that a `for` takes apart.
+hidden_name_problems : Str, Str -> List(Str)
+hidden_name_problems = |path, text| {
+	lines = text.split_on("\n")
+	module_names = lines.keep_if(|line| !line.starts_with("\t")).map(assigned).join()
+	var $problems = []
+	var $line_no = 1.U64
+	for line in lines {
+		code = line.trim_start().drop_prefix("var ")
+		own = if (line.starts_with("\t")) assigned(code) else []
+		for name in own.concat(parameters(code)).concat(looped(code)).concat(matched(code)) {
+			if !code.starts_with("#") and module_names.contains(name) {
+				$problems = $problems.append("${path}:${$line_no.to_str()}: the local ${name} has the name of a definition of its module; give one of them another name")
+			}
+		}
+		$line_no = $line_no + 1
+	}
+	$problems
+}
+
+## Each `list.set(...) ?? list` of a source, and each `update` and `swap`, and each
+## `match` on such a call, or on `replace`, whose branch for `Err` or `_` names the list.
+## A call that goes on over several lines ends at the line that closes it with the
+## same indent, and so does a `match`.
+shared_write_problems : Str, Str -> List(Str)
+shared_write_problems = |path, text| {
+	var $problems = []
+	var $open = []
+	var $matches = []
+	var $line_no = 1.U64
+	for line in text.split_on("\n") {
+		code = line.trim_start()
+		if !code.starts_with("\\\\") {
+			code_only = without_texts(code)
+			if !code_only.is_empty() {
+				indent = line.count_utf8_bytes() - code.count_utf8_bytes()
+				closed = if (code_only.starts_with(")")) $open.keep_if(|call| call.indent == indent and falls_back_to(code_only.drop_prefix(")"), call.list)) else []
+				calls = writes_of(code_only, [".set(", ".update(", ".swap("])
+				shared = calls.keep_if(
+					|{ list, rest }| match after_call(rest) {
+						Ok(after) => falls_back_to(after, list)
+						Err(_) => Bool.False
+					},
+				)
+				# A branch for `Err` begins one step inside its `match`, and goes on deeper.
+				$matches = $matches
+					.drop_if(|match_on| match_on.indent >= indent)
+					.map(|match_on| if (indent == match_on.indent + 1) { ..match_on, failed: code_only.starts_with("Err(") or code_only.starts_with("_ =>") } else match_on)
+				held = $matches.keep_if(|{ failed, list, .. }| failed and names_value(code_only, list))
+				if code_only.contains("match ") and code_only.ends_with("{") {
+					$matches = $matches.concat(writes_of(code_only, [".set(", ".update(", ".swap(", ".replace("]).keep_if(|{ list, .. }| code_only.contains("match ${list}.")).map(|{ list, .. }| { indent, list, failed: Bool.False }))
+				}
+				for list in closed.map(|call| call.list).concat(shared.map(|call| call.list)).concat(held.map(|match_on| match_on.list)) {
+					$problems = $problems.append("${path}:${$line_no.to_str()}: the fallback of a write to ${list} is ${list}, so the whole list is copied; test the index first, or crash where it can't be out of bounds")
+				}
+				$open = $open
+					.drop_if(|call| call.indent >= indent)
+					.concat(calls.keep_if(|{ rest, .. }| after_call(rest).is_err()).map(|{ list, .. }| { indent, list }))
+			}
+		}
+		$line_no = $line_no + 1
+	}
+	$problems
+}
+
+## A line without its comment, and with a space for each byte of its texts and
+## characters, which can hold a parenthesis.
+without_texts : Str -> Str
+without_texts = |code| {
+	bytes = code.to_utf8()
+	var $out = []
+	var $within = Err(Outside)
+	var $escaped = Bool.False
+	var $at = 0.U64
+	while $at < bytes.len() {
+		byte = bytes.get($at) ?? 0
+		match $within {
+			Ok(quote) => {
+				if byte == quote and !$escaped {
+					$within = Err(Outside)
+				}
+				$escaped = byte == '\\' and !$escaped
+				$out = $out.append(' ')
+			}
+			Err(_) if byte == '#' => {
+				$at = bytes.len()
+			}
+			Err(_) if byte == '"' or byte == '\'' => {
+				$within = Ok(byte)
+				$out = $out.append(' ')
+			}
+			Err(_) => {
+				$out = $out.append(byte)
+			}
+		}
+		$at = $at + 1
+	}
+	Str.from_utf8_lossy($out).trim_end()
+}
+
+## Whether a line reads a name, or a path of fields. A name before a colon is a
+## field's.
+names_value : Str, Str -> Bool
+names_value = |code, name| {
+	pieces = code.split_on(name)
+	pieces.drop_last(1).map_with_index(|before, index| (before, pieces.get(index + 1) ?? "")).any(
+		|(before, after)| {
+			next = after.to_utf8().first() ?? ' '
+			!in_path(before.to_utf8().last() ?? ' ') and !in_path(next) and next != ':'
+		},
+	)
+}
+
+## The lists that a line writes with one of `calls`, each with the text that
+## follows the opening parenthesis.
+writes_of : Str, List(Str) -> List({ list : Str, rest : Str })
+writes_of = |code, methods| methods.map(
+	|call| {
+		pieces = code.split_on(call)
+		pieces.drop_last(1).map_with_index(
+			|_, index| {
+				list: receiver(Str.join_with(pieces.take_first(index + 1), call)),
+				rest: Str.join_with(pieces.drop_first(index + 1), call),
+			},
+		)
+	},
+).join().drop_if(|{ list, .. }| list.is_empty())
+
+## The name, or the path of fields, at the end of a text.
+receiver : Str -> Str
+receiver = |text| {
+	bytes = text.to_utf8()
+	var $from = bytes.len()
+	while $from > 0 and in_path(bytes.get($from - 1) ?? 0) {
+		$from = $from - 1
+	}
+	Str.from_utf8_lossy(bytes.drop_first($from))
+}
+
+in_path : U8 -> Bool
+in_path = |byte| (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or (byte >= '0' and byte <= '9') or ['_', '$', '.'].contains(byte)
+
+## What follows the parenthesis that closes a call.
+after_call : Str -> Try(Str, [Open])
+after_call = |rest| {
+	bytes = rest.to_utf8()
+	var $depth = 1.U64
+	var $at = 0.U64
+	while $depth > 0 and $at < bytes.len() {
+		match bytes.get($at) ?? 0 {
+			'(' => {
+				$depth = $depth + 1
+			}
+			')' => {
+				$depth = $depth - 1
+			}
+			_ => {}
+		}
+		$at = $at + 1
+	}
+	if ($depth == 0) Ok(Str.from_utf8_lossy(bytes.drop_first($at))) else Err(Open)
+}
+
+## Whether a text begins with `?? list` and nothing goes on from there.
+falls_back_to : Str, Str -> Bool
+falls_back_to = |after, list| {
+	fallback = after.trim_start()
+	start = "?? ${list}"
+	next = fallback.drop_prefix(start).to_utf8().first() ?? ' '
+	fallback.starts_with(start) and !in_path(next) and next != '('
+}
+
+## The names that a line binds before its ` = `.
+assigned : Str -> List(Str)
+assigned = |code| match code.split_on(" = ").first() {
+	Ok(pattern) if pattern != code => bound(pattern)
+	_ => []
+}
+
+## The names that the functions on a line take. A function's parameters stand
+## between two bars, so they are every second piece.
+parameters : Str -> List(Str)
+parameters = |code| code.split_on("|").map_with_index(|piece, index| if (index % 2 == 1) bound(piece) else []).join()
+
+## The name that a `for` gives each item.
+looped : Str -> List(Str)
+looped = |code| match code.drop_prefix("for ").split_on(" in ").first() {
+	Ok(pattern) if code.starts_with("for ") => bound(pattern)
+	_ => []
+}
+
+## The names that a branch of a `match` binds, when it begins its line. A name
+## before a colon is a field's.
+matched : Str -> List(Str)
+matched = |code| match code.split_on(" => ").first() {
+	Ok(before) if before != code and !["match ", " : ", "\"", "'", "#", "\\"].any(|other| before.contains(other)) => {
+		pattern = before.split_on(" if ").first() ?? ""
+		words = Str.from_utf8_lossy(pattern.to_utf8().map(|byte| if ((byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or (byte >= '0' and byte <= '9') or byte == '_' or byte == ':') byte else ' ')).split_on(" ")
+		words.drop_if(|word| word.is_empty() or word.ends_with(":"))
+	}
+	_ => []
+}
+
+## The names that a pattern binds, or none for text that is no pattern.
+bound : Str -> List(Str)
+bound = |pattern| {
+	in_pattern = |byte| (byte >= 'a' and byte <= 'z') or (byte >= '0' and byte <= '9') or [' ', ',', ':', '_', '.', '{', '}', '(', ')'].contains(byte)
+	if pattern.to_utf8().all(in_pattern) {
+		pattern
+			.split_on(",")
+			.map(|part| part.split_on(":").last() ?? "")
+			.map(|part| Str.from_utf8_lossy(part.to_utf8().drop_if(|byte| [' ', '{', '}', '(', ')'].contains(byte))))
+			.drop_if(|name| name.is_empty() or name == "_")
+	} else {
+		[]
+	}
+}
+
 ## Extract the string body of every `crash "..."` expression on one source line,
 ## ignoring `#` comments and plain string contents while still scanning `${...}`
 ## interpolations.
@@ -992,4 +1269,29 @@ expect {
 			"platform/Foo.roc:3: unprefixed crash literal \"executor: not dom\"; prefix with contract:, resource_limit:, or internal:",
 			"platform/Dom.roc:2: unprefixed crash literal \"bare dom\"; prefix with contract:, resource_limit:, or internal:",
 		]
+}
+
+expect hidden_name_problems("A.roc", "opened = |out| out\n\tkept = 1\n") == []
+expect {
+	source = "opened = |out| out\nread = |text| {\n\topened = 1\n\t{ value: read, rest } = f(text)\n\tg(|opened, _| 2)\n\t# opened = 3\n\tf({ opened: 4 })\n\tfor opened in text {\n\tmatch text {\n\t\tOk({ opened: 4, kept: read }) if kept => 1\n\t\tErr(opened) => 2\n\t\tErr(_) => opened # opened => 3\n\tf(opened) # opened => 4\n}\n"
+	hidden_name_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:3", "A.roc:4", "A.roc:5", "A.roc:8", "A.roc:10", "A.roc:11"]
+}
+
+expect {
+	source = "a = xs.set(i, f(x)) ?? xs\nb = $xs.update(i, |x| (x)) ?? $xs\nc = s.xs.set(i, x) ?? s.xs\nd = g(xs.set(i, x) ?? xs, 1)\ne = xs.update(\n\ti,\n\t|x| ys.set(x) ?? zs,\n) ?? xs\nf = xs.set(0, xs.set(1, x) ?? xs)\n"
+	shared_write_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:1", "A.roc:2", "A.roc:3", "A.roc:4", "A.roc:8", "A.roc:9"]
+}
+expect {
+	source = "a = xs.set(i, x) ?? ys\nb = xs.set(i, x) ?? crash \"internal: a\"\nc = xs.set(i, x) ?? xs_before\nd = xs.get(i) ?? xs\n# e = xs.set(i, x) ?? xs\nf = xs.set(\n\ti,\n) ?? ys\n"
+	shared_write_problems("A.roc", source) == []
+}
+
+## A `match` on a write, and a parenthesis in a text.
+expect {
+	source = "a = {\n\tmatch xs.replace(i, x) {\n\t\tOk({ list, .. }) => g(xs)\n\t\tErr(_) => { a, xs }\n\t}\n\tmatch xs.set(i, x) {\n\t\tErr(_) => {\n\t\t\tb = 1\n\t\t\t(b, xs)\n\t\t}\n\t}\n\tys.set(i, \")\") ?? ys\n\tys.set(i, '(') ?? ys\n\tys.swap(1, 2) ?? ys\n\t{ list, prev } = match xs.replace(i, x) {\n\t\tOk(both) => both\n\t\t_ => { list: xs, prev: x }\n\t}\n}\n"
+	shared_write_problems("A.roc", source).map(|line| line.split_on(": ").get(0) ?? "") == ["A.roc:4", "A.roc:9", "A.roc:12", "A.roc:13", "A.roc:14", "A.roc:17"]
+}
+expect {
+	source = "a = {\n\tmatch xs.replace(i, x) {\n\t\tErr(_) => { xs: ys, zs: xs2 }\n\t\tOk({ list, .. }) => g(xs)\n\t}\n\tmatch f(xs.set(i, x)) {\n\t\tErr(_) => xs\n\t}\n\tg(xs, \"xs.set(1, x) ?? xs\")\n}\n"
+	shared_write_problems("A.roc", source) == []
 }

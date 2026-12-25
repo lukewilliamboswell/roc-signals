@@ -14,7 +14,7 @@ import pf.PortJson
 ## where a codec that copies its input or output per item requests about 64
 ## times), release everything it allocated, and round-trip the value.
 ##
-## It is a member of `FuzzScaling`, which `Targets.lowered_suites` replays
+## It is a member of `FuzzScalingData`, which `Targets.lowered_suites` replays
 ## in every lowering an app may ship, `--opt=size` first. A compiler defect
 ## that copies in some builds is listed in `Scaling.known_defects` by its
 ## subjects (`port-json-scaling <shape> <step>`), and design.md's compiler

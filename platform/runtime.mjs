@@ -33,13 +33,15 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // entries, bounding a one-event-per-turn feedback loop.
 //
 // Effects: the engine emits SERVICE_FX requests with ids, SERVICE_CMD
-// commands and CANCEL commands. The runtime collects them while applying a
+// commands and CANCEL commands. A posted request without a slot comes as
+// SERVICE_WAIT and is held here by its ticket until SERVICE_SEND gives it an
+// id, and is performed then, or SERVICE_DROP forgets it. The runtime collects them while applying a
 // batch and performs them after its DOM changes. A marked transition
 // performs commands naming no node before waiting for its update callback;
 // node commands and shown properties wait until its DOM changes are applied.
 // The page instance cannot be called or staged while that batch is waiting.
-// Each awaited result comes back as its own event on FX_NODE (one turn, in
-// completion order). In manual mode (options.manualEffects) HTTP requests,
+// Each awaited result comes back by its request's id through `event_service`
+// (one turn, in completion order). In manual mode (options.manualEffects) HTTP requests,
 // timers and work jobs wait in `pending` until runEffect() answers or runs them and intervals
 // tick only through tick(); the engine, not this file, decides staleness: a
 // result for a cancelled subscription or timer is never sent because CANCEL
@@ -185,7 +187,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // text is never interpreted as absence, including empty or false text.
 
 // The wire protocol version this runtime implements (design.md, Appendix B).
-export const PROTOCOL_VERSION = 26;
+export const PROTOCOL_VERSION = 28;
 
 // Each of the ingress queue's two budgets, and its drain budget (see
 // "Ingress" above).
@@ -806,15 +808,25 @@ function readCryptoRequest(runtime, { u8, dv, at, dry, held }) {
   return { request: { ...request, tooLarge }, at };
 }
 
-function readServiceCommand(runtime, reader, requested) {
+// The engine counts request ids from 1 and issues none above the largest exact
+// Number, so any other is a damaged command.
+function requestId(dv, at) {
+  const id = dv.getBigUint64(at, true);
+  if (id === 0n || id > BigInt(Number.MAX_SAFE_INTEGER)) throw new ContractFault("contract: request id out of range");
+  return Number(id);
+}
+
+// `requested` says whether the operands start with a number and a progress
+// interval. The number is a request id, or a ticket's, which has the same range.
+function readServiceCommand(runtime, reader, requested, wrap = (_, effect) => effect) {
   const { dv, u8 } = reader;
   let at = reader.at;
   const need = size => {
     if (size > u8.length - at) throw new ContractFault("contract: short service command");
   };
-  need(requested ? 14 : 6);
-  const id = requested ? dv.getUint32(at, true) : undefined;
-  if (requested) at += 4;
+  need(requested ? 18 : 6);
+  const id = requested ? requestId(dv, at) : undefined;
+  if (requested) at += 8;
   const kind = dv.getUint16(at, true); at += 2;
   const progressMs = requested ? dv.getUint32(at, true) : 0;
   if (requested) at += 4;
@@ -838,13 +850,30 @@ function readServiceCommand(runtime, reader, requested) {
   // A queued effect can outlive the command buffer. Preflight never retains it.
   const payload = u8.subarray(at, at + length);
   const effect = runtime.decodeServiceCommand({ id, kind, progressMs, payload, handles, handleKinds, tokens, preflight });
-  queueEffect(runtime, reader, effect);
+  queueEffect(runtime, reader, wrap(id, effect));
   return at + length;
 }
 
 const COMMAND_APPLIERS = {
   SERVICE_FX(reader) { return readServiceCommand(this, reader, true); },
   SERVICE_CMD(reader) { return readServiceCommand(this, reader, false); },
+  SERVICE_WAIT(reader) { return readServiceCommand(this, reader, true, (ticket, effect) => ({ op: "wait", ticket, effect })); },
+  SERVICE_SEND(reader) {
+    const { dv, at } = reader;
+    queueEffect(this, reader, { op: "send", ticket: requestId(dv, at), id: requestId(dv, at + 8) });
+    return at + 16;
+  },
+  SERVICE_DROP(reader) {
+    const { dv, at } = reader;
+    queueEffect(this, reader, { op: "drop", ticket: requestId(dv, at) });
+    return at + 8;
+  },
+  NOTICE(reader) {
+    const { dv, u8, at } = reader;
+    const n = dv.getUint32(at, true);
+    queueEffect(this, reader, { op: "notice", text: readStr(u8, at + 4, n) });
+    return at + 4 + n;
+  },
   INST(reader) {
     const { dv, u8 } = reader;
     let at = reader.at;
@@ -858,7 +887,7 @@ const COMMAND_APPLIERS = {
       this.templates[site] = tpl;
     }
     at += 16;
-    const retained = this.startup ? this.startup.bind(node, 1) : null;
+    const retained = this.startup ? this.startup.bind(node, tpl.root.nodeType === 1 ? 1 : 2) : null;
     const el = retained ? retained.node : tpl.root.cloneNode(true);
     for (const path of retained ? [] : tpl.contentOwners) {
       const owner = walk(el, path, this.protocol);
@@ -1030,8 +1059,8 @@ const COMMAND_APPLIERS = {
   CANCEL(reader) {
     const { dv } = reader;
     let at = reader.at;
-    queueEffect(this, reader, { op: "cancel", id: dv.getUint32(at, true) });
-    at += 4;
+    queueEffect(this, reader, { op: "cancel", id: requestId(dv, at) });
+    at += 8;
     return at;
   },
   GUARD(reader) {
@@ -1207,11 +1236,17 @@ const PROPERTY_APPLIERS = {
   },
   keymap_down: {
     elements: [],
-    apply(el, value, node, runtime) { el.__keymapDown = parseKeymap(value, runtime.primaryModifier); },
+    apply(el, value, node, runtime) {
+      el.__keymapDown = parseKeymap(value, runtime.primaryModifier);
+      runtime.documentKeys.get("keydown")?.remap(el, el.__keymapDown);
+    },
   },
   keymap_up: {
     elements: [],
-    apply(el, value, node, runtime) { el.__keymapUp = parseKeymap(value, runtime.primaryModifier); },
+    apply(el, value, node, runtime) {
+      el.__keymapUp = parseKeymap(value, runtime.primaryModifier);
+      runtime.documentKeys.get("keyup")?.remap(el, el.__keymapUp);
+    },
   },
   shown: {
     elements: ["dialog"],
@@ -1564,7 +1599,7 @@ function textEntry(target, excluded) {
   return !!target && (target.tagName === "TEXTAREA" || target.tagName === "SELECT" ||
     (target.tagName === "INPUT" && !excluded.includes(target.type)) || target.isContentEditable);
 }
-function parseKeymap(value, primary) {
+export function parseKeymap(value, primary) {
   const bytes = utf8enc.encode(value);
   const exact = new Map(), physical = new Map();
   let every = null, at = 0;
@@ -1616,7 +1651,7 @@ function namedKey(event) {
   return typeof event.key === "string" && event.key !== "" && event.key.isWellFormed() && typeof code === "string" && code.isWellFormed();
 }
 
-function matchKey(map, event, excluded) {
+export function matchKey(map, event, excluded) {
   if (!map || !namedKey(event)) return null;
   const outside = !textEntry(event.target, excluded);
   const first = (entries) => entries?.find((entry) => !entry.outside || outside) ?? null;
@@ -1632,6 +1667,77 @@ function matchKey(map, event, excluded) {
   if (map.every && (!map.every.outside || outside)) return { ...map.every, key: event.key, modifiers: keyModifiers(event) };
   return null;
 }
+// The live document key handlers of one phase, by the chords their keymaps
+// name, so that a key looks only at the handlers that declare its chord or
+// hear every key. The most recently mounted one that matches wins, so each
+// keeps the number of its mount, also when its keymap changes.
+export class DocumentKeys {
+  constructor() {
+    this.live = new Map();
+    this.exact = new Map();
+    this.physical = new Map();
+    this.every = new Set();
+    this.mounts = 0;
+  }
+  mount(el, handler, keymap) {
+    this.release(el);
+    const entry = { el, handler, keymap, mount: this.mounts += 1 };
+    this.live.set(el, entry);
+    this.file(entry);
+  }
+  // A new keymap of an element that hears this phase. An element's keymap is
+  // applied before it listens, and then there is nothing to file again.
+  remap(el, keymap) {
+    const entry = this.live.get(el);
+    if (entry === undefined) return;
+    this.unfile(entry);
+    entry.keymap = keymap;
+    this.file(entry);
+  }
+  release(el) {
+    const entry = this.live.get(el);
+    if (entry === undefined) return;
+    this.unfile(entry);
+    this.live.delete(el);
+  }
+  file(entry) {
+    if (!entry.keymap) return;
+    for (const [index, keys] of [[this.exact, entry.keymap.exact], [this.physical, entry.keymap.physical]]) {
+      for (const key of keys.keys()) {
+        const filed = index.get(key);
+        if (filed) filed.add(entry); else index.set(key, new Set([entry]));
+      }
+    }
+    if (entry.keymap.every) this.every.add(entry);
+  }
+  unfile(entry) {
+    if (!entry.keymap) return;
+    for (const [index, keys] of [[this.exact, entry.keymap.exact], [this.physical, entry.keymap.physical]]) {
+      for (const key of keys.keys()) {
+        const filed = index.get(key);
+        filed.delete(entry);
+        if (filed.size === 0) index.delete(key);
+      }
+    }
+    this.every.delete(entry);
+  }
+  // The handler that hears `event`, with the chord it heard, or null.
+  hear(event, excluded) {
+    if (!namedKey(event)) return null;
+    const modifiers = keyModifiers(event);
+    let found = null;
+    for (const filed of [this.exact.get(chordIndex(event.key, modifiers)), asciiAlnum(event.key) ? undefined : this.physical.get(`${modifiers}:${event.code}`), this.every]) {
+      if (filed === undefined) continue;
+      for (const entry of filed) {
+        if (found !== null && entry.mount <= found.entry.mount) continue;
+        const heard = matchKey(entry.keymap, event, excluded);
+        if (heard) found = { entry, heard };
+      }
+    }
+    return found;
+  }
+}
+
 function keyPayload(event, heard) {
   const flags = keyModifiers(event) | (event.repeat ? 16 : 0) | (event.isComposing || event.keyCode === 229 ? 32 : 0);
   return concat([new Uint8Array([flags]), encStr(event.key), encStr(event.code ?? ""), new Uint8Array([heard.modifiers]), encStr(heard.key)]);
@@ -3391,6 +3497,8 @@ export class RocEngineRuntime {
     this.fxOut = [];
     // id -> { kind, req, cancel } for every effect this runtime holds.
     this.live = new Map();
+    // ticket -> effect for each posted request that waits for a slot.
+    this.waiting = new Map();
     this.serviceRoutes = new Map();
     // Manual mode: awaited non-subscription requests in issue order.
     this.issued = [];
@@ -4034,6 +4142,7 @@ export class RocEngineRuntime {
     this.clearIngress();
     this.clearStorageFailures();
     this.live.clear();
+    this.waiting.clear();
     this.serviceRoutes.clear();
     this.pushSubs.clear();
     this.stopWorkers();
@@ -4113,6 +4222,7 @@ export class RocEngineRuntime {
     this.templates = [];
     this.clearIngress();
     this.live = new Map();
+    this.waiting = new Map();
     this.serviceRoutes = new Map();
     this.files = new Map();
     this.keys = new Map();
@@ -4177,6 +4287,8 @@ export class RocEngineRuntime {
       this.files.clear();
       this.keys.clear();
       this.saveTargets.clear();
+      this.waiting.clear();
+      this.serviceRoutes.clear();
       this.revokeUrls();
       this.root.textContent = "";
       clearPictureBootstrap(this);
@@ -4437,20 +4549,16 @@ export class RocEngineRuntime {
   // of when conditional declarations first appear or which key phase they use.
   documentKeyListeners() {
     for (const type of ["keydown", "keyup"]) {
-      this.documentKeys.set(type, []);
+      this.documentKeys.set(type, new DocumentKeys());
       const listener = (event) => this.guard(() => {
         if (this.picturePending || this.heardKeys.has(event)) return;
-        const live = this.documentKeys.get(type);
-        for (let i = live.length - 1; i >= 0; i -= 1) {
-          const { el: declaring, handler: h } = live[i];
-          const heard = matchKey(type === "keydown" ? declaring.__keymapDown : declaring.__keymapUp, event, this.protocol.text_entry_excluded);
-          if (!heard) continue;
-          if (heard.prevent) event.preventDefault();
-          if (h.policies & this.protocol.POLICY_STOP) this.protocol.POLICIES[this.protocol.POLICY_STOP].perform(event);
-          this.heardKeys.add(event);
-          this.dispatch(declaring.__rn, h.h, keyPayload(event, heard), declaring, undefined, this.root.contains(event.target) ? event.target : undefined);
-          return;
-        }
+        const found = this.documentKeys.get(type).hear(event, this.protocol.text_entry_excluded);
+        if (found === null) return;
+        const { entry: { el: declaring, handler: h }, heard } = found;
+        if (heard.prevent) event.preventDefault();
+        if (h.policies & this.protocol.POLICY_STOP) this.protocol.POLICIES[this.protocol.POLICY_STOP].perform(event);
+        this.heardKeys.add(event);
+        this.dispatch(declaring.__rn, h.h, keyPayload(event, heard), declaring, undefined, this.root.contains(event.target) ? event.target : undefined);
       });
       this.documentListeners.set(type, listener);
       this.doc.addEventListener(type, listener);
@@ -4458,14 +4566,12 @@ export class RocEngineRuntime {
   }
 
   registerDocumentKey(el, type, handler) {
-    this.documentKeys.get(type).push({ el, handler });
+    this.documentKeys.get(type).mount(el, handler, type === "keydown" ? el.__keymapDown : el.__keymapUp);
   }
 
   releaseNode(el) {
     this.releaseObservations(el);
-    for (const [type, entries] of this.documentKeys) {
-      this.documentKeys.set(type, entries.filter((entry) => entry.el !== el));
-    }
+    for (const keys of this.documentKeys.values()) keys.release(el);
   }
 
   clearDocumentKeys() {
@@ -5157,6 +5263,15 @@ export class RocEngineRuntime {
     }
   }
 
+  // Give the staged record to request `id`.
+  callAnswer(id) {
+    this.calling = true;
+    const said = this.x.event_service(BigInt(id));
+    this.calling = false;
+    if (said === 1) this.takeDbg(null);
+    return said;
+  }
+
   callServiceResult(id, answer) {
     try {
       const free = this.serviceHandleCapacity();
@@ -5175,11 +5290,7 @@ export class RocEngineRuntime {
       view.setUint32(4, staged.resources.length, true);
       view.setUint32(8, staged.parts.reduce((sum, part) => sum + part.length, 0), true);
       this.stage({ parts: [header, ...staged.parts] });
-      this.calling = true;
-      const said = this.x.event_service(id);
-      this.calling = false;
-      if (said === 1) this.takeDbg(null);
-      return said;
+      return this.callAnswer(id);
     } finally {
       answer.settled?.();
     }
@@ -5194,6 +5305,8 @@ export class RocEngineRuntime {
     if (payload?.opportunity) this.cancelOpportunity();
     if (payload === null || typeof payload !== "object" || payload.files === undefined) {
       this.stage(payload);
+      // The record of an answer or a report arrives here as the engine reads it.
+      if (node === FX_NODE && !payload?.opportunity) return this.callAnswer(handler);
       return this.callEvent(node, handler);
     }
     const files = payload.files;
@@ -5995,6 +6108,14 @@ export class RocEngineRuntime {
     return this.scrollLog.at(BigInt(ordinal));
   }
 
+  // The posted request that `ticket` names, which stops waiting.
+  stopWaiting(ticket) {
+    const effect = this.waiting.get(ticket);
+    if (!effect) throw new ContractFault(`contract: no request waits under ticket ${ticket}`);
+    this.waiting.delete(ticket);
+    return effect;
+  }
+
   perform(fx) {
     const w = this.win;
     if (fx.serviceKind !== undefined) this.serviceRoutes.set(fx.id, fx.serviceKind);
@@ -6008,6 +6129,19 @@ export class RocEngineRuntime {
         } else this.runFileService(fx, entry);
         return;
       }
+      case "wait":
+        if (this.waiting.has(fx.ticket)) throw new ContractFault(`contract: ticket ${fx.ticket} already waits`);
+        this.waiting.set(fx.ticket, fx.effect);
+        return;
+      case "send":
+        this.perform({ ...this.stopWaiting(fx.ticket), id: fx.id });
+        return;
+      case "drop":
+        this.stopWaiting(fx.ticket);
+        return;
+      case "notice":
+        try { console.warn(`roc engine: ${fx.text}`); } catch (_) {}
+        return;
       case "opportunity":
         this.requestOpportunity(fx.action, fx.generation);
         return;

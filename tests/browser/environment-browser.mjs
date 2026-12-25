@@ -106,7 +106,7 @@ try {
       x.handles_begin(0);
       stage(x, join([new Uint8Array([32, 1, 5, 0]), u32(0), u32(payload.length), payload]));
       let accepted = true;
-      try { x.event_handles(0xffffffff, 1); } catch { accepted = false; }
+      try { x.event_service(1n); } catch { accepted = false; }
       check(`Fired payload length ${payload.length} ${payload.length === 8 ? "accepts signed timestamp" : "is rejected"}`, payload.length === 8 ? accepted : !accepted && x.fault() === 1);
       if (accepted) x.drop();
     }

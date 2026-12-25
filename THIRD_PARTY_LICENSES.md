@@ -76,7 +76,7 @@ archive or the site:
 - [roc-star 0.9.0](https://github.com/lukewilliamboswell/roc-star/releases/tag/0.9.0),
   the platform of every fuzz target. Copyright (c) 2023 Brendan Hansknecht,
   Copyright (c) 2026 Luke Boswell; MIT License.
-- [basic-cli 0.28.1](https://github.com/roc-lang/basic-cli/releases/tag/0.28.1),
+- [basic-cli 0.29.0](https://github.com/roc-lang/basic-cli/releases/tag/0.29.0),
   the scripts' platform. Copyright © 2022 Richard Feldman and subsequent
   basic-cli authors; UPL Version 1.0.
 - [roc-lang/http 1.0.0](https://github.com/roc-lang/http/releases/tag/1.0.0),
@@ -88,12 +88,12 @@ archive or the site:
 
 ## Internal Roc dependencies
 
-[roc-parser 6.0.0-rc.3](https://github.com/lukewilliamboswell/roc-parser/releases/tag/6.0.0-rc.3)
+[roc-parser 8.0.0](https://github.com/lukewilliamboswell/roc-parser/releases/tag/8.0.0)
 is pinned by package URL in the platform and tooling. Copyright © 2023 Luke Boswell and subsequent authors; Universal
 Permissive License (UPL), Version 1.0. Its LICENSE accompanies that package.
 
 Protocol consumer metadata and worker payloads are encoded with
-[roc-cbor 0.6.3](https://github.com/lukewilliamboswell/roc-cbor/releases/tag/0.6.3),
+[roc-cbor 0.6.4-rc.1](https://github.com/lukewilliamboswell/roc-cbor/releases/tag/0.6.4-rc.1),
 pinned by its content-addressed bundle URL in both platform roots and the
 `wire` fuzz target. Copyright
 © 2026 Heorhii Bulakh and subsequent roc-cbor authors

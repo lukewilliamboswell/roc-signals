@@ -11,25 +11,42 @@ import pf.Dom
 ## has a text hole, one whose template is static, an `each` with a key hole,
 ## and, as controls, n static children and n static children with a handler
 ## each, and n static children mounted through `Core.mount`, the path the
-## test harnesses take. Two turns are measured on a table view of n and 4n rows mounted
+## test harnesses take. Two more mount a block of n readers, texts and child
+## sites, each reading two of 32 cells, which builds the index of the block
+## (`engine/Readers.roc`). Three mount an `each` whose rows have one, two and
+## four branches, which the rows fill in from one template for each branch.
+## Three turns are measured on a table view of n and 4n rows mounted
 ## beforehand: one that rewrites every row (`update_all`), so every drawn
-## row is marked and settled, and one that leaves every other row of 2n. The 4n
+## row is marked and settled, and one that leaves every other row of 2n. The
+## third changes the choice of a branch in every row of an `each`. The 4n
 ## case must request less than six times the bytes of the n case (a
 ## quadratic one requests about sixteen times), a mount must release every
 ## allocation it makes, a turn must leave no more live than it found, and
 ## the commands must grow exactly by the rows added: every row of a site
-## emits the same bytes.
+## emits the same bytes. A turn, and a row with branches, must also make the same
+## number of allocations for a row at each size ([list_growths]).
 ##
-## The repository builds this target in the development, shipping and
-## both speed lowerings (`Targets.lowered_suites`), since a lost hold on a
+## The repository builds this target in the development, size and speed
+## lowerings (`Targets.lowered_suites`), since a lost hold on a
 ## column or the route list has shown in some of them only.
-Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
+Site : [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, ReadingTexts, ReadingSites, OneBranch, TwoBranches, FourBranches, RewriteTurn, RemoveTurn, SwapTurn]
 
 Input : { site : Site, count : U64 }
 
 ScalingRoom := [ScalingRoom]
 
-store = Engine.store(ScalingRoom.ScalingRoom, { items: Engine.table(Engine.Table.empty({})), query: Engine.cell({ reverse: Bool.False }) }.Engine.Cells)
+eight = |_| { a: pair({}), b: pair({}), c: pair({}), d: pair({}) }.Engine.Cells.map(|h| h.a.concat(h.b).concat(h.c).concat(h.d))
+
+pair = |_| { a: Engine.cell(0.U64), b: Engine.cell(0.U64) }.Engine.Cells.map(|h| [h.a, h.b])
+
+store = Engine.store(
+	ScalingRoom.ScalingRoom,
+	{
+		items: Engine.table(Engine.Table.empty({})),
+		query: Engine.cell({ reverse: Bool.False }),
+		read: { a: eight({}), b: eight({}), c: eight({}), d: eight({}) }.Engine.Cells.map(|h| h.a.concat(h.b).concat(h.c).concat(h.d)),
+	}.Engine.Cells,
+)
 
 cells = store.cells()
 
@@ -111,8 +128,11 @@ turn_program = |n, remove| Engine.program_store(
 ## only the turn, and the page is dropped inside it.
 measured_turn! : Input, Str => { len : U64, stats : Star.Stats }
 measured_turn! = |input, label| {
-	program = turn_program(input.count, input.site == RemoveTurn)
-	(eng, cmds, _) = (Core.driver(program).init)([])
+	(eng, cmds, _) = if input.site == SwapTurn {
+		(Core.driver(swap_program(input.count)).init)([])
+	} else {
+		(Core.driver(turn_program(input.count, input.site == RemoveTurn)).init)([])
+	}
 	dom = Dom.apply(Dom.new({}), cmds)
 	button = Dom.by_attr(dom, "data-testid", "turn") ?? crash "row-mount-scaling: no button"
 	target = Dom.target(dom, button, "click", Bool.True) ?? crash "row-mount-scaling: no click handler"
@@ -133,6 +153,50 @@ measured_turn! = |input, label| {
 key_text : U64 -> Str
 key_text = |k| (1000000 + k).to_str()
 
+## A list whose rows each have `count` branches. The branch depends on a cell
+## that the button of [swap_program] writes.
+branch_rows = |n, count| {
+	other = || cells.query.signal().map(|query| query.reverse)
+	Engine.element(
+		"ul",
+		[],
+		[
+			Engine.each(
+				Engine.const(Engine.Rows.distinct((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(key_text(k))), |s| s)),
+				|row| Engine.element(
+					"li",
+					[],
+					List.repeat(
+						{},
+						count,
+					).map(
+						|_| Engine.when(
+							other(),
+							|| Engine.element("em", [], [Engine.text_s(row.key())]),
+							|| Engine.element("b", [], [Engine.text_s(row.key())]),
+						),
+					),
+				),
+			),
+		],
+	)
+}
+
+branches_program = |n, count| Engine.program_store({}, || store, || branch_rows(n, count))
+
+swap_program = |n| Engine.program_store(
+	{},
+	|| store,
+	|| Engine.element(
+		"div",
+		[],
+		[
+			Engine.element("button", [Engine.test_id("turn"), Engine.on("click", Engine.does([cells.query.set({ reverse: Bool.True })]))], []),
+			branch_rows(n, 1),
+		],
+	),
+)
+
 each_program = |n| Engine.program(|| Engine.element("ul", [], [Engine.each(Engine.const(Engine.Rows.distinct((0.U64).until(n).fold(List.with_capacity(n), |acc, k| acc.append(key_text(k))), |s| s)), |row| Engine.element("li", [], [Engine.text_s(row.key())]))]))
 
 children_program = |n, handler| Engine.program(
@@ -142,6 +206,24 @@ children_program = |n, handler| Engine.program(
 		(0.U64).until(n).fold(
 			List.with_capacity(n),
 			|acc, _| acc.append(Engine.element("li", if (handler) [Engine.on_click(Engine.does([]))] else [], [Engine.text("x")])),
+		),
+	),
+)
+
+## n readers in one block: texts, or child sites with a text below each.
+readers_program = |n, sites_of| Engine.program_store(
+	{},
+	|| store,
+	|| Engine.element(
+		"ul",
+		[],
+		(0.U64).until(n).fold(
+			List.with_capacity(n),
+			|acc, k| {
+				cell = |at| (cells.read.get(at % 32) ?? crash "row-mount-scaling: 32 cells").signal()
+				value = cell(k).map2(cell(k // 32 + 1), |x, y| x + y).map(U64.to_str)
+				acc.append(Engine.element("li", [], [if (sites_of) Engine.derive(value, |inner| Engine.text_s(inner)) else Engine.text_s(value)]))
+			},
 		),
 	),
 )
@@ -166,7 +248,12 @@ mount_len = |{ site, count }| match site {
 	Children => init_len(children_program(count, False))
 	HandlerChildren => init_len(children_program(count, True))
 	CoreChildren => core_children_len(count)
-	RewriteTurn | RemoveTurn => crash "row-mount-scaling: a turn is measured by measured_turn!"
+	ReadingTexts => init_len(readers_program(count, False))
+	ReadingSites => init_len(readers_program(count, True))
+	OneBranch => init_len(branches_program(count, 1))
+	TwoBranches => init_len(branches_program(count, 2))
+	FourBranches => init_len(branches_program(count, 4))
+	RewriteTurn | RemoveTurn | SwapTurn => crash "row-mount-scaling: a turn is measured by measured_turn!"
 }
 
 init_len = |program| {
@@ -174,8 +261,11 @@ init_len = |program| {
 	cmds.len()
 }
 
+is_turn : Site -> Bool
+is_turn = |site| [RewriteTurn, RemoveTurn, SwapTurn].contains(site)
+
 measured! : Input, Str => { len : U64, stats : Star.Stats }
-measured! = |input, label| if input.site == RewriteTurn or input.site == RemoveTurn {
+measured! = |input, label| if is_turn(input.site) {
 	measured_turn!(input, label)
 } else {
 	{ value: len, stats } = Star.measure!(label, || mount_len(input))
@@ -195,17 +285,29 @@ measured! = |input, label| if input.site == RewriteTurn or input.site == RemoveT
 bound : U64
 bound = 6
 
+## How many allocations the last rows may make above their share. A table of
+## keys makes itself new when it grows, and does so more often between some sizes than
+## between others. Each row's own allocations stay the same at every size.
+list_growths : I64
+list_growths = 16
+
 test! : Input => Fuzz.Outcome
 test! = |input| {
 	# A turn that changes anything adds a fixed few bytes to its batch, and
 	# one on no rows changes nothing, so a turn's commands are compared at
 	# n, 2n and 4n rows: the rows from 2n to 4n add twice those from n to 2n.
-	# A mount's batch at no rows is its fixed part.
-	turn = input.site == RewriteTurn or input.site == RemoveTurn
+	# A mount's batch at no rows is its fixed part, but not where the rows have
+	# branches: a branch's template is sent when the first row shows it.
+	uneven = is_turn(input.site) or [OneBranch, TwoBranches, FourBranches].contains(input.site)
 	small = measured!(input, "small")
 	large = measured!({ ..input, count: input.count * 4 }, "large")
-	linear = if turn {
+	linear = if uneven {
 		middle = measured!({ ..input, count: input.count * 2 }, "middle")
+		first = middle.stats.allocs.to_i64_wrap() - small.stats.allocs.to_i64_wrap()
+		second = large.stats.allocs.to_i64_wrap() - middle.stats.allocs.to_i64_wrap()
+		if second > 2 * first + list_growths {
+			crash "row-mount-scaling: ${Str.inspect(input.site)} made ${first.to_str()} allocations for the rows from ${input.count.to_str()} to twice as many, and ${second.to_str()} for twice as many rows after those"
+		}
 		large.len - middle.len == 2 * (middle.len - small.len)
 	} else {
 		empty = measured!({ ..input, count: 0 }, "empty")
@@ -221,7 +323,7 @@ test! = |input| {
 }
 
 sites : List(Site)
-sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, RewriteTurn, RemoveTurn]
+sites = [TableViewHole, TableViewStatic, Each, Children, HandlerChildren, CoreChildren, ReadingTexts, ReadingSites, OneBranch, TwoBranches, FourBranches, RewriteTurn, RemoveTurn, SwapTurn]
 
 fuzz_target = Fuzz.target_with!({
 	name: "row-mount-scaling",
@@ -229,15 +331,21 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		site: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 8 {
+			|byte| match byte % 14 {
 				0 => TableViewHole
 				1 => TableViewStatic
 				2 => Each
 				3 => Children
 				4 => HandlerChildren
 				5 => CoreChildren
-				6 => RewriteTurn
-				_ => RemoveTurn
+				6 => ReadingTexts
+				7 => ReadingSites
+				8 => RewriteTurn
+				9 => RemoveTurn
+				10 => OneBranch
+				11 => TwoBranches
+				12 => FourBranches
+				_ => SwapTurn
 			},
 		),
 		count: Fuzz.u64_in(1, 2000),

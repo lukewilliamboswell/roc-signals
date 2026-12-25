@@ -356,7 +356,8 @@ Dom := [].{
 	}
 
 	## Resolve a matching element handler first, then the newest live document
-	## handler. The latter list is populated by LISTEN and emptied by RELEASE.
+	## handler. The latter list is populated by LISTEN and emptied by RELEASE. It
+	## is walked on purpose: the runtime has an index, which this checks.
 	key_target : Model, U64, Str, Key, [Ctrl, Meta] -> Try(KeyTarget, [NoHandler])
 	key_target = |dom, i, event, key, primary| {
 		if key.key.is_empty() {
@@ -457,13 +458,19 @@ Dom := [].{
 	## per-template row membership and passive service observations. Root child
 	## links define the drawn tree; detached lifetimes remain available for stale
 	## work checks without reusing their indices.
-	Model : { nodes : List(DNode), statics : List(U64), rows : List(Dict(U64, {})), tpls : List(Tpl), root : U64, documents : List({ index : U64, event : Str }), observed_count : U64, transitions : TransitionHistory }
+	Model : { nodes : List(DNode), statics : List(U64), rows : List(Dict(U64, {})), tpls : List(Tpl), root : U64, documents : List({ index : U64, event : Str }), observed_count : U64, transitions : TransitionHistory, policies : U32 }
 
 	## Start a fresh oracle document with a synthetic root at index zero.
 	## No engine aliases, templates, document listeners or observations survive
 	## from an earlier model.
 	new : {} -> Model
-	new = |_| { nodes: [{ namespace: Dom.html_namespace, prefix: "", kind: 1, container: 0, content: None, svg: False, tag: "root", text: "", attrs: [], kids: [], parent: 0, rn: 0, hs: [], ht: [], ids: [], props: [], detach_count: 0, keymaps: Dict.empty(), shown: Hidden, shown_intent: { dialog: 0, popover: 0 }, pending_toggle: False, toggle_slot: 0, scroll: { top: 0, left: 0 }, observing: 0, observed: [] }], statics: [], rows: [], tpls: [], root: 0, documents: [], observed_count: 0, transitions: { count: 0, oldest: 0, bytes: 0, records: Dict.empty(), exhausted: False } }
+	new = |_| { nodes: [{ namespace: Dom.html_namespace, prefix: "", kind: 1, container: 0, content: None, svg: False, tag: "root", text: "", attrs: [], kids: [], parent: 0, rn: 0, hs: [], ht: [], ids: [], props: [], detach_count: 0, keymaps: Dict.empty(), shown: Hidden, shown_intent: { dialog: 0, popover: 0 }, pending_toggle: False, toggle_slot: 0, scroll: { top: 0, left: 0 }, observing: 0, observed: [] }], statics: [], rows: [], tpls: [], root: 0, documents: [], observed_count: 0, transitions: { count: 0, oldest: 0, bytes: 0, records: Dict.empty(), exhausted: False }, policies: Protocol.policy_mask }
+
+	## A document of a host that draws controls of its own. It takes the one
+	## policy a browser refuses, `edited` (engine/design.md, "Edited
+	## attributes"), and is a browser's in all else.
+	with_own_controls : {} -> Model
+	with_own_controls = |_| { ..Dom.new({}), policies: Protocol.policy_mask.bitwise_or(64) }
 
 	## Read a little-endian command operand independently of the engine's
 	## encoder. Every byte is bounds checked; a short operand is an executor
@@ -543,32 +550,32 @@ Dom := [].{
 	## indexes. Structural and registration changes use their dedicated helpers;
 	## this operation does not infer changes from the replacement record.
 	set_node : Model, U64, DNode -> Model
-	set_node = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, i, n| { nodes: nodes.set(i, n) ?? crash "internal: Dom.set_node: node index", statics, rows, tpls, root, documents, observed_count, transitions }
+	set_node = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies }, i, n| { nodes: nodes.set(i, n) ?? crash "internal: Dom.set_node: node index", statics, rows, tpls, root, documents, observed_count, transitions, policies }
 
 	## Record the append-only index before consuming the node list. No read
 	## of the previous list may retain it across append in template decoding.
 	add_node : Model, DNode -> (Model, U64)
-	add_node = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, n| {
+	add_node = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies }, n| {
 		index = nodes.len()
-		({ nodes: nodes.append(n), statics, rows, tpls, root, documents, observed_count, transitions }, index)
+		({ nodes: nodes.append(n), statics, rows, tpls, root, documents, observed_count, transitions, policies }, index)
 	}
 
 	## Bind an engine id to an index plus one, growing the alias array only as
 	## needed. Zero remains the unbound sentinel; row ownership is packed by
 	## set_row rather than inferred from a node's position.
 	set_static : Model, U32, U64 -> Model
-	set_static = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, id, idx| {
+	set_static = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies }, id, idx| {
 		var $s = statics
 		while $s.len() <= id.to_u64() {
 			$s = $s.append(0)
 		}
-		{ nodes, statics: $s.set(id.to_u64(), idx + 1) ?? crash "internal: Dom.set_static: static", rows, tpls, root, documents, observed_count, transitions }
+		{ nodes, statics: $s.set(id.to_u64(), idx + 1) ?? crash "internal: Dom.set_static: static", rows, tpls, root, documents, observed_count, transitions, policies }
 	}
 
 	## Bind a row element: its node index, its site (recorded with the id and
 	## in the site's row list, so CLEAR can forget the site's rows).
 	set_row : Model, U32, U64, U64 -> Model
-	set_row = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, id, idx, site| {
+	set_row = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies }, id, idx, site| {
 		var $s = statics
 		while $s.len() <= id.to_u64() {
 			$s = $s.append(0)
@@ -579,7 +586,7 @@ Dom := [].{
 		}
 		{ list, prev } = $r.replace(site, Dict.empty()) ?? crash "internal: Dom.set_row: row"
 		packed = (idx + 1).bitwise_or((site + 1).shl_wrap(40))
-		dom = { nodes, statics: $s.set(id.to_u64(), packed) ?? crash "internal: Dom.set_row: static", rows: list.set(site, prev.insert(id.to_u64(), {})) ?? crash "internal: Dom.set_row: row", tpls, root, documents, observed_count, transitions }
+		dom = { nodes, statics: $s.set(id.to_u64(), packed) ?? crash "internal: Dom.set_row: static", rows: list.set(site, prev.insert(id.to_u64(), {})) ?? crash "internal: Dom.set_row: row", tpls, root, documents, observed_count, transitions, policies }
 		Dom.modify(dom, idx, |n| { ..n, ids: n.ids.append(id) })
 	}
 
@@ -599,9 +606,9 @@ Dom := [].{
 	## Update node i in place (the node is moved out of the list first, so
 	## its kid list stays uniquely owned).
 	modify : Model, U64, (DNode -> DNode) -> Model
-	modify = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, i, f| {
+	modify = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies }, i, f| {
 		{ list, prev } = nodes.replace(i, Dom.empty_node) ?? crash "internal: Dom.modify: node index"
-		{ nodes: list.set(i, f(prev)) ?? crash "internal: Dom.modify: node index", statics, rows, tpls, root, documents, observed_count, transitions }
+		{ nodes: list.set(i, f(prev)) ?? crash "internal: Dom.modify: node index", statics, rows, tpls, root, documents, observed_count, transitions, policies }
 	}
 
 	## Register a static command alias and remember it on the target lifetime
@@ -614,19 +621,19 @@ Dom := [].{
 	## The model node remains available for lifetime checks; forgetting a subtree
 	## separately clears its reverse alias list.
 	unbind : Model, U32 -> Model
-	unbind = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions }, id| {
+	unbind = |{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies }, id| {
 		packed = statics.get(id.to_u64()) ?? 0
-		statics2 = statics.set(id.to_u64(), 0) ?? statics
+		statics2 = if (id.to_u64() < statics.len()) statics.set(id.to_u64(), 0) ?? crash "internal: Dom.unbind: static" else statics
 		site1 = packed.shr_zf_wrap(40)
 		if site1 == 0 {
-			{ nodes, statics: statics2, rows, tpls, root, documents, observed_count, transitions }
+			{ nodes, statics: statics2, rows, tpls, root, documents, observed_count, transitions, policies }
 		} else {
 			site = site1 - 1
 			{ list, prev } = rows.replace(site, Dict.empty()) ?? crash "internal: Dom.unbind: row"
 			# TODO(https://github.com/roc-lang/roc/issues/13087): use remove once
 			# Boxy consumes its bucket data without copying the whole membership.
 			# update with Err(Missing) has the same exact-key removal semantics.
-			{ nodes, statics: statics2, rows: list.set(site, prev.update(id.to_u64(), |_prior| Err(Missing))) ?? crash "internal: Dom.unbind: row", tpls, root, documents, observed_count, transitions }
+			{ nodes, statics: statics2, rows: list.set(site, prev.update(id.to_u64(), |_prior| Err(Missing))) ?? crash "internal: Dom.unbind: row", tpls, root, documents, observed_count, transitions, policies }
 		}
 	}
 
@@ -834,8 +841,8 @@ Dom := [].{
 	## Decode and validate a template's hole plan after walking its static
 	## node bytes. Unknown hole kinds, invalid listener/property metadata and
 	## trailing bytes fail before the template can instantiate rows.
-	parse_tpl : List(U8) -> Tpl
-	parse_tpl = |b| {
+	parse_tpl : List(U8), U32 -> Tpl
+	parse_tpl = |b, known| {
 		var $at = Dom.skip(b, 0)
 		n = Dom.byte(b, $at).to_u64()
 		$at = $at + 1
@@ -855,7 +862,7 @@ Dom := [].{
 				(ev, next) = Dom.str(b, $at + 1)
 				payload_kind = Dom.byte(b, next)
 				policies = Dom.u32(b, next + 1)
-				Dom.check_listener({ event: ev, kind: payload_kind, policies })
+				Dom.check_listener({ event: ev, kind: payload_kind, policies }, known)
 				$holes = $holes.append({ kind, path, name: ev, attribute: Dom.empty_name, handler: hb, payload_kind, policies, property: 0 })
 				$at = next + 5
 			} else if kind == 6 {
@@ -934,8 +941,8 @@ Dom := [].{
 
 	## Only known payload kinds and policy bits can occur in a declaration.
 	## Invalid numbers come from a protocol mismatch, never an app event.
-	check_listener : { event : Str, kind : U8, policies : U32 } -> {}
-	check_listener = |{ event, kind, policies }| {
+	check_listener : { event : Str, kind : U8, policies : U32 }, U32 -> {}
+	check_listener = |{ event, kind, policies }, known| {
 		row = Protocol.kind(kind) ?? crash "executor: unknown payload kind ${kind.to_str()}"
 		if kind == 2 and !row.events.contains(event) {
 			crash "executor: files payload kind on unsupported event ${event}"
@@ -973,7 +980,10 @@ Dom := [].{
 		if kind == 4 and policies.bitwise_and(1) != 0 {
 			crash "executor: key prevention belongs to its keymap"
 		}
-		if policies.bitwise_and(Protocol.policy_mask.bitwise_not()) != 0 {
+		if policies.bitwise_and(64) != 0 and kind != 1 {
+			crash "executor: edited policy requires a text handler"
+		}
+		if policies.bitwise_and(known.bitwise_not()) != 0 {
 			crash "executor: unknown event policy bits ${policies.to_str()}"
 		}
 	}
@@ -1119,7 +1129,7 @@ Dom := [].{
 
 	## An adapter request has an engine id and a progress interval. Its
 	## payload and ordered tokens still belong to its platform service.
-	ServiceAsk : { id : U32, kind : U16, progress_ms : U32, tokens : List(U64), payload : List(U8) }
+	ServiceAsk : { id : U64, kind : U16, progress_ms : U32, tokens : List(U64), payload : List(U8) }
 
 	## Fire-and-forget service data uses the same body without a request id.
 	ServiceCommand : { kind : U16, tokens : List(U64), payload : List(U8) }
@@ -1131,31 +1141,40 @@ Dom := [].{
 		StartupAck,
 		StartupComplete,
 		Opportunity({ action : U8, generation : U64 }),
-		Environment(U32),
+		Environment(U64),
 		ServiceAsk(ServiceAsk),
 		ServiceCommand(ServiceCommand),
-		Http(U32, Str, Str, List((Str, Str)), Str, U32, HttpOptions, U64),
-		Get(U32, Str),
-		SessionGet(U32, Str),
-		StorageSub(U32, Str),
-		StorageFailures(U32),
-		Clipboard(U32, { text : Str, html : [Plain, Html(Str)] }),
+
+		## A posted request without a slot, whose `id` is its ticket, and what
+		## becomes of it: it is sent under a request id, or dropped.
+		ServiceWait(ServiceAsk),
+		ServiceSend({ ticket : U64, id : U64 }),
+		ServiceDrop(U64),
+
+		## A sentence for the app's developer.
+		Notice(Str),
+		Http(U64, Str, Str, List((Str, Str)), Str, U32, HttpOptions, U64),
+		Get(U64, Str),
+		SessionGet(U64, Str),
+		StorageSub(U64, Str),
+		StorageFailures(U64),
+		Clipboard(U64, { text : Str, html : [Plain, Html(Str)] }),
 		Guard(Bool),
 		SessionSet(Str, Str),
 		SessionRemove(Str),
-		Timer(U32, U32),
-		Interval(U32, U32),
-		Pop(U32),
-		OnlineSub(U32),
-		VisibilitySub(U32),
-		MediaSub(U32, Str),
+		Timer(U64, U32),
+		Interval(U64, U32),
+		Pop(U64),
+		OnlineSub(U64),
+		VisibilitySub(U64),
+		MediaSub(U64, Str),
 
 		## A worker job (service kind 8): its id, then its task's name, input
 		## bytes, the files it names (each a handle's token and a range of its
 		## file), timeout (ms, 0 none), cancel policy (1 stop, 2 finish) and,
 		## for a preparation's task, the preparation and where its input lies.
-		Work(U32, WorkJob),
-		Cancel(U32),
+		Work(U64, WorkJob),
+		Cancel(U64),
 		Push(Str),
 		Replace(Str),
 		Set(Str, Str),
@@ -1166,20 +1185,20 @@ Dom := [].{
 
 		## A read of a file into the page: id, mode (1 bytes, 2 text) and the
 		## file's handle token and range.
-		FileRead(U32, U8, { token : U64, start : U64, len : U64 }, U64),
+		FileRead(U64, U8, { token : U64, start : U64, len : U64 }, U64),
 
 		## An HTTP request whose body is a file's range: id, method, URL,
 		## headers, the file, the timeout (ms, 0 none), options and max_bytes.
-		Upload(U32, Str, Str, List((Str, Str)), { token : U64, start : U64, len : U64 }, U32, HttpOptions, U64),
+		Upload(U64, Str, Str, List((Str, Str)), { token : U64, start : U64, len : U64 }, U32, HttpOptions, U64),
 
 		## A digest of a file's range: id, algorithm (1 SHA-256) and the file.
-		Digest(U32, U8, { token : U64, start : U64, len : U64 }),
+		Digest(U64, U8, { token : U64, start : U64, len : U64 }),
 
 		## One crypto primitive, retaining its independently checked operands.
-		Crypto(U32, List(U8)),
+		Crypto(U64, List(U8)),
 
 		## A URL that shows a file's range: id and the file.
-		FileUrl(U32, { token : U64, start : U64, len : U64 }),
+		FileUrl(U64, { token : U64, start : U64, len : U64 }),
 
 		## A port command (service kind 107): the port and its message.
 		PortSend(Str, PortMsg),
@@ -1190,14 +1209,14 @@ Dom := [].{
 
 		## A port call (service kind 9): id, port, message and timeout (ms, 0
 		## none).
-		PortCall(U32, Str, PortMsg, U32),
+		PortCall(U64, Str, PortMsg, U32),
 
 		## A port subscription (service kind 10): id, port and message.
-		PortListen(U32, Str, PortMsg),
+		PortListen(U64, Str, PortMsg),
 
 		## An HTTP request whose body becomes a file (service kind 15): id,
 		## method, URL, headers and timeout (ms, 0 none).
-		Fetch(U32, Str, Str, List((Str, Str)), U32, HttpOptions),
+		Fetch(U64, Str, Str, List((Str, Str)), U32, HttpOptions),
 
 		## A file's range saved as a download (service command kind 63), and the name it is
 		## saved under.
@@ -1695,8 +1714,8 @@ Dom := [].{
 				n = Dom.u32(b, $at + 4).to_u64()
 				bytes = b.sublist({ start: $at + 8, len: n })
 				$at = $at + 8 + n
-				t = Dom.parse_tpl(bytes)
-				{ nodes, statics, rows, tpls, root, documents, observed_count, transitions } = $d
+				t = Dom.parse_tpl(bytes, $d.policies)
+				{ nodes, statics, rows, tpls, root, documents, observed_count, transitions, policies } = $d
 				var $t = tpls
 				while $t.len() <= tpl {
 					$t = $t.append({ bytes: [], root_at: 0, holes: [] })
@@ -1709,7 +1728,7 @@ Dom := [].{
 				# recycled): rows of an earlier site that was disposed with an
 				# ancestor are forgotten, as the runtime does, or its next CLEAR
 				# would unbind node ids reused since.
-				$d = { nodes, statics, rows: $r.set(tpl, Dict.empty()) ?? $r, tpls: $t.set(tpl, t) ?? $t, root, documents, observed_count, transitions }
+				$d = { nodes, statics, rows: $r.set(tpl, Dict.empty()) ?? crash "internal: Dom.apply: template rows", tpls: $t.set(tpl, t) ?? crash "internal: Dom.apply: template", root, documents, observed_count, transitions, policies }
 			} else if op == 8 or op == 10 or op == 26 {
 				nid = Dom.u32(b, $at)
 				parent = Dom.u32(b, $at + 4)
@@ -1758,7 +1777,7 @@ Dom := [].{
 				(ev, next) = Dom.str(b, $at + 8)
 				kind = Dom.byte(b, next)
 				policies = Dom.u32(b, next + 1)
-				Dom.check_listener({ event: ev, kind, policies })
+				Dom.check_listener({ event: ev, kind, policies }, $d.policies)
 				$at = next + 5
 				i = Dom.lookup($d, id)
 				n = Dom.node($d, i)
@@ -1774,8 +1793,8 @@ Dom := [].{
 				$written = $written.append(i)
 				$d = Dom.set_text_on($d, i, t)
 			} else if op == 14 {
-				$fx = $fx.append(Cancel(Dom.u32(b, $at)))
-				$at = $at + 4
+				$fx = $fx.append(Cancel(Dom.u64(b, $at)))
+				$at = $at + 8
 			} else if op == 18 {
 				mode = Dom.byte(b, $at)
 				ref_node = Dom.u32(b, $at + 1)
@@ -1829,10 +1848,10 @@ Dom := [].{
 				}
 				$at = $at + 9
 				$fx = $fx.append(Opportunity({ action, generation }))
-			} else if op == 32 or op == 33 {
-				requested = op == 32
-				id = if (requested) Dom.u32(b, $at) else 0
-				$at = $at + (if (requested) 4 else 0)
+			} else if op >= 32 and op <= 34 {
+				requested = op != 33
+				id = if (requested) Dom.u64(b, $at) else 0
+				$at = $at + (if (requested) 8 else 0)
 				kind = Dom.byte(b, $at).to_u16() + Dom.byte(b, $at + 1).to_u16().shl_wrap(8)
 				$at = $at + 2
 				progress_ms = if (requested) Dom.u32(b, $at) else 0
@@ -1854,7 +1873,17 @@ Dom := [].{
 				}
 				(payload, end) = Dom.raw(b, $at)
 				$at = end
-				$fx = $fx.append(if (requested) ServiceAsk({ id, kind, progress_ms, tokens: $tokens, payload }) else ServiceCommand({ kind, tokens: $tokens, payload }))
+				$fx = $fx.append(if (op == 32) ServiceAsk({ id, kind, progress_ms, tokens: $tokens, payload }) else if (op == 34) ServiceWait({ id, kind, progress_ms, tokens: $tokens, payload }) else ServiceCommand({ kind, tokens: $tokens, payload }))
+			} else if op == 35 {
+				$fx = $fx.append(ServiceSend({ ticket: Dom.u64(b, $at), id: Dom.u64(b, $at + 8) }))
+				$at = $at + 16
+			} else if op == 36 {
+				$fx = $fx.append(ServiceDrop(Dom.u64(b, $at)))
+				$at = $at + 8
+			} else if op == 37 {
+				(text, next) = Dom.str(b, $at)
+				$fx = $fx.append(Notice(text))
+				$at = next
 			} else if op == 25 {
 				on = Dom.byte(b, $at)
 				if on > 1 {
@@ -3872,7 +3901,7 @@ expect {
 ## Private startup records are independently decoded without consuming an
 ## awaited slot; quiet acknowledgement batches retain valid framing.
 expect {
-	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 32, 9, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29])
+	cold = Dom.apply_full(Dom.new({}), [0, 28, 0, 2, 0, 0, 0, 32, 9, 0, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29])
 	committed = Dom.apply_full(cold.dom, [0, 31, 1, 1, 0, 0, 0, 0, 0, 0, 0, 30])
 	cold.fx == [Startup({ mode: 0, entry: 2 }), ServiceAsk({ id: 9, kind: 22, progress_ms: 0, tokens: [], payload: [] }), StartupAck] and committed.fx == [Opportunity({ action: 1, generation: 1 }), StartupComplete] and cold.dom.nodes.len() == 1
 }

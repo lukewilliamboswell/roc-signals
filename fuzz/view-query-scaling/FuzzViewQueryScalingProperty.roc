@@ -46,7 +46,7 @@ import harness.EngineTurn
 ## row); at most a fixed 64 more bytes requested where there is no rebuild
 ## and fewer than 5 times where there is; no more retained; and the same
 ## commands. The workloads fit retired instructions over T from 1,536 to
-## 24,576 against `NLogN` for a rebuild, `Constant` for a pruned write and
+## 6,144 against `NLogN` for a rebuild, `Constant` for a pruned write and
 ## `Logarithmic` for `together-kept` (a keyed write's search of the ordered
 ## keys).
 Op : [HideDrawn, HideUndrawn, QueryEqual, WindowEqual, TogetherKept, TogetherRebuild]

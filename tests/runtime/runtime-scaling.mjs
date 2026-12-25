@@ -23,28 +23,22 @@
 // are linear only within a factor.
 //
 // The turns write only the short table, never the page's rows: a table
-// view's turn is linear in its window (engine/design.md), and under Boxy on
+// view's turn is linear in its window (engine/design.md), and in a general build on
 // Roc 0.1.0 a keyed write copies the table it writes (design.md's compiler
 // limitations), so a turn on the page's own table would measure the engine
 // rather than the runtime and the host. Every build is held to every rule.
 //
-// `node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full] [specialized|boxy]`
-// names the build's optimizer, size mode and lowering. `smoke` (the default,
+// `node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full]`
+// names the build's optimizer and the sizes. `smoke` (the default,
 // run by `check`) mounts 100 to 400 rows; `full` (the `runtime-scaling` task,
-// local) mounts 2,500 to 10,000. `specialized` (the default) holds every turn
-// to every rule; `boxy` excuses only the known Roc 0.1.0 Boxy sparse-write
-// copy on `remove` and `restore` host bytes/reallocations/retained (printing
-// XFAIL, and failing XPASS once fixed) while still holding all DOM, runtime
-// table, engine work-counter, command-byte, allocation and other turn rules.
+// local) mounts 2,500 to 10,000.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { RocEngineRuntime } from "../../platform/runtime.mjs";
 import { CountingDocument, Counter, dispatch, findAll, instrument } from "./counting-dom.mjs";
 
-const [file, build, mode = "smoke", lowering = "specialized"] = process.argv.slice(2);
-assert.ok(file && ["dev", "size"].includes(build) && ["smoke", "full"].includes(mode) && ["specialized", "boxy"].includes(lowering), "usage: node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full] [specialized|boxy]");
-const BOXY_KNOWN_TURNS = new Set(["remove", "restore"]);
-const BOXY_DEFECT = 'design.md compiler limitations, "Boxy copies a sparse write of a large value (Roc 0.1.0 only)": row removal/creation copies the routes list (~85 B/page row) under Boxy; fixed after 0.1.0';
+const [file, build, mode = "smoke"] = process.argv.slice(2);
+assert.ok(file && ["dev", "size"].includes(build) && ["smoke", "full"].includes(mode), "usage: node tests/runtime/runtime-scaling.mjs MODULE.wasm dev|size [smoke|full]");
 const base = mode === "full" ? 2500 : 100;
 const sizes = [base, 2 * base, 4 * base];
 
@@ -134,23 +128,15 @@ for (const turn of turns) {
   for (let index = 0; index < width; index += 1) same(`${turn.name}: work counter ${index}`, at.map(m => m.work[index] ?? 0));
   for (const key of ["commands", "allocations"]) same(`${turn.name}: host ${key}`, at.map(m => m.allocator[key]));
   const bytes = at.map(m => m.allocator.bytes), reallocations = at.map(m => m.allocator.reallocations), retained = at.map(m => m.allocator.retained);
-  const boxyKnown = lowering === "boxy" && BOXY_KNOWN_TURNS.has(turn.name);
-  if (boxyKnown) {
-    if (bytes.every(value => value === bytes[0])) {
-      problems.push(`XPASS ${turn.name} (${build}, boxy): host requested bytes are now flat (${bytes.join(", ")} B); remove its Boxy exception and update design.md (${BOXY_DEFECT})`);
-    } else {
-      console.log(`XFAIL ${turn.name} (${build}, boxy): host requested bytes ${bytes.join(" / ")} B, reallocations ${reallocations.join(" / ")}, retained ${retained.join(" / ")} B; known defect: ${BOXY_DEFECT}`);
-    }
-  } else {
-    same(`${turn.name}: host requested bytes`, bytes);
-    same(`${turn.name}: host reallocations`, reallocations);
-    // The first turn after the mount is handed the mount's command buffer and
-    // may let it go, so it releases more at a larger size; it must never keep
-    // more. Every later turn retains the same at every size.
-    if (turn === turns[0]) {
-      if (!retained.every(value => value <= 0)) problems.push(`${turn.name}: the first turn after the mount keeps ${retained.join(", ")} B more at ${sizes.join(", ")} rows`);
-    } else same(`${turn.name}: host retained bytes`, retained);
-  }
+  same(`${turn.name}: host requested bytes`, bytes);
+  same(`${turn.name}: host reallocations`, reallocations);
+  // The first turn after the mount is handed the mount's command buffer and
+  // lets it go, so it releases at least the mount's commands, less a small
+  // buffer of its own. Every later turn retains the same at every size.
+  if (turn === turns[0]) {
+    const commands = results.map(result => result.mount.allocator.commands);
+    if (!retained.every((value, index) => value <= 1024 - commands[index])) problems.push(`${turn.name}: the first turn after the mount retains ${retained.join(", ")} B after a mount of ${commands.join(", ")} command bytes at ${sizes.join(", ")} rows, so it keeps the mount's command buffer`);
+  } else same(`${turn.name}: host retained bytes`, retained);
   const ops = Object.entries(at[0].dom).filter(([key]) => key.startsWith("dom.")).reduce((sum, [, value]) => sum + value, 0);
   table.push(`${turn.name.padEnd(12)} dom ops ${String(ops).padStart(4)}  counts ${String(Object.keys(at[0].dom).length).padStart(3)}  commands ${String(at[0].allocator.commands).padStart(5)} B  requested ${bytes.join(" / ")} B`);
 }

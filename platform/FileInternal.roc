@@ -550,6 +550,10 @@ FileInternal := [].{
 	## Metadata a wire attachment carries separately from its instance-local Blob handle.
 	ScopeData : { name : Str, mime : Str, size : U64, start : U64, len : U64, reach : Reach }
 
+	## A scope of no file, which tells the codec the type of a scope.
+	no_scope : Scope
+	no_scope = Scope.({ name: "", mime: "", size: 0, start: 0, len: 0, reach: OnPage })
+
 	## Only a read-only file is reconstructed from an attachment.
 	attachment_file : WireCodec.Attachment(Scope) -> File
 	attachment_file = |attachment| {

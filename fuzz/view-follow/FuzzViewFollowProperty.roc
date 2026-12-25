@@ -38,6 +38,8 @@ import star.Model
 ##   longest run that kept its order;
 ## - the rows marked changed are exactly the rows in both whose row the turn
 ##   wrote (every one after a rebuild for a whole rewrite or missed writes);
+## - `follow` says that the order is new exactly when the ordered keys differ
+##   from those before, whatever it did to find out;
 ## - `follow` says how it brought the view up to date as the model expects,
 ##   and absorbing places at most two rows for each written key.
 ## A seeded series must reach `Absorbed` and each reason to rebuild.
@@ -555,7 +557,7 @@ first_session = {
 ## One turn of a session: the session after it, or the first rule it broke.
 advance : Session, Step -> Try(Session, Str)
 advance = |session, step| {
-	writes = step.fresh.is_ok() or !step.ops.is_empty()
+	writing = step.fresh.is_ok() or !step.ops.is_empty()
 	start = match step.fresh {
 		Ok(seed) => {
 			seeded_rows = serialised(fresh_rows(seed))
@@ -564,9 +566,9 @@ advance = |session, step| {
 		Err(Kept) => { rows: session.rows, next_serial: session.next_serial, keys: [], whole: Bool.False }
 	}
 	model = step.ops.fold(start, model_op)
-	table = if (writes) write_table(session.table, step) else session.table
-	since = if (writes) session.since.append(model) else session.since
-	if step.skip and writes {
+	table = if (writing) write_table(session.table, step) else session.table
+	since = if (writing) session.since.append(model) else session.since
+	if step.skip and writing {
 		Ok({ ..session, table, rows: model.rows, next_serial: model.next_serial, since })
 	} else {
 		q2 = step.query ?? session.site.q
@@ -579,6 +581,9 @@ advance = |session, step| {
 		# What an `Engine.table_view` site does on `Changed`.
 		old = session.site
 		followed = old.view.follow(table)
+		if followed.reordered != (old.view.keys() != followed.view.keys()) {
+			return Err("follow says ${Str.inspect(followed.reordered)} for a new order; the keys were ${Str.inspect(old.view.keys())} and are ${Str.inspect(followed.view.keys())}")
+		}
 		draws = followed.reached or (step.query.is_ok() and q2 != old.q) or (step.window.is_ok() and w2 != session.window)
 		(view, changes) =
 			if !draws {
@@ -806,32 +811,56 @@ expect {
 	t.absorbed > 0 and t.many > 0 and t.rewritten > 0 and t.behind > 0 and t.unchanged > 0
 }
 
-## `events` are a session's bytes. Mode 0 runs the session, as every
-## generated input does; mode 1 with no events runs a seeded series of
-## sessions instead. Any other input, whatever its mode byte, runs the
-## session, so exploration never repeats one fixed series.
-Input : { mode : U8, events : List(U8) }
+## A session's bytes, and then as many more as `length` steps take, which
+## `seed` stands for. A fuzzer makes short inputs, and a seed stands for a
+## long one.
+Input : { events : List(U8), seed : U64, length : U8 }
+
+session_of : Input -> List(Step)
+session_of = |{ events, seed, length }| steps_of(events.concat(seeded(seed, length.to_u64() * 8)))
+
+## What some walks must do, by name: every way that `follow` can answer. A
+## run whose sessions never do one of these fails, so a search that tries
+## nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "ten writes absorbed", reached: tally.absorbed >= 10 },
+	{ name: "a view rebuilt after many writes", reached: tally.many > 0 },
+	{ name: "a view rebuilt after a whole rewrite", reached: tally.rewritten > 0 },
+	{ name: "a view rebuilt from too far behind", reached: tally.behind > 0 },
+	{ name: "a table that did not change", reached: tally.unchanged > 0 },
+	{ name: "a view of three chunks", reached: tally.split > 0 },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
+	}
+}
 
 test! : Input => Fuzz.Outcome
-test! = |{ mode, events }| {
-	if mode == 1 and events.is_empty() {
-		Star.expect_no_leaks!(|| series(200))
-	} else {
-		Star.expect_no_leaks!(|| run(steps_of(events)))
-	}
+test! = |input| {
+	Star.expect_no_leaks!(|| mark!(run(session_of(input))))
 	Fuzz.keep
 }
 
 ex : Str, List(Step) -> Fuzz.Example(Input)
-ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { mode: 0, events: bytes_of(steps) } })
+ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { events: bytes_of(steps), seed: 0, length: 0 } })
 
 fuzz_target = Fuzz.target_with!({
 	name: "view-follow",
-	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })),
-	generator: { mode: Fuzz.constant(0), events: Fuzz.list(Fuzz.u8, 400) }.Fuzz,
+	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 12, length: 200 } })),
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		events: Fuzz.list(Fuzz.u8, 400),
+	}.Fuzz,
 	test!,
-	show: |{ mode, events }| if (mode == 1) "a seeded series" else Str.inspect(steps_of(events)),
-})
+	show: |input| Str.inspect({ input, steps: session_of(input) }),
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzViewFollowProperty := [].{

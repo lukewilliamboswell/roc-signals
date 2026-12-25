@@ -56,7 +56,7 @@ import harness.EngineTurn
 ## of the table or the order exceeds. The query's turn is linear and must not
 ## sort: its growth per row must stay level across the sweep
 ## (`Scaling.straight`), where a sort's rises with T.
-Op : [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, MoveOutside, Remove, UpdateDrawn, ReplaceDrawn, WhereInsertFront, WhereMoveFar, Scroll, Mount, Query]
+Op : [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, MoveOutside, Remove, UpdateDrawn, ReplaceDrawn, WhereInsertFront, WhereMoveFar, WhereMoveMany, Scroll, Mount, Query]
 
 Input : { op : Op, rows : U64 }
 
@@ -85,6 +85,12 @@ rows = |n| match OrderedTable.from_list((0.U64).until(n).fold(List.with_capacity
 	Err(DuplicateKey(_)) => crash "ordered-turn-scaling: distinct keys refused"
 }
 
+## The kept rows that `WhereMoveMany` moves together, as a drag of selected
+## rows does. None of them may cost a pass over the rows
+## (`Scaling.per_row_bounds`).
+many : U64
+many = 64
+
 ## Whether query `q` keeps a row: the even keys, or the odd ones.
 keeps : U64 -> (U64, U64 -> Bool)
 keeps = |q| |key, _row| key % 2 == q
@@ -103,6 +109,7 @@ decision = |op, n| match op {
 	ReplaceDrawn => [cells.items.update(|t| t.replace(7, 2000007))]
 	WhereInsertFront => [cells.items.update(|t| t.insert_at(fresh, 2000000, First))]
 	WhereMoveFar => [cells.items.update(|t| t.move(n // 2, First))]
+	WhereMoveMany => [cells.items.update(|t| t.apply((0.U64).until(many).fold([], |moves, i| moves.append(Move(n // 2 + 2 * i, Before(0))))))]
 	Scroll => [cells.window.set({ start: n - 40, count: 20 })]
 	Mount => [cells.shown.set(True)]
 	Query => [cells.query.set(1)]
@@ -114,7 +121,7 @@ row_view = |_key, row| Engine.element("li", [], [Engine.text_s(row.signal().map(
 ## other an `ordered_view`.
 view_of : Op -> Engine.Elem(_)
 view_of = |op| match op {
-	Query | WhereInsertFront | WhereMoveFar => Engine.ordered_view_where(cells.items, { query: cells.query.signal(), keep: keeps, window: cells.window.signal() }, row_view)
+	Query | WhereInsertFront | WhereMoveFar | WhereMoveMany => Engine.ordered_view_where(cells.items, { query: cells.query.signal(), keep: keeps, window: cells.window.signal() }, row_view)
 	_ => Engine.ordered_view(cells.items, { window: cells.window.signal() }, row_view)
 }
 
@@ -150,6 +157,7 @@ name_of = |op| match op {
 	ReplaceDrawn => "replace-drawn"
 	WhereInsertFront => "where-insert-front"
 	WhereMoveFar => "where-move-far"
+	WhereMoveMany => "where-move-many"
 	Scroll => "scroll"
 	Mount => "mount"
 	Query => "query"
@@ -190,7 +198,7 @@ test! = |{ op, rows: n }| {
 }
 
 ops : List(Op)
-ops = [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, MoveOutside, Remove, UpdateDrawn, ReplaceDrawn, WhereInsertFront, WhereMoveFar, Scroll, Mount, Query]
+ops = [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, MoveOutside, Remove, UpdateDrawn, ReplaceDrawn, WhereInsertFront, WhereMoveFar, WhereMoveMany, Scroll, Mount, Query]
 
 ## The sizes the workloads sweep: multiples of 768, a factor of 64,
 ## reaching 98,304 rows.

@@ -88,12 +88,12 @@ Engine := [].{
 	## it names. Each write's value comes from the one reading the decision
 	## was given, so the order of writes to different cells never matters.
 	##
-	## An `update` after another write of its cell sees that write's result,
-	## and a write after the reset of its group refines the reset ("start
-	## again, but with this"). Any other `set` or reset of a cell the same
-	## list already wrote would discard that write: it is a contract error
-	## that names the handler's or the reaction's site, the cell's position
-	## in the store and the two writes.
+	## Two writes of one cell are applied in order too. An `update` changes
+	## what the write before it left, and a write after the reset of its group
+	## refines the reset ("start again, but with this"). A `set` or a reset
+	## replaces what an earlier write left, without a word. So use `set` only
+	## for a value that doesn't come from the cell, and `update` for
+	## everything else.
 	Write(st) : SharedEngine.Write(st)
 
 	## `handle(decide)` is a handler that writes the cells `decide` names,
@@ -252,10 +252,208 @@ Engine := [].{
 	every_row : Window
 	every_row = SharedEngine.every_row
 
+	## Whether a view also sets the attribute of this name on its parent
+	## element to the number of rows it keeps, in decimal:
+	##
+	## ```
+	## Engine.element(
+	##     "ul",
+	##     [],
+	##     [Engine.table_view(todos, { query, plan: Todo.plan, window, count: Counted("data-count") }, |key, todo| Todo.row(key, todo))],
+	## )
+	## ```
+	##
+	## Use it for a long list drawn through a small `window`, when the page
+	## must know how many rows there are in all, to size a scroller or to
+	## say "12 of 3,400". The attribute is set at mount and again in each
+	## turn that changes the number, which the view already holds, so
+	## counting costs nothing per row; a reader of the table that counted
+	## the rows itself would pass over the table on every write.
+	##
+	## The view must sit directly inside an element of your view, outside
+	## the rows of an `each` or another table view: a counted view with no
+	## such parent stops the app when it mounts, naming the site. The
+	## attribute belongs to the view: do not also set it on the element,
+	## or the two overwrite each other.
+	RowCount : SharedEngine.RowCount
+
+	## Whether a view also answers an event of its parent element that names
+	## rows by position: see [view_ranges].
+	RowRanges(ctx, k, v) : SharedEngine.RowRanges(ctx, k, v)
+
+	## An event of a view's parent element that the view answers with keys,
+	## made by [view_ranges].
+	ViewRanges(ctx, k) : SharedEngine.ViewRanges(ctx, k)
+
+	## The gestures of a list whose rows the user selects, made by
+	## [row_gestures].
+	RowGestures(ctx, k, v) : SharedEngine.RowGestures(ctx, k, v)
+
+	## What the user did on a list. `Only`, `Toggle` and `Extend` are a click,
+	## alone, with the key that adds one row, and with Shift. `ToggleAlone` is
+	## `Toggle` in a list that selects one row at a time: the others leave.
+	## `ToggleFocus` is `Toggle` of the row that the user went to last.
+	## `Drag` selects the rows from the one pressed to the one at the release.
+	## `Step` moves by
+	## that many rows that can be selected, up if `by` is negative, and stops
+	## at the ends of the list. `Activate` opens a row: the one at a place, or
+	## for Return the one that the user selected last. `Show` answers the place of
+	## that row and does no more, for a list that has to draw the row before it
+	## can answer a key. `Menu` asks for the menu of
+	## the row at a place, and changes nothing. `Lift` says that the user begins
+	## to drag the row at a place, and `Drop` where they let go: above the row at a
+	## place, or at the end of the list. A place counts from 0
+	## in the view's order, also outside the window.
+	Gesture : SharedEngine.Gesture
+
+	## A gesture as the page sends it: with a number, which comes back in the
+	## answer, and the order that it saw, as in [AskedRanges].
+	AskedGesture : SharedEngine.AskedGesture
+
+	## The selection that a gesture leaves.
+	Chosen(k) : SharedEngine.Chosen(k)
+
+	## The rows that the user dragged ([row_gestures]), and where they go. `keys`
+	## are in the order of the list that they came from. `place` is `Before` the
+	## next row that the list shows, never one of `keys`, or `Last`, the end of the
+	## table, also behind rows that the query hides. It is never `First` or
+	## `After`, so a `Move` of each key to `place` keeps their order.
+	Moved(k) : SharedEngine.Moved(k)
+
+	## What a list does with gestures ([row_gestures]).
+	RowGesturesProps(ctx, k) : SharedEngine.RowGesturesProps(ctx, k)
+
+	## `row_gestures(contacts, { event, order, answer, read })` lets the user
+	## select the rows of a selectable table in a view of it. Give the view
+	## `ranges: Selecting(…)`.
+	##
+	## The view's parent element sends `event`, whose text `read` turns into a
+	## gesture. The engine applies it in the same turn, whatever rows the page
+	## holds: it knows the order, which rows can be selected, and the two ends
+	## of the range that the user is selecting. Send one event for each click
+	## and key press. A gesture that names a place must be sent before the page
+	## takes another turn; one that names another order stops the app.
+	##
+	## Then the parent's attribute `answer` holds the gesture's number, and
+	## after a space the place of the row it went to, which the page should
+	## scroll to. There is no place if the gesture went to no row, or if
+	## `on_change` refused that row. A change by
+	## the app, a sort or a search writes nothing there.
+	##
+	## `on_change` runs when a gesture changed the selection, before the page
+	## sees it, so it can refuse rows by selecting others. `RowSelection.show`
+	## also writes the row's place to `answer` with the last gesture's number.
+	## `on_activate` gets
+	## the key of a row that the user opens. `on_menu` gets the keys that a menu
+	## is for: the selected rows that the view shows, in its order, if the
+	## clicked row is one of them, and otherwise that row alone. It doesn't run
+	## for a row that can't be selected. A menu on a few selected rows costs a
+	## lookup for each, and on more one pass over the view.
+	##
+	## `on_move` gets the rows that the user dragged, chosen at `Lift` as for a
+	## menu, once `Drop` says where. The page sends nothing while the pointer moves, and
+	## nothing for a drag that is given up. Rows that left the table meanwhile are
+	## not among them. It doesn't run if none is left, or if the rows are there
+	## already in the view that they came from. The writes are the app's. `Move` is
+	## one of an ordered table; a sorted view has no use for `place`:
+	##
+	## ```
+	## on_move: Runs(Engine.handle(|{ keys, place }| [steps.rows.update(|table| table.apply(keys.map(|key| Move(key, place))))]))
+	## ```
+	##
+	## Two views of one selectable table take each other's rows: `Lift` goes to
+	## the one and `Drop` to the other, whose `on_move` runs. [table_number] tells
+	## the page which lists those are. If their queries show different rows, that
+	## `on_move` must also write what the query reads, or the rows go back to the
+	## first list.
+	##
+	## The table must be the one that the view shows. If it is another, the
+	## page stops when it is built.
+	row_gestures : Selectable(st, tb, k, v), RowGesturesProps(ctx, k) -> RowGestures(ctx, k, v)
+		where [ctx.store : () -> Reach(ctx, st)]
+	row_gestures = SharedEngine.row_gestures
+
+	## A number for the table of a selection, the same for each list that shows
+	## it and another for every other table of the same store. Only compare it
+	## for equality (never do arithmetic on it or compare numbers from different
+	## stores). A page that drags rows between lists compares it.
+	table_number : Selectable(st, tb, k, v) -> U64
+	table_number = SharedEngine.table_number
+
+	## What a page asks of a view's order: the order it saw, as the view's
+	## `order` attribute names it, and the windows of it to read. `tag` says
+	## what each window is for, and comes back with its keys.
+	AskedRanges(t) : SharedEngine.AskedRanges(t)
+
+	## The keys at one asked window, in the view's order.
+	RangeKeys(t, k) : SharedEngine.RangeKeys(t, k)
+
+	## `view_ranges({ event, order, read, on_keys })` turns positions in a
+	## view into its rows' keys. A list that draws a small window can offer to
+	## copy or print a range far outside it: the page then knows where the range
+	## starts and ends, and only the view knows whose rows those are. To let the
+	## user select rows, use [row_gestures].
+	##
+	## ```
+	## Engine.table_view(
+	##     contacts,
+	##     {
+	##         query,
+	##         plan,
+	##         window,
+	##         ranges: Ranged(
+	##             Engine.view_ranges({
+	##                 event: "copy-range",
+	##                 order: "data-order",
+	##                 read: |text| Range.read(text),
+	##                 on_keys: Engine.handle(|found| match found {
+	##                     Ok(ranges) => [copied.set(ranges.map(|{ keys, .. }| keys).join())]
+	##                     Err(OrderChanged) => []
+	##                 }),
+	##             }),
+	##         ),
+	##     },
+	##     template,
+	## )
+	## ```
+	##
+	## The view listens for `event` on its parent element. `read` takes the
+	## event's text, as an [on] handler receives it, and answers which windows
+	## of the order it asks for. `on_keys` then runs once, in the same turn,
+	## with the keys at each window, in the order asked. They are the keys of
+	## the rows the view would draw there, rows with equal sort values
+	## included, for the table, query and plan the page last showed. A window
+	## that reaches past the last row gives the keys there are.
+	##
+	## The view sets the attribute `order` of its parent to a number that
+	## names its order. The page sends that number back with the positions.
+	## The number changes in every turn that may change the order anywhere,
+	## inside the window or not: a row that enters, leaves or moves, another
+	## query, or a whole new table. It does not change when a row is edited in
+	## its place or the window moves, and it is never used twice while the app
+	## runs. If the number sent is not the current one, the positions mean
+	## other rows now, and `on_keys` is given `OrderChanged` and no key. Only
+	## compare the number for equality.
+	##
+	## Reading costs the keys returned, plus a pass over the chunks the view
+	## keeps its order in (up to 1,024 keys each, or 512 in an ordered table),
+	## as scrolling does. All the windows share the pass if they are in
+	## ascending order. No row is evaluated or drawn, and the table is not
+	## read.
+	##
+	## The view must sit directly inside an element, as for [RowCount]. The
+	## attribute and the event belong to the view: anything else that sets the
+	## attribute on that element, or handles the event there, stops the app
+	## when it mounts. Two views in one element need two of each.
+	view_ranges : { event : EventType, order : AttrName, read : (Str -> AskedRanges(t)), on_keys : HandlerOf(ctx, Try(List(RangeKeys(t, k)), [OrderChanged])) } -> ViewRanges(ctx, k)
+	view_ranges = SharedEngine.view_ranges
+
 	## What a `table_view` shows of its table. `query` is plain data
 	## the site can compare (the filter and order the user chose) and
 	## `plan` turns it into the [QueryPlan] that selects and orders rows;
-	## `window` is the part of that order to draw.
+	## `window` is the part of that order to draw. `count` and `ranges` can be
+	## left out: they let the parent element know how many rows there are
+	## ([RowCount]) and ask which rows are at positions ([view_ranges]).
 	TableViewProps(ctx, q, k, v, s) : SharedEngine.TableViewProps(ctx, q, k, v, s)
 
 	## `table_view(table, props, template)` renders one row for each
@@ -307,34 +505,6 @@ Engine := [].{
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
 	table_view = SharedEngine.table_view
 
-	## `table_view_counted(table, props, name, template)` is a `table_view`
-	## that also sets the attribute `name` of its parent element to the
-	## number of rows its query keeps, in decimal:
-	##
-	## ```
-	## Engine.element(
-	##     "ul",
-	##     [],
-	##     [Engine.table_view_counted(todos, { query, plan: Todo.plan, window }, "data-count", |key, todo| Todo.row(key, todo))],
-	## )
-	## ```
-	##
-	## Use it for a long list drawn through a small `window`, when the page
-	## must know how many rows there are in all, to size a scroller or to
-	## say "12 of 3,400". The attribute is set at mount and again in each
-	## turn that changes the number, which the view already holds, so
-	## counting costs nothing per row; a reader of the table that counted
-	## the rows itself would pass over the table on every write.
-	##
-	## The view must sit directly inside an element of your view, outside
-	## the rows of an `each` or another table view: a counted view with no
-	## such parent stops the app when it mounts, naming the site. The
-	## attribute belongs to the view: do not also set it on the element,
-	## or the two overwrite each other.
-	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view_counted = SharedEngine.table_view_counted
-
 	## Where a row goes in an [OrderedTable]: first, last, or just before or
 	## just after the row of another key.
 	Place(k) : SharedEngine.Place(k)
@@ -376,6 +546,116 @@ Engine := [].{
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	ordered_table = SharedEngine.ordered_table
 
+	## Two cells of a store: a table whose rows the user can select, and the
+	## selection. Describe them with `selectable_table`, and annotate a store's
+	## cells with [SelectableTable] or [SelectableOrderedTable].
+	Selectable(st, tb, k, v) : SharedEngine.Selectable(st, tb, k, v)
+
+	## The cells of `selectable_table`.
+	SelectableTable(st, k, v) : SharedEngine.SelectableTable(st, k, v)
+
+	## The cells of `selectable_ordered_table`.
+	SelectableOrderedTable(st, k, v) : SharedEngine.SelectableOrderedTable(st, k, v)
+
+	## The value that a selection's cell holds. Nothing but the engine reads it.
+	RowPicks(k) : SharedEngine.RowPicks(k)
+
+	## What the engine keeps of a selectable table's description, for the
+	## gestures of a list ([row_gestures]).
+	RowRules(tb, k, v) : SharedEngine.RowRules(tb, k, v)
+
+	## The selected rows of one table of the store. A selection is a set of
+	## rows, not of positions: a sort or a search changes nothing in it, and a
+	## row that a query hides stays selected. A row that leaves the table, or
+	## that can't be selected any more, leaves the selection. What counts is
+	## the end of an event's writes, so a decision that takes a row out and
+	## puts it back has only edited it.
+	RowSelection(st, k) : SharedEngine.RowSelection(st, k)
+
+	## A table whose rows the user can select, starting with `rows`, and the
+	## cell of its selection, which starts empty. `selectable` says which rows
+	## can be selected; a heading among the rows can't.
+	##
+	## ```
+	## store = Engine.store(
+	##     Tag.App,
+	##     {
+	##         contacts: Engine.selectable_table({ rows: Table.empty({}), selectable: |_, row| !row.heading }),
+	##         search: Engine.cell(""),
+	##     }.Engine.Cells,
+	## )
+	## contacts = store.cells().contacts
+	## Engine.does([contacts.rows.update(|t| t.insert(7, ada)), contacts.selection.select([7])])
+	## ```
+	##
+	## A `set` of the table, `Table.replace_all` and a reset keep the selected
+	## keys that the new rows have too. An `update` that returns another table
+	## is a contract error: the engine could not see which rows it replaced.
+	selectable_table : { rows : Table(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (Table(k, v), RowPicks(k)), SelectableTable(whole, k, v))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selectable_table = SharedEngine.selectable_table
+
+	## `selectable_table` for rows in the order the user placed them.
+	selectable_ordered_table : { rows : OrderedTable(k, v), selectable : (k, v -> Bool) } -> Cells(whole, (OrderedTable(k, v), RowPicks(k)), SelectableOrderedTable(whole, k, v))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selectable_ordered_table = SharedEngine.selectable_ordered_table
+
+	## What a `selected_in` body's context adds to the one around it.
+	Tallied(q, k) : SharedEngine.Tallied(q, k)
+
+	## What `selected_in` tells its body: how many selected rows the view
+	## shows, and the key of the row if it is one.
+	ShownSelected(ctx, k) : SharedEngine.ShownSelected(ctx, k)
+
+	## `selected_in(contacts, { query, plan }, body)` tells `body` about the
+	## selected rows that a view with this query and plan shows. Give it what
+	## the table view gets; the view needn't be on the page. `count` is their
+	## number, for a label such as "3 selected", or for whether a command has
+	## rows to act on. `only` is the key of the row if exactly one is selected,
+	## for a pane that shows its details.
+	##
+	## ```
+	## Engine.selected_in(cells.contacts, { query, plan }, |{ count, .. }| Html.p([], [Html.text_s(count.map(|n| "${n.to_str()} selected"))]))
+	## ```
+	##
+	## The body is mounted once, as in `derive`, and its readers wake only when
+	## what they read changes. A click corrects the number from the rows it
+	## changed. A new query, and a table that is rewritten, cost one pass over
+	## the table while more than a few rows are selected.
+	selected_in : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (ShownSelected(In(ctx, Tallied(q, k)), k) -> Elem(In(ctx, Tallied(q, k)))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selected_in = SharedEngine.selected_in
+
+	## `selected_in` for an ordered table, with the `keep` of its
+	## `ordered_view_where`.
+	selected_in_ordered : SelectableOrderedTable(st, k, v), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (ShownSelected(In(ctx, Tallied(q, k)), k) -> Elem(In(ctx, Tallied(q, k)))) -> Elem(ctx)
+		where [ctx.store : () -> Reach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selected_in_ordered = SharedEngine.selected_in_ordered
+
+	## A handler for a command on the selected rows that a view shows, such as
+	## Delete: `decide` gets their keys in the view's order. A selected row that
+	## the query hides is not among them. The keys are worked out when the
+	## handler runs, in one pass over the table, and nothing is evaluated
+	## before.
+	##
+	## ```
+	## Engine.handle_shown(cells.contacts, { query, plan }, |keys, _| [cells.contacts.rows.update(|table| keys.fold(table, |held, key| held.remove(key)))])
+	## ```
+	handle_shown : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+	handle_shown = SharedEngine.handle_shown
+
+	## `handle_shown` for an ordered table, with the `keep` of its
+	## `ordered_view_where`. The keys are in the table's order.
+	handle_shown_ordered : SelectableOrderedTable(st, k, v), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)) }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	handle_shown_ordered = SharedEngine.handle_shown_ordered
+
+	## What an `ordered_view` shows of its table: `window` is the part of its
+	## order to draw. `count` and `ranges` can be left out, as in
+	## [TableViewProps].
+	OrderedViewProps(ctx, k, v) : SharedEngine.OrderedViewProps(ctx, k, v)
+
 	## `ordered_view(table, { window }, template)` renders one row for each
 	## row of an ordered table cell in `window` of the table's order. The
 	## template is the one a `table_view` takes, a row's key and a [State]
@@ -388,17 +668,15 @@ Engine := [].{
 	## nothing. Rows read selections (`Selection.select`) as a table view's
 	## rows do. A row removed from the table must not be read again by the
 	## handler that removed it: that is a contract error.
-	ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	ordered_view = SharedEngine.ordered_view
 
-	## `ordered_view_counted(table, { window }, name, template)` is an
-	## `ordered_view` that also sets the attribute `name` of its parent
-	## element to the number of rows, with the same rule for its parent as
-	## `table_view_counted`.
-	ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view_counted = SharedEngine.ordered_view_counted
+	## What an `ordered_view_where` shows of its table. `query` is plain data
+	## the site can compare, and `keep` turns it into the test a row must pass;
+	## `window` is the part of the rows kept to draw. `count` and `ranges` can
+	## be left out, as in [TableViewProps], and are of the rows kept.
+	OrderedViewWhereProps(ctx, q, k, v) : SharedEngine.OrderedViewWhereProps(ctx, q, k, v)
 
 	## `ordered_view_where(table, { query, keep, window }, template)` draws
 	## the rows of an ordered table that `keep(query)` lets through, in the
@@ -411,17 +689,9 @@ Engine := [].{
 	## table's order. A change of `query` to an unequal value, a whole
 	## rewrite and a turn that writes a large part of the table pass over the
 	## table once.
-	ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view_where : Cell(st, OrderedTable(k, v)), OrderedViewWhereProps(ctx, q, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
 	ordered_view_where = SharedEngine.ordered_view_where
-
-	## `ordered_view_where_counted(table, props, name, template)` is an
-	## `ordered_view_where` that also sets the attribute `name` of its
-	## parent element to the number of rows `keep` lets through: what a
-	## scroller drawn through a small window sizes itself by.
-	ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> Reach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_where_counted = SharedEngine.ordered_view_where_counted
 
 	## An app's store: the cells it holds, their starting values, and the
 	## cells it gives to readers. Build it once with `store`, as a top-level value a
@@ -778,7 +1048,9 @@ Engine := [].{
 	## and `Html.select`. Build one from outside data with `Rows.from_list`
 	## (which answers `DuplicateKey(key)` rather than poisoning), keep the first
 	## item of each key with `Rows.distinct`, or key by 0-based position with
-	## `Rows.by_position`.
+	## `Rows.by_position`. Draw a part of a page with `Rows.slice`, which keeps
+	## the keys and costs the same for a page of any size, add rows from
+	## elsewhere with `Rows.union`, and read the keys with `Rows.keys`.
 	Rows(item) : SharedEngine.Rows(item)
 
 	## `each(rows, template)` renders one row per keyed item of `rows`.
@@ -1131,7 +1403,8 @@ Engine := [].{
 	## [Remote]: `Pending` while any job works, `Answered(outputs)` in input
 	## order once every job has answered, `Failed(error)` (the first in
 	## input order) once none works and one failed, and the previous
-	## question's answer meanwhile.
+	## question's answer meanwhile. `working` counts the jobs that have yet
+	## to answer.
 	Gathered(output, error) : SharedEngine.Gathered(output, error)
 
 	## `gather(ask, inputs, body)` asks `ask(input)` for each input, all at
@@ -1149,41 +1422,87 @@ Engine := [].{
 		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
 	gather = SharedEngine.gather
 
-	## An outbox in the app's state: the latest thing a handler posted for
-	## an `on_post` site to send. A handler posts with `box.post(item)`,
-	## and a test reads the latest post with `box.last()` (`Unposted` or
-	## `Posted(item)`). Two outboxes are equal only when they hold the same
-	## post, so posting an item equal to the last one still sends it.
+	## An outbox as context `ctx` sees it: what a handler posts for its
+	## sender to send. `outbox` makes a local one, and `OutboxCell.outbox` gives one of
+	## the store.
 	##
-	## Post at most once per turn to one outbox: a change that sends
-	## several things posts a list (`Outbox(List(Note))`). A second post
-	## in the same turn is a contract error, since the first would never
-	## be sent.
-	Outbox(a) : SharedEngine.Outbox(a)
+	## It names its sender and holds no posts, so a copy of it in a state below the
+	## sender loses none. A turn may post several times, and to several outboxes,
+	## and all its posts are sent when it ends.
+	Outbox(ctx, a) : SharedEngine.Outbox(ctx, a)
 
-	## An outbox with nothing posted, for an app's initial state.
-	outbox : {} -> Outbox(a)
+	## What the layer of an `outbox` holds, as `In(ctx, Engine.Posts(item))` names it.
+	## Nothing in an app reads it.
+	Posts(a) : SharedEngine.Posts(a)
+
+	## What sends the posts of an outbox: `on_post` or `on_post_by`.
+	Sender(ctx, a) : SharedEngine.Sender(ctx, a)
+
+	## The sender of one outbox of the store, for `Store.sending`.
+	StoreSender(st) : SharedEngine.StoreSender(st)
+
+	## `outbox(sender, body)` gives `body` an outbox of its own, as `state` gives it
+	## a state, and `sender` sends what is posted to it. Each mount has its own, so a
+	## component or a row can keep its requests to itself. `sender` reads and writes
+	## what is around the outbox. In `body` those values enter with `lift`.
+	##
+	## A post is sent even when the part of the page with the outbox has gone. A
+	## request that part made may be answered later, and its reaction may post
+	## once more: the sender then reads the last value of each state that has gone,
+	## and the current value of all others. Only what a late post asks for that is
+	## stopped with its part, such as a timer, isn't asked for any more.
+	##
+	## ```
+	## Engine.outbox(
+	## 	Engine.on_post_by(draft.signal(), |text, _| [save(text)], draft.on_result(saved)),
+	## 	|saving| Html.button("Save", [], saving.post({})),
+	## )
+	## ```
+	outbox : Sender(ctx, a), (Outbox(In(ctx, Posts(a)), a) -> Elem(In(ctx, Posts(a)))) -> Elem(ctx)
 	outbox = SharedEngine.outbox
 
-	## `on_post(box, plan, reaction)` sends what a handler posts: in the turn a
-	## handler posts `item` to the outbox `box`, it issues `plan(item)`,
-	## and each result reaches `reaction` with the item it was posted with,
-	## so several posts can be in flight and each answer knows its own.
-	## Nothing is issued at mount, and nothing is ever cancelled for a
-	## later post: like `watch_changes`, every request is kept, and disposal
-	## follows `watch` (an HTTP request or a port call is delivered to the
-	## nearest surviving ancestor).
+	## An outbox of the store: post with `cells.saving.post(item)`, a [Write] in the
+	## list that a decision returns, next to the writes that change the cells.
+	OutboxCell(st, a) : SharedEngine.OutboxCell(st, a)
+
+	## The description of an outbox of the store, a field of the record that its
+	## cells are described with:
+	##
+	## ```
+	## { draft: Engine.cell(""), saving: Engine.outbox_cell({}) }.Engine.Cells
+	## ```
+	##
+	## Its sender goes in the list of `Store.sending`. A group's reset doesn't take a
+	## post back.
+	outbox_cell : {} -> Cells(whole, Posts(a), OutboxCell(whole, a))
+	outbox_cell = SharedEngine.outbox_cell
+
+	## `on_post(plan, reaction)` sends the posts of the outbox that it is given to
+	## (`outbox`, `Store.sending`): at the end of a turn that posted, it issues
+	## `plan(item)` for each post, in the order in which they were made, and each
+	## result reaches `reaction` with the item it was posted with. Nothing is ever
+	## cancelled for a later post. When a local outbox goes away, a post of that turn
+	## is still sent, and a request follows the rule of `watch` (an HTTP request or a
+	## port call is delivered to the nearest surviving ancestor).
+	##
+	## When as many requests are in flight as the app may have, the request waits
+	## and is sent as soon as another is answered, in the order of the posts. It
+	## never fails with `Refused` for that. A subscription doesn't wait.
+	##
+	## All posts of a turn are sent in the order in which they were made, whichever
+	## outbox they went to. The place of an outbox on the page, or of its sender in
+	## the list of the store, says nothing. A post made by `reaction` is sent at the end
+	## of that turn.
 	##
 	## Use it for a request the user's action asks for: a save, an add, a
-	## write to a store. The reducer that changes the state posts in the
-	## same step, so an `expect` sees both.
-	on_post : Signal(ctx, Outbox(a)), (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Elem(ctx)
+	## write to a store.
+	on_post : (a -> List(Ask(output, error))), Reaction(ctx, a, Try(output, error)) -> Sender(ctx, a)
 	on_post = SharedEngine.on_post
 
-	## Send a posted intent with a reading taken only when its plan runs. The
-	## site and its requests retain the small item, not the reading; the reaction
-	## receives that same posted item. Two posts in a turn remain a contract error.
-	on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
+	## `on_post` whose plan is also given a reading, taken only when a post is sent.
+	## The site and its requests keep the small item, not the reading; the reaction
+	## receives that same posted item.
+	on_post_by : Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Sender(ctx, item)
 	on_post_by = SharedEngine.on_post_by
 
 	## Environment facts from a boot-based first render or an environment

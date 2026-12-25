@@ -178,8 +178,8 @@ level_below = |level| match level {
 Scope : { depth : U64, wrs : List(U64) }
 
 ## The layer a node's index names.
-seen : Scope, U64 -> Kernel.Expr
-seen = |scope, i| Rd(Layer(Reference.place(scope.depth, i)))
+val_of : Scope, U64 -> Kernel.Expr
+val_of = |scope, i| Rd(Layer(Reference.place(scope.depth, i)))
 
 ## The state a button's index names. The root is always writable.
 wrote : Scope, U64 -> U64
@@ -188,8 +188,8 @@ wrote = |scope, i| Reference.pick(scope.wrs, i, 0)
 ## What a `When`, a `Switch` or an `Each` follows.
 chosen : Scope, Reference.Sel -> Kernel.Expr
 chosen = |scope, sel| match sel {
-	One(i) => seen(scope, i)
-	Two(i, j) => Add(seen(scope, i), seen(scope, j))
+	One(i) => val_of(scope, i)
+	Two(i, j) => Add(val_of(scope, i), val_of(scope, j))
 }
 
 ## A click's write of one state: add 1.
@@ -199,14 +199,14 @@ plus_one = |d| { at: Layer(d), value: Add(Rd(Layer(d)), Lit(1)) }
 ## The kernel nodes one generated node becomes, spliced into its block.
 nodes : Scope, Level, Reference.Node -> List(Kernel.Node)
 nodes = |scope, level, n| match n {
-	Show(i) => [Show(seen(scope, i))]
+	Show(i) => [Show(val_of(scope, i))]
 	Guard(_) | Control(_) | Watch(_, _) => []
 	Bump(i) => [Bump([plus_one(wrote(scope, i))])]
 	Bump2(i, j) => [Bump([plus_one(wrote(scope, i)), plus_one(wrote(scope, j))])]
 	Pair(i, j) =>
 	# A `derive` of value `i` as `2x + 1`, and below it one text of value
 	# `i`, the derived value and value `j`.
-		[Derive(Add(Mul(seen(scope, i), Lit(2)), Lit(1)), [Joined([seen(scope, i), Rd(Layer(scope.depth)), seen(scope, j)])])]
+		[Derive(Add(Mul(val_of(scope, i), Lit(2)), Lit(1)), [Joined([val_of(scope, i), Rd(Layer(scope.depth)), val_of(scope, j)])])]
 	When(sel, yes, no) => [When(Eq(Mod(chosen(scope, sel), Lit(2)), Lit(0)), block(scope, level, yes), block(scope, level, no))]
 	Switch(sel, a, b, c) => [Switch(chosen(scope, sel), block(scope, level, a), block(scope, level, b), block(scope, level, c))]
 	Layer(kind, i, body) => match level_below(level) {
@@ -216,7 +216,7 @@ nodes = |scope, level, n| match n {
 			if kind % 5 == 0 {
 				[State(0, [Show(Rd(Layer(d))), Bump([plus_one(d)])].concat(block({ depth: d + 1, wrs: scope.wrs.append(d) }, below.layer, body)))]
 			} else {
-				x = seen(scope, i)
+				x = val_of(scope, i)
 				e = if kind % 5 != 1 {
 					Add(x, Lit(7))
 				} else if (kind // 5) % 2 == 0 {

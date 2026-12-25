@@ -36,6 +36,9 @@ written through a `Cell` value. An app describes its store once:
   of another store is a compile error wherever this one is used.
 - `store.cells()` is the record of cells, in the shape of the
   description. The rest of the app reads and writes through `Shop.cells`.
+  Give it its type, with `_` for the store: without one, Roc 0.1.0 makes
+  every cell again at each use of `Shop.cells` in a development or
+  `--opt=size` build. That is a defect that later nightlies fix.
 - `Engine.program_store(config, start, view)` is the program of an app with
   a store: `start` gives the store and `view` the page, each from the boot
   data.
@@ -100,8 +103,8 @@ which cell, and how:
 
 | Write | Meaning | Use it when |
 |---|---|---|
-| `cell.set(value)` | Replace what the cell holds with `value` | The new value does not depend on the old one |
-| `cell.update(f)` | Replace what the cell holds with `f` of it | It does. `f` is given the value uniquely owned, so a list or a table is updated in place |
+| `cell.set(value)` | Replace what the cell holds with `value` | The value does not come from the cell: what the user typed, a constant, an answer |
+| `cell.update(f)` | Replace what the cell holds with `f` of it | Everything else. `f` is given the value uniquely owned, so a list or a table is updated in place |
 
 A `set` of a value built from a reading of the same cell is allowed, but for
 a large value it copies: the reading is still held while the new value is
@@ -168,21 +171,25 @@ What the engine does with the list:
   that one reading, so the order of writes to different cells cannot
   matter. Composed after another handler with `also`, it reads what that
   handler left ([Local and shared in one event](#local-and-shared-in-one-event)).
-- Two writes to one cell are applied in order: an `update` after another
-  write of its cell sees that write's result. A `set` over a cell the same
-  list already wrote is a contract error, because it could only throw the
-  earlier write away.
+- Two writes to one cell are applied in order. An `update` changes what the
+  write before it left. A `set` or a reset replaces that, so the earlier change
+  is lost, and nothing tells you.
+
+Use `set` only for a value that doesn't come from the cell, and `update` for
+everything else. Take a decision that adds one row for each file that was dropped.
+If it returns `set(files.append(file))` for each, with `files` from its reading, only
+the last file stays. With `update(|files| files.append(file))` for each, they all do.
 
 A decision does nothing but return its writes. A request to the outside
-world is asked for by state that an effect site watches: `checked_out` posts
-the order to an outbox cell, and [an effect site](#results-decide-too) sends
-it.
+world is asked for by a post, or by state that an effect site watches:
+`checked_out` posts the order to an outbox of the store, and
+[its sender](@/docs/effects-and-browser.md#an-outbox-of-the-store) sends it.
 
 ## Test a decision as a function
 
 A decision is an ordinary function, so a top-level `expect` tests it with no
 engine and no browser. `store.after(writes)` applies a list to the store as a
-turn applies it, the same-cell rule included, and `read(cell)` reads a cell
+turn applies it, in the same order, and `read(cell)` reads a cell
 of the result:
 
 {{ sample(file="shop/Shop.roc", region="expects") }}
@@ -208,8 +215,8 @@ start, with empty changes.
 
 State the rule as a pure function of a plain reading. Project only the cells
 the rule needs. A table has no order of its own: sort its rows by an explicit
-order before comparing readings. Read an outbox through `last()`, which names
-what was posted, rather than its internal serial.
+order before comparing readings. What the last `after` posted to an outbox is
+`store.posted(cell)`, a list in the order of the posts.
 
 Compare readings with `==`. `Str.inspect` is for debugging, never equality or
 identity: opaque values can print alike while holding different data.

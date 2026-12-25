@@ -2,6 +2,7 @@ import pf.Engine
 import pf.Html
 import pf.Port
 import Backoff
+import CommandView
 
 Sockets := [].{
 	# region declaration
@@ -30,10 +31,10 @@ Sockets := [].{
 
 	Transport : [Sse, WebSocket]
 	Retry : [Live, Connecting, Waiting(U32), GaveUp]
-	Model : { following : Bool, transport : Transport, retry : Retry, attempt : U32, generation : U64, random : U64, after : U64, resume : U64, message : Str, sent : Engine.Outbox({}) }
+	Model : { following : Bool, transport : Transport, retry : Retry, attempt : U32, generation : U64, random : U64, after : U64, resume : U64, message : Str }
 
 	initial : U128 -> Model
-	initial = |seed| { following: False, transport: Sse, retry: Connecting, attempt: 0, generation: 0, random: Backoff.seed(seed), after: 0, resume: 0, message: "Connection stopped", sent: Engine.outbox({}) }
+	initial = |seed| { following: False, transport: Sse, retry: Connecting, attempt: 0, generation: 0, random: Backoff.seed(seed), after: 0, resume: 0, message: "Connection stopped" }
 
 	## Start again only by a user decision or a completed backoff timer.
 	started : Model, Transport -> Model
@@ -88,8 +89,7 @@ Sockets := [].{
 					Html.button("Connect event stream", [], state.update(|s| Sockets.started(s, Sse))),
 					Html.button("Connect WebSocket", [], state.update(|s| Sockets.started(s, WebSocket))),
 					Html.button("Pause connection", [], state.update(|s| { ..s, following: False, message: "Connection paused" })),
-					Html.button("Send greeting", [], state.update(|s| { ..s, sent: s.sent.post({}) })),
-					Engine.on_post(v.map(|s| s.sent), |_| [Engine.command(Sockets.ports.send.send({ connection: "primary", data: "hello" }))], Engine.ignore({})),
+					CommandView.view({ label: "Send greeting", port: Sockets.ports.send, argument: Engine.const({ connection: "primary", data: "hello" }) }),
 					Engine.when(
 						v.map(|s| s.following),
 						|| Html.div(

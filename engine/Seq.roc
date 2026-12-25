@@ -30,7 +30,11 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		var $chunks = List.with_capacity(total // fill + 1)
 		var $start = 0
 		while $start < total {
-			$chunks = $chunks.append(List.with_capacity(limit.min(total) + 1).concat(entries.sublist({ start: $start, len: fill })))
+			part = entries.sublist({ start: $start, len: fill })
+			# TODO compiler(https://github.com/roc-lang/roc/issues/13607): use
+			# `List.with_capacity(limit.min(total) + 1).concat(part)` once Roc
+			# preserves capacity through `concat` (design.md, compiler limitations).
+			$chunks = $chunks.append(part.reserve(limit.min(total) + 1 - part.len()))
 			$start = $start + fill
 		}
 		{ chunks: $chunks, count: total, limit }
@@ -78,7 +82,8 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 			next_chunks =
 				if grown.len() > limit {
 					half = grown.len() // 2
-					right = List.with_capacity(limit + 1).concat(grown.sublist({ start: half, len: grown.len() - half }))
+					# TODO compiler(https://github.com/roc-lang/roc/issues/13607): see `from_sorted`.
+					right = grown.sublist({ start: half, len: grown.len() - half }).reserve(limit + 1 - (grown.len() - half))
 					left = grown.take_first(half)
 					match list.set(at_chunk, left) {
 						Ok(placed) =>
@@ -173,6 +178,117 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		$out
 	}
 
+	## The keys at each of `windows`, in the order asked, each clamped as
+	## `slice` clamps. Windows that start in ascending order share one pass
+	## over the chunk sizes; one that starts before the chunk the pass has
+	## reached begins it again. `passed` counts the chunks the passes
+	## visited, for tests: the cost is those and the keys returned, never a
+	## search, a comparison or an entry outside the windows.
+	keys_at : Seq(k, s), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	keys_at = |seq, windows| {
+		chunks = seq.chunks
+		Seq.read_windows({ count: seq.count, chunk: |at| chunks.get(at) ?? crash "internal: Seq.keys_at: chunk index", key: |entry| entry.key }, windows)
+	}
+
+	## The one reading of windows from a sequence held as chunks: `chunk` is
+	## the chunk at a position of the sequence's order, none of them empty,
+	## and `count` the entries they hold. `PosSeq.keys_at` reads with it too.
+	read_windows : { count : U64, chunk : (U64 -> List(e)), key : (e -> k) }, List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	read_windows = |{ count: total, chunk, key }, windows| {
+		var $out = List.with_capacity(windows.len())
+		var $at = 0
+		var $before = 0
+		var $passed = 0
+		for { start, count } in windows {
+			if start < $before {
+				$at = 0
+				$before = 0
+			}
+			want = count.min(total - start.min(total))
+			var $keys = List.with_capacity(want)
+			while $keys.len() < want {
+				current = chunk($at)
+				size = current.len()
+				$passed = $passed + 1
+				next = start + $keys.len()
+				if $before + size > next {
+					from = next - $before
+					end = from + (want - $keys.len()).min(size - from)
+					var $i = from
+					while $i < end {
+						$keys = $keys.append(key(current.get($i) ?? crash "internal: Seq.read_windows: entry index"))
+						$i = $i + 1
+					}
+				}
+				# A window that ends inside a chunk leaves the pass there for
+				# the next one.
+				if $keys.len() < want {
+					$at = $at + 1
+					$before = $before + size
+				}
+			}
+			$out = $out.append($keys)
+		}
+		{ keys: $out, passed: $passed }
+	}
+
+	## Whether two sequences hold the same keys in the same order, however
+	## each is cut into chunks. Costs a pass over the keys up to the first
+	## that differs, and nothing when the lengths do.
+	same_keys : Seq(k, s), Seq(k, s) -> Bool where [k.is_eq : k, k -> Bool]
+	same_keys = |a, b| {
+		left = a.chunks
+		right = b.chunks
+		Seq.same_order(
+			{ count: a.count, chunk: |at| left.get(at) ?? crash "internal: Seq.same_keys: chunk index", key: |entry| entry.key },
+			{ count: b.count, chunk: |at| right.get(at) ?? crash "internal: Seq.same_keys: chunk index", key: |entry| entry.key },
+		)
+	}
+
+	## The one comparison of two sequences held as chunks, each given as
+	## `read_windows` takes one. `PosSeq.same_keys` compares with it too.
+	same_order : { count : U64, chunk : (U64 -> List(e)), key : (e -> k) }, { count : U64, chunk : (U64 -> List(e)), key : (e -> k) } -> Bool
+		where [k.is_eq : k, k -> Bool]
+	same_order = |a, b|
+		if a.count != b.count {
+			False
+		} else {
+			key_a = a.key
+			key_b = b.key
+			chunk_a = a.chunk
+			chunk_b = b.chunk
+			var $same = True
+			var $passed = 0
+			var $at_a = 0
+			var $at_b = 0
+			var $from_a = 0
+			var $from_b = 0
+			while $same and $passed < a.count {
+				left = chunk_a($at_a)
+				right = chunk_b($at_b)
+				both = (left.len() - $from_a).min(right.len() - $from_b)
+				var $i = 0
+				while $same and $i < both {
+					x = left.get($from_a + $i) ?? crash "internal: Seq.same_order: entry index"
+					y = right.get($from_b + $i) ?? crash "internal: Seq.same_order: entry index"
+					$same = key_a(x) == key_b(y)
+					$i = $i + 1
+				}
+				$passed = $passed + both
+				$from_a = $from_a + both
+				$from_b = $from_b + both
+				if $from_a == left.len() {
+					$at_a = $at_a + 1
+					$from_a = 0
+				}
+				if $from_b == right.len() {
+					$at_b = $at_b + 1
+					$from_b = 0
+				}
+			}
+			$same
+		}
+
 	## The entries just before and just after the entry at `place` (`sort` and
 	## `serial`), which must be held. Costs the two binary searches of a lookup.
 	neighbours : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> { before : Try({ sort : s, serial : U64, key : k }, [First]), after : Try({ sort : s, serial : U64, key : k }, [Last]) }
@@ -207,9 +323,53 @@ Seq(k, s) :: { chunks : List(List({ sort : s, serial : U64, key : k })), count :
 		{ before, after }
 	}
 
+	## The position of the entry at `place`, counting from 0, if it is held.
+	## Costs the two binary searches of a lookup and one step for each chunk
+	## before.
+	index_of : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> Try(U64, [Missing])
+	index_of = |seq, place, compare| {
+		if seq.chunks.is_empty() {
+			return Err(Missing)
+		}
+		at_chunk = chunk_for(seq.chunks, place, compare)
+		match seq.chunks.get(at_chunk) {
+			Err(_) => Err(Missing)
+			Ok(chunk) => {
+				at = lower_bound(chunk, place, compare)
+				match chunk.get(at) {
+					Ok({ sort, serial, .. }) if compare_place({ sort, serial }, place, compare) == Same => {
+						var $before = 0.U64
+						var $i = 0.U64
+						while $i < at_chunk {
+							$before = $before + (seq.chunks.get($i) ?? crash "internal: Seq.index_of: chunk index").len()
+							$i = $i + 1
+						}
+						Ok($before + at)
+					}
+					_ => Err(Missing)
+				}
+			}
+		}
+	}
+
 	## Every entry in order, for tests.
 	to_list : Seq(k, s) -> List({ sort : s, serial : U64, key : k })
 	to_list = |seq| seq.chunks.fold([], |acc, chunk| acc.concat(chunk))
+}
+
+## `index_of` returns `Err(Missing)` on an empty sequence and when a serial
+## matches under a different sort value.
+expect {
+	compare = |a, b| if (a < b) Before else if (a > b) After else Same
+	empty : Seq(Str, U64)
+	empty = Seq.empty(4)
+	seq = Seq.from_sorted([{ sort: 10.U64, serial: 1.U64, key: "a" }, { sort: 20.U64, serial: 2.U64, key: "b" }], 4)
+	actual = {
+		on_empty: empty.index_of({ sort: 10, serial: 1 }, compare),
+		exact: seq.index_of({ sort: 10, serial: 1 }, compare),
+		wrong_sort: seq.index_of({ sort: 5, serial: 1 }, compare),
+	}
+	actual == { on_empty: Err(Missing), exact: Ok(0), wrong_sort: Err(Missing) }
 }
 
 ## Compare two entry places by sort value, breaking ties by entry serial.
@@ -390,4 +550,30 @@ expect {
 	seq.slice({ start: 0, count: U64.highest }).map(|e| e.key) == upto(0, 50)
 		and seq.slice({ start: 47, count: U64.highest }).map(|e| e.key) == [47, 48, 49]
 		and seq.slice({ start: U64.highest, count: U64.highest }).is_empty()
+}
+
+## Windows are read in the order asked, across chunks, clamped at the end,
+## equal to a slice each: ascending ones in one pass over the chunks, and one
+## that starts earlier by beginning again.
+expect {
+	seq = Seq.from_sorted(upto(0, 50).map(|i| { sort: i, serial: i, key: i }), 8)
+	windows = [{ start: 4, count: 10 }, { start: 14, count: 0 }, { start: 15, count: 2 }, { start: 47, count: U64.highest }, { start: 60, count: 3 }, { start: 5, count: 1 }]
+	read = seq.keys_at(windows)
+	read.keys == windows.map(|window| seq.slice(window).map(|e| e.key))
+		and read.keys == [upto(4, 14), [], [15, 16], [47, 48, 49], [], [5]]
+		and seq.keys_at([{ start: 1, count: 1 }, { start: 3, count: 1 }, { start: 49, count: 1 }]).passed == seq.chunk_count() + 2
+}
+
+## The same keys in the same order are found alike however they are cut into
+## chunks and whatever they sort by; one key out of place, one more and one
+## fewer are not.
+expect {
+	of = |keys, limit| Seq.from_sorted(keys.map(|key| { sort: key + limit, serial: key, key }), limit)
+	keys = upto(0, 50)
+	swapped = keys.swap(48, 49) ?? []
+	of(keys, 8).same_keys(of(keys, 13))
+		and of([], 8).same_keys(of([], 13))
+		and !of(keys, 8).same_keys(of(swapped, 8))
+		and !of(keys, 8).same_keys(of(upto(0, 51), 8))
+		and !of(keys, 8).same_keys(of(upto(0, 49), 8))
 }

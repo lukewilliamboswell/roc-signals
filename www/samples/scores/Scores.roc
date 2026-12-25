@@ -48,6 +48,19 @@ Scores := [League].{
 	)
 
 	## The store's cells.
+	cells : {
+		league : {
+			players : Engine.Cell(_, Table(U64, Player)),
+			next : Engine.Cell(_, U64),
+			reset : Engine.Write(_),
+		},
+		listing : Engine.Cell(_, Listing),
+		window : Engine.Cell(_, { start : U64, count : U64 }),
+		scroll_window : Engine.Cell(_, { start : U64, count : U64 }),
+		scrolled : Engine.Cell(_, Bool),
+		picking : Engine.Cell(_, Bool),
+		picked : Engine.Cell(_, Table(U64, {})),
+	}
 	cells = Scores.store.cells()
 	# endregion table
 
@@ -76,10 +89,9 @@ Scores := [League].{
 		Html.ul(
 			[Engine.test_id("board")],
 			[
-				Engine.table_view_counted(
+				Engine.table_view(
 					Scores.cells.league.players,
-					{ query: Scores.cells.listing.signal(), plan: Scores.plan, window: Scores.cells.window.signal() },
-					"data-count",
+					{ query: Scores.cells.listing.signal(), plan: Scores.plan, window: Scores.cells.window.signal(), count: Counted("data-count") },
 					|key, player| Scores.row(key, player),
 				),
 			],

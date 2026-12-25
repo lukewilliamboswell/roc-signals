@@ -5,9 +5,9 @@ import pf.Html
 import pf.Web
 
 ## The declaration and request contracts of the platform, one case per
-## first page, chosen by the path the instance boots at: `/document-bound`
+## first page, chosen by the path the instance boots at: `/document-many`
 ## mounts only that case's view, so a spec (`(setup (initial-location
-## "/document-bound"))`) or a page at that path checks exactly one contract,
+## "/document-many"))`) or a page at that path checks exactly one contract,
 ## and every case runs through the one native runner and the one Wasm
 ## build. `Checks.key_contracts!` holds each case's expected rule; the root
 ## path mounts a page that breaks none. Each view is the whole program of
@@ -25,7 +25,7 @@ Tag := [App]
 ## `/raw-controlled-attributes`, raw attributes that must stay ordinary.
 case : Str -> Engine.Elem(Engine.StoreRoot(_))
 case = |path| match path {
-	"/document-bound" => Engine.state(0.I64, |count| Engine.element("div", [], List.repeat({}, 33).map(|_| Engine.element("span", [Engine.on_document_key({ keymap: Engine.const(Engine.Keymap.every) }, count.update(|n| n + 1))], []))))
+	"/document-many" => Engine.state(0.I64, |count| Engine.element("div", [], List.repeat({}, 100).map(|_| Engine.element("span", [Engine.on_document_key({ keymap: Engine.const(Engine.Keymap.every) }, count.update(|n| n + 1))], []))))
 	"/apply-noncontrol" => Engine.element("div", [Engine.ref("bad")], [Engine.watch(Engine.const({}), |_| [Engine.command(ApplyValue("bad"))], Engine.ignore({}))])
 	"/apply-without-value" => Engine.element("input", [Engine.ref("bad")], [Engine.watch(Engine.const({}), |_| [Engine.command(ApplyValue("bad"))], Engine.ignore({}))])
 	"/dialog-open" => Html.dialog("Controlled", { open: Engine.const(False), on_close: Engine.does([]) }, [Engine.attr("open", "")], [])

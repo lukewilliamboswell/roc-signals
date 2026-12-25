@@ -23,6 +23,13 @@ import harness.EngineTurn
 ## one item's value (the key list unchanged), swap two items, remove one,
 ## or reverse the list.
 ##
+## `Part` is the turn of a list that draws a part of a page of L rows: the
+## page is a cell that holds its keyed rows, and the click moves the part by
+## one row and makes it four longer. Its keys were checked when the page
+## came, so its budget is the rows of the part alone: the same work,
+## commands and bytes at every L. `Kept` is the same turn of a list that also
+## draws one row from outside the part, as it does while that row is edited.
+##
 ## The property measures the turn at L and 4L: the exact rows created,
 ## removed, reused, updated and moved, scopes created and disposed, and
 ## signal reads (`EngineTurn.gate_work!`), the same at both sizes except
@@ -34,10 +41,11 @@ import harness.EngineTurn
 ## that grows with them, and the cell's list and the columns are written
 ## in place. The reverse's bytes stay below five times (linear: its moves
 ## and the plan's steps). The workloads fit its
-## retired instructions over L from 1,536 to 24,576 against `Linear` (the
+## retired instructions over L from 1,536 to 6,144 against `Linear` (the
 ## comparison), and the reverse against `NLogN`, the bound of the plan's
-## longest increasing run, though its swapped ends are linear.
-Op : [Append, Change, Swap, Remove, Reverse]
+## longest increasing run, though its swapped ends are linear, and the part
+## against `Constant`.
+Op : [Append, Change, Swap, Remove, Reverse, Part, Kept]
 
 Input : { op : Op, rows : U64 }
 
@@ -45,8 +53,9 @@ Item : { id : U64, value : U64 }
 
 EachRoom := [EachRoom]
 
-## `unread` is never read: a store's record builder takes two fields.
-store = Engine.store(EachRoom.EachRoom, { items: Engine.cell([]), unread: Engine.cell({}) }.Engine.Cells)
+## `items` is the list that the page's own turns change. `page` and `part`
+## are the page of `Part` and `Kept` and the part of it that is drawn.
+store = Engine.store(EachRoom.EachRoom, { items: Engine.cell([]), page: Engine.cell(Engine.Rows.by_position([])), part: Engine.cell({ start: 10, count: 20 }) }.Engine.Cells)
 
 cells = store.cells()
 
@@ -58,9 +67,10 @@ items = |n| (0.U64).until(n).fold(List.with_capacity(n), |acc, id| acc.append({ 
 key : Item -> Str
 key = |item| (1000000 + item.id).to_str()
 
-## The one write of the measured turn. After the warm-up the list holds
-## ids 0 to n but 5; the append puts id 5 back at its end.
-write : Op -> (List(Item) -> List(Item))
+## The write of the measured turn of a page that draws its whole list. After
+## the warm-up the list holds ids 0 to n but 5; the append puts id 5 back at
+## its end.
+write : [Append, Change, Swap, Remove, Reverse] -> (List(Item) -> List(Item))
 write = |op| match op {
 	Append => |l| l.append({ id: 5, value: 5 })
 	Change => |l| match l.get(5) {
@@ -95,36 +105,61 @@ reverse = |list| {
 	$l
 }
 
-button = |id, f| Engine.element("button", [Engine.test_id(id), Engine.on("click", Engine.does([cells.items.update(f)]))], [])
+button = |id, change| Engine.element("button", [Engine.test_id(id), Engine.on("click", Engine.does([change]))], [])
+
+rows_of = |rows| Engine.element("ul", [], [Engine.each(rows, |row| Engine.element("li", [], [Engine.text_s(row.field(|item| (1000000 + item.value).to_str()))]))])
 
 program : Input -> Engine.Program(_)
-program = |{ op, rows: n }| Engine.program_store(
+program = |{ op, rows: n }| match op {
+	Part => parted(n, |page, part| page.slice(part))
+	Kept => parted(n, |page, part| page.slice(part).union(page.slice({ start: 0, count: 1 })))
+	Append => whole(Append, n)
+	Change => whole(Change, n)
+	Swap => whole(Swap, n)
+	Remove => whole(Remove, n)
+	Reverse => whole(Reverse, n)
+}
+
+## The page of `n` rows that a list draws `drawn` of.
+parted = |n, drawn| Engine.program_store(
+	{},
+	|| store.with_initial(cells.page, Engine.Rows.distinct(items(n), key)),
+	|| Engine.element(
+		"div",
+		[],
+		[
+			button("turn", cells.part.update(|{ start, count }| { start: start + 1, count: count + 4 })),
+			rows_of(cells.page.signal().map2(cells.part.signal(), drawn)),
+		],
+	),
+)
+
+## The page that draws its whole list.
+whole = |op, n| Engine.program_store(
 	{},
 	|| store.with_initial(cells.items, items(n)),
 	|| Engine.element(
 		"div",
 		[],
 		[
-			button("grow", |l| l.append({ id: n, value: n })),
-			button("warm", |l| l.drop_at(5)),
-			button("turn", write(op)),
-			Engine.element(
-				"ul",
-				[],
-				[
-					Engine.each(
-						cells.items.signal().map(|list| Engine.Rows.distinct(list, key)),
-						|row| Engine.element("li", [], [Engine.text_s(row.field(|item| (1000000 + item.value).to_str()))]),
-					),
-				],
-			),
+			button("grow", cells.items.update(|l| l.append({ id: n, value: n }))),
+			button("warm", cells.items.update(|l| l.drop_at(5))),
+			button("turn", cells.items.update(write(op))),
+			rows_of(cells.items.signal().map(|list| Engine.Rows.distinct(list, key))),
 		],
 	),
 )
 
 ## A page of `n` items after the warm-up turns, aimed at the measured turn.
 mounted : Op -> (U64 -> EngineTurn.Mounted(_))
-mounted = |op| |n| EngineTurn.mount(program({ op, rows: n }), { before: if (op == Reverse) ["grow", "warm", "turn"] else ["grow", "warm"], aimed: "turn" })
+mounted = |op| |n| {
+	before = match op {
+		Reverse => ["grow", "warm", "turn"]
+		Part | Kept => ["turn"]
+		_ => ["grow", "warm"]
+	}
+	EngineTurn.mount(program({ op, rows: n }), { before, aimed: "turn" })
+}
 
 ## The work the turn does on a page mounted with `n` items, whose list
 ## holds `n` again when the turn starts. Every turn reads the list once.
@@ -142,6 +177,11 @@ work = |op| |n| {
 		Remove => { ..none, rows_removed: 1, rows_reused: rows - 1, scopes_disposed: 1 }
 		# Swapped ends to the middle: two moves a pair, and `rows` is even.
 		Reverse => { ..none, rows_moved: rows }
+		# The part goes from 24 rows to 28, one row further: its first row
+		# leaves, five come, and 23 stay as they are.
+		Part => { ..none, rows_created: 5, rows_removed: 1, rows_reused: 23, scopes_created: 5, scopes_disposed: 1, evals: 6 }
+		# The row from outside the part stays last, and stays as it is.
+		Kept => { ..none, rows_created: 5, rows_removed: 1, rows_reused: 24, scopes_created: 5, scopes_disposed: 1, evals: 6 }
 	}
 }
 
@@ -152,6 +192,8 @@ name_of = |op| match op {
 	Swap => "swap"
 	Remove => "remove"
 	Reverse => "reverse"
+	Part => "part"
+	Kept => "kept"
 }
 
 test! : Input => Fuzz.Outcome
@@ -159,14 +201,14 @@ test! = |{ op, rows: n }| EngineTurn.gate_work!({
 	name: "each-turn-scaling ${name_of(op)}",
 	n,
 	setup: mounted(op),
-	bytes: Below(5),
+	bytes: if (op == Part or op == Kept) Flat(64) else Below(5),
 	retains: Flat(64),
 	commands: if (op == Reverse) Any else Same,
 	work: work(op),
 })
 
 ops : List(Op)
-ops = [Append, Change, Swap, Remove, Reverse]
+ops = [Append, Change, Swap, Remove, Reverse, Part, Kept]
 
 fuzz_target = Fuzz.target_with!({
 	name: "each-turn-scaling",
@@ -174,12 +216,14 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 5 {
+			|byte| match byte % 7 {
 				0 => Append
 				1 => Change
 				2 => Swap
 				3 => Remove
-				_ => Reverse
+				4 => Reverse
+				5 => Part
+				_ => Kept
 			},
 		),
 		rows: Fuzz.map(Fuzz.u64_in(1, 8), |k| 768 * k),
@@ -190,9 +234,16 @@ fuzz_target = Fuzz.target_with!({
 
 ## One `bench` workload per list change: one turn on a page of L rows over
 ## `EngineTurn.sizes`, its instructions at most linear in L (the reverse at
-## most n log n).
+## most n log n, and a part of the page constant).
 bench_workloads : List(Target)
-bench_workloads = ops.map(|op| EngineTurn.workload({ name: "each-turn ${name_of(op)}", cases: EngineTurn.sizes, setup: mounted(op), max_growth: if (op == Reverse) NLogN else Linear }))
+bench_workloads = ops.map(|op| EngineTurn.workload({ name: "each-turn ${name_of(op)}", cases: EngineTurn.sizes, setup: mounted(op), max_growth: growth_of(op) }))
+
+growth_of : Op -> Target.Growth
+growth_of = |op| match op {
+	Reverse => NLogN
+	Part | Kept => Constant
+	_ => Linear
+}
 
 ## The same property, model and saved inputs used by the standalone app and
 ## suite, and the workloads `fuzz/suites/EngineBench.roc` runs.

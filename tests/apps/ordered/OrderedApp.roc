@@ -3,7 +3,8 @@ import pf.Html
 
 ## A list of 1,000 tasks ordered by hand: an ordered table cell drawn
 ## through a filtered, counted ordered view with a window of ten, whose
-## rows read the picked keys (a table cell) as a selection.
+## rows read the picked keys (a table cell) as a selection. A box in the list
+## asks the view for the keys at positions of its whole order.
 OrderedApp := [Ordered].{
 
 	## One task: its title and whether it is done.
@@ -44,6 +45,7 @@ OrderedApp := [Ordered].{
 			picked: Engine.table(Table.empty({})),
 			filter: Engine.cell(All),
 			window: Engine.cell({ start: 0.U64, count: 10.U64 }),
+			asked: Engine.cell("Nothing asked"),
 		}.Engine.Cells,
 	)
 
@@ -69,6 +71,29 @@ OrderedApp := [Ordered].{
 	undone = |table| match table.inverse() {
 		Ok(writes) => [OrderedApp.cells.tasks.update(|held| held.apply(writes))]
 		Err(Rewritten) => []
+	}
+
+	## What the box asks: the order's revision, then the start and the count
+	## of each range. Anything else names no order, so it is refused as one
+	## that has changed.
+	asked_ranges : Str -> Engine.AskedRanges({})
+	asked_ranges = |text| {
+		nothing = { order: U64.highest, windows: [] }
+		numbers = text.split_on(" ").map(U64.from_str)
+		if numbers.len() % 2 == 0 or numbers.any(|number| number.is_err()) {
+			nothing
+		} else {
+			at = |index| (numbers.get(index) ?? Ok(0)) ?? 0
+			windows = OrderedApp.keys(0, numbers.len() // 2).map(|range| { tag: {}, window: { start: at(2 * range + 1), count: at(2 * range + 2) } })
+			{ order: at(0), windows }
+		}
+	}
+
+	## What the page says of an answer.
+	told : Try(List(Engine.RangeKeys({}, U64)), [OrderChanged]) -> Str
+	told = |found| match found {
+		Err(OrderChanged) => "Another order"
+		Ok(ranges) => "Tasks ${Str.join_with(ranges.map(|range| Str.join_with(range.keys.map(|key| key.to_str()), " ")), ", ")}"
 	}
 
 	## One drawn row: its title, whether it is picked, and a button that
@@ -116,13 +141,27 @@ OrderedApp := [Ordered].{
 			"ordered",
 			[
 				OrderedApp.toolbar({}),
+				Html.p_s(OrderedApp.cells.asked.signal(), [Engine.test_id("asked")]),
 				Html.ul(
 					[Engine.test_id("rows")],
 					[
-						Engine.ordered_view_where_counted(
+						Engine.element("input", [Html.aria_label("Ask")], []),
+						Engine.ordered_view_where(
 							OrderedApp.cells.tasks,
-							{ query: OrderedApp.cells.filter.signal(), keep: OrderedApp.shows, window: OrderedApp.cells.window.signal() },
-							"data-count",
+							{
+								query: OrderedApp.cells.filter.signal(),
+								keep: OrderedApp.shows,
+								window: OrderedApp.cells.window.signal(),
+								count: Counted("data-count"),
+								ranges: Ranged(
+									Engine.view_ranges({
+										event: "input",
+										order: "data-order",
+										read: OrderedApp.asked_ranges,
+										on_keys: Engine.handle(|found| [OrderedApp.cells.asked.set(OrderedApp.told(found))]),
+									}),
+								),
+							},
 							|key, task| OrderedApp.row(key, task.signal(), picked.select()),
 						),
 					],

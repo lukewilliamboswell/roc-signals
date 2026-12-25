@@ -10,13 +10,12 @@
 #     blueprint tasks                      # list every task
 #     blueprint update                     # refresh Blueprint.lock
 #
-# Every pinned tool is a fetched release, so no environment starts Nix. Two
-# Roc compilers have two jobs (roc-automation's model): `roc-stable`, the
-# numbered Roc release pinned below, runs the scripts and checks each release
-# before it is published; `roc`, the latest Roc nightly, checks, builds and
-# tests the platform, the examples and the tests. `roc` is never pinned: CI
-# installs it with roc-lang/setup-roc, and a contributor installs the current
-# nightly as `roc`, so the environments expect it on PATH.
+# Every pinned tool is a fetched release, so no environment starts Nix. The
+# numbered Roc release pinned below has two names. `roc-stable` runs the
+# scripts and checks each release before it is published. `roc` checks, builds
+# and tests the platform, the examples and the tests: CI installs the same
+# release under that name (`.github/actions/setup-roc` reads it here), and a
+# contributor does too, so the environments expect it on PATH.
 app [config] { pf: platform "https://github.com/lukewilliamboswell/roc-blueprint/releases/download/0.15.0-rc.1/FwWWY6PczB7QsUoWKgaLTuBGGajLjfA4MhaLD36sJxrN.tar.zst" }
 
 import pf.Config
@@ -39,17 +38,18 @@ roc_docs_program = Fetch("roc-docs", Recipes.file("https://github.com/lukewillia
 # `roc_stable` below downloads: every script's `roc` header field names this
 # release, and `check` fails until they match. The release workflow also
 # checks the release it builds with it (`release-candidate`), and `check`
-# runs the same check on its release dry run. Nothing else is pinned to it.
+# runs the same check on its release dry run. CI installs the same release as
+# `roc` (`.github/actions/setup-roc`).
 roc_stable_program = Fetch("roc-stable", roc_stable)
 
 # RocPackages includes transitive bundles. The Blueprint configuration's own
 # dependencies are resolved before any environment and share the same cache.
 roc_packages = [
-	"https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+	"https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
 	"https://github.com/roc-lang/http/releases/download/1.0.0/6ZUwqYhCS8PU9Mo6MF7oV82ET2o7KYb57CLKDq4cq4sS.tar.zst",
-	"https://github.com/lukewilliamboswell/roc-parser/releases/download/6.0.0-rc.5/822J9njyNR1vgyX1KG4ck496dBx3AnLfvn2zHXn15Ksw.tar.zst",
+	"https://github.com/lukewilliamboswell/roc-parser/releases/download/8.0.0/QPjv6NUUjYwRwr35Xfj1pjfTLRMre7ZnWq2zyQpxs7M.tar.zst",
 	"https://github.com/roc-lang/unicode/releases/download/4.3.3/AJfFMmhvmbgn7THAF1E1sofC3dZaVWPFmVV7GH8Bc7k7.tar.zst",
-	"https://github.com/lukewilliamboswell/roc-cbor/releases/download/0.6.3/J3xX4n61WoMZKK3tdWTnZBdKaVbi8SvXvmtC5i3qDAER.tar.zst",
+	"https://github.com/lukewilliamboswell/roc-cbor/releases/download/0.6.4-rc.1/32L5k5DXadhmQePQrTHxBbc2hnjPCMgB8mHp7xEDvcX.tar.zst",
 	"https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
 	"https://github.com/lukewilliamboswell/plume/releases/download/0.6.0/CQJyEgus7V9Wsoh8JHi5mbHXubm7woVbqFhCYLrd8sch.tar.zst",
 	"https://github.com/lukewilliamboswell/rocsat/releases/download/0.0.2/3vAUWAXKSUvBxELd63BG4FjmGjgrJoHscu2GVFQTHhu.tar.zst",
@@ -117,6 +117,7 @@ config = [
 	# sizes, and the js-framework-benchmark's per-operation counts, local only.
 	Task("runtime-scaling", [Use("engine"), Run(["scripts/runtime_scaling.roc"])]),
 	# A fuzz campaign, local only: `blueprint run fuzz -- --time 600 [TARGET...]`.
+	# `-- --walks 300 TARGET` tries random sessions on development builds.
 	Task("fuzz", [Use("engine"), Run(["scripts/fuzz.roc", "--"])]),
 	# The release assets: `blueprint run release -- --version 0.3.0`.
 	Task("release", [Use("release"), Run(["scripts/release.roc", "--"])]),

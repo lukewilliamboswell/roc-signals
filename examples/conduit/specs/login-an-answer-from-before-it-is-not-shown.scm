@@ -1,0 +1,26 @@
+(test "Conduit — Login: a feed asked for before it is not shown after it"
+  (setup
+    (initial-location "/roc-signals/examples/conduit/#/")
+  )
+  (steps
+    ; The anonymous feed and the tags stay in flight while the reader signs in.
+    (expect-pending-effects 2)
+    (expect-request 1 :method "GET" :url "/api/articles?limit=20&offset=0" :headers ())
+    (click (role link :name "Sign in"))
+    (fill (label "Email") "kim@conduit.test")
+    (fill (label "Password") "secret-kim")
+    (click (role button :name "Sign in"))
+    (stub-http "login" :url "/api/users/login" :status 200 :body "{\"user\":{\"email\":\"kim@conduit.test\",\"token\":\"jwt.conduit.kim\",\"username\":\"kim\",\"bio\":\"Reader.\",\"image\":\"\"}}")
+    (run-effect 3)
+    (expect-current-location "/roc-signals/examples/conduit/#/")
+    (expect-visible (role link :name "kim"))
+    (stub-http "feed from before" :url "/api/articles?limit=20&offset=0" :status 200 :body "{\"articles\":[{\"slug\":\"keyed-lists-without-tears\",\"title\":\"Keyed lists without tears\",\"description\":\"Field notes on stable row identity.\",\"tagList\":[\"signals\",\"webdev\"],\"createdAt\":\"2026-06-01T08:00:00.000Z\",\"favorited\":false,\"favoritesCount\":2,\"author\":{\"username\":\"anna\",\"bio\":\"Signals platform notes.\",\"image\":\"https://example.test/avatars/anna.png\",\"following\":false}}],\"articlesCount\":1}")
+    (run-effect 1)
+    (expect-absent (text "Keyed lists without tears") :never-drawn)
+    (expect-visible (text "Loading articles..."))
+    (expect-request 2 :method "GET" :url "/api/articles?limit=20&offset=0" :headers (("authorization" "Token jwt.conduit.kim")))
+    (stub-http "feed of kim" :url "/api/articles?limit=20&offset=0" :status 200 :body "{\"articles\":[{\"slug\":\"keyed-lists-without-tears\",\"title\":\"Only for kim\",\"description\":\"Field notes on stable row identity.\",\"tagList\":[\"signals\",\"webdev\"],\"createdAt\":\"2026-06-01T08:00:00.000Z\",\"favorited\":false,\"favoritesCount\":2,\"author\":{\"username\":\"anna\",\"bio\":\"Signals platform notes.\",\"image\":\"https://example.test/avatars/anna.png\",\"following\":false}}],\"articlesCount\":1}")
+    (run-effect 4)
+    (expect-visible (text "Only for kim"))
+  )
+)

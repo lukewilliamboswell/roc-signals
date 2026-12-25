@@ -1367,21 +1367,30 @@ turns the answers into a layer instead of a write.
 issues a request: a request issued from a handler would have no site, so no
 owner path, reaction, scope or disposal rule, and would be a second
 mechanism. A request a click asks for (a save, an add, a write to browser
-storage) is instead *posted*: the app keeps an `Outbox(item)` in its state,
-usually in a store cell, the reducer or decision that changes the state
-posts the item in the same step, and an `on_post`
-site over the outbox issues `plan(item)` in that turn, with `watch_changes`'s
-lifecycle (nothing at mount, nothing cancelled). The outbox carries a serial
-beside its latest post, and two outboxes are equal only when their serials
-are, so posting an item equal to the last is still a change and comparing
-is O(1). Each request's issued-for value is the outbox as the site saw it,
-so its reaction is given its own post's item however many posts are in
-flight. The site sees one value per turn, so a second post to one outbox in
-one turn would replace the first unseen: the site checks that the serial
-moved by at most one since it last looked, and a larger step is a
-`contract` error naming the site. Several things sent at once are one post
-of a list. Because the outbox is ordinary state, a pure `expect` on the
-reducer or the decision sees both what changed and what is sent.
+storage) is instead *posted* to an outbox. `outbox(sender, body)` is a site
+that gives `body` an outbox, as `state` gives it a state, and an `outbox_cell` is
+one of the store, whose sender the program's start names (`Store.sending`). An
+outbox is never without what sends it: a store with an outbox that has no sender,
+or two, is a `contract` error at the start. `on_post(plan, reaction)` is the
+sender, with `watch_changes`'s lifecycle (nothing at mount, nothing cancelled for
+a later post). The posts are no value that a site compares, so one equal to the
+last is sent, and a turn may post any number of times.
+
+A turn that posts notes each post, and works on nothing else for it: an outbox
+that nobody wrote costs nothing. When the turn ends the posts are taken from
+their outboxes in the order in which they were made, whichever outbox each went
+to, and all requests of an outbox are held in one step. After the turn's own
+passes they are issued in that order. So the place on the page and the order of
+the senders have no meaning. A post of a reaction goes out at the end of the
+reaction's turn. A pure `expect` on the reducer or the decision sees both what
+changed and what is sent (`Store.posted`).
+
+An outbox of the page is disposed with its scope. A post of that turn is still sent.
+A kept request is still answered, and what its reaction posts to the outbox that has
+gone is sent as well, by the root, with the sender's reading of the values as they
+were when the scope went. What such a post asks for with the policy `Cancel` is
+skipped and counted, since it would have stopped with the scope. A store's sender is
+never disposed.
 
 An effect plan returns `List(Ask(output, error))`. Each ask pairs one request
 with the reader of its own raw result. The site retains that reader beside
@@ -1394,7 +1403,7 @@ A resource retains its reader too: receiving a result never recomputes its plan.
 
 Disposal reparents a kept request's issued-for value and reader together.
 Cancellation, supersession, terminal results and refusal drop that reader;
-progress and nonterminal subscription messages retain it. The in-flight
+progress and an answer that others follow retain it. The in-flight
 table's existing terminal/liveness decision is authoritative, carried on
 internal delivery without another table search. Progress uses the original
 issued-for value without invoking its result reader. This adds no host-held
@@ -1747,12 +1756,15 @@ are all of that kind.
 ### Ids, results and staleness
 
 - Awaited ids are instance-wide, issued in order from 1, and a refused
-  request takes the next one too. `Self` follow-up ids are a separate
-  internal space and never appear on the wire. Neither is reused; what
+  request takes the next one too. A posted request that waits for a slot has a
+  *ticket* and takes its id when it is sent, so ids go up in the order of
+  sending. Its site knows it by the ticket until its answer. `Self` follow-up
+  ids and tickets are a separate internal space. A follow-up's id never
+  appears on the wire, and a ticket does as its number in that space, from 1.
+  None is reused; what
   happens when they run out is in [Boundedness](#boundedness).
-- A result enters exactly as a DOM event does: one turn on the reserved effect
-  node `0xffffffff` with the id as handler number, firing down the owning
-  site's path, where the reaction runs with the issued-for value, followed by
+- A result enters by its request's id and becomes one turn, as a DOM event
+  does, firing down the owning site's path, where the reaction runs with the issued-for value, followed by
   the Changed pass.
 - A result whose id is not in flight — never issued, already delivered,
   cancelled, or purged — is dropped before any state is touched and counted
@@ -1793,10 +1805,34 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
 (`maxWorkers`, `maxWorkerBytes`, `maxFileBytes`, `maxOutputBytes`,
 `maxPortBytes`), which caps what any request asks for.
 
-- **In-flight cap.** The in-flight table holds at most 32 awaited requests by
-  default (configurable per program). A request beyond it is not issued: it is
-  refused, counted, and its owner receives a typed `Refused` result in a
-  follow-up turn.
+- **In-flight cap.** The in-flight table holds at most 32 subscriptions and 32
+  other awaited requests by default (one setting per program, for both). The
+  two are counted apart because a subscription can go on for good, and would
+  keep its slot from every other request. A request that is answered in parts,
+  such as one for the digests of many files, ends by itself. So it counts with the
+  others until its last part. A request beyond its cap is not
+  issued: it is refused, counted, and its owner receives a typed `Refused`
+  result in a follow-up turn. Only a request that `on_post` or `on_post_by`
+  sends waits instead (below). The first subscription that is refused at the
+  cap also sends a sentence with its site to the host's log (`NOTICE`).
+- **Posts that wait.** A post stands for something that the user did once, and
+  nothing asks for it again, so it is never refused for a full table. The plan
+  runs at the end of the turn of the post, and each of its requests without a slot joins
+  one queue for the instance, in the order they were issued. At the end of each
+  turn, after what the turn cancelled has left the table, the queue is served
+  once: requests are sent from its front while a slot is free, and the host is
+  then given each new one that still waits (`SERVICE_WAIT`). It holds them
+  until they are sent (`SERVICE_SEND`) or dropped (`SERVICE_DROP`), so each
+  request is encoded once. The engine keeps only the handles that it names, because
+  a host lets go of a file when the instance does, and lets go of them in the
+  turn that sends it. A slot is owed to those that wait: any other request is
+  admitted only while there is a slot for it and for each of them. A request
+  that waits holds its exclusive key, so a second one is answered `Busy`. A
+  subscription never waits. The queue is a dictionary by ticket whose entries
+  name the ones beside them, so joining it, being sent and being dropped are
+  each an expected O(1), and a turn that frees one slot touches one entry. At
+  most 65,536 may wait, far above what a person can cause: one more is a
+  `resource_limit` error naming the site, because only a loop posts so many.
 - **Follow-up depth.** What is bounded is a chain of follow-ups, not their
   number. A follow-up queued by an external turn (a DOM event, an effect
   result, the mount) has depth 1; one queued by a follow-up of depth d has
@@ -1808,7 +1844,8 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
 - **Follow-up breadth.** A loop in which each follow-up queues two or more
   would grow exponentially before it reached depth 64, so one host call runs
   at most 64 follow-up turns of depth 2 or more per in-flight slot, and at
-  least 4096; one more is a `resource_limit` error naming the site. The
+  least 4096 (`max_inflight` slots, though subscriptions have as many again:
+  only refusals and `Self` queue follow-ups); one more is a `resource_limit` error naming the site. The
   follow-ups of depth 1 are not counted. The external turn queued them
   itself, one for each request it issued past the in-flight bound and one
   for each `Self`, and nothing adds to them once that turn has returned, so
@@ -1871,7 +1908,10 @@ deployment allows is a mount option, named `max…Bytes` or `maxWorkers`
 ### Disposal and reparenting
 
 An admitted effect belongs to the intent that started it, not to the scope that
-rendered the control:
+rendered the control. One that waits for a slot does so just as one in flight:
+where a request in flight is cancelled below, one that waits is dropped, and
+where one in flight reparents, one that waits does, goes on waiting and is
+answered there.
 
 - **Subscriptions (port subscriptions included), intervals, timers,
   operations on files on the page (reading one into the page, a digest, an
@@ -1933,9 +1973,9 @@ inference:
   latest issuing step. Every request of that step is eligible. An empty or
   commands-only plan also replaces the eligible step; an equal value does not.
   Older results and progress still count as delivered to their site, but run
-  neither their retained typed reader nor their reaction. Subscriptions are a
-  contract error before admission, even at an in-flight bound of zero; use
-  `watch_latest` for them. A one-shot `Timer(0)` is legal.
+  neither their retained typed reader nor their reaction. Subscriptions and
+  requests that are answered in parts are a contract error before admission, even
+  at an in-flight bound of zero; use `watch_latest` for them. A one-shot `Timer(0)` is legal.
   On disposal, eligibility freezes for each admitted request. An eligible
   orphan also requires its declared signal, read from the surviving ancestor's
   passed environment, to equal its issued-for value. The check captures no
@@ -1985,7 +2025,10 @@ inference:
   as its result arrives in any order, and `all`, a `Remote` of the outputs in
   input order once no job works, or the first failure in input order. A new
   list marks every job working and `all` pending, keeping its answer, and
-  supersedes the old question's requests as `resource` does. It adds no site
+  supersedes the old question's requests as `resource` does. `working` counts
+  the jobs that have yet to answer. An answer writes its own job in place, and
+  only the last one looks at the others, so a question costs in proportion to
+  its jobs. It adds no site
   kind and no rule: each job takes an in-flight slot, a refusal is that
   job's failure, and disposal is `resource`'s. `Worker.gather` is this for a
   task's jobs; it neither windows nor retries, so a question is split into
@@ -2005,10 +2048,12 @@ according to whether it has an external effect worth preserving.
 ### Counters
 
 The engine counts `issued`, `delivered`, `stale`, `refused`, `cancelled`
-(stopped by disposal or supersession), `reparented` and `skipped`, and exposes
-the live ids. They are part of the work record (Appendix B, indices 32–39),
+(stopped by disposal or supersession), `reparented`, `skipped`, `waited`
+(posted requests that found no slot) and `dropped` (those given up before they
+were sent), and exposes the live ids and the number that waits now. They are
+part of the work record (Appendix B, indices 32–39 and 59–61),
 so both spec runners read them: specs assert the cumulative ones as the
-`effects_*` metrics; the live gauge is not a metric, and specs assert what is
+`effects_*` metrics; the two gauges are not metrics, and specs assert what is
 outstanding with `expect-pending-effects` and `expect-interval` instead. The
 effect-channel fuzz model asserts all of them exactly after every step.
 `effects_progress` separately counts delivered transfer reports (index 47),
@@ -2019,13 +2064,18 @@ The counters keep one law, true after every host call, when the follow-up
 queue is empty:
 
 - **Every request id is issued or refused.** A request either takes a slot
-  in the in-flight table, with one `SERVICE_FX`, and counts `issued`, or is refused
+  in the in-flight table, with one `SERVICE_FX` or `SERVICE_SEND`, and counts `issued`, or is refused
   without being admitted and counts `refused`: at the in-flight cap, and
   the engine-local refusals (`WorkRefused`, `PortRefused`, a crypto request
   the engine rejects before any work). A refused request takes an id but no
   slot, sends nothing and has its result queued as a follow-up. So the id
   the next request takes is `issued + refused + 1`. A `Self` follow-up
-  takes an id of the follow-up space and counts in neither.
+  takes an id of the follow-up space and counts in neither, and so does a
+  ticket.
+- **Every request that waited still waits, was dropped or was sent.** `waited =
+  waiting + dropped + sent after waiting`, where the last has no counter of its
+  own. One that is dropped was never sent, so it has no `CANCEL` and isn't
+  `cancelled`.
 - **Every issued request is live, cancelled or retired.** `issued = live +
   cancelled + retired`, where `live` is the gauge and *retired* is the
   number of results that took an id out of the table: the final result of
@@ -2060,12 +2110,14 @@ as a stated rule beside that equality, after every call, by the
 effect-channel target's nested-scope model and by `fuzz/fx-core`.
 
 Which of these a request's life decides without a site is one state
-machine, `FxCore`: the id a request takes, whether the cap admits or
-refuses it, which path a result is routed to and whether it retires its
+machine, `FxCore`: the id a request takes, whether the cap admits it, makes it
+wait or refuses it, which of those that wait is sent next, which path a result is routed to and whether it retires its
 id, what giving up an id found (a request in flight, now cancelled, or a
 queued follow-up, now dropped), an adoption, and which follow-up the drain
 runs next at what depth, or that a bound stops it. Each decision is
-returned once, so no caller recomputes it. The typed parts stay with the
+returned once, so no caller recomputes it. A property test in that module holds
+the laws of `waited` and of the next id for every short order of posting,
+answering, giving up and ending a turn. The typed parts stay with the
 sites in `Core`: the issued-for values and readers, the orphans and their
 lowering through retired layers, whether a kind is kept or scoped, the
 `SERVICE_FX` and `CANCEL` bytes, and the crash text of a bound.
@@ -2184,11 +2236,11 @@ no additional clock request and no timestamp on every turn.
 
 A displayed clock is a cell initialized from `boot.now_ms`, then written by
 an `Interval` reaction. It is as old as its last sample. A decision that
-stamps an action instead posts to an outbox whose site issues `Timer(0)`;
+stamps an action instead posts to an outbox whose sender issues `Timer(0)`;
 its reaction writes the supplied `Fired(t)` time. That sample is a task after
 the action and can be delayed further by background throttling or suspension.
-It occupies an in-flight slot; `Refused` must be handled, as the examples do
-by using their clock cell. Decisions remain pure functions of supplied data.
+A post waits for an in-flight slot when none is free, and a timer that a
+`watch` asks for is refused. Decisions remain pure functions of supplied data.
 The wall clock may move backwards; apps handle that rather than assuming a
 monotonic clock.
 
@@ -2375,17 +2427,16 @@ query objects the driver can change. `set-media` changes the app's fact,
 not the page's CSS media rules. Cross-document mounts carry these facts as
 they do connectivity and visibility.
 
-`on_post_by(box, reading, plan, reaction)` is the same effect site as
+`on_post_by(reading, plan, reaction)` is the same sender as
 `on_post`, with a declared reading sampled only when a new post issues.
-Both signals contribute declared read dependencies, so the reading has
-settled before the plan runs. Only the outbox's item is retained and used
-for post equality and issued-for identity; the reading is transient and is
-not stored for comparison. The plan's returned readers may explicitly
+The reading is a declared read dependency, so it has settled before the plan
+runs. Only the item is retained, as the value the request was issued for; the
+reading is transient and is not stored for comparison. The plan's returned readers may explicitly
 capture values from that reading; each capture lives with its own request
 and cannot be changed by a later sample. A change to the reading alone
 issues nothing, nor does mount. The plan receives `(reading, item)` and
-the reaction still receives `item`. It preserves the two-post contract and
-same-turn issuance, including browser activation. An editor posts a small
+the reaction still receives `item`. It issues in the turn of the post, so browser
+activation still holds. An editor posts a small
 revision or format marker and samples its document at issue, avoiding a
 second long-lived reference that would make later edits copy the source.
 An app that needs answer identity carries that identity in the item.
@@ -2910,8 +2961,12 @@ unhearable; browser event keys remain nonempty.
 live document declarations, the most recently mounted matching one wins.
 It hears only events reaching the document that no local handler of this
 mount dispatched. Focus may be on the body or outside the root. Disposing
-a modal restores the shell's older shortcuts. At most 32 document handlers
-are live per instance; a 33rd is a mount `contract` error naming its site.
+a modal restores the shell's older shortcuts. There is no limit on how many
+are live: a mount or a release looks up its own node, and the runtime finds
+the handlers of a key by its chord (`DocumentKeys`). A keymap that changes is
+filed again in the same batch and keeps its handler's place in the order of
+mounts. The model in `platform/Dom.roc` walks all of them instead, newest
+first, so that it checks the index by other means.
 `RELEASE node` removes its registrations before `REMOVE` or `CLEAR`.
 The independent oracle rejects a node leaving without that release.
 Poisoning, unmount and recovery remove document listeners too.
@@ -3566,11 +3621,7 @@ dropped and the next job gets a fresh one, and the page is never poisoned.
 
 **Contract errors the engine raises:** duplicate key; switch value not in its
 cases; row template not a single element; two live references with one name;
-two handlers for one event on one element; a decision whose list
-replaces a cell an earlier write of the same list wrote (named by the site
-whose handler or reaction fired, the cell's position in the store and the
-two writes' places in the list, since the record builder hands the engine
-no field names); two rows of a plan with its own `compare` that compare `Same`; a table view's row read after its key left the table in
+two handlers for one event on one element; two rows of a plan with its own `compare` that compare `Same`; a table view's row read after its key left the table in
 the same event;
 a typed timeout of `Ms(0)`, an interval of zero milliseconds, or a timer or
 interval longer than 2,147,483,647 milliseconds;
@@ -3592,9 +3643,12 @@ and a job of a task its preparation does not list; event payload not
 valid for its handler's payload kind (for text, not UTF-8); a property on an element its
 row does not allow, a property declared twice on an element, or an
 attribute with a name a property row claims on that element; a controlled
-helper with reserved attributes or a `beforetoggle` handler; a 33rd live
-document-key handler, or `ApplyValue` without a
-declared value property at its reference; boot
+helper with reserved attributes or a `beforetoggle` handler; `ApplyValue` without a
+declared value property at its reference; an `update` returning another table on a
+selectable table; `row_gestures` given a different table than its view; a gesture
+naming an old order; a counted or ranged view without a direct parent element or
+with a colliding event, `order` or `answer` writer (including a property-claimed
+attribute); boot
 bytes or an effect result that do not follow Appendix B (truncated, trailing
 bytes, unknown tag, flags other than 0 or 1, text that is not UTF-8).
 Boot faults include unknown, repeated, missing or out-of-order sections,
@@ -3654,9 +3708,10 @@ bound and a declared behaviour at the bound:
 
 | Resource | Bound | At the bound |
 |---|---|---|
-| Awaited requests in flight | 32 (per-program setting) | Typed `Refused` follow-up |
+| Awaited requests in flight | 32 subscriptions and 32 others (one per-program setting) | Typed `Refused` follow-up; a request of a post waits for a slot |
+| Posted requests that wait for a slot | 65,536; the host holds the bytes of each and its handles, as for one in flight | `resource_limit` poison naming the site |
 | An admitted request kept past its owner, with no timeout (an `Http` or port call with `Unlimited`, a kept job without one) | Its in-flight slot, until its result arrives or the instance is torn down | Nothing retires it: it holds the slot, and its orphan's snapshot, for as long as no result comes |
-| Request ids, issued and refused together | U32, from 1, never reused; `Self` follow-up ids are U32 from 2³¹ | No declared bound. From the 2³¹st request, request ids lie in the follow-up space, where a request and a `Self` follow-up can share an id and the follow-up chain's depth is misjudged; when either counter would pass 2³² − 1 its increment overflows and the instance traps (`app_crash`), with no diagnostic naming the bound |
+| Request ids, issued and refused together | U64, from 1 to 2⁵³ − 1, which a JavaScript number holds exactly, and never reused. `Self` follow-ups and the tickets of posts that wait count for themselves from 2⁶³. A host sees only the number of a ticket, from 1 | `resource_limit` poison |
 | Follow-up chain depth per host call | 64 | `contract` poison |
 | Follow-up turns of depth 1 per host call | One for each request the external turn issued past the in-flight cap, and one for each `Self` it asked for | All run |
 | Follow-up turns of depth 2 or more per host call | 64 per in-flight slot, at least 4096 | `resource_limit` poison |
@@ -4370,11 +4425,12 @@ metric: soak plateaus assert it.
 |---|---|
 | `mark-metrics` | Snapshot every counter |
 | `expect-reports-replaced n` | Waiting reports replaced in this document, read from the runner's ingress model or the runtime's manual count; separate from engine work counters |
-| `rows_created` | `INST` commands: rows created by mount, by an `each` reconciliation or by a table view's window |
+| `rows_created` | `INST` commands that create a row: rows created by mount, by an `each` reconciliation or by a table view's window |
 | `rows_removed` | Rows a reconciliation removed and rows that left a table view's window (a row disposed with its whole site is a disposed scope, not a removed row) |
 | `rows_reused` | Old rows an `each` reconciliation kept. A reconciliation whose list is equal to the old one (nothing created, removed, moved or changed) counts nothing, and a view, which compares no list, counts none |
 | `rows_updated` | Rows kept whose content was written: a row of an `each` site whose item changed, and a row a view draws before and after the turn whose row in the table was written. With `rows_created`, `rows_removed` and `rows_moved` it says exactly what a turn did to the rows a view draws |
 | `rows_moved` | `MOVE` commands |
+| `branches_filled` | `INST` commands that fill in a branch of a row from its template ([A branch in a row](engine/design.md#a-branch-in-a-row)). With `rows_created` they are all the `INST` commands |
 | `view_transitions` | Host-call batches marked for transition, regardless of browser support or deployment choice; never mount |
 | `create_element`, `bind_event` | `ELEM` and `LISTEN` commands |
 | `set_metadata` | Title writes observed in the Web adapter |
@@ -4382,11 +4438,12 @@ metric: soak plateaus assert it.
 | `set_value`, `set_checked` | Control state the engine set: `PROP` and `HPROP` for the `value` / `checked` rows, and `INST` property holes of those rows |
 | `patches_emitted` | DOM commands (opcodes 1–12 and `PROP`/`HPROP`, 21–22) |
 | `derived_calls_into_roc` | Signal reads the engine makes to propagate, one for each call of a signal's reader however many signals it combines (a `map2`, a record of signals or an interpolated text is one). At mount: each hole, a text, attribute, property or reference given as a signal, even one that reads nothing (a key handler's keymap is a property hole, read once as its element is built, though a constant keymap reads no layer); a literal is not a hole, and the authoring API makes a constant text, attribute or property one, the condition of a `when`, the value of a `switch`, the key of a `remount_on`, a placeholder's readiness, the input of a `derive` or a `resource`, the list of an `each`, the watched value of every effect site (`watch_changes` and `on_post` included, though they issue nothing then) and the value of a `guard_leave`. In a pass, each of those again where its signature meets what the pass carries, and each hole a browser echo marked; a placeholder's readiness again on its activation. A row created by a mount, a reconciliation or a view's window: each varying hole of its template once (a constant property, a handler and a nested site's anchor count none; the nested site counts its own). A kept row marked by the turn: each of its live holes that reads what marked it (the row, an outer layer or its selection), and a hole a browser echo marked. A cleanup's value when its scope is disposed. A table view: each read of its query or its window (both at mount; in a pass, each whose signature meets what the pass carries) and each row it places with the query's `keep` and `sort`, one for the pair: every row of the table at mount and for a rebuild (missed writes, a whole rewrite, changes large next to the table), one for each side of a written key it absorbs on which the row exists (two for an update, one for an insert or a removal), and every row of the table again when the query changed to an unequal value. Not counted: an `each` site's key function, key and item comparisons, the per-row value of a keyed selection, handlers, decisions and their readings (`handle_by`, `react_by`), plans, reactions, reducers, `pending` and `resolve`, a `keep_current` orphan's question, a table view's comparisons, and the settle check, whose pass runs on a copy whose counters are dropped |
+| `readers_tested` | Readers a pass went over to find those a write reaches. In a block, and in the holes of a row's template, those are all of its readers when it has 32 or fewer or a scan costs less, and otherwise the readers its index names ([The index of a block's readers](engine/design.md#the-index-of-a-blocks-readers)). When a write concerns several bits, the positions merged count as well, once each time they are gone over, so a costly merge shows. A settled row adds its nested sites when it enters them, and a site whose keyed selection changed adds the template holes it goes over to find the selections. It counts what the engine looked at, and `derived_calls_into_roc` what it then evaluated. A mount, and a site with no row to settle, add none |
 | `scopes_created` / `scopes_disposed` | Scopes mounted / disposed: `when` and `switch` branches, `remount_on` bodies, and the rows of `each` and table view sites |
 | `dirty_source_roots` | What a turn wrote: one for each cell, and one for each layer when its readers are refreshed, whether its site started the pass, joined it or was reached by the walk after it (a layer disposed before then counts none; a `resource` answer that folds to an equal value writes none, and a decision that returns no write counts nothing) |
 | `each_key_hashes` / `each_key_compares` | Keys hashed and full-key comparisons made by keyed reconciliation (lookups and inserts; a key hashed for a lookup is not hashed again to insert it, and a removal uses the stored hash) |
 | `effects_progress` | Delivered transfer reports, including those withheld by `keep_current`, excluding replacements; the request remains in flight and the final-delivery counter is unchanged |
-| `effects_issued`, `effects_delivered`, `effects_stale`, `effects_refused`, `effects_cancelled`, `effects_reparented`, `effects_skipped` | The engine's effect counters (The Effect Channel, "Counters", which states the law they keep): awaited requests issued (one `SERVICE_FX` each); results, subscription messages and follow-ups delivered to a site that holds their id (including withheld keep_current results); stale results, dropped follow-ups and unresolved reference commands; requests refused without being admitted (at the in-flight cap, and the engine-local refusals); requests cancelled (one `CANCEL` each); adoptions of an orphan by a surviving ancestor; and reparented writes skipped because their state was retired |
+| `effects_issued`, `effects_delivered`, `effects_stale`, `effects_refused`, `effects_cancelled`, `effects_reparented`, `effects_skipped`, `effects_waited`, `effects_dropped` | The engine's effect counters (The Effect Channel, "Counters", which states the law they keep): awaited requests issued (one `SERVICE_FX` or `SERVICE_SEND` each); results, subscription messages and follow-ups delivered to a site that holds their id (including withheld keep_current results); stale results, dropped follow-ups and unresolved reference commands; requests refused without being admitted (at the in-flight cap, and the engine-local refusals); requests cancelled (one `CANCEL` each); adoptions of an orphan by a surviving ancestor; reparented writes skipped because their state was retired; and posted requests that waited for a slot, and those given up while they waited |
 | `expect-updates loc n` | The located element's creation plus every later `ATTR`, `HATTR`, `SETTEXT` or `TEXT` that wrote it or a text node directly inside it, and `PROP`/`HPROP` whose row claims an attribute; natively from the oracle, in Chrome from a MutationObserver of the mirrored attributes |
 | `expect-interval ms n` | Live `INTERVAL` subscriptions with period `ms` |
 | `tick-interval ms` | Deliver `Fired(current_clock)` to every live interval with period `ms`; a step with none live fails. `tick-interval-if-active` is a no-op when none is live |
@@ -4404,8 +4461,8 @@ loads; seeding storage in the same setup is a spec error in both runners.
 
 A decision is a pure function, so a transition is tested by a top-level
 `expect` with no engine and no browser: `store.after(writes)` applies a list
-to the store's starting storage as a turn applies it, the same-cell rule
-included, and `read(cell)` reads a cell of the result. Each `after` is one
+to the store's starting storage in order, as a turn does, and
+`read(cell)` reads a cell of the result. Each `after` is one
 pure turn. Generated modifiers start a written table's record before its
 first modifier, and retain its first earlier row per key across the list.
 The turn rearms exactly its written table cells; unrelated tables keep their
@@ -4533,6 +4590,22 @@ know nothing of the platform.
   live guard reads true, and the spec, wire and port formats. Every target
   that drives the engine runs the settle check after every step. Their
   oracles, not their inputs, carry the value.
+- **Generated block readers** (`fuzz/block-readers`) read any of five cells,
+  which lie in two cell words of a read signature (words 0 and 1, separated by
+  64 unread cells; `engine/Readers.roc` tests cover the remaining words), and
+  the scope they are
+  drawn in, in a block and in the rows of a table view, where some also read
+  whether their row is the one picked. Each page is mounted twice, once with forty more readers of a cell
+  that nothing writes, so one block tests its readers and the other finds
+  them in its index. Every turn must draw the same bytes and evaluate as
+  many closures on both, after another row is picked and after a popover's
+  report is refused as well.
+- **Generated edits** (`fuzz/edited-fields`) type into fields paired with their
+  edit event: two on one cell, one on a state that comes and goes, and two in
+  each row of a table whose places are used again. The app stores, trims,
+  replaces or refuses each text. After every turn each field must show what
+  the app holds, also when a second edit was sent before the first was
+  answered.
 - **Generated structure** (`fuzz/structure`) decodes bytes into a site tree
   over every site kind, bounded in depth and size, and a session of clicks
   and timer and worker-job answers over it, so the settle check meets
@@ -4555,11 +4628,14 @@ know nothing of the platform.
   where a local state is carried exactly when its structural identity (its
   path of child positions, branches taken and row keys) is drawn before and
   after. Every state is written there, resources issue nothing and the
-  session only clicks. After every click the engine's page must show the
-  model's texts in document order, button labels included, and offer as
+  session only clicks. After every click the engine's page must hold the
+  model's elements in the same order, each with the same attributes,
+  properties, texts and events with their policies, and offer as
   many click candidates as the model has buttons. That comparison sees a
-  kept scope whose state started again, a state carried across a removal
-  and a structural reader that settled on one new value beside one old one.
+  kept scope whose state started again, a state carried across a removal,
+  a structural reader that settled on one new value beside one old one, and
+  a value that a template put into the wrong element or left old in a kept
+  row.
   Structural readers may follow two values at once, rows keep their key
   while their item changes and keys leave and come back, derived values
   include one that maps two inputs to one, and the decoder is biased toward
@@ -4574,7 +4650,11 @@ know nothing of the platform.
   reset, so a generator change that stops reaching these shapes fails
   rather than passes vacuously. One mode runs the trees and clicks of
   `trees.txt`, whose traces the turn kernel writes, through the engine, so
-  the engine meets every tree the value model is held to.
+  the engine meets every tree the value model is held to. Another puts
+  the tree into a `when` and a `switch` in every row of a list, because bytes
+  seldom do, so branches filled in from a template are held to both models.
+  An exploration grows its sessions from a seed, and the target's goals say
+  how many must fill in branches and change the branch of a kept row.
 
   In the valued modes every click is also held to a **count and shape
   model** (`fuzz/structure/Counts.roc`, which imports nothing of the
@@ -4689,24 +4769,43 @@ know nothing of the platform.
     on `Engine.Table`: the row, the changes, the count of writes, the
     start, the identity and the phase after it are the reference's, and
     a write that changes nothing counts none.
-- **Scaling gates** (`fuzz/suites/FuzzScaling.roc`) measure allocator
+- **Scaling gates** (`fuzz/suites/FuzzScaling*.roc`) measure allocator
   traffic at n and 4n: `fuzz/row-mount-scaling` mounts rows in a table
-  view (with a hole and static), an `each`, and plain children with and
-  without a handler, and runs a turn that redraws every row of a table
-  view and one that removes half its rows, and `fuzz/table-write-scaling` folds each keyed
-  operation of `Engine.Table` from outside the engine. The 4n case must
-  request less than six times the bytes, release everything it
-  allocated, and give the expected commands or rows. An ownership loss
+  view (with a hole and static), an `each`, an `each` whose rows have one,
+  two and four branches, and plain children with and without a handler, and
+  runs a turn that redraws every row of a table view, one that removes half
+  its rows and one that changes a branch in every row, `fuzz/table-write-scaling` folds each keyed
+  operation of `Engine.Table` from outside the engine, and `fuzz/table-walk-scaling` folds a
+  table and an ordered table from themselves, removing, writing and adding rows.
+  `fuzz/table-versions` keeps a table in each way that an app does, writes to it, and
+  requires the kept rows as they were. `fuzz/update-values` gives each kind of value
+  that an app keeps or receives to a function that uses it twice, and requires the right result, so
+  that the engine never takes away the holder that such a function needs ("a call that
+  gets one value twice" in the compiler limitations). In the gates that compare two
+  sizes, the 4n case must request less than six times the bytes, release everything it
+  allocated, and give the expected commands or rows. `fuzz/table-write-scaling`
+  compares each fold with a plain dictionary that gets the same keys instead, which
+  holds at any count. The fold may also allocate only for the steps in which its
+  dictionaries grow, since a write allocates nothing of its own. Its rows of numbers
+  hold this in every build. Its rows of text show the copies of a known defect in two
+  builds (`Scaling.known_defects`). An ownership loss
   that makes one quadratic has shown under one lowering and not another,
-  so `fuzz-smoke` replays them on development, shipping and both speed
-  lowerings (`Targets.lowered_suites`). `fuzz/keyed-turn-scaling` holds a
+  so `fuzz-smoke` replays them on development, size and speed builds
+  (`Targets.lowered_suites`). `fuzz/mount-cost` holds the cost
+  itself rather than its growth: the allocations and requested bytes of one
+  more element, attribute, fixed text, text that reads a value, handler, state
+  and outbox, and
+  of one more turn that writes a plain cell, stay within
+  `Scaling.mount_limits` in each build. `fuzz/row-cost` holds one more row of a
+  list, with a branch and without, and `fuzz/turn-cost` holds what the page
+  around the changed text adds to a turn, and what one more post does, in the same way. `fuzz/keyed-turn-scaling` holds a
   turn of an app-like program (a store, a table of T rows drawn through a
   table view's fixed window, a decision that writes one key) to the
   complexity budget of a keyed write: at T and 4T, the same commands, no
   more retained and at most a fixed few more bytes. Its turn is driven as
   the host drives one (`fuzz/scaling-harness`), with the instance uniquely
   held. `fuzz/ordered-write-scaling` holds 32 writes of each kind to an
-  ordered table, and `fuzz/ordered-turn-scaling` turns through an
+  ordered table, one at a time and as a list for `apply`, and `fuzz/ordered-turn-scaling` turns through an
   `ordered_view` (one key inserted, moved, removed or written; a mount; a
   scroll) and an `ordered_view_where` (one key placed; a change of query,
   linear in T), to the budget of each: the same commands at T and 4T, the
@@ -4717,25 +4816,30 @@ know nothing of the platform.
   cell and a local state (beside unrelated static siblings, table view
   rows and readers of other cells, and a cell holding a large list written
   at one element), of routing (down n nested sites and past n sibling
-  sites), of a written layer whose block holds n child sites, of a
+  sites), of two cells whose readers overlap in a block of n others, of a
+  written layer whose block holds n child sites, of one
+  written row whose template has n holes and of a cell each of n rows reads, of a
   decision of k writes and of two writes of one event (two cells; a local
   state and a cell through `also`) read together by `derive`s and texts.
   Beside the byte rules it counts the closures the turn evaluates, which
-  must be exactly the readers of what it wrote at both sizes.
+  must be exactly the readers of what it wrote at both sizes, and the
+  readers its pass goes over to find them (`readers_tested`).
   `fuzz/view-window-scaling`, `fuzz/view-query-scaling`,
   `fuzz/view-selection-scaling` and `fuzz/table-reclaim-scaling` hold
-  table-view window changes, query changes and pruning, keyed selection
+  table-view window changes, reads of keys by position, query changes and pruning, keyed selection
   changes over every row drawn, and delayed table-change reclamation to
   their budgets and exact work counts. `fuzz/effects-scaling` holds
   in-flight effect turns (admit, deliver, cancel, stale, tick, refuse,
-  reparenting disposal) and unrelated-site effect turns (including focus
+  answers that share a turn, reparenting disposal) and unrelated-site effect turns (including focus
   and document keys) to their budgets and exact effect counters;
   `fuzz/boot-scaling` holds boot row decoding, declaration encoding and
   saved storage decoding linear; `fuzz/port-json-scaling` and
   `fuzz/wire-encode-scaling` hold port JSON and wire codecs linear at n
-  and 8n items across every lowering; and `fuzz/each-turn-scaling`,
+  and 8n items across every lowering, and the second holds the allocations
+  of a plain row of one, five and ten fields to a limit; and `fuzz/each-turn-scaling`,
   `fuzz/dispose-scaling` and `fuzz/row-width-scaling` hold `each` list
-  changes (append, change one value, swap, remove, reverse), scope and
+  changes (append, change one value, swap, remove, reverse, draw another
+  part of a page, with a row from outside it and without), scope and
   row disposal (including exact zero-leak mount/dispose cycles), and wide
   static row templates to their budgets and exact work counts.
   `tests/runtime/runtime-scaling.mjs` holds the browser runtime and Wasm
@@ -4746,8 +4850,8 @@ know nothing of the platform.
   engine work counts in Chrome at two table sizes.
 - **Scaling workloads** (`fuzz/suites/EngineBench.roc`, the local
   `scaling` task, never CI) are the other half of each scaling gate:
-  roc-star `bench` workloads that sweep the same turn over sizes a factor
-  of 16 apart and fit its retired instructions against the class the
+  roc-star `bench` workloads that sweep the same turn over sizes at least
+  a factor of 4 apart and fit its retired instructions against the class the
   complexity budget states (`max_growth`), in every lowering. Bytes catch
   a copy and miss a scan that allocates nothing; instructions catch the
   scan and miss a copy, which `memcpy` makes cheaply; so a gate has both.
@@ -4755,7 +4859,8 @@ know nothing of the platform.
   slope that no class tells apart from a pass over the rows; its
   workloads declare `Linear`, and the scaling task also holds their
   growth per row, from the smallest case to the largest, to a quarter of
-  a pass over an order's keys a write, measured in the same build (a
+  a pass over an order's keys a write (a sixteenth for a gesture that only
+  finds rows by their place), measured in the same build (a
   closure costs many times more under Boxy), and to a requested byte a
   row (`Scaling.per_row_bounds`), which a pass over the rows or a copy of
   the table exceeds. A linear budget that forbids a sort (a filtered
@@ -4886,12 +4991,11 @@ part of the arrangement, not gaps a passing run closes:
 Tooling follows the roc-automation model. Only the parts that shape the
 architecture are recorded here:
 
-- **Pinned tooling, floating compiler.** `Blueprint.roc` and its lock pin the
-  scripts' numbered Roc release (`roc-stable`), Zig, Node and Chrome. The
-  platform, the examples and the tests are built with `roc`, the latest Roc nightly,
-  which floats except for exact, documented compiler regressions. Each pull
-  request runs the checks with the resolved nightly. No platform or example file names a
-  compiler or carries an absolute path.
+- **Pinned tooling and compiler.** `Blueprint.roc` and its lock pin the
+  numbered Roc release, Zig, Node and Chrome. The scripts run on that release as
+  `roc-stable`, and the platform, the examples and the tests are built with it as
+  `roc`. Each pull request runs the checks with it. No platform or example file
+  names a compiler or carries an absolute path.
 - **Roc scripts.** Automation is Roc scripts under `scripts/`; one `check`
   task runs formatting, `roc test`, every example's specs natively and in
   Chrome, every fuzz target's fixed examples, the size of the platform’s JavaScript files, and the host
@@ -4933,7 +5037,7 @@ of them is platform semantics.
 |---|---|---|
 | [roc-lang/roc#13572](https://github.com/roc-lang/roc/issues/13572) | On `nightly-2026-12-09-43f9ac8` (and `nightly-2026-12-08-e7b92d0`, `nightly-2026-12-05-6dcdf8d`, `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), the cached compiler path segfaults on some app builds and tests, including the Files app with an empty cache | Repository app builds and tests and the tool’s app builds use `--no-cache` on that exact nightly, through `cli/compiler-profiles.tsv`. All requested targets, optimizer modes, specs and expectations still run. |
 | [roc-lang/roc#13619](https://github.com/roc-lang/roc/issues/13619) | On `nightly-2026-12-09-43f9ac8` (and `nightly-2026-12-08-e7b92d0`, `nightly-2026-12-05-6dcdf8d`, `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), Boxy crashes lowering apps that pass an unqualified open tag into `Engine.store` — and on `nightly-2026-12-09-43f9ac8` intermittently crashes `boxy_lowering` on CSV Converter too: the runtime-scaling fixture, the description-preparation fixture, CSV Converter, and Log Explorer’s native spec runner (Log Explorer’s Wasm builds lower cleanly under Boxy in both `dev` and `size`, while `--opt=size --target=wasm32 --specialize=yes` segfaults in `lambda_solve`; qualifying `WriteScaling.Rows` lets `write-scaling` lower under Boxy) | The repository build profiles select `--specialize=yes` for `runtime-scaling`, `description-preparation` and `csv-converter` (`app-lowering`) and for Log Explorer’s native build only (`native-lowering`, leaving its `dev` and `size` Wasm builds on Boxy) on that nightly. Roc 0.1.0 builds them with Boxy. The write-scaling allocation guard uses `WriteScaling.Rows` and runs in Boxy development and shipping modes on `nightly-2026-12-09-43f9ac8` (where `keyed`, `small` and `cell` are flat). |
-| [roc-lang/roc#13725](https://github.com/roc-lang/roc/issues/13725) | Regression on `nightly-2026-12-09-43f9ac8` (since `nightly-2026-12-04-d94aa74`) in optimized builds (`--opt=speed`, `--opt=size`; passes under `--opt=dev` and on Roc 0.1.0 and `nightly-2026-11-30-67e986d`): pre-ARC `ScopedGvn` extends refcounted projections/borrows across calls so in-place list and table updates copy on every turn (`Dom.apply` `TemplateRows`/`ContentRows` quadratic at 8.24 GiB, `write-scaling` `keyed` copy in `--opt=size --specialize=yes`, 12 specialized `--opt=speed` engine scaling gates, and `oracle-scaling Picture` / `MarkupHtml.parse_source` quadratic at 19.8 GiB in `--opt=size` and `--opt=speed --specialize=no`) | `Dom.decode_commands` (`op == 1`) and `Dom.forget_subtree` re-read `tpl` / `ids` after the recursive call so `Dom.apply` avoids the copy (restore the single bindings once `#13725` is fixed). `cli/compiler-profiles.tsv` adds `native-fuzz speed -> size` for `nightly-2026-12-09-43f9ac8` (which `fuzz-smoke` and `Targets.lowered_replays!` honour with an explicit `SKIP`, while running all three Boxy lowerings `size`, `dev` and `speed-specialize-no`), and `Scaling.known_defects` declares `oracle-scaling Picture` in `size` and `speed-specialize-no` on `nightly-2026-12-09-43f9ac8`. Remove all three once the pinned nightly fixes `#13725`. |
+| [roc-lang/roc#13725](https://github.com/roc-lang/roc/issues/13725) | Regression on `nightly-2026-12-09-43f9ac8` (since `nightly-2026-12-04-d94aa74`) in optimized builds (`--opt=speed`, `--opt=size`; passes under `--opt=dev` and on Roc 0.1.0 and `nightly-2026-11-30-67e986d`): pre-ARC `ScopedGvn` extends refcounted projections/borrows across calls so in-place list and table updates copy on every turn (`Dom.apply` `TemplateRows`/`ContentRows` quadratic at 8.24 GiB, `write-scaling` `keyed` copy in `--opt=size --specialize=yes`, 12 specialized `--opt=speed` engine scaling gates, and `oracle-scaling Picture` / `MarkupHtml.parse_source` quadratic at 19.8 GiB in `--opt=size` and `--opt=speed --specialize=no`) | `Dom.decode_commands` (`op == 1`) and `Dom.forget_subtree` re-read `tpl` / `ids` after the recursive call so `Dom.apply` avoids the copy (restore the single bindings once `#13725` is fixed). `cli/compiler-profiles.tsv` adds `native-fuzz speed -> size` for `nightly-2026-12-09-43f9ac8` (which `fuzz-smoke` and `Targets.lowered_replays!` honour with an explicit `SKIP`, while running all three Boxy lowerings `size`, `dev` and `speed-specialize-no`). Remove both once a Roc release that the repository moves to has the fix of `#13725`. |
 | [Related Boxy stack overflow report, roc-lang/roc#12778](https://github.com/roc-lang/roc/issues/12778) | On `nightly-2026-12-09-43f9ac8` (and `nightly-2026-12-08-e7b92d0`, `nightly-2026-12-05-6dcdf8d`, `nightly-2026-12-04-d94aa74`, `nightly-2026-11-30-67e986d` and `nightly-2026-11-27-f79ae91` before it), Boxy development Wasm can exhaust V8’s call stack while encoding recursive worker answers before the payload depth bound: in Chrome on macOS arm64 the `workers` deep spec and three `deep-payload` specs see the job lost, while Linux CI's Chrome passes them | The repository selects `--specialize=yes` for development Wasm builds of the `workers` and `deep-payload` fixtures. Both suites retain their full depth and result assertions. |
 | [roc-lang/roc#13195](https://github.com/roc-lang/roc/issues/13195), still in Roc 0.1.0: development Wasm imports an unreached entry's effects | A Roc 0.1.0 `--opt=dev` Wasm build under Boxy (its default lowering) keeps every function the platform provides, so the spec runner's entry (`roc_spec_main`), which the Wasm host never calls, stays in the module with the native runner's hosted functions as imports (`env.roc_test_read_file` and the other `roc_test_*`). Removing that entry from `provides`, building with `--specialize=yes` or with `--opt=size`, or using `nightly-2026-11-30-67e986d` leaves only the `env.js_*` imports. A worker instantiates a module only with the imports the platform defines (`worker.mjs`), so every job of such a build is lost (`lost Executor` in the `files` and `workers` Chrome specs); the page's own instance stubs every import, so mounting works | Repository builds and the tool's builds substitute `--opt=size` for development Wasm on 0.1.0, through the `wasm32` row of `cli/compiler-profiles.tsv`, and print the `SKIP`; every story and contract still runs. The release's `roc-stable` check is unaffected: it mounts each archived app's development build on the page alone. Fixed upstream after 0.1.0 (`nightly-2026-11-30-67e986d` imports nothing); the row goes when `roc-stable` moves past 0.1.0. |
 | [roc-lang/roc#13620](https://github.com/roc-lang/roc/issues/13620) | On `nightly-2026-11-27-f79ae91`, checking the table fixture can crash with visibility tags inferred from initialization and later cell writes | The table fixture declares the full union when it creates its visibility cells. The fixture runs the same expectations and specs. |
@@ -4946,21 +5050,31 @@ of them is platform semantics.
 | [roc-lang/roc#12978](https://github.com/roc-lang/roc/issues/12978) | Since `nightly-2026-11-11-7679cc5`, a method's nominal defaulted props reject `{}` inside a callback stored in a record passed to a generic function | The File Effects test app gives its empty read props the explicit `Engine.ReadProps` type before constructing the callback, preserving the default read bound and every spec |
 | [roc-lang/roc#12949](https://github.com/roc-lang/roc/pull/12949) | Native links now require PIC libraries and PIE startup; roc-fuzz 0.6.0's immutable Linux inputs predate that requirement | The platform builds matching PIC musl inputs with its pinned Zig. Fuzz examples and campaigns always attempt their requested targets; compiler, linker and runtime failures fail the task. Linux needs matching PIC roc-star inputs |
 | [roc-lang/roc#12846](https://github.com/roc-lang/roc/issues/12846) | A record captured by one closure is copied on every update under `--opt=speed/size` in some call shapes | Sites return rebuilt closures from each branch; row sites rebuilt before running a handler |
-| [roc-lang/roc#13624](https://github.com/roc-lang/roc/issues/13624) | On `nightly-2026-11-27-f79ae91`, under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`), a function in another module that returns its record parameter whole on one path and takes a refcounted field of it on another keeps a borrowed signature: a whole-program build keeps per-module emission units but commits the owned field-take convention only for workers it marks exported, so the caller retains the field and every write copies it. The same source in the caller's module, or a body that takes the record apart with `match` before deciding, is linear. Every `Table.insert`, `put`, `replace`, `update` and `remove` an app folded over n keys copied every row: 99 ms at 10,000 keys and 391 ms at 20,000 under `--opt=size`; specialized builds were linear | `TableCore.keyed_write` takes the table apart with `match`, looks the key up in its parts and applies the operation's decision; each keyed operation is one call of it. Same rows, changes, versions and phases. `View.window_changes` numbers the new window's rows with a loop over the dictionary rather than a fold whose state was a record holding it, which copied it for every row of a turn that redrew every row. `View.absorb` places a turn's written keys in the ordered keys with a loop for the same reason: a fold whose state was a record holding them copied, under Boxy on `nightly-2026-11-30-67e986d`, the chunk each placement changed and the list of chunks, so a keyed `remove` or `insert` requested bytes in the table's size; the keyed-turn scaling gate holds it. The table-write scaling gate measures every operation at N and 4N keys in development, shipping and both speed lowerings. `Core`'s `add_node` and `mount_elem` take a site's block apart with `match` for a specialized relative seen under `--opt=speed` on `nightly-2026-11-30-67e986d` and Roc 0.1.0, within one module: some programs got `mount_elem`'s block borrowed, so every static node copied the block's node list and mounting n children through `Core.mount` was quadratic; the row-mount scaling gate's `CoreChildren` site holds it in every lowering. The `Dom.roc` oracle's `render_element` takes the render state it was handed apart with `match` the same way: reading the state's startup, selection and props directly made every element of a render copy the state's lists under `--opt=speed` on Roc 0.1.0, 705 MiB requested for 1,000 children; the oracle-scaling gate's `Diagnostic` and `Picture` sites hold it in every lowering. `OrderedTableCore.update` and `replace` test that the order holds the key before writing the row, as `insert_at` does, although the table's own write keeps a missing key: written straight through inside the `match` that takes the ordered table apart, an `update` of one drawn row in an engine turn requested 16 bytes per row of the table under Boxy on `nightly-2026-11-30-67e986d` (`--opt=size`, `--opt=speed --specialize=no`), filed with a standalone three-module reproducer as [roc-lang/roc#13695](https://github.com/roc-lang/roc/issues/13695); the ordered-turn scaling gate's `update-drawn` and `replace-drawn` hold it. Restore the reads once the pinned compiler keeps a parameter owned across a field read |
-| [roc-lang/roc#13087](https://github.com/roc-lang/roc/issues/13087) | Under Boxy (`--specialize=no`, the default for size builds), `Dict.remove` copies its bucket data on every removal, making a sequence of removals quadratic. Removing 20,000 and 80,000 keys from a native `--opt=size` build takes 0.3 s and 6 s with `Dict.remove`, against 0.05 s and 0.2 s with the equivalent `Dict.update`, on both Roc 0.1.0 and `nightly-2026-11-30-67e986d`. The upstream fix (roc-lang/roc#13573, merged 2026-12-01) is in neither | A table's keyed removal (`TableCore.drop_key`) and a table view site forgetting a row's slot (`Core.drop_slot`) are the equivalent `Dict.update` callback returning `Err(Missing)`, in a function of its own: on `nightly-2026-11-27-f79ae91` the same call written inline in `TableCore.keyed_write` copied the rows on every removal under `--opt=speed`. The independent DOM oracle removes row membership through the same callback. Removed keys leave the dictionary, with no tombstones, retained history or shared engine index. The original allocation-scaling guard and all inputs remain unchanged. An ordered table's order removes a key from its chunk index the same way (`PosSeq.drop_key`), and a move writes the key's new chunk id over the old one with `Dict.insert`, never removing it; 1,000 moves cost the same at 5,000, 20,000 and 80,000 rows in both `--opt=speed` and `--opt=size`; the ordered-write scaling gate holds every kind of ordered write (`insert_at` at the front, the middle and the end, `move` near and far, `remove`) to that in every lowering, from 1,536 to 98,304 rows. In an engine turn the workaround follows the whole program's ownership graph: `TableCore.drop_key` (`Dict.update`) can still copy the rows in a smaller `--opt=speed --specialize=yes` program (as in standalone `fuzz/dispose-scaling/main.roc`), whereas both `fuzz/suites/FuzzScaling.roc` and the full `fuzz/suites/EngineBench.roc` suite now remove in place on both Roc 0.1.0 and `nightly-2026-11-30-67e986d` (`FxCore.drop_live`, `FxCore.drop_waiting` and `Core.drop_shown_node` use the same `Dict.update` workaround under Boxy). Restore direct removal after the upstream fix passes those controls |
-| [roc-lang/roc#13374](https://github.com/roc-lang/roc/issues/13374) | An erased closure that rebuilds itself reads its captures borrowed, so an update of a captured list copies it, when the erased call is in tail position (a deferred call never transfers the closure) or when the closure's result holds exactly one function (the callee keeps its own closure as the destination for it). The host boxes the engine state, so every site's function is erased: a turn copied the child list of every block on the event's path, linear in the block's fan-out | `Core.call` binds the site's answer before returning it, and `Inst` has a variant, `Spare(List(Inst(ctx)))`, that is never built (`call` crashes on it as internal), so a site's answer holds more than one function. Neither half alone keeps the captures owned. Commands, turns and counters are unchanged; `Inst` grows by its tag. Remove both once the pinned compiler owns an erased callee's captures |
-| Not filed upstream: [destructure-sharing and dict-update-sharing](https://github.com/lukewilliamboswell/roc-native-macos/blob/59f1746/patches/roc-compiler/README.adoc) | In optimized builds, a record taken apart by a destructuring statement or a parameter pattern keeps its refcounted fields shared until the function returns when it has two or more of them, and `Dict.update` copies a dictionary it shares when it grows. A table's keyed write (`TableCore.write`'s `{ rows, record, .. } = table`), `Engine.inner`'s `|{ t }| t` inlined into a cell's modifier, and a modifier handed a table its lens still held each copied the table's rows, so a turn that wrote a few rows cost the table and a loop of `Table.insert` was quadratic | `TableCore.keyed_write` and `Engine.inner` take the table apart with `match`; the change record takes a key with `contains` and `insert`; the table cell's lens (`Core.table_of`) keeps the table it began unwrapped and wraps it only to call the modifier. Same changes recorded, commands and turns. Restore the statements once the pinned compiler moves the parts of a destructured value |
+| [roc-lang/roc#13624](https://github.com/roc-lang/roc/issues/13624) | On `nightly-2026-11-27-f79ae91`, under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`), a function in another module that returns its record parameter whole on one path and takes a refcounted field of it on another keeps a borrowed signature: a whole-program build keeps per-module emission units but commits the owned field-take convention only for workers it marks exported, so the caller retains the field and every write copies it. The same source in the caller's module, or a body that takes the record apart with `match` before deciding, is linear. Every `Table.insert`, `put`, `replace`, `update` and `remove` an app folded over n keys copied every row: 99 ms at 10,000 keys and 391 ms at 20,000 under `--opt=size`; specialized builds were linear | `TableCore.keyed_write` takes the table apart with `match`, looks the key up in its parts and writes them; each keyed operation is one call of it. Same rows, changes, versions and phases. `View.window_changes` numbers the new window's rows with a loop over the dictionary rather than a fold whose state was a record holding it, which copied it for every row of a turn that redrew every row. `View.absorb` places a turn's written keys in the ordered keys with a loop for the same reason: a fold whose state was a record holding them copied, under Boxy on `nightly-2026-11-30-67e986d`, the chunk each placement changed and the list of chunks, so a keyed `remove` or `insert` requested bytes in the table's size; the keyed-turn scaling gate holds it. The table-write scaling gate measures every operation at N and 4N keys in development, shipping and both speed lowerings. `Core`'s `add_node` and `mount_elem` take a site's block apart with `match` for a specialized relative seen under `--opt=speed` on `nightly-2026-11-30-67e986d` and Roc 0.1.0, within one module: some programs got `mount_elem`'s block borrowed, so every static node copied the block's node list and mounting n children through `Core.mount` was quadratic; the row-mount scaling gate's `CoreChildren` site holds it in every lowering. The `Dom.roc` oracle's `render_element` takes the render state it was handed apart with `match` the same way: reading the state's startup, selection and props directly made every element of a render copy the state's lists under `--opt=speed` on Roc 0.1.0, 705 MiB requested for 1,000 children; the oracle-scaling gate's `Diagnostic` and `Picture` sites hold it in every lowering. `OrderedTableCore.update` and `replace` test that the order holds the key before writing the row, as `insert_at` does, although the table's own write keeps a missing key: written straight through inside the `match` that takes the ordered table apart, an `update` of one drawn row in an engine turn requested 16 bytes per row of the table under Boxy on `nightly-2026-11-30-67e986d` (`--opt=size`, `--opt=speed --specialize=no`), filed with a standalone three-module reproducer as [roc-lang/roc#13695](https://github.com/roc-lang/roc/issues/13695); the ordered-turn scaling gate's `update-drawn` and `replace-drawn` hold it. Restore the reads once the pinned compiler keeps a parameter owned across a field read |
+| [roc-lang/roc#13087](https://github.com/roc-lang/roc/issues/13087) | Under Boxy (`--specialize=no`, the default for size builds), `Dict.remove` copies its bucket data on every removal, making a sequence of removals quadratic. Removing 20,000 and 80,000 keys from a native `--opt=size` build takes 0.3 s and 6 s with `Dict.remove`, against 0.05 s and 0.2 s with the equivalent `Dict.update`, on both Roc 0.1.0 and `nightly-2026-11-30-67e986d`. The upstream fix (roc-lang/roc#13573, merged 2026-12-01) is in neither | A table's keyed removal (`TableCore.drop_key`) and a table view site forgetting a row's slot (`Core.drop_slot`) are the equivalent `Dict.update` callback returning `Err(Missing)`, in a function of its own: on `nightly-2026-11-27-f79ae91` the same call written inline in the table's keyed write copied the rows on every removal under `--opt=speed`. The independent DOM oracle removes row membership through the same callback. Removed keys leave the dictionary, with no tombstones, retained history or shared engine index. The original allocation-scaling guard and all inputs remain unchanged. An ordered table's order removes a key from its chunk index the same way (`PosSeq.drop_key`), and a move writes the key's new chunk id over the old one with `Dict.insert`, never removing it; 1,000 moves cost the same at 5,000, 20,000 and 80,000 rows in both `--opt=speed` and `--opt=size`; the ordered-write scaling gate holds every kind of ordered write (`insert_at` at the front, the middle and the end, `move` near and far, `remove`) to that in every lowering, from 1,536 to 98,304 rows. In an engine turn the workaround follows the whole program's ownership graph: `TableCore.drop_key` (`Dict.update`) can still copy the rows in a smaller `--opt=speed --specialize=yes` program (as in standalone `fuzz/dispose-scaling/main.roc`), whereas the full `fuzz/suites/EngineBench.roc` suite removes in place on both Roc 0.1.0 and `nightly-2026-11-30-67e986d` (`FxCore.drop_live`, `FxCore.drop_waiting` and `Core.drop_shown_node` use the same `Dict.update` workaround under Boxy). So did the one suite of all gates that `Scaling.gates` replaced; the specialized build of `fuzz/suites/FuzzScalingViews.roc`, which has `dispose-scaling` now, is not measured on Roc 0.1.0. Restore direct removal after the upstream fix passes those controls |
+| [roc-lang/roc#13374](https://github.com/roc-lang/roc/issues/13374) | An erased closure that rebuilds itself reads its captures borrowed, so an update of a captured list copies it, when the erased call is in tail position (a deferred call never transfers the closure) or when the closure's result holds exactly one function (the callee keeps its own closure as the destination for it). The host boxes the engine state, so every site's function is erased: a turn copied the child list of every block on the event's path, linear in the block's fan-out | `Core.call` binds the site's answer before returning it, and `Inst` has a variant, `Spare(List(Inst(ctx)))`, which only keeps the place of a child that is being called, with an empty list (`call` crashes on it as internal), so a site's answer holds more than one function. Neither half alone keeps the captures owned. Commands, turns and counters are unchanged; `Inst` grows by its tag. Remove the call's binding and the list once the pinned compiler owns an erased callee's captures |
+| Not filed upstream: [destructure-sharing and dict-update-sharing](https://github.com/lukewilliamboswell/roc-native-macos/blob/59f1746/patches/roc-compiler/README.adoc) | In optimized builds, a record taken apart by a destructuring statement or a parameter pattern keeps its refcounted fields shared until the function returns when it has two or more of them, and `Dict.update` copies a dictionary it shares when it grows. A table's keyed write (`TableCore.write`'s `{ rows, record, .. } = table`), `Engine.inner`'s `|{ t }| t` inlined into a cell's modifier, and a modifier handed a table its lens still held each copied the table's rows, so a turn that wrote a few rows cost the table and a loop of `Table.insert` was quadratic | The keyed writes of `TableCore` and `Engine.inner` take the table apart with `match`; the change record takes a key with `contains` and `insert`; the table cell's lens (`Core.table_of`) keeps the table it began unwrapped and wraps it only to call the modifier. Same changes recorded, commands and turns. Restore the statements once the pinned compiler moves the parts of a destructured value |
 | Not filed upstream: [destructure-sharing](https://github.com/lukewilliamboswell/roc-native-macos/blob/59f1746/patches/roc-compiler/README.adoc) | The same behaviour at a turn: `turn` took the root's answer apart with a statement, so the root instance stayed shared through the root's pass, its block's child list was copied when the pass replaced a site in it, and a table view below it copied its columns, the size of its table, on every turn that reached it | `turn` takes the root's answer apart with a `match` and hands the parts to `fired_turn`, the rest of the turn unchanged. The two later statements that take a call's answer apart in a turn remain: their instance is called again only for a walk of local-state layers. Restore the statement once the pinned compiler moves the parts of a destructured value |
 | [roc-lang/roc#13196](https://github.com/roc-lang/roc/issues/13196) | An optimized native JSON reader carrying text, a position and a set copies the set on each insertion after reading a string, so decoding a dictionary is quadratic in its keys. It first appeared between `nightly-2026-11-15-f25da45` and `nightly-2026-11-18-a520eed`, and the issue's function-free, file-free reproduction still takes 0.35 s at 5,000 keys and 5.5 s at 20,000 in a native `--opt=size` build on Roc 0.1.0 and on `nightly-2026-11-30-67e986d`; this is separate from #13081 | `PortJson.State` is an opaque cursor over one private boxed body. Advancing it allocates a constant-sized box, preserving linear total work at a constant-factor cost on the older compiler. Its dictionary frames retain only open dictionaries' decoded names. The port-json fuzz target bounds cumulative requested bytes as well as peak memory, with large distinct-key fixed inputs; an unboxed cursor returns only after the upstream fix and those guards establish linear work |
-| [roc-lang/roc#13194](https://github.com/roc-lang/roc/issues/13194) | On `nightly-2026-11-15-f25da45`, a Wasm dictionary moved through one opaque boxed holder allocates in proportion to all entries when reinserting after removal, in both development and size builds. Native direct-loop and some optimized engine shapes do not reproduce it; the cause is not established | The placeholder ready-owner index uses a private compressed U64 radix tree: at most 64 forks per traversal, at most two traversals per edit, and only live entries retained. Restore the builtin dictionary only after the upstream fix and development/shipping Wasm scaling controls prove that removal/reinsertion no longer copies the whole pending set |
+| [roc-lang/roc#13194](https://github.com/roc-lang/roc/issues/13194) | On `nightly-2026-11-15-f25da45`, a Wasm dictionary moved through one opaque boxed holder allocates in proportion to all entries when reinserting after removal, in both development and size builds. Native direct-loop and some optimized engine shapes do not reproduce it; the cause is not established | The placeholder ready-owner index uses `IdIndex`, a private compressed U64 radix tree: at most 64 forks per traversal, at most two traversals per edit, and only live entries retained. A site keeps the requests it waits for in the same index, because the compiler copies a whole list that a generic function's closure holds when one is taken out of its middle, and because a list from which the first is taken keeps what that one held. Restore the builtin dictionary for the owners only after the upstream fix and development/shipping Wasm scaling controls prove that removal/reinsertion no longer copies the whole pending set |
 | [roc-lang/roc#12841](https://github.com/roc-lang/roc/issues/12841) | A list captured by two closures is copied on every update | One closure per site's storage |
 | [roc-lang/roc#12847](https://github.com/roc-lang/roc/issues/12847) | Calling a closure from a borrowed position emits a second copy of its body | Owned child-call loops; code size |
 | [roc-lang/roc#12848](https://github.com/roc-lang/roc/issues/12848) | Every proc gets `inlinehint`; `--opt=size` emits no `minsize` | Code size of larger apps |
 | [roc-lang/roc#12836](https://github.com/roc-lang/roc/issues/12836) | `Box.box` of a capture-free callable allocates on every call | Extra allocations per call |
 | [roc-lang/roc#13674](https://github.com/roc-lang/roc/issues/13674): a bound record field keeps its parent alive (Roc 0.1.0, `nightly-2026-11-30-67e986d`) | Binding a field of a record whose value holds a refcounted part (`props = state.props`, where the props hold a `Str`), then passing the record on and reading the binding afterwards, keeps the record alive across the call under `--opt=dev` and Boxy (`--opt=size`, `--opt=speed --specialize=no`): the callee's first write to any list of the record copies it. Binding only a scalar of the field, or last reading the binding before the record moves, is in place, as is a specialized build | `Dom.render_element` keeps only scalars of the render props (its mode, startup and scripting), taken out of the state with `match` at entry (see roc-lang/roc#13624 above); binding the props whole made every element of a render copy the state's lists under `--opt=dev`. The oracle-scaling gate's `Diagnostic` and `Picture` sites hold it in every lowering. Restore the whole-props binding once a compiler the repository uses contains the fix. |
-| Not filed: Boxy copies a sparse write of a large value (Roc 0.1.0 only) | Under Boxy, the default lowering of `--opt=dev` and `--opt=size`, Roc 0.1.0 copies the value written by a keyed write of a table (its rows), by a write of one element of a list in a store cell and by one in a local state, on every write; the same source built with `--specialize=yes` makes all three in place, in development and size builds alike, as do `nightly-2026-11-30-67e986d`'s specialized builds. The nightlies since 2026-11-27 cannot lower the fixture with Boxy at all (roc-lang/roc#13619). The reductions of roc-lang/roc#12957 and roc-lang/roc#13012, which first showed the keyed-write and local-state copies, are fixed upstream | No workaround in code. The allocation guard (`tests/runtime/write-scaling.mjs`) is told each build's lowering: a specialized build asserts all four writes in place, and a Boxy build asserts the small write and measures and prints the three copies beside this defect (see [In-place ownership](engine/design.md#in-place-ownership)). The keyed-turn scaling gate shows the same copy in a native engine turn: every keyed write retains and requests 16 bytes per row of the table under Roc 0.1.0's `--opt=size`, `--opt=dev` and `--opt=speed --specialize=no`, and is declared known there (`Scaling.known_defects`); `nightly-2026-11-30-67e986d`'s Boxy builds make all five in place. The ordered-turn scaling gate shows the same in the same builds and declares it the same way: every keyed write of an ordered table drawn by an `ordered_view` or `ordered_view_where` copies its rows (16 to 108 bytes a row of the table), a move inside one chunk copies the order's chunk list (24 bytes a chunk), and a change of a filtered view's query retains a copy of the rows; the nightly's Boxy builds make them in place. The cell-turn scaling gate shows it in more turns under the same three builds of Roc 0.1.0: a turn copies, and retains, the hole and child lists of each block on the event's path and of the root block its pass refreshes (linear in their width: unrelated readers in the root block, sibling sites beside the path, a written state's child sites) and the list a decision writes one element of, and these are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The table-view scaling gates (`view-window-scaling`, `view-query-scaling`, `view-selection-scaling`, `table-reclaim-scaling`) show the same in the same three builds of Roc 0.1.0 (copying and retaining the table rows, drawn columns or ordered keys) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The effects scaling gate (`effects-scaling` and its in-flight `admit`, `deliver`, `cancel` and `tick` workloads) shows the same in the same three builds of Roc 0.1.0 (copying and retaining the in-flight request table) and is declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The list and disposal scaling gates (`each-turn-scaling` across all five ops, `dispose-scaling` `when-hide`, `each-row`, `view-row` and `view-row-windowed`, and the `dispose view-row-windowed` workload) show the same in the same three builds of Roc 0.1.0 (copying and retaining the cell list, row columns, free-id list or table rows) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. In Wasm, the runtime scaling guard (`tests/runtime/runtime-scaling.mjs`) shows the same 0.1.0 Boxy sparse-write copy on `remove` and `restore` (~85 B per page row when `free_id`/`set_row_route` updates `routes`) while DOM, runtime-table, work-counter, command-byte, allocation and all other turns stay flat, and declares those two turns `XFAIL` (`XPASS` fails) in Boxy builds; specialized Wasm builds on both Roc 0.1.0 and `nightly-2026-11-30-67e986d` are flat across all six turns (and `nightly-2026-11-30-67e986d` builds `tests/apps/runtime-scaling/main.roc` specialized under roc-lang/roc#13619). Not filed: a standalone reduction of the engine's cell and keyed-write shapes copies on Roc 0.1.0 and writes in place on `nightly-2026-11-30-67e986d`'s Boxy builds, so it is fixed upstream after 0.1.0. Assert the three writes in place in Boxy builds once `roc-stable` moves past 0.1.0 and roc-lang/roc#13619 lets the nightly lower the fixture. |
+| Not filed: a call that gets one value twice (Roc 0.1.0) | With `--specialize=no`, and in the interpreter, a function that gets one value as two arguments, reads the first after it wrote the second, and takes the second to be its own, can write the memory that it still reads: the call counts one holder too few. `list.fold(list, …)`, `list.fold_rev(list, …)` and `dict.fold(dict, …)` give wrong values when the value has no other holder and was made at run time. `table.fold(table, …)` was such a call, and lost rows in a job and in a table that a function had just made. A value in a store has a second holder, which hides the defect, so a build that isn't specialized must not take that holder away. A loop over the value, and a record around it, count their hold | `Table.fold` and `OrderedTable.fold` put what they walk in a record of their own first, and `OrderedTableCore.replace_all` holds `next_seq` in a record around `rewound(steps, seq)`. `fuzz/table-walk-scaling` holds the rows that a walk leaves, in every lowering. The records can go once it passes without them. An app's own function, and a fold over a plain list or dictionary, have no such protection. `fuzz/table-versions` has one such call, a function that gets a record and its table, and `Scaling.known_defects` names the wrong value it gives with `--opt=dev`. An answer, and a value that arrives with an event, such as a list of dropped files, had no second holder, so an app that used one twice got a wrong value: the engine holds it now while the app's function runs, for one allocation (`kept_until`). It doesn't hold what an app's own function made, as in `signal.map(g).map(f)`, where `f` gets the new list of `g`: there the app writes a loop, as Tables and Views in the manual says. `fuzz/update-values` holds what such functions make of the values that they get |
+| Not filed: a caller keeps its hold on what it gives to a call (Roc 0.1.0) | With `--opt=size` and `--opt=speed --specialize=no`, a function can borrow an argument that its caller has no more use for, and the caller keeps its own hold until the call returns. It does when it also holds a counted value, such as the text of a row: `items.fold(table, \|t, { key, row }\| t.put(key, row))` copied the table for each row, 1.0 MB for 100 rows and 13.5 MB for 400. With rows of numbers it copied nothing, and neither did `--opt=dev`. It is a form of [roc-lang/roc#13624](https://github.com/roc-lang/roc/issues/13624) | None. A write that owns its table is in place, but it takes away the hold that hides the defect of a call that gets one value twice, so it waits for that. An app gives many writes to `Table.apply`, which copies nothing. `Scaling.known_defects` lists the cases of `fuzz/table-write-scaling` that show it. A function between a caller and an engine entry can hold the page in the same way, and an answer then copies the tables of the requests in flight and of those that wait. The gates of `fuzz/effects-scaling` had such a closure, and `EngineTurn` now calls the driver's entry itself. Whether a function holds the page depends on more than its shape in the source, so a platform's own entry has to be measured: `tests/runtime/write-scaling.mjs` answers timers through the Web platform's |
+| Not filed: Boxy allocates a function given to a generic function (Roc 0.1.0) | With `--specialize=no`, a closure that captures a value, or a tag that holds a function, is allocated at every call of a generic function that takes it, even when the callee only calls it and drops it. The shared write of a table took a closure that decided what the key holds next, so `insert`, `put`, `replace` and `update` each allocated once for every key an app wrote; the same source with `--specialize=yes` allocated nothing for them | `TableCore.keyed_write` takes the write as a tag of plain data, with `update`'s function beside it. Same rows, changes, versions and phases. `fuzz/table-write-scaling` holds this with its rows of numbers: a fold of each write may make at most eight allocations more than two plain dictionaries that get the same keys. A function that an app passes to `update` and that captures two numbers did not allocate for each write with `--opt=size`. Which functions with captured values do is not known. The five writes can give `keyed_write` a closure again once the pinned compiler passes `fuzz/table-write-scaling` in every lowering with that shape. `emit_element`, `emit_attribute`, `emit_text` and `emit_listener` write their commands out for the same reason. They can go through `emit_op`, as the other commands do, once `fuzz/mount-cost` passes in every lowering with that shape |
+| Not filed: Boxy copies a table for a closure that looks a key up in it (Roc 0.1.0; related open issue [roc-lang/roc#14072](https://github.com/roc-lang/roc/issues/14072)) | With `--specialize=no`, a fold whose function captured a table and looked a key up in it copied every row of the table once for the fold: 21 MB to settle a selection after one removal from 200,000 rows. A fold over the table itself, and the same lookup in a loop, copied nothing. A loop or a fold that also carried the set it wrote copied a chunk of the set and the list of chunks for each row under `--opt=size` and `--opt=speed --specialize=no`: 348 MB to select every tenth of 1,000,000 rows by key. `--opt=dev` did not. Closures holding a `List(a)` also still copy on `nightly-2026-12-21-7b8f42a` (related open issue [roc-lang/roc#14072](https://github.com/roc-lang/roc/issues/14072)) | `SelectionCore` looks keys up in loops that fill a list of serials, and one call then writes the set. Same members. `fuzz/settle-scaling` holds it in every lowering. The loops can be folds again once the pinned compiler passes that gate with them. `Gestures` needs the same: a function given to `fold` or `map_ok` that reached the table, itself or through a local function that it called, made every gesture copy the table's rows, 5 MB at 50,000 rows, also a gesture that never got there. So it has loops, matches and functions of the module in those places (including `Gestures.extended`, which avoids `List.any`) |
+| [roc-lang/roc#13549](https://github.com/roc-lang/roc/pull/13549) (merged 2026-11-26) and [roc-lang/roc#14023](https://github.com/roc-lang/roc/issues/14023) (open; Roc 0.1.0) | `cells = store.cells()` without an annotation runs its whole expression again at each reference, also inside a type module and also when the type of every cell is settled. For a store that is every cell it has, at every use of `cells`. Specialized builds do not. On Roc 0.1.0 (and `nightly-2026-12-17-47f9cd2`), leaving a store cell's type open also crashes unspecialized builds in `post-check boxy_lowering` ([roc-lang/roc#14023](https://github.com/roc-lang/roc/issues/14023)) | Give `cells` its type, as the examples and the `mount-cost` gate do. Without it one read costs about 20 more allocations in a store of two cells, and 87 in one of six cells. Keep the annotations until a pinned compiler contains `#13549` and fixes `#14023` |
+| [roc-lang/roc#13607](https://github.com/roc-lang/roc/issues/13607) | `List.with_capacity(n).concat(xs)` loses the spare capacity on Roc 0.1.0, so chunks allocated twice and grew on first insert | `engine/Seq.roc` and `engine/PosSeq.roc` call `.reserve(...)` on chunk slices (`TODO compiler(https://github.com/roc-lang/roc/issues/13607)`). Restore `List.with_capacity(n).concat(part)` once the pinned compiler keeps capacity across `concat` |
+| [roc-lang/roc#12886](https://github.com/roc-lang/roc/issues/12886) (ranges); text/list iterators not filed (Roc 0.1.0) | With `--specialize=no`, a loop over a range allocates once for each number ([roc-lang/roc#12886](https://github.com/roc-lang/roc/issues/12886), closed 2026-12-10, after 0.1.0), and a `for` over a list or over `Str.iter_utf8` allocates its iterator once. A `while` that counts allocates nothing, and neither does the same source with `--specialize=yes`. `nightly-2026-12-21-7b8f42a` no longer allocates for each number of a range | `check_element_attrs` and `mount_element` walk an element's attributes and children with a `while` and an index, and `place_row`, `fill_branch`, `remove_row` and `dispose_branch` do so with the holes, the nested sites and the ids of a row. `engine/Text.roc` (`Text.append`) exists solely for the inline-string half of this workaround: it uses `Json.append_json_string_bytes` for inline strings so short texts allocate no iterator or buffer ([Cost of a mounted view](engine/design.md#cost-of-a-mounted-view)). Remove `engine/Text.roc` (and its `scripts/src/Release.roc` entry), inline `bytes.concat(text.to_utf8())`, and restore `for` loops once `fuzz/mount-cost` and `fuzz/turn-cost` pass in every lowering without them |
+| Not filed: a view that holds a function which gives a view costs every view (Roc 0.1.0) | In a specialized build, a function in `Elem` whose result is an `Elem` makes the type of every reading refer to itself. Each reading is then in a block of its own, also in a program that never uses the function: one allocation and 80 bytes more for a text that reads a value, and 24 bytes more for an element | The functions of a `when` or `switch` (`Branches`) mount a branch, make its template or say what it reads, and none answers with the branch itself. No gate builds specialized, so nothing holds this any more |
+| Not filed: Boxy keeps the fields of a record with an open type shared (Roc 0.1.0 only) | With `--specialize=no`, a record or a tuple with a field whose type is a type variable keeps its other fields shared after it is taken apart, so the first write to a list or a dictionary in one of them copies it. `AppBody` held the store (`st`) beside the turn, so each answer copied the table of the requests still in flight: 64,360 bytes with 1,000 requests and 257,512 with 4,000. Taking the turn out in a function of its own, or putting an empty one in its place first, copies as much. `--specialize=yes` copies nothing. The open/closed pair reproducer requests 0 bytes on `nightly-2026-12-21-7b8f42a`. A program that shows it follows this table | `AppBody` keeps the store in the box that the sites read it from, so no field of it is a bare value of the open type. A turn made that box before too, so it allocates no more. A `resource` site holds its input and its layer in boxes for the same reason, and a `gather` layer the whole answer beside its list of jobs: without them an answer to one of 4,096 jobs requested 71,856 bytes. A view site holds its query and its view in boxes: without them each turn in one drawn row copied a list of all drawn rows. It also keeps the turn out of the tuple with the view that was drawn: beside it, the first node that a turn added or released copied the table of all routes. A `remount_on` site holds its key in a box: without it each turn inside copied the list of the sites in its body. Hold the plain store, input, layer, answer, query, view and key again when the compiler has the fix |
+| Not filed, cause not known: in a specialized build a state site's list of sites was copied while its layer could hold a function (Roc 0.1.0) | A state site's closure held the list of its block's sites and, in the variant for an outbox, a function. In a specialized build (`--specialize=yes`) every event that came through a state then copied the list, 32 bytes a site. It did so in a page without an outbox too. A small program with closures of that shape did not copy | The function is in a box (`OutboxEnd` in engine/Core.roc), and the event copies nothing there. No gate builds specialized code, so none holds this. A build without specialization copies the list only when the state itself is written, which is the next row |
+| Not filed: Boxy copies a sparse write of a large value (Roc 0.1.0 only) | Under Boxy, the default lowering of `--opt=dev` and `--opt=size`, Roc 0.1.0 copies the value written by a keyed write of a table (its rows), by a write of one element of a list in a store cell and by one in a local state, on every write; the same source built with `--specialize=yes` makes all three in place, in development and size builds alike, as do `nightly-2026-11-30-67e986d`'s specialized builds. The nightlies since 2026-11-27 cannot lower the fixture with Boxy at all (roc-lang/roc#13619). The reductions of roc-lang/roc#12957 and roc-lang/roc#13012, which first showed the keyed-write and local-state copies, are fixed upstream | No workaround in code. The allocation guard (`tests/runtime/write-scaling.mjs`) is told each build's lowering: a specialized build asserts all four writes in place, and a Boxy build asserts the small write and measures and prints the three copies beside this defect (see [In-place ownership](engine/design.md#in-place-ownership)). The keyed-turn scaling gate shows the same copy in a native engine turn: every keyed write retains and requests 16 bytes per row of the table under Roc 0.1.0's `--opt=size`, `--opt=dev` and `--opt=speed --specialize=no`, and is declared known there (`Scaling.known_defects`); `nightly-2026-11-30-67e986d`'s Boxy builds make all five in place. The ordered-turn scaling gate shows the same in the same builds and declares it the same way: every keyed write of an ordered table drawn by an `ordered_view` or `ordered_view_where` copies its rows (16 to 108 bytes a row of the table), and a move inside one chunk copies the order's chunk list (24 bytes a chunk); the nightly's Boxy builds make them in place. The cell-turn scaling gate shows it for a write of one element of a list in a cell (`list-cell`), and for a write of a state whose block has many sites (`fan-out`), which copies the list of them, under the same three builds of Roc 0.1.0, and these are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The table-view scaling gates (`view-window-scaling`, `view-query-scaling`, `table-reclaim-scaling`) show the same in the same three builds of Roc 0.1.0 (copying and retaining the table rows or ordered keys) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The list and disposal scaling gates (`each-turn-scaling` `append`, `dispose-scaling` `view-row-windowed`, and the `dispose view-row-windowed` workload) show the same in the same three builds of Roc 0.1.0 (copying and retaining the cell list, row columns, free-id list or table rows) and are declared known there too; `nightly-2026-11-30-67e986d`'s Boxy builds make each in place. The turns that copied the list of a block, of a site or of the requests in flight pass since the store left the turn's record (the row above). Not filed: a standalone reduction of the engine's cell and keyed-write shapes copies on Roc 0.1.0 and writes in place on `nightly-2026-11-30-67e986d`'s Boxy builds, so it is fixed upstream after 0.1.0. Assert the three writes in place in Boxy builds once `roc-stable` moves past 0.1.0 and roc-lang/roc#13619 lets the nightly lower the fixture. What a decision asks of a selection waits in a chain (`Chain` in `SelectionCore`), because a list in the cell was copied by each of the decision's writes. Make it a list again when the gate `replaced-turn-scaling` passes with one. The posts of an outbox wait in trees (`PostStack`) for the same reason: a list was copied for each `OutboxCell.post` of a decision. Its case is `posts-waiting` of `effects-scaling`. |
 | [roc-lang/roc#13081](https://github.com/roc-lang/roc/issues/13081) | On nightlies `2026-11-13-03dce41` and `2026-11-14-a87808d`, an opaque nominal record (`::`) with a function anywhere in its fields loses its unique hold on the list beside that field under `--opt=speed` and `--opt=size`, so every write of it copies the whole list. The issue's fix (roc-lang/roc#13129) is in Roc 0.1.0 and `nightly-2026-11-30-67e986d`, but the same shape still copies in Roc 0.1.0: with every body put back into its opaque type, the write-scaling fixture's `--opt=size --specialize=yes` build on 0.1.0 copies a local state's list on every write (12,782 B at 1,000 elements and 84,782 B at 10,000, against a flat 2,806 B with the bodies), while 0.1.0's development build and the nightly's specialized development and size builds stay flat. With only `WireCodec`'s and `PortJson`'s bodies put back, that build stays flat at 2,806 B, and the wire, port-json and wire-encode-scaling fuzz targets and the worker and port specs pass on both compilers, so the copy comes from `Core.App` and `Core.Sites`. Roc 0.1.0 only: the nightly's specialized builds stay flat, and a standalone reduction does not reproduce it, so it is not filed | One place holds such a record: `Core.App` and `Core.Sites` hold the root site beside the store. Each stays opaque, so an application cannot build or open it, and wraps a transparent body (`AppBody`, `SitesBody`) that only `Core` names, so a write of a store cell's list is in place in a shipping build. `WireCodec`'s `Enc`, `Items` and `State` and `PortJson`'s `Out` and `Entries`, which hold each `Engine.File`'s job effects, are opaque records themselves again. Each body goes back into its opaque type once the compiler is fixed |
-| [roc-lang/roc#13667](https://github.com/roc-lang/roc/issues/13667) | Under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`; and `--opt=dev`), a lambda that a generic function calls with a record and a refcounted value, and that hands the record to a function of another module, hands it on shared, so an append to a list inside it copies the list. Every derived encoder has this shape: `List.encoder_for` folds over its items and the codec glue calls each item's encoder with the format's state. Encoding a payload of refcounted items (texts, lists, records holding them) copies the whole output at every item: 15,000 records of five short texts (1 MB) take 12 s to encode natively under `--opt=size` on Roc 0.1.0 and on `nightly-2026-11-30-67e986d`, against 65 ms with `--opt=size --specialize=yes` and 39 ms with `--opt=speed`; decoding is linear in every build. Plain roc-cbor 0.6.3 is affected the same way | No workaround in code: boxing `WireCodec`'s encoder state, and boxing roc-cbor's carried writer and container as well, both leave the copy in place, since the state arrives shared at the format's `encode_str` whatever it holds. A worker input or answer of refcounted items is quadratic to encode in a shipping build, on the page's thread for a job's input. The `wire-encode-scaling` and `port-json-scaling` gates measure the encode and decode of each container shape at n and 8n items in `FuzzScaling`'s lowered builds: decoding and specialized `--opt=speed` encoding pass on both compilers, while the affected Boxy encodes (`wire-encode-scaling` `Records`, `Tuples`, `Tags`, `Lists`, `Dict` in `size`, `dev` and `speed-specialize-no` and `port-json-scaling` `Records` and `Texts` in `size` and `speed-specialize-no` on Roc 0.1.0; `wire-encode-scaling` `Records` in `size`, `dev` and `speed-specialize-no` on `nightly-2026-12-09-43f9ac8`, where `Tuples`, `Tags`, `Lists`, `Dict` and `port-json-scaling` now pass in every lowering) are declared known (`Scaling.known_defects`) on Roc 0.1.0 and `nightly-2026-12-09-43f9ac8` until the compiler is fixed |
+| [roc-lang/roc#13667](https://github.com/roc-lang/roc/issues/13667) (closed 2026-12-13; [roc-signals#325](https://github.com/lukewilliamboswell/roc-signals/issues/325)) | Under Boxy (`--specialize=no`: `--opt=size`, `--opt=speed --specialize=no`; and `--opt=dev`), a lambda that a generic function calls with a record and a refcounted value, and that hands the record to a function of another module, hands it on shared, so an append to a list inside it copies the list. Every derived encoder has this shape: `List.encoder_for` folds over its items and the codec glue calls each item's encoder with the format's state. Encoding a payload of refcounted items (texts, lists, records holding them) copies the whole output at every item: 15,000 records of five short texts (1 MB) take 12 s to encode natively under `--opt=size` on Roc 0.1.0 and on `nightly-2026-11-30-67e986d`, against 65 ms with `--opt=size --specialize=yes` and 39 ms with `--opt=speed`; decoding is linear in every build. Plain roc-cbor 0.6.3 was affected the same way before the pin moved to 0.6.4-rc.1. Even on `nightly-2026-12-21-7b8f42a` (after `#13667` closed), a derived list of records still copies quadratically (290.2 MiB at 2,048 records, 282 MiB in `roc-cbor`'s `put_head`), while direct `Cbor.encode` is linear | A state that is a record arrives shared at the format's `encode_str`, and one that is a list does not. The state of `WireCodec` is therefore a list of one item, which holds the output and what is counted beside it. One function (`wrote`) takes the output out of it, appends in place and puts it back, so nothing is copied, and a worker input or answer costs in proportion to its items in every build. What a row still allocates is the encoder's own: a function for each field, one for the row and one for its place in the list. Keep the one-item list until a numbered release fixes both `#13667` and the remaining list-of-records copy. The JSON of a port message is still appended to one list, so a message of refcounted items is quadratic to encode in a shipping build. The `wire-encode-scaling` and `port-json-scaling` gates measure the encode and decode of each container shape at n and 8n items in `FuzzScalingData`'s lowered builds: decoding, every `wire-encode-scaling` encode and specialized `--opt=speed` encoding pass, while the affected Boxy encodes (`port-json-scaling` `Records` and `Texts` in `size` and `speed-specialize-no` on Roc 0.1.0) are declared known (`Scaling.known_defects`) until the compiler is fixed |
 | [roc-lang/roc#13022](https://github.com/roc-lang/roc/issues/13022) | Format derivation cannot resolve inherited hooks through a public format alias | Port.Registering declares its safe format hooks directly; catalogue accumulation remains in the unexposed PortRegistry module. Web's `Wire.Sendable` names the canonical `WireCodec.Format` in its constraint. `Wire` gives handwritten codecs names for that format and its opaque cursor and attachment types |
 | [roc-lang/roc#13057](https://github.com/roc-lang/roc/issues/13057) | A derived `Dict` parser inserts each decoded entry without a format hook that sees the key under its type's equality, so two encoded keys that the type equates silently become one entry | `WireCodec` admits only keys with the builtin equality (numbers, `Bool`, `Str`, tags without payloads) and notes, for each open dictionary, the zero signs of its `F32` and `F64` keys, refusing a dictionary holding both: under the strict reader that is the only collision such a key can have |
 | [roc-lang/roc#12919](https://github.com/roc-lang/roc/issues/12919) | A format with `encode_key_start` crashes monotype lowering when a derived encoder writes a `Dict` key that is a tuple, a record or a nominal type (even one over `U64` with derived codecs); `roc check` passes. Reproduced on `nightly-2026-11-13-03dce41` and `nightly-2026-11-14-a87808d` | `WireCodec` declares no `encode_key_start` or `parse_key_start`, so such a key in a payload is a `roc check` error naming the missing method (fixtures `wire-record-key`, `wire-nominal-key`). Restoring the hooks once #12919 and #13057 are fixed lets these keys cross |
@@ -4973,6 +5087,56 @@ of them is platform semantics.
 | [roc-lang/roc#12963](https://github.com/roc-lang/roc/issues/12963) | Roc has no field accessor or updater as a value | A store's storage cannot be a record the author wrote, addressed field by field. The record builder generates it as nested pairs, with a lens for each position (see [The store](engine/design.md#the-store)) |
 | [roc-lang/roc#12971](https://github.com/roc-lang/roc/issues/12971) | Under `--opt=size` and `--opt=speed`, a `while` loop over a `var` holding a record of two `Dict`s, which a table is, copies both on every iteration when the function holding the loop has two or more callers | Many writes to a table in one event are a fold over the keys (`List.fold`), never a loop over a `var` that holds the table |
 | [roc-lang/roc#13003](https://github.com/roc-lang/roc/issues/13003) | A `from_interpolation` rejection in a function nothing calls is not reported | `roc check` reports no rejection of a markup literal, with or without holes, in a view nothing calls or bound and never used, until something calls it. No workaround in code; the markup guide says so, and a fixture that checks a rejection calls its view |
+| Probably [roc-lang/roc#13391](https://github.com/roc-lang/roc/issues/13391) (closed 2026-12-04 via [roc-lang/roc#13663](https://github.com/roc-lang/roc/pull/13663), link not proven; Roc 0.1.0) | In a specialized `--opt=speed` or `--opt=size` build on Roc 0.1.0, writing four cells in one list can update the wrong cell silently (fixed from `nightly-2026-12-04-d94aa74` onward). Related compile-time limits and crashes on Roc 0.1.0 include [roc-lang/roc#13412](https://github.com/roc-lang/roc/issues/13412), [roc-lang/roc#13413](https://github.com/roc-lang/roc/issues/13413), [roc-lang/roc#13835](https://github.com/roc-lang/roc/issues/13835) and [roc-lang/roc#13898](https://github.com/roc-lang/roc/issues/13898); the largest fuzz suites also exceeded 11 GB to build specialized in CI | Fuzz suites and scaling gates build with `--specialize=no`, and `www/content/docs/contributing.md` instructs shipping with `--specialize=no` until a fixed Roc release ships |
+| Not filed: derived encoder with an open type variable in its state (Roc 0.1.0) | Leaving the attachment scope type open in `WireCodec.encode_with_handles` / `decode_with_handles` can compile to a program that ends with a memory fault on Roc 0.1.0 | Both functions take a phantom `scope` value as their last argument (`engine/WireCodec.roc`) so callers fix the type |
+| Not filed: tuple match unboxing two boxed parameters (Roc 0.1.0; related open issues [roc-lang/roc#14025](https://github.com/roc-lang/roc/issues/14025), [roc-lang/roc#14092](https://github.com/roc-lang/roc/issues/14092), [roc-lang/roc#14337](https://github.com/roc-lang/roc/issues/14337)) | Under `--specialize=no` (including `--opt=dev`, `--opt=size` and `--opt=speed --specialize=no`), a generic function that matches a tuple of two boxed parameters, unboxes both, and passes one box's record beside the other parameter in a recursive call releases a box once too often and corrupts or crashes | `IdIndex.meet` matches `second` and then `first` instead of `(first, second)`. Restore the tuple match once the pinned compiler fixes early box release on tuple matches and passes `IdIndex`'s `expect` |
+
+This program shows that Boxy keeps the fields of a record with an open type
+shared. The two functions write one item of a list, and only the type of the
+field beside the list differs. It crashes on purpose, to print the bytes that
+each requests. Built with `roc build --opt=dev --specialize=no` and run with
+`check` on Roc 0.1.0, `open` requests 8,008 bytes at 1,000 items and 32,008 at
+4,000, and `boxed` none. With `--specialize=yes` neither requests any.
+
+```roc
+app [target] {
+	star: platform "https://github.com/lukewilliamboswell/roc-star/releases/download/0.9.0/H3eSzfPVYWLuu72sYBELu47Au5orUA34FBPBfeW88qaX.tar.zst",
+}
+
+import star.Fuzz
+import star.Star
+
+Open(st) := { store : st, sent : List(U64) }
+
+open : Open(st) -> Open(st)
+open = |Open.({ store, sent })| Open.{ store, sent: sent.set(0, 2) ?? sent }
+
+Boxed(st) := { store : Box(st), sent : List(U64) }
+
+boxed : Boxed(st) -> Boxed(st)
+boxed = |Boxed.({ store, sent })| Boxed.{ store, sent: sent.set(0, 2) ?? sent }
+
+bytes! : a, (a -> a) => Str
+bytes! = |start, step| {
+	warm = step(start)
+	m = Star.start_measure!("write")
+	after = step(warm)
+	stats = m.finish!()
+	_ = step(after)
+	stats.requested_bytes.to_str()
+}
+
+row! : U64 => Str
+row! = |n| "\n${n.to_str()} items: open ${bytes!(Open.{ store: "store", sent: List.repeat(1, n) }, open)}, boxed ${bytes!(Boxed.{ store: Box.box("store"), sent: List.repeat(1, n) }, boxed)}"
+
+target = Fuzz.target_with!({
+	name: "open",
+	examples: [Fuzz.example({ name: "one", revision: "1", make: || 1.U64 })],
+	generator: Fuzz.u64_in(1, 2),
+	test!: |_| crash "${row!(1000)}${row!(4000)}",
+	show: |n| n.to_str(),
+})
+```
 
 [The native mount reproducer](https://github.com/lukewilliamboswell/roc-native-macos/blob/df14a6742dfa572484614ef99bf9eac7b1e0dc74/patches/roc-compiler/README.adoc#mount-sharing)
 shows two ownership losses under optimized builds, also reproduced with
@@ -5043,8 +5207,8 @@ These are unresolved mechanism choices within the contracts above.
   and how an inverse taken from a table's changes reaches the cell that keeps
   a history, without a reading of the table that would copy it.
 - **Row writes that name their row.** Whether a write to a table should say
-  which row it writes, so that the same-cell rule can refuse a row replaced
-  twice in one decision's list. A table cell written only by row writes the
+  which row it writes, so that the engine can see a row replaced twice in
+  one decision's list. A table cell written only by row writes the
   engine applies (put, remove, load) cannot be handed a table from anywhere
   else, so the table's identity and the cell's guard, which tell the cell's
   own table from another, would go with that change. So would the table
@@ -5226,6 +5390,20 @@ table : Table(k, v)                                               # one cell hol
         -> Cells(whole, Table(k, v), Cell(whole, Table(k, v)))    # k has is_eq and to_hash
 ordered_table : OrderedTable(k, v)                                # one cell holding rows by key in a placed order
         -> Cells(whole, OrderedTable(k, v), Cell(whole, OrderedTable(k, v)))
+selectable_table : { rows : Table(k, v), selectable : (k, v -> Bool) }          # a table and the cell of its selected rows
+        -> Cells(whole, (Table(k, v), RowPicks(k)), SelectableTable(whole, k, v))
+selectable_ordered_table                      # the same for an OrderedTable, with SelectableOrderedTable
+Selectable(st, tb, k, v) : { rows : Cell(st, tb), selection : RowSelection(st, k), rules : RowRules(tb, k, v) }
+RowSelection.select, .add, .remove : RowSelection(st, k), List(k) -> Write(st)
+RowSelection.clear : RowSelection(st, k) -> Write(st)
+RowSelection.show : RowSelection(st, k), k -> Write(st)
+RowSelection.len_with_hidden : RowSelection(st, k) -> Signal(ctx, U64)
+RowSelection.rows : RowSelection(st, k) -> Selection(ctx, k, Bool)
+selected_in : SelectableTable(st, k, v), { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)) },
+        (ShownSelected(In(ctx, Tallied(q, k)), k) -> Elem(In(ctx, Tallied(q, k)))) -> Elem(ctx)   # how many of them a view shows, and which if one
+ShownSelected(ctx, k) : { count : Signal(ctx, U64), only : Signal(ctx, [One(k), NotOne]) }
+handle_shown : SelectableTable(st, k, v), { query, plan as above }, (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+selected_in_ordered, handle_shown_ordered     # the same for an ordered table, with the `keep` of its view
 Cells(whole, st, h)                           # opaque: a description; { a: .., b: .. }.Engine.Cells
 Cells.map2 : Cells(whole, a, ha), Cells(whole, b, hb), (ha, hb -> hc)
              -> Cells(whole, (a, b), hc)      # what the record builder calls
@@ -5294,9 +5472,18 @@ Remote(output, error) := { request : [Idle, Pending],                 # what Wor
 Remote.answered : Remote(output, error) -> Try(output, [NoAnswer])      # kept while Pending
 gather : asker, Signal(ctx, List(input)),                                  # one request per input
          (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(...)) -> Elem(ctx)
-Gathered(output, error) : { all : Remote(List(output), error), jobs : List(JobState(output, error)) }
+Gathered(output, error) : { all : Remote(List(output), error), jobs : List(JobState(output, error)), working : U64 }
 JobState(output, error) : [Working, Answered(output), Failed(error)]
-each : Signal(ctx, List(item)), (item -> Str), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
+Rows(item)                                    # opaque: items in order, each with a text key of its own
+Rows.from_list : List(item), (item -> Str) -> Try(Rows(item), [DuplicateKey(Str)])     # the first key two items share
+Rows.distinct : List(item), (item -> Str) -> Rows(item)                 # the first item of each key
+Rows.by_position : List(item) -> Rows(item)                             # keys "0", "1", ...
+Rows.slice : Rows(item), { start : U64, count : U64 } -> Rows(item)     # the rows there are, with their keys; copies none
+Rows.union : Rows(item), Rows(item) -> Rows(item)                       # the first's rows, then those of the second whose keys it lacks
+Rows.to_list : Rows(item) -> List(item)
+Rows.keys : Rows(item) -> List(Str)                                     # in order
+Rows.len : Rows(item) -> U64
+each : Signal(ctx, Rows(item)), (RowRef(ctx, item) -> Elem(Row(ctx, item))) -> Elem(ctx)
 RowRef.key : RowRef(o, item) -> Signal(Row(o, item), Str)
 RowRef.field : RowRef(o, item), (item -> a) -> Signal(Row(o, item), a)
 RowRef.item : RowRef(o, item) -> Signal(Row(o, item), item)         # the whole item
@@ -5312,17 +5499,32 @@ Selection.select : Selection(outer, k, v) -> Signal(row, v)
     where [row.row_key : () -> KeyReach(row, outer, k)]               # directly in a row whose key is k
 Selection.lift : Selection(ctx, k, v) -> Selection(In(ctx, s), k, v)
 Selection.lift_row : Selection(ctx, k, v) -> Selection(row, k, v) where [row.row_key : () -> KeyReach(row, ctx, j)]
-TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
+TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window),
+            count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
+RowCount : [Uncounted, Counted(AttrName)]                              # rows kept, in an attribute of the parent
+RowRanges(ctx, k, v) : [Unranged, Ranged(ViewRanges(ctx, k)), Selecting(RowGestures(ctx, k, v))]
+view_ranges : { event : EventType, order : AttrName, read : (Str -> AskedRanges(t)),
+            on_keys : HandlerOf(ctx, Try(List(RangeKeys(t, k)), [OrderChanged])) } -> ViewRanges(ctx, k)
+AskedRanges(t) : { order : U64, windows : List({ tag : t, window : Window }) }
+RangeKeys(t, k) : { tag : t, keys : List(k) }
+row_gestures : Selectable(st, tb, k, v), RowGesturesProps(ctx, k) -> RowGestures(ctx, k, v)   # select the rows of a view by clicks and keys
+RowGesturesProps(ctx, k) := { event : EventType, order : AttrName, answer : AttrName, read : (Str -> AskedGesture),
+            on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))] ?? NoHandler, on_activate : [NoHandler, Runs(HandlerOf(ctx, k))] ?? NoHandler,
+            on_menu : [NoHandler, Runs(HandlerOf(ctx, List(k)))] ?? NoHandler, on_move : [NoHandler, Runs(HandlerOf(ctx, Moved(k)))] ?? NoHandler }
+table_number : Selectable(st, tb, k, v) -> U64                        # the same for two lists of one table
+AskedGesture : { number : U64, order : U64, gesture : Gesture }
+Gesture : [Only(U64), Toggle(U64), ToggleAlone(U64), ToggleFocus, Extend(U64), Drag({ from : U64, to : U64 }), Everything, Nothing, Step({ by : I64, extend : Bool }), Activate([Focus, At(U64)]), Show, Menu(U64), Lift(U64), Drop([At(U64), End])]
+Moved(k) : { keys : List(k), place : Place(k) }                       # dragged rows, before a row or last
+Chosen.len_with_hidden : Chosen(k) -> U64
+Chosen.keys_with_hidden : Chosen(k) -> List(k)
 table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s),
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # q has is_eq, s has order_relative_to
-table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), AttrName,
-            (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) },
+OrderedViewProps(ctx, k, v) := { window : Signal(ctx, Window), count, ranges as above }
+ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k, v),
             (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)   # the table's order
-ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, AttrName, (template as above) -> Elem(ctx)
-ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) },
+OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count, ranges as above }
+ordered_view_where : Cell(st, OrderedTable(k, v)), OrderedViewWhereProps(ctx, q, k, v),
             (template as above) -> Elem(ctx)                                                        # q has is_eq
-ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query, keep, window } as above, AttrName, (template as above) -> Elem(ctx)
 QueryPlan(k, v, s) : { keep : k, v -> Bool, sort : k, v -> s }        # ties broken by table entry serial
 Order.Pair(a, b), Order.Direction(a), Order.Utf8
 Order.pair : a, b -> Pair(a, b)
@@ -5468,12 +5670,23 @@ watch : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> E
 watch_changes : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> Elem(ctx)
 keep_current : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> Elem(ctx)   # keeps work; latest step answers
 watch_latest : Signal(ctx, a), (a -> List(Ask(o, e))), Reaction(ctx, a, Try(o, e)) -> Elem(ctx)   # supersedes
-Outbox(item)                                  # opaque: the latest post and its serial
-outbox : {} -> Outbox(item)
-Outbox.post : Outbox(item), item -> Outbox(item)   # one post per turn; a second is a contract error
-Outbox.last : Outbox(item) -> [Unposted, Posted(item)]
-on_post : Signal(ctx, Outbox(item)), (item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Elem(ctx)
-on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Elem(ctx)
+outbox : Sender(ctx, item), (Outbox(In(ctx, Posts(item)), item) -> Elem(In(ctx, Posts(item)))) -> Elem(ctx)
+Outbox.post : Outbox(ctx, item), item -> HandlerOf(ctx, p)
+Outbox.post_by : Outbox(ctx, item), Signal(ctx, a), (a, p -> List(item)) -> HandlerOf(ctx, p)
+Outbox.on_result : Outbox(ctx, item), (a, result -> List(item)) -> Reaction(ctx, a, result)
+Outbox.lift : Outbox(ctx, item) -> Outbox(In(ctx, t), item)
+Outbox.lift_row : Outbox(ctx, item) -> Outbox(row, item)
+                  where [row.row_key : () -> KeyReach(row, ctx, k)]
+on_post : (item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Sender(ctx, item)
+on_post_by : Signal(ctx, reading), (reading, item -> List(Ask(o, e))), Reaction(ctx, item, Try(o, e)) -> Sender(ctx, item)
+Sender.restarted_by : Sender(ctx, item), Signal(ctx, k) -> Sender(ctx, item)
+outbox_cell : {} -> Cells(whole, Posts(item), OutboxCell(whole, item))
+OutboxCell.post : OutboxCell(st, item), item -> Write(st)
+OutboxCell.sent_by : OutboxCell(st, item), Sender(StoreRoot(st), item) -> StoreSender(st)
+OutboxCell.outbox : OutboxCell(st, item) -> Outbox(ctx, item)
+                    where [ctx.store : () -> Reach(ctx, st)]
+Store.sending : Store(st, h), List(StoreSender(st)) -> Store(st, h)   # one for each outbox
+Store.posted : Store(st, h), OutboxCell(st, item) -> List(item)      # what the last `after` posted
 ignore : {} -> Reaction(ctx, a, result)
 on_cleanup : Str, Signal(ctx, a), (a -> List(Command)) -> Elem(ctx)   # an awaited request does not compile
 cleanup : Str -> Elem(ctx)
@@ -5691,14 +5904,16 @@ touches the wire, an Appendix B entry.
 
 ## Appendix B: Wire Protocol
 
-All integers are little-endian. `u32` ids. `str` is `u32` byte length followed
+All integers are little-endian. Node, site and handler ids are `u32`; request
+ids and waiting tickets are `u64` (bounded by `2^53 - 1` so JavaScript holds
+them as exact numbers). `str` is `u32` byte length followed
 by UTF-8 bytes. `rest` is the remaining bytes of a payload as UTF-8.
 These are data bytes, not files with an encoding signature: decoding preserves
 a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **26**. The engine declares it
+This appendix is protocol version **28**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5725,15 +5940,15 @@ roc-lang/roc#12953 workaround (see [Compiler Limitations](#compiler-limitations)
 
 | Symbol | Signature | Meaning |
 |---|---|---|
-| `roc_engine_version` | `() -> u32` | The protocol version (26) |
+| `roc_engine_version` | `() -> u32` | The protocol version (28) |
 | `roc_engine_keys` | `() -> List(U8)` | The program's declaration sections, described under Boot below. An invalid port catalogue is a `contract` crash |
 | `roc_engine_init` | `List(U8) -> { cmds, state, work }` | Mount with the boot bytes |
 | `roc_engine_event` | `Handle, List(U8), List(U8), u32, u32, List(U8) -> { cmds, state, work }` | One turn: state, recycled command buffer, recycled work buffer, node, handler, payload |
-| `roc_engine_handles` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A typed platform listener, or a service result on the effect node. Staged bytes and boxes move whole into Roc |
+| `roc_engine_handles` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A typed platform listener. Staged bytes and boxes move whole into Roc |
+| `roc_engine_answer` | `Handle, List(U8), List(U8), u64, List(U8), List(Box(U64)) -> { cmds, state, work }` | A service result for a request id. A derived key result is exactly the byte 27 with exactly one staged key handle from the key heap; anything else is a contract error |
 | `roc_engine_ingress` | `Handle, List(U8), List(U8), u8, List(U8), List(Box(U64)) -> { cmds, state, work }` | One untargeted occurrence for the root decision after bootstrap |
-| `roc_engine_key` | `Handle, List(U8), List(U8), u32, u32, List(U8), List(Box(U64)) -> { cmds, state, work }` | A derived key result: the effect node, request id, exactly the byte 27 and exactly one staged key handle from the key heap; anything else is a contract error |
 | `roc_engine_drop` | `Handle, List(U8), List(U8) -> {}` | Teardown |
-| `roc_engine_work` | `List(U8), List(Box(U64)) => List(U8)` | A worker instance's job (effectful): payload `name:str input:rest` and the handles the instance's host minted for the files the request named, in its order; returns the answer, `n:u32 (token:u64)*n output:rest`: the instance's tokens of the files the answer holds (in the order its payload refers to them), then the answer's bytes, a list of its own. `name` is a `str` (a `u32` length), while `input` is one CBOR item (RFC 8949), so a harness meets both encodings in one buffer. `output` is one such item, the job's `Ok` value or `Err` error, followed by one byte, `0` or `1`, which the typed layer writes and reads; an answer nested past the payload bound is the one byte `2`, one holding more than 16 files the one byte `3` and one holding a dictionary with two NaN keys the one byte `4`, each with no files, which the typed layer reads as `TooDeep`, `TooManyFiles` and `NanKeys`. The item is what the task's type derives over the platform's payload format, written and read by the pinned roc-cbor release in its derived forms: integers in their shortest head (a bignum past 64 bits), floats in the shortest width that keeps the value (the zero sign kept, every NaN one NaN), `Dec` an integer when it is whole and fits 64 bits and otherwise a normalized decimal fraction, text, a non-empty `List(U8)` and every `Wire.Bytes` a byte string, other lists, sets and tuples arrays, a record a map with a text key per field present (an absent optional field, `name ?: a` or a `Try(a, [Missing])` field holding `Err(Missing)`, has no entry, its one encoding; the reader reads a missing entry as absent and refuses the field spelled as a tag), a `Dict` a map, and a tag its name, or a one-entry map from its name to its payload (an array when it has several). Every map's keys are in RFC 8949 section 4.2.1 bytewise encoded-key order. A file is the six-item array `[place, name, type, size, start, len]`, `place` its index in the list of handles passed beside the bytes, which the reader checks against that list and the file's range. The reader is strict, with no leniency: shortest heads, keys in that order and none repeated, no record field the type lacks, each `F32`, `F64` and `Dec` only in its writer's form, an empty byte string only as a `Wire.Bytes` and an empty array only as a list (so the two empty forms never read as each other; both ends always have the same type), a CBOR depth of at most 259, and nothing after the item. The writer bounds the value's own nesting at 128 levels, one for each list, set, dictionary, record, tuple, tag with a payload and file, and does not descend past it; 259 is the deepest CBOR structure such a value writes (a tag with several payloads is a map and an array, and the deepest leaf, a decimal fraction whose mantissa is past 64 bits, its tag, its array and a bignum's tag; `WireCodec.max_cbor_depth` gives the derivation), a backstop the reader applies before any typed callback, so the reader accepts everything the writer writes. A dictionary's key is a number, `Bool`, text or a tag without payloads; a key of any other type is refused when the app is checked. A dictionary whose keys are `F32` or `F64` and that holds both `0.0` and `-0.0`, which float equality makes one key, is refused at the second key (roc-lang/roc#13057). One NaN key crosses and is read back as a NaN key; a dictionary holding two, which every NaN being written as one NaN would make two equal keys, is not written: its input is not sent (`NanKeys`) and its answer is the flag byte `4`. Anything else is `InvalidCbor(position)` or `MissingRequiredField(name)`, which the receiving instance makes a `contract` crash naming the task; both instances are one compiled module, so that is a platform bug. A name the catalogue does not hold, a preparation's name or a preparation's task's name, a payload without a name, is a `contract` crash (it poisons that worker instance only) |
+| `roc_engine_work` | `List(U8), List(Box(U64)) => List(U8)` | A worker instance's job (effectful): payload `name:str input:rest` and the handles the instance's host minted for the files the request named, in its order; returns the answer, `n:u32 (token:u64)*n output:rest`: the instance's tokens of the files the answer holds (in the order its payload refers to them), then the answer's bytes, a list of its own. `name` is a `str` (a `u32` length), while `input` is one CBOR item (RFC 8949), so a harness meets both encodings in one buffer. `output` is one such item, the job's `Ok` value or `Err` error, followed by one byte, `0` or `1`, which the typed layer writes and reads; an answer nested past the payload bound is the one byte `2`, one holding more than 16 files the one byte `3` and one holding a dictionary with two NaN keys the one byte `4`, each with no files, which the typed layer reads as `TooDeep`, `TooManyFiles` and `NanKeys`. The item is what the task's type derives over the platform's payload format, written and read by the pinned roc-cbor release in its derived forms: integers in their shortest head (a bignum past 64 bits), floats in the shortest width that keeps the value (the zero sign kept, every NaN one NaN), `Dec` an integer when it is whole and fits 64 bits and otherwise a normalized decimal fraction, text, a non-empty `List(U8)` and every `Wire.Bytes` a byte string, other lists, sets and tuples arrays, a record a map with a text key per field present (an absent optional field, `name ?: a` or a `Try(a, [Missing])` field holding `Err(Missing)`, has no entry, its one encoding; the reader reads a missing entry as absent and refuses the field spelled as a tag), a `Dict` a map, and a tag its name, or a one-entry map from its name to its payload (an array when it has several). Ordinary job inputs and answers keep fields and dictionary entries in written order (`AsGiven`); a preparation's input sorts every map's keys in RFC 8949 section 4.2.1 bytewise encoded-key order (`ForLookup`) so equal inputs produce equal lookup bytes. A file is the six-item array `[place, name, type, size, start, len]`, `place` its index in the list of handles passed beside the bytes, which the reader checks against that list and the file's range. The reader is strict, with no leniency: shortest heads, no repeated map keys (and canonical order for preparation inputs), no record field the type lacks, each `F32`, `F64` and `Dec` only in its writer's form, an empty byte string only as a `Wire.Bytes` and an empty array only as a list (so the two empty forms never read as each other; both ends always have the same type), a CBOR depth of at most 259, and nothing after the item. The writer bounds the value's own nesting at 128 levels, one for each list, set, dictionary, record, tuple, tag with a payload and file, and does not descend past it; 259 is the deepest CBOR structure such a value writes (a tag with several payloads is a map and an array, and the deepest leaf, a decimal fraction whose mantissa is past 64 bits, its tag, its array and a bignum's tag; `WireCodec.max_cbor_depth` gives the derivation), a backstop the reader applies before any typed callback, so the reader accepts everything the writer writes. A dictionary's key is a number, `Bool`, text or a tag without payloads; a key of any other type is refused when the app is checked. A dictionary whose keys are `F32` or `F64` and that holds both `0.0` and `-0.0`, which float equality makes one key, is refused at the second key (roc-lang/roc#13057). One NaN key crosses and is read back as a NaN key; a dictionary holding two, which every NaN being written as one NaN would make two equal keys, is not written: its input is not sent (`NanKeys`) and its answer is the flag byte `4`. Anything else is `InvalidCbor(position)` or `MissingRequiredField(name)`, which the receiving instance makes a `contract` crash naming the task; both instances are one compiled module, so that is a platform bug. A name the catalogue does not hold, a preparation's name or a preparation's task's name, a payload without a name, is a `contract` crash (it poisons that worker instance only) |
 | `roc_engine_prepare` | `List(U8), List(Box(U64)) => Box(Core.Kept)` | Prepare a state to keep (effectful): payload `prep:str init:rest` (the preparation's name and its own input) and the handles of the preparation's files; returns the state. A name that is not a preparation is a `contract` crash |
 | `roc_engine_ask` | `Box(Core.Kept), List(U8), List(Box(U64)) => { held, out }` | A job of a preparation's task on the kept state (effectful): payload `task:str input:rest` (the task's own input) and the handles of the task's own files; returns the state (`held`) and the answer (`out`, as `roc_engine_work`'s). A task the state's preparation does not list is a `contract` crash |
 | `roc_engine_forget` | `Box(Core.Kept) -> {}` | Drop the kept state |
@@ -5764,7 +5979,9 @@ whole set; the page's instance and the inline instance supply stubs that
 throw. The result record's three fields are
 pointer-aligned, so Roc lays them out alphabetically: `cmds`, `state`,
 `work`. The host owns both lists between calls and lends them back, so after
-warm-up neither allocates.
+warm-up neither allocates. The first call after the mount lets the mount's
+command buffer go, and every later one is kept (engine/design.md, "Platform
+boundary").
 
 ### Host exports to JavaScript
 
@@ -5779,7 +5996,7 @@ warm-up neither allocates.
 | `handles_tokens() -> ptr` | The full-width tokens from the last stage or release |
 | `handles_released(kind) -> u32` | Reclaim retired slots of this kind after effects resolve, and publish their tokens. Zero when poisoned |
 | `event_handles(node, handler) -> u32` | Move staged bytes and boxes to the platform's listener |
-| `event_service(handler) -> u32` | Move a staged service result and boxes to the request's route |
+| `event_service(id: u64) -> u32` | Move a staged service result and boxes to the request with this id |
 | `ingress(phase) -> u32` | Move staged bytes and boxes to the root receiver. Phase 0 is Initial and phase 1 is Later |
 | `work()` | A worker instance's job: the staged payload and the handles staged with `handles_stage` move into `roc_engine_work`, the hosted effects may act for the length of the call, and the answer stays readable through `cmd_ptr`/`cmd_len` until the next call, the previous one released first. Traps when the instance is poisoned; a `contract` fault when an engine state is mounted in this instance (the page's) |
 | `prepare()` | In a worker instance: release the kept state, if any, and the previous answer, then prepare a new state from the staged payload and handles (`roc_engine_prepare`, effects allowed) and keep it. Refuses like `work()` |
@@ -5842,7 +6059,7 @@ Link form 2 carries `scheme:str`. Each entry is an absolute URL path.
 The section is at most 65,536 bytes.
 
 Section 12 is one deterministic CBOR item, encoded with the content-addressed
-roc-cbor 0.6.3 release named in both platform roots. Its root map has exactly
+roc-cbor 0.6.4-rc.1 release named in both platform roots. Its root map has exactly
 the eleven fields `ops`, `kinds`, `policies`, `properties`, `http_cache`,
 `http_credentials`, `namespaces`, `text_entry_excluded`, `fault_classes`,
 `template_nodes` and `child_containers`. These field names and their types
@@ -6062,7 +6279,7 @@ that has run, in first-run order, with its run count.
 
 | Index | Counter |
 |---|---|
-| 1–18 | Commands emitted by opcode, except slot 13 counts `SERVICE_FX` (opcode 32) and retired slots 15–17 are reserved |
+| 1–18 | Commands emitted by opcode, except slot 13 counts requests sent (`SERVICE_FX`, opcode 32, and `SERVICE_SEND`, opcode 35) and retired slots 15–17 are reserved |
 | 19 | `set_value`: control values set (`PROP`/`HPROP` for property 1, and `INST` value property holes) |
 | 20 | `set_checked`: the same for `checked` |
 | 21 | Signal reads made to propagate (`derived_calls_into_roc`, defined in [Work assertions](#work-assertions)) |
@@ -6088,8 +6305,12 @@ that has run, in first-run order, with its run count.
 | 52 | `opportunity_commands`: request/cancel commands 31 |
 | 53, 54 | `opportunity_requested`, `opportunity_cancelled`: one task registration armed/cancelled |
 | 55, 56 | `opportunity_delivered`, `opportunity_stale`: valid occurrences and cancelled/old generations |
+| 57 | Readers a pass went over (`readers_tested`, defined in [Work assertions](#work-assertions)) |
+| 58 | `branches_filled`: branches of rows filled in from their template |
+| 59, 60 | `effects_waited`, `effects_dropped`: posted requests that waited for a slot, and those given up while they waited |
+| 61 | Requests that wait for a slot now, a gauge |
 
-Index 0 is unused; the record has 57 entries, indices 0 through 56. The metric
+Index 0 is unused; the record has 62 entries, indices 0 through 61. The metric
 names the spec language accepts map onto these indices (`platform/Scm.roc`, `metric_names`).
 
 ### Event records
@@ -6098,7 +6319,8 @@ An event is `event(node, handler)` with the payload staged first:
 
 - **Text-kind DOM events:** `node` is the nearest engine node id at or above the handler
   element, `handler` the handler number from `LISTEN` or the template's event
-  hole. Payload (UTF-8): `click`/`submit` → empty (and the runtime prevents
+  hole. The host sends it back as it came: an element's handlers count up
+  from 0, and 2³¹ and above are a view's own (`view_ranges`). Payload (UTF-8): `click`/`submit` → empty (and the runtime prevents
   the default of every `submit` that reaches the mount root); `input` → the
   target's value; `change` → `"true"`/`"false"` for a checkbox or radio, else the value;
   `focus`/`blur` (listened as
@@ -6116,7 +6338,7 @@ An event is `event(node, handler)` with the payload staged first:
   `minted:u32 refused:u32 (size:u64 name:str type:str)*minted` (the files
   in event order, `refused` those the heap had no slot for), and calls
   `event_handles`.
-- **Effect results:** `node = 0xffffffff`, `handler` = request id. A service
+- **Effect results:** delivered by request id through `event_service`. A service
   answer uses the generic record below. This table gives the Web adapter's
   answer tag and body inside that record. Progress and private startup
   occurrences retain their own ingress records.
@@ -6162,14 +6384,14 @@ than `1`–`3`, a port answer, job answer or fetched body whose file count is no
 the handles staged with it, a truncated HTTP record, text that is not UTF-8) is
 a `contract` fault.
 
-Private adapter events also use node `0xffffffff`, handler `0`: exactly `[254]`
+Private adapter events use the reserved node `0xffffffff`, handler `0`: exactly `[254]`
 acknowledges a pending cold batch; `[255] generation:u64` supplies a placeholder
 task occurrence. A repeated/nonpending acknowledgement, an opportunity before
 acknowledgement, or malformed private framing is a contract error. An old
 cancelled generation is counted stale and reaches no owner. These are ordinary
 page calls, never app-facing requests or worker results.
 
-Progress uses the same effect node and request id as its final result. Unknown
+Progress names the same request id as its final result. Unknown
 directions, unknown total flags, nonzero Unknown totals, truncation or trailing
 bytes are contract faults. A cancelled or completed id is stale under the
 ordinary id rule.
@@ -6210,7 +6432,8 @@ record consumes every staged handle.
 - Because ids are reused, the runtime drops a queued DOM event whose original
   target or routing element has left the document or whose id now names a different element, before it
   reaches the engine.
-- `0xffffffff` is the effect node and never names a DOM node.
+- `0xffffffff` is reserved for private adapter events and never names a DOM
+  node.
 - An HTML template's intrinsic content fragment has no engine id. Commands
   address its owning element and explicitly select that child container.
 
@@ -6239,7 +6462,7 @@ command batches and have no header.
 | 11 | `LISTEN` | `node handler:u32 type:str kind:u8 policies:u32` |
 | 12 | `SETTEXT` | `node text:str` |
 | 13 | `RESERVED_13` | Rejected |
-| 14 | `CANCEL` | `id` |
+| 14 | `CANCEL` | `id:u64` |
 | 15 | `RESERVED_15` | Rejected |
 | 16 | `RESERVED_16` | Rejected |
 | 17 | `RESERVED_17` | Rejected |
@@ -6257,8 +6480,12 @@ command batches and have no header.
 | 29 | `STARTUP_ACK` | No operands; last command of that cold batch |
 | 30 | `STARTUP_COMPLETE` | No operands; last command of the unmarked acknowledgement batch, including a quiet acknowledgement |
 | 31 | `OPPORTUNITY` | `action:u8 generation:u64`, action `0` cancel or `1` request; nonzero monotonic generation, one registration per instance |
-| 32 | `SERVICE_FX` | `id:u32 kind:u16 progress_ms:u32 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
+| 32 | `SERVICE_FX` | `id:u64 kind:u16 progress_ms:u32 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
 | 33 | `SERVICE_CMD` | `kind:u16 nhandles:u32 (token:u64)*nhandles len:u32 body:len` |
+| 34 | `SERVICE_WAIT` | `ticket:u64`, then the operands of `SERVICE_FX` after its id — a posted request without a slot. The host decodes it, holds it with its handles and doesn't start it |
+| 35 | `SERVICE_SEND` | `ticket:u64 id:u64` — perform the request held under `ticket` as `SERVICE_FX` with `id`. The ticket is done |
+| 36 | `SERVICE_DROP` | `ticket:u64` — forget the request held under `ticket`. It has no answer |
+| 37 | `NOTICE` | `text:str` — a sentence for the app's developer, for the host's log |
 
 The startup cold plan contains the same ordinary construction commands in
 fresh and bind modes. Binding asserts and attaches the whole annotated frame;
@@ -6274,8 +6501,9 @@ MessageChannel task (setTimeout(0) fallback); manual runners hold it until an
 explicit `(run-opportunity)`.
 
 `before = 0` appends to the parent's selected child container. A nonzero
-`before` names a sibling. Service requests, service commands, cancel,
-guard and opportunity are collected during application and performed after
+`before` names a sibling. Service requests, waiting requests, `SERVICE_SEND`,
+`SERVICE_DROP`, service commands, cancel, guard, notice and opportunity are
+collected during application and performed after
 it. A marked batch performs these effects when the call returns, before its
 deferred DOM update. Reference commands and shown-property work follow the
 DOM. Each class retains stream order. See
@@ -6516,6 +6744,7 @@ from the event type or decided by an engine result.
 | 3 (`8`) | `paced` | Typed pointermove, scroll, size or seen is a report source with the identity defined above |
 | 4 (`16`) | `document` | Register a key-kind handler for document dispatch, owned by its declaring node |
 | 5 (`32`) | `ahead` | Seen observation uses both 100% margins |
+| 6 (`64`) | `edited` | Not of the Web platform, whose runtime refuses it: `Engine.attr_edited` on another host's own controls ([Edited attributes](engine/design.md#edited-attributes)) |
 
 `capture` is valid only for pointer-kind `pointerdown` and `paced` only
 for pointer-kind `pointermove` or the three layout kinds; `ahead` only for

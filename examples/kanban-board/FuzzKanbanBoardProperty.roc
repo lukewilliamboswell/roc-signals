@@ -62,8 +62,8 @@ in_order = |board|
 		.join()
 
 ## Where the card titled `title` is: its column and its place in it.
-place : Model, Str -> Try({ column : U64, row : U64 }, [NotFound])
-place = |model, title| {
+place_of : Model, Str -> Try({ column : U64, row : U64 }, [NotFound])
+place_of = |model, title| {
 	var $c = 0
 	for cards in model {
 		match cards.find_first_index(|(t, _)| t == title) {
@@ -82,10 +82,10 @@ take_out = |model, at| model.update(at.column, |cards| cards.drop_at(at.row)) ??
 ## One step of the model.
 model_step : Model, { title : Str, op : U8, draft : Str, over : Kanban.Spot } -> Model
 model_step = |model, { title, op, draft, over }|
-	match (op % 8, place(model, title)) {
+	match (op % 8, place_of(model, title)) {
 		(0, _) => {
 			t = draft.trim()
-			if t.is_empty() or place(model, t).is_ok() {
+			if t.is_empty() or place_of(model, t).is_ok() {
 				model
 			} else {
 				model.update(0, |cards| cards.append((t, 0))) ?? model
@@ -122,13 +122,13 @@ model_step = |model, { title, op, draft, over }|
 ## it at the chosen gap. It never uses the board's places or landing function.
 model_drop : Model, { title : Str, over : Kanban.Spot } -> Model
 model_drop = |model, { title, over }| {
-	from = place(model, title) ?? return model
+	from = place_of(model, title) ?? return model
 	card = (model.get(from.column) ?? []).get(from.row) ?? crash "fuzz-board: model lost the dragged card"
 	target = match over {
 		Nowhere => return model
-		Before(other) => place(model, other) ?? return model
+		Before(other) => place_of(model, other) ?? return model
 		After(other) => {
-			at = place(model, other) ?? return model
+			at = place_of(model, other) ?? return model
 			{ ..at, row: at.row + 1 }
 		}
 		EndOf(column) => {

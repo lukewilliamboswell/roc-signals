@@ -41,6 +41,7 @@ extern fn roc_engine_init(boot: RocList) callconv(.c) Step;
 extern fn roc_engine_event(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, payload: RocList) callconv(.c) Step;
 extern fn roc_engine_drop(state: *anyopaque, buf: RocList, wbuf: RocList) callconv(.c) void;
 extern fn roc_engine_handles(state: *anyopaque, buf: RocList, wbuf: RocList, node: u32, handler: u32, record: RocList, handles: RocList) callconv(.c) Step;
+extern fn roc_engine_answer(state: *anyopaque, buf: RocList, wbuf: RocList, id: u64, record: RocList, handles: RocList) callconv(.c) Step;
 extern fn roc_engine_ingress(state: *anyopaque, buf: RocList, wbuf: RocList, phase: u8, record: RocList, handles: RocList) callconv(.c) Step;
 extern fn roc_engine_work(payload: RocList, handles: RocList) callconv(.c) RocList;
 
@@ -407,10 +408,10 @@ fn dropPending() void {
     pending_payload = RocList.empty;
 }
 
-/// One DOM event (or effect result) = one turn. The previous command
-/// bytes are handed back to Roc for reuse; the staged payload (if any) moves
-/// into Roc, which owns and frees it. The new commands are readable until the
-/// next call.
+/// One DOM event = one turn. Effect results enter through `event_service`.
+/// The previous command bytes are handed back to Roc for reuse; the staged
+/// payload (if any) moves into Roc, which owns and frees it. The new commands
+/// are readable until the next call.
 export fn event(node: u32, handler: u32) callconv(.c) u32 {
     refuseIfPoisoned();
     dbg.clear();
@@ -691,9 +692,14 @@ fn releaseHandles(heap: anytype) u32 {
     return @intCast(len);
 }
 
-const HandleEvent = enum { generic, ingress };
+/// Where a staged record and its handles go.
+const Staged = union(enum) {
+    event: struct { node: u32, handler: u32 },
+    answer: u64,
+    ingress: u8,
+};
 
-fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
+fn callHandles(to: Staged) u32 {
     refuseIfPoisoned();
     dbg.clear();
     const owned = state orelse @trap();
@@ -705,9 +711,10 @@ fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
     cmds = RocList.empty;
     work = RocList.empty;
     pending_payload = RocList.empty;
-    const step = switch (kind) {
-        .generic => roc_engine_handles(owned, buf, wbuf, address, handler, record, staged),
-        .ingress => roc_engine_ingress(owned, buf, wbuf, @intCast(address), record, staged),
+    const step = switch (to) {
+        .event => |at| roc_engine_handles(owned, buf, wbuf, at.node, at.handler, record, staged),
+        .answer => |id| roc_engine_answer(owned, buf, wbuf, id, record, staged),
+        .ingress => |phase| roc_engine_ingress(owned, buf, wbuf, phase, record, staged),
     };
     state = step.state;
     cmds = step.cmds;
@@ -717,12 +724,12 @@ fn callHandles(comptime kind: HandleEvent, address: u32, handler: u32) u32 {
 
 /// Deliver staged bytes and handles to a platform event decoder.
 export fn event_handles(node: u32, handler: u32) callconv(.c) u32 {
-    return callHandles(.generic, node, handler);
+    return callHandles(.{ .event = .{ .node = node, .handler = handler } });
 }
 
 /// Deliver one service result to its request id.
-export fn event_service(handler: u32) callconv(.c) u32 {
-    return callHandles(.generic, 0xffffffff, handler);
+export fn event_service(id: u64) callconv(.c) u32 {
+    return callHandles(.{ .answer = id });
 }
 
 /// Deliver one root ingress occurrence, moving the staged record and handles
@@ -735,7 +742,7 @@ export fn ingress(phase: u32) callconv(.c) u32 {
         keepError(msg.ptr, msg.len);
         poison(1);
     }
-    return callHandles(.ingress, phase, 0);
+    return callHandles(.{ .ingress = @intCast(phase) });
 }
 
 // ---------------------------------------------------------------------------

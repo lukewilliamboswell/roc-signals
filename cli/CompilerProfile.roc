@@ -3,8 +3,8 @@ import "compiler-profiles.tsv" as profile_data : Str
 ## Internal build compatibility, not engine semantics. Each row names an
 ## exact compiler, target, requested option, effective option and issue. Keeping
 ## the entire match in one data file lets the Node CI driver use the same
-## rule. Remove a row once no compiler the repository builds with (the
-## scripts' pinned `roc-stable` and CI's latest nightly) is affected;
+## rule. Remove a row once no compiler is affected that this repository or an
+## author's tool builds with;
 ## unknown compilers always retry the requested build.
 CompilerProfile :: [].{
 

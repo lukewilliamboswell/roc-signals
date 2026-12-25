@@ -52,7 +52,8 @@ tabs = |model|
 
 # region each
 ## Rows are keyed by `id`. A surviving key keeps its DOM nodes and its row
-## state when the list is reordered; a duplicate key is a contract error.
+## state when the list is reordered. Of two messages with one id, the first
+## is shown.
 inbox : State(Ctx, Model) -> Elem(Ctx)
 inbox = |model| {
 	messages = model.signal().map(|m| m.messages)

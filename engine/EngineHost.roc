@@ -128,7 +128,7 @@ EngineHost := [].{
 	## that folds non-final service frames per job in input order.
 	gather_with : asker, GatherWith(input, job, output, error), Engine.Signal(ctx, List(input)), (Engine.Signal(Engine.In(ctx, GatheredOf(job, output, error)), GatheredOf(job, output, error)) -> Engine.Elem(Engine.In(ctx, GatheredOf(job, output, error)))) -> Engine.Elem(ctx)
 		where [asker.request : asker, input -> Engine.Request, asker.result : asker, Engine.Result -> Try(output, error), input.is_eq : input, input -> Bool, job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
-	gather_with = |asker, config, inputs, body| Core.resource_at_with_updates(SignalCore.to_core(inputs), Core.gather_with(asker, config), |v| body(SignalCore.varying(v)))
+	gather_with = |asker, config, inputs, body| Core.gather_with(asker, config, SignalCore.to_core(inputs), |v| body(SignalCore.varying(v)))
 
 	## Construct a typed request. Its data crosses the host boundary only
 	## after admission, and its reader stays with the request's owning scope.
@@ -146,6 +146,48 @@ EngineHost := [].{
 	## or a result. The host keeps its tokens valid through the batch.
 	service_command : Services.CommandData -> [ServiceCommand(Engine.ServiceCommand)]
 	service_command = |data| ServiceCommand(Services.command(data))
+
+	## The value of a signal that can never change: [Engine.const], a text
+	## literal, or a reading made of nothing else. A platform's builder can then
+	## treat a prop that is a signal as one that is fixed, and leave out an
+	## attribute whose value is the host's default:
+	##
+	## ```
+	## match EngineHost.constant_value(props.enabled) {
+	##     Ok(True) => []
+	##     _ => [Engine.attr_s("enabled", props.enabled.map(word))]
+	## }
+	## ```
+	##
+	## `Err(Varies)` is the answer for every other signal, also for one that has
+	## not changed yet and for a row's key. Nothing is read to find out, so the
+	## answer does not depend on the state of the page.
+	constant_value : Engine.Signal(ctx, a) -> Try(a, [Varies])
+	constant_value = |signal| match SignalCore.representation(signal) {
+		Constant(value) => Ok(value)
+		Reading(_) => Err(Varies)
+	}
+
+	## Several attributes that follow one reading: their names, and the function
+	## that gives a value for each from it, in the same order. A platform's
+	## builder uses it for props that come as one signal. A write works the
+	## reading out once, and sends only the attributes that changed:
+	##
+	## ```
+	## EngineHost.attrs_s(
+	##     look,
+	##     ["fill", "border"],
+	##     |l| [Present(l.fill), if (l.selected) Present("accent") else Absent],
+	## )
+	## ```
+	##
+	## The function of a constant runs once, and it needs no reader. A list of
+	## values that is not as long as the names is a contract error.
+	attrs_s : Engine.Signal(ctx, a), List(Engine.AttrName), (a -> List([Absent, Present(Str)])) -> Engine.Attr(ctx)
+	attrs_s = |signal, names, values| match SignalCore.representation(signal) {
+		Constant(value) => Core.attrs_named(names, values(value))
+		Reading(reading) => Core.attrs_named_s(names, reading.map(values))
+	}
 
 	## Install a platform-declared listener kind with a typed payload decoder.
 	on_handles : { event : Engine.EventType, kind : U8, policy : Engine.Policy, decode : (List(U8), List(HostHandle) -> Try(p, Str)) }, Engine.HandlerOf(ctx, p) -> Engine.Attr(ctx)
@@ -169,9 +211,16 @@ EngineHost := [].{
 		init : List(U8) -> (App(st), List(U8), List(U8)),
 		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
+		answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
 		ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)),
+
+		## For service answers that arrived together: `collect` runs the handler
+		## of each, in order, and `settle` then refreshes once and answers the
+		## one batch of commands. Call `settle` before any other entry.
+		collect : App(st), U64, List(U8), List(Box(U64)) -> App(st),
+		settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)),
 		settled : App(st) -> Try({}, { cmds : List(U8), note : Str }),
-		live : App(st) -> List(U32),
+		live : App(st) -> List(U64),
 	}
 
 	## Initial is the one startup occurrence. Later occurrences are ordered
@@ -238,6 +287,37 @@ EngineHost := [].{
 	driver : Engine.Program(st) -> Driver(st)
 	driver = Core.driver
 
+	## Deliver an event as one turn. Like the five functions after it, this is
+	## the driver's call into a mounted instance. It needs only the instance, so
+	## a host that makes one call for each input builds no driver for it. A
+	## platform that adds to a record in its own driver, as for an answer of its
+	## environment service, must do it before these calls too.
+	deliver_event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8))
+	deliver_event = Core.deliver_event
+
+	## Deliver an event that brings handles, as one turn.
+	deliver_handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_handles = Core.handle_ingress
+
+	## Deliver the answer to request `id`, which its command gave, or a report of
+	## its transfer, as one turn.
+	deliver_answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_answer = Core.deliver_answer
+
+	## Deliver one occurrence that names no node to the program's root receiver.
+	deliver_ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_ingress = Core.deliver_ingress
+
+	## Take one of several answers that arrived together. Its handler runs now,
+	## and `settle_answers` must follow the last one before any other input.
+	collect_answer : App(st), U64, List(U8), List(Box(U64)) -> App(st)
+	collect_answer = Core.collect
+
+	## Refresh what the collected answers wrote, and hand over the commands of
+	## all of them as one batch.
+	settle_answers : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
+	settle_answers = Core.settle_collected
+
 	## Give an adapter request its typed reader before it enters a plan.
 	make_ask : Engine.Request, (Engine.Result -> Try(output, error)) -> Engine.Ask(output, error)
 	make_ask = Core.make_ask
@@ -296,7 +376,6 @@ expect {
 ## EngineHost.follow_with, follow_when_with, resource_with_updates and gather_with
 ## fold platform-defined non-final frames through EngineHost.driver.
 expect {
-	fx_node = 4294967295.U32
 	show_layer = |layer| {
 		r = match layer.request {
 			Idle => "idle"
@@ -371,12 +450,12 @@ expect {
 	driver = EngineHost.driver(EngineHost.program_raw({}, view))
 	(s0, _, _) = (driver.init)([])
 	# id 1 belongs to resource_with_updates; ids 2 and 3 belong to gather_with.
-	(s1, _, _) = (driver.event)(s0, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 20, payload: [4] }))
-	(s2, _, _) = (driver.event)(s1, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
-	(s3, _, _) = (driver.event)(s2, [], [], fx_node, 1, host_envelope({ kind: Final, tag: 1, payload: "done".to_utf8() }))
-	(s4, c4, _) = (driver.event)(s3, [], [], fx_node, 3, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
-	(s5, c5, _) = (driver.event)(s4, [], [], fx_node, 2, host_envelope({ kind: Final, tag: 1, payload: "P".to_utf8() }))
-	(s6, c6, _) = (driver.event)(s5, [], [], fx_node, 3, host_envelope({ kind: Final, tag: 1, payload: "Q".to_utf8() }))
+	(s1, _, _) = (driver.answer)(s0, [], [], 1, host_envelope({ kind: NonFinal, tag: 20, payload: [4] }), [])
+	(s2, _, _) = (driver.answer)(s1, [], [], 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }), [])
+	(s3, _, _) = (driver.answer)(s2, [], [], 1, host_envelope({ kind: Final, tag: 1, payload: "done".to_utf8() }), [])
+	(s4, c4, _) = (driver.answer)(s3, [], [], 3, host_envelope({ kind: NonFinal, tag: 21, payload: [] }), [])
+	(s5, c5, _) = (driver.answer)(s4, [], [], 2, host_envelope({ kind: Final, tag: 1, payload: "P".to_utf8() }), [])
+	(s6, c6, _) = (driver.answer)(s5, [], [], 3, host_envelope({ kind: Final, tag: 1, payload: "Q".to_utf8() }), [])
 	{
 		live_mid: (driver.live)(s2),
 		live_after_res: (driver.live)(s3),
@@ -398,7 +477,6 @@ expect {
 
 ## EngineHost.follow_when_with issues nothing on Skip and folds updates on Run.
 expect {
-	fx_node = 4294967295.U32
 	config = EngineHost.follow_when_with(
 		HostTestAsker.Live,
 		{
@@ -445,8 +523,8 @@ expect {
 	driver = EngineHost.driver(EngineHost.program_raw({}, view))
 	(s0, _, _) = (driver.init)([])
 	(s1, _, _) = (driver.event)(s0, [], [], 2, 0, [])
-	(s2, _, _) = (driver.event)(s1, [], [], fx_node, 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }))
-	(s3, _, _) = (driver.event)(s2, [], [], fx_node, 1, host_envelope({ kind: Final, tag: 1, payload: "yes".to_utf8() }))
+	(s2, _, _) = (driver.answer)(s1, [], [], 1, host_envelope({ kind: NonFinal, tag: 21, payload: [] }), [])
+	(s3, _, _) = (driver.answer)(s2, [], [], 1, host_envelope({ kind: Final, tag: 1, payload: "yes".to_utf8() }), [])
 	{
 		live_skip: (driver.live)(s0),
 		live_run: (driver.live)(s1),
@@ -460,4 +538,163 @@ expect {
 		live_done: [],
 		settled: True,
 	}
+}
+
+## Attributes that follow one reading send what the same ones send when each
+## reads it by itself, in a block, in a row and in a branch of a row: at the mount, when one changes,
+## when all do, when one goes away, and nothing when none does. They work the
+## reading out once each time, and the others once each. A page with rows also
+## works out its list, and only the row that changed.
+expect {
+	word = |digit| if (digit == 0) Absent else Present(digit.to_str())
+	names = ["data-a", "data-b", "data-c"]
+	words = |n| [word(n % 10), word(n // 10 % 10), word(n // 100 % 10)]
+	apart = |signal| [Engine.attr_presence("data-a", signal.map(|n| word(n % 10))), Engine.attr_presence("data-b", signal.map(|n| word(n // 10 % 10))), Engine.attr_presence("data-c", signal.map(|n| word(n // 100 % 10)))]
+	block = |attrs| Engine.element("main", [], [Engine.state(121.U64, |look| Engine.element("p", [Engine.attr("id", "x"), Engine.on("next", look.update(following))].concat(attrs(look.signal())), []))])
+	rows = |attrs| Engine.element(
+		"main",
+		[],
+		[Engine.state(121.U64, |look| Engine.element("p", [Engine.on("next", look.update(following))], [Engine.each(look.signal().map(|n| Engine.Rows.distinct([{ key: "a", n }, { key: "b", n: 121 }], |row| row.key)), |row| Engine.element("i", attrs(row.field(|item| item.n)), []))]))],
+	)
+	# The same rows, with the element in a branch of each.
+	branches = |attrs| Engine.element(
+		"main",
+		[],
+		[Engine.state(121.U64, |look| Engine.element("p", [Engine.on("next", look.update(following))], [Engine.each(look.signal().map(|n| Engine.Rows.distinct([{ key: "a", n }, { key: "b", n: 121 }], |row| row.key)), |row| Engine.element("i", [], [Engine.when(row.field(|item| item.n > 0), || Engine.element("b", attrs(row.field(|item| item.n)), []), || Engine.text("none"))]))]))],
+	)
+	# The row a selection names has another look, and "a" and "b" take turns.
+	picks = |attrs| Engine.element(
+		"main",
+		[],
+		[
+			Engine.state(
+				121.U64,
+				|look| {
+					picked = Engine.keyed(look.signal().map(|n| if (n % 2 == 0) "b" else "a"), 121.U64, 340)
+					Engine.element("p", [Engine.on("next", look.update(following))], [Engine.each(Engine.const(Engine.Rows.distinct(["a", "b", "c"], |key| key)), |row| Engine.element("i", attrs(row.select(picked)), []))])
+				},
+			),
+		],
+	)
+	run = |page| {
+		(first, mounted) = Core.take_cmds(Core.mount(page), [])
+		var $app = first
+		var $sent = [mounted]
+		var $evals = [Core.evals(first)]
+		while $sent.len() < 6 {
+			before = Core.evals($app)
+			(next, commands) = Core.take_cmds(Core.event($app, 2, 0, ""), [])
+			$app = next
+			$sent = $sent.append(commands)
+			$evals = $evals.append(Core.evals(next) - before)
+		}
+		{ sent: $sent, evals: $evals, settled: Core.settled($app).is_ok() }
+	}
+	one = run(block(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	three = run(block(apart))
+	row_one = run(rows(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	row_three = run(rows(apart))
+	branch_one = run(branches(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	branch_three = run(branches(apart))
+	pick_one = run(picks(|signal| [EngineHost.attrs_s(signal, names, words)]))
+	pick_three = run(picks(apart))
+	one.settled and row_one.settled and branch_one.settled and pick_one.settled
+		and one.sent == three.sent and row_one.sent == row_three.sent and branch_one.sent == branch_three.sent and pick_one.sent == pick_three.sent
+		and one.evals == [1, 1, 1, 1, 1, 1] and three.evals == [3, 3, 3, 3, 3, 3]
+		and row_one.evals == [3, 2, 2, 2, 2, 1] and row_three.evals == [7, 4, 4, 4, 4, 1]
+		and branch_one.evals == [5, 3, 3, 3, 3, 1] and branch_three.evals == [9, 5, 5, 5, 5, 1]
+		and pick_one.evals == [4, 2, 2, 2, 0, 0] and pick_three.evals == [10, 6, 6, 6, 0, 0]
+}
+
+## What the page of the test above shows next: one attribute, all of them, one
+## that goes away, a look with the same words, and the same look again.
+following : U64 -> U64
+following = |n| match n {
+	121 => 122
+	122 => 343
+	343 => 340
+	340 => 1340
+	_ => 1340
+}
+
+## A constant is mounted as fixed attributes, without a reader, and an absent
+## one is left out.
+expect {
+	(joined, sent) = Core.take_cmds(Core.mount(Engine.element("p", [EngineHost.attrs_s(Engine.const(1.U64), ["data-a", "data-b"], |n| [Present(n.to_str()), Absent])], [])), [])
+	(_, fixed) = Core.take_cmds(Core.mount(Engine.element("p", [Engine.attr("data-a", "1")], [])), [])
+	sent == fixed and Core.evals(joined) == 0
+}
+
+## EngineHost.constant_value answers for a constant and for what is made of constants alone.
+expect {
+	on = Engine.const(Bool.True)
+	name : Engine.Signal(Engine.Root, Str)
+	name = "Save"
+	(
+		EngineHost.constant_value(on),
+		EngineHost.constant_value(on.map(|is_on| if (is_on) "true" else "false")),
+		EngineHost.constant_value(on.map2(name, |is_on, text| (is_on, text))),
+		EngineHost.constant_value(name),
+		EngineHost.constant_value(on.lift()),
+	) == (Ok(Bool.True), Ok("true"), Ok((Bool.True, "Save")), Ok("Save"), Ok(Bool.True))
+}
+
+## A state that still has its first value varies, and so does all that reads it.
+## A builder that leaves out a default attribute therefore sends that one, and
+## its change arrives.
+expect {
+	enabled = |signal| match EngineHost.constant_value(signal) {
+		Ok(True) => []
+		_ => [Engine.attr_s("enabled", signal.map(|is_on| if (is_on) "true" else "false"))]
+	}
+	kinds = |signal| [
+		EngineHost.constant_value(signal).is_ok(),
+		EngineHost.constant_value(signal.map(|_| Bool.True)).is_ok(),
+		EngineHost.constant_value(signal.map2(Engine.const(Bool.True), |_, fixed| fixed)).is_ok(),
+		EngineHost.constant_value(Engine.const(Bool.True).map2(signal, |fixed, _| fixed)).is_ok(),
+		EngineHost.constant_value(signal.lift()).is_ok(),
+	]
+	view = |_| Engine.state(
+		Bool.True,
+		|is_on| {
+			if kinds(is_on.signal()).any(|constant| constant) {
+				crash "internal: a state was read as a constant"
+			}
+			Engine.element(
+				"main",
+				[],
+				[
+					Engine.element("button", [Engine.on("click", is_on.update(|value| !value))], []),
+					Engine.element("native-fixed", enabled(Engine.const(Bool.True)), []),
+					Engine.element("native-state", enabled(is_on.signal()), []),
+				],
+			)
+		},
+	)
+	driver = EngineHost.driver(EngineHost.program_raw({}, view))
+	(page, mounted, _) = (driver.init)([])
+	(_, changed, _) = (driver.event)(page, [], [], 2, 0, [])
+	sent = Str.from_utf8_lossy(mounted)
+	sent.split_on("enabled").len() == 2 and sent.contains("true") and Str.from_utf8_lossy(changed).contains("false")
+}
+
+## A row's key varies between rows although no turn changes it.
+expect {
+	view = |_| Engine.element(
+		"main",
+		[],
+		[
+			Engine.each(
+				Engine.const(Engine.Rows.distinct(["a", "b"], |item| item)),
+				|row| {
+					if EngineHost.constant_value(row.key()).is_ok() {
+						crash "internal: a row's key was read as a constant"
+					}
+					Engine.element("li", [], [Engine.text_s(row.key())])
+				},
+			),
+		],
+	)
+	(_, commands, _) = (EngineHost.driver(EngineHost.program_raw({}, view)).init)([])
+	!commands.is_empty()
 }

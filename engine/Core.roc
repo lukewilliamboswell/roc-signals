@@ -1,16 +1,21 @@
 import Web
 import EntryRoutes
-import ReadyIndex
+import Readers
+import IdIndex
+import PostStack
 import Spelling
+import Text
 import Layout
 import TableCore exposing [Table]
 import OrderedTableCore exposing [OrderedTable]
 import Sig
 import FxCore
+import Gestures
 import Services
 import View
 import OrderedView
 import Reconcile
+import SelectionCore
 import MarkupAdvice
 import parser.Html as ParsedHtml
 import parser.Markup
@@ -256,11 +261,13 @@ Core := [].{
 	## One cell of a root store whose type is `st`, holding an `a`. [Cells]
 	## makes one for each `cell` it describes and [Store] gives them out
 	## (`cells`). `cell` is the cell's position in the store,
-	## which names it in a write set and gives its signature bit; `get` and
-	## `modify` are the lens [Cells] generated for that position. The cell
+	## which names it in a write set and gives its signature bit; `get`,
+	## `modify` and `put` are the lens [Cells] generated for that position.
+	## `put` replaces the value and is given the new one, because a table's
+	## cell must still see the old table then. The cell
 	## is valid in every context whose root holds `st`: reading or writing it
 	## needs no `lift`.
-	Cell(st, a) := { cell : U64, get : (st -> a), modify : (st, (a -> a) -> st) }.{
+	Cell(st, a) := { cell : U64, get : (st -> a), modify : (st, (a -> a) -> st), put : (st, a -> st) }.{
 
 		## The cell's current value, readable at any depth.
 		signal : Cell(st, a) -> Signal(ctx, a)
@@ -286,15 +293,15 @@ Core := [].{
 			store_over = reach.over
 			g = c.get
 			m = c.modify
-			{ mask: Sig.cell_bit(c.cell), writes: Sig.one_cell(c.cell), get: |e| g(Box.unbox(store_get(e))), modify: |e, f| store_over(e, |st| m(st, f)) }
+			{ mask: Sig.cell_bit(c.cell), writes: CellAt(c.cell), get: |e| g(Box.unbox(store_get(e))), modify: |e, f| store_over(e, |st| m(st, f)) }
 		}
 
 		## A [Write] that replaces the cell with `value`, for the list a
 		## decision returns (`store_handler`, `store_reaction`).
 		set : Cell(st, a), a -> Write(st)
 		set = |c, value| {
-			m = c.modify
-			{ first: c.cell, count: 1, kind: Replace, apply: |st| m(st, |_| value) }
+			put = c.put
+			{ first: c.cell, count: 1, kind: Cells, apply: |st| put(st, value) }
 		}
 
 		## A [Write] that replaces the cell with `f` of it. `f` receives the
@@ -302,8 +309,12 @@ Core := [].{
 		## state's reducer changes its value.
 		update : Cell(st, a), (a -> a) -> Write(st)
 		update = |c, f| {
+			# TODO compiler: in a Boxy build something else holds the value too, so
+			# `f` copies it. Write it in place once this is fixed (design.md, compiler
+			# limitations: "Boxy copies a sparse write of a large value"). Until then
+			# the second holder also keeps a function right that uses its value twice.
 			m = c.modify
-			{ first: c.cell, count: 1, kind: Change, apply: |st| m(st, f) }
+			{ first: c.cell, count: 1, kind: Cells, apply: |st| m(st, f) }
 		}
 	}
 
@@ -314,26 +325,21 @@ Core := [].{
 	## cells it names as written. Make one with `Cell.set`, `Cell.update` or
 	## a group's reset (`Cells.with_reset`).
 	##
-	## `Replace` discards what the cells held; `Change` computes from it. A
-	## `Change` after another write of its cell sees that write's result. A
-	## decision must not throw away one of its own writes: a `Replace` of a
-	## cell an earlier write of the same list wrote is a contract error,
-	## unless that earlier write replaced a wider group of cells, which a
-	## write of one of them refines (`writes_cells`).
-	Write(st) :: { first : U64, count : U64, kind : [Replace, Change], apply : (st -> st) }
+	## Each write starts from what the ones before it left. An `update` of a cell
+	## that was written before computes from that, and a `set` or a reset replaces
+	## it. A `Post` adds to an outbox, which nothing takes back.
+	Write(st) :: { first : U64, count : U64, kind : [Cells, Post], apply : (st -> st) }
 
 	## A handler that writes the cells `decide` names for the event's payload:
 	## one pure function decides the whole transition. A cell it does not
-	## name is not written, and its readers are not woken. The handler is
-	## told the site that fired it, which the contract error of a replaced
-	## write names.
+	## name is not written, and its readers are not woken.
 	store_handler : (p -> List(Write(st))) -> HandlerOf(ctx, p)
 		where [ctx.store : () -> StoreReach(ctx, st)]
 	store_handler = |decide| {
 		## The context's type, named so its method can be called.
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |e, p, site| store_writes(store_over, e, decide(p), Handler(site)) }
+		{ run: |e, p| store_writes(store_over, e, decide(p)) }
 	}
 
 	## As `store_handler`, where `decide` also receives `v`, read once when
@@ -348,9 +354,9 @@ Core := [].{
 		store_over = Ctx.store().over
 		read = v.read
 		{
-			run: |e, p, site| {
+			run: |e, p| {
 				writes = decide(read(e), p)
-				store_writes(store_over, e, writes, Handler(site))
+				store_writes(store_over, e, writes)
 			},
 		}
 	}
@@ -363,7 +369,7 @@ Core := [].{
 		## The context's type, named so its method can be called.
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |e, r, res, site| store_writes(store_over, e, decide(r, res), Reaction(site)), progress: NoUpdates }
+		{ run: |e, r, res| store_writes(store_over, e, decide(r, res)), progress: NoUpdates }
 	}
 
 	## As `store_reaction`, where `decide` also receives `v`, read once when
@@ -376,9 +382,9 @@ Core := [].{
 		store_over = Ctx.store().over
 		read = v.read
 		{
-			run: |e, r, res, site| {
+			run: |e, r, res| {
 				writes = decide(read(e), r, res)
-				store_writes(store_over, e, writes, Reaction(site))
+				store_writes(store_over, e, writes)
 			},
 			progress: NoUpdates,
 		}
@@ -442,7 +448,7 @@ Core := [].{
 			{
 				init: d.init,
 				count: d.count,
-				make: |base, get, modify| f(dm(base, get, modify), { first: base, count: n, kind: Replace, apply: |w| modify(w, restart) }),
+				make: |base, get, modify| f(dm(base, get, modify), { first: base, count: n, kind: Cells, apply: |w| modify(w, restart) }),
 				restart,
 				tables: d.tables,
 			}
@@ -452,7 +458,132 @@ Core := [].{
 	## The description of one cell starting at `init`, which is also what a
 	## group's reset puts back in it.
 	cell : a -> Cells(whole, a, Cell(whole, a))
-	cell = |init| { init, count: 1, make: |base, get, modify| { cell: base, get, modify }, restart: |_| init, tables: |_, _, _| [] }
+	cell = |init| { init, count: 1, make: |base, get, modify| { cell: base, get, modify, put: |w, value| modify(w, |_| value) }, restart: |_| init, tables: |_, _, _| [] }
+
+	## The description of one outbox: what a decision posts, for an `on_post` site
+	## to send at the end of the turn. A group's reset keeps the posts, because
+	## each stands for something that was done.
+	outbox_cell : {} -> Cells(whole, Posts(a), OutboxCell(whole, a))
+	outbox_cell = |_| {
+		init: no_posts(),
+		count: 1,
+		make: |base, get, modify| { cell: base, get, modify },
+		restart: |posts| posts,
+		tables: |base, get, modify| [
+			{
+				cell: base,
+				clear: |w| modify(w, |_| no_posts()),
+				stamp: |w| w,
+				live: |w| w,
+				finish: |w| w,
+				ready: |w| get(w).lists.is_empty(),
+				follow: Outbox,
+			},
+		],
+	}
+
+	## What an outbox holds: the posts of this turn, a list for each time that
+	## something posted. When the turn ends they were sent.
+	Posts(a) := { lists : PostStack.PostStack(List(a)) }
+
+	## An outbox of the store `st`. It is not a [Cell], so nothing reads it but the
+	## site that sends it, and nothing replaces it.
+	OutboxCell(st, a) :: { cell : U64, get : (st -> Posts(a)), modify : (st, (Posts(a) -> Posts(a)) -> st) }.{
+
+		## A [Write] that posts `item`.
+		post : OutboxCell(st, a), a -> Write(st)
+		post = |{ cell: at, modify, .. }, item| { first: at, count: 1, kind: Post, apply: |st| modify(st, |posts| posted_one(posts, item)) }
+
+		## The outbox as an [Outbox] of the context where this is called.
+		as_outbox : OutboxCell(st, a) -> Outbox(ctx, a)
+			where [ctx.store : () -> StoreReach(ctx, st)]
+		as_outbox = |{ cell: at, get, modify }| {
+			as_cell : Cell(st, Posts(a))
+			as_cell = { cell: at, get, modify, put: |st, value| modify(st, |_| value) }
+			outbox_of(as_cell.as_state(), at)
+		}
+
+		## What sends the posts of this outbox, for `Store.sending`.
+		sent_by : OutboxCell(st, a), Sender(Root(st), a) -> StoreSender(st)
+		sent_by = |box, sender| { cell: box.cell, site: (sender.here)(box.as_outbox()) }
+	}
+
+	## What sends the posts of an outbox: `on_post` and `on_post_by`. It makes its
+	## site in the context `ctx`, or in the layer of an outbox made there, and `late`
+	## answers what it would send for the posts of a layer that has gone, and
+	## neither names the types of an answer.
+	Sender(ctx, a) :: { here : (Outbox(ctx, a) -> Elem(ctx)), inside : (Outbox(In(ctx, Posts(a)), a) -> Elem(In(ctx, Posts(a)))), late : (In(ctx, Posts(a)), U64, List(U32) -> List(Late(In(ctx, Posts(a))))) }.{
+
+		## The same sender, started afresh when `key` changes: what it has sent then
+		## has the fate of a request whose site goes away.
+		restarted_by : Sender(ctx, a), Signal(ctx, k) -> Sender(ctx, a)
+			where [k.is_eq : k, k -> Bool]
+		restarted_by = |{ here, inside, late }, key| {
+			here: |box| Core.remount_on(key, || here(box)),
+			inside: |box| Core.remount_on(key.lift(), || inside(box)),
+			late,
+		}
+	}
+
+	## The sender of one outbox of the store `st`, a site at the root.
+	StoreSender(st) :: { cell : U64, site : Elem(Root(st)) }
+
+	## An outbox as context `ctx` reaches it: the layer of a local one (`outbox`),
+	## or a cell of the store (`OutboxCell.as_outbox`). `id` tells the outboxes of the
+	## page apart: a cell's position, or above those a number of its own. `posts`
+	## reports each write as one post.
+	Outbox(ctx, a) :: { posts : State(ctx, Posts(a)), id : U64 }.{
+
+		## A handler that posts `item`.
+		post : Outbox(ctx, a), a -> HandlerOf(ctx, p)
+		post = |{ posts, .. }, item| posts.update(|held| posted_one(held, item))
+
+		## A handler that posts what `items` answers for a reading, taken when the
+		## event fires, and the event's payload.
+		post_by : Outbox(ctx, a), Signal(ctx, b), (b, p -> List(a)) -> HandlerOf(ctx, p)
+		post_by = |box, reading, items| {
+			read = reading.read
+			{
+				run: |env, payload| {
+					value = read(env)
+					post_all(box, env, items(value, payload))
+				},
+			}
+		}
+
+		## A [Reaction] that posts what `items` answers for the value that a request
+		## was issued for and its result.
+		on_result : Outbox(ctx, a), (b, result -> List(a)) -> Reaction(ctx, b, result)
+		on_result = |box, items| { run: |env, value, res| post_all(box, env, items(value, res)), progress: NoUpdates }
+
+		## Use an outbox from the enclosing context inside a layer nested in it.
+		lift : Outbox(ctx, a) -> Outbox(In(ctx, t), a)
+		lift = |{ posts, id }| { posts: posts.lift(), id }
+
+		## Use an outbox from the enclosing context inside a row nested in it.
+		lift_row : Outbox(ctx, a) -> Outbox(row, a)
+			where [row.row_key : () -> KeyReach(row, ctx, k)]
+		lift_row = |{ posts, id }| { posts: posts.lift_row(), id }
+	}
+
+	## An outbox of its own for `body`, one for each mount of the site, with what
+	## sends its posts. It is a layer as a `state` is, which is emptied when the
+	## posts of a turn were sent. The sender is a site of the layer, after `body`, so
+	## neither is ever on the page without the other.
+	outbox : Sender(ctx, a), (Outbox(In(ctx, Posts(a)), a) -> Elem(In(ctx, Posts(a)))) -> Elem(ctx)
+	outbox = |sender, body| Site(
+		Mount(
+			|env, args, tx| {
+				depth = Sig.layer(args.depth)
+				(id, t1) = life_step(tx, FxCore.new_id)
+				mount_layer(no_posts(), with_sender(sender, body, { depth, id }), Outbox(outbox_end(sender, { depth, id }, args.path)), env, args, t1)
+			},
+		),
+		|d| {
+			d1 = Sig.layer(d)
+			layer_reads(with_sender(sender, body, { depth: d1, id: 0 }), d1)
+		},
+	)
 
 	## What the root site needs of a table cell of the store `st`: the cell's
 	## position, `clear` for initialization, and `finish` to rearm the next
@@ -460,7 +591,26 @@ Core := [].{
 	## tell, for the settle check, whether it was rearmed. `stamp` gives a
 	## Store value its table identity; `live` gives mounted storage an
 	## identity no table read from a Store value carries.
-	TableCell(st) : { cell : U64, clear : (st -> st), stamp : (st -> st), live : (st -> st), finish : (st -> st), ready : (st -> Bool) }
+	##
+	## The cell of a selection is among them, right after its table's, because
+	## it ends its turn as a table does (`selectable`). `follow` is what a cell
+	## that takes part in a selection does when the writes of an event are in
+	## place, before any reader sees them; it names the cell it changed. It is
+	## left out while nothing is `due`.
+	##
+	## An outbox is among them too. The root clears it once it was sent, so that
+	## it is `ready` when it holds no posts.
+	TableCell(st) : { cell : U64, clear : (st -> st), stamp : (st -> st), live : (st -> st), finish : (st -> st), ready : (st -> Bool), follow : Follow(st) }
+
+	## Whether a cell takes part in a selection, and its step if it does, or is an
+	## outbox.
+	Follow(st) : [Alone, Outbox, Follow({ due : (st -> Bool), step : (st -> { st : st, wrote : Sig.Wrote }) })]
+
+	## A table cell whose rows can be selected, and the cell of its selection.
+	## `lets` says which rows can be selected, and `keys_of` finds
+	## the selected keys in one pass over the table. `keeps` says whether a
+	## row will be selected when the writes so far are in place.
+	Selectable(st, wrapped, k, v) : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)), lets : (k, v -> Bool), keys_of : (wrapped, SelectionCore.Picks(k) -> List(k)), keeps : (wrapped, SelectionCore.Picks(k), k -> Bool) }
 
 	## The description of one cell holding a [Table], starting at `start`. It
 	## is an ordinary cell: a decision changes it with `Cell.update` and the
@@ -505,9 +655,10 @@ Core := [].{
 						wrap(TableCore.kept(unwrap(f(wrap(began))), before))
 					},
 				),
+				put: |w, next| modify(w, |t| wrap(TableCore.begin_changes(unwrap(t)).replace_all(unwrap(next)))),
 			},
-			restart: |t| wrap(TableCore.kept(unwrap(init), TableCore.mark(TableCore.begin_changes(unwrap(t))))),
-			tables: |base, get, modify| [{ cell: base, ready: |w| TableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(TableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(TableCore.finish_changes(unwrap(t)))) }],
+			restart: |t| wrap(TableCore.begin_changes(unwrap(t)).replace_all(unwrap(init))),
+			tables: |base, get, modify| [{ cell: base, ready: |w| TableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(TableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(TableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(TableCore.finish_changes(unwrap(t)))), follow: Alone }],
 		}
 	}
 
@@ -539,15 +690,120 @@ Core := [].{
 						wrap(OrderedTableCore.kept(unwrap(f(wrap(began))), before))
 					},
 				),
+				put: |w, next| modify(w, |t| wrap(OrderedTableCore.begin_changes(unwrap(t)).replace_all(unwrap(next)))),
 			},
-			restart: |t| wrap(OrderedTableCore.kept(unwrap(init), OrderedTableCore.mark(OrderedTableCore.begin_changes(unwrap(t))))),
-			tables: |base, get, modify| [{ cell: base, ready: |w| OrderedTableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(OrderedTableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(OrderedTableCore.finish_changes(unwrap(t)))) }],
+			restart: |t| wrap(OrderedTableCore.begin_changes(unwrap(t)).replace_all(unwrap(init))),
+			tables: |base, get, modify| [{ cell: base, ready: |w| OrderedTableCore.is_ready(unwrap(get(w))), clear: |w| modify(w, |t| wrap(OrderedTableCore.clear_changes(unwrap(t)))), stamp: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1))), live: |w| modify(w, |t| wrap(OrderedTableCore.with_id(unwrap(t), base + 1 + live_ids))), finish: |w| modify(w, |t| wrap(OrderedTableCore.finish_changes(unwrap(t)))), follow: Alone }],
+		}
+	}
+
+	## The cells of a table whose rows can be selected: `table`, which describes
+	## the table's own cell and starts from a watched table (`TableCore.watch`),
+	## and beside it the cell of the selection. `rows_of` gives the rows, and
+	## `next` the table once its selection has followed it, given whether that
+	## holds a row. A table with nothing selected records nothing for the
+	## selection, and no step runs for it, so a write costs what one of a plain
+	## table does.
+	##
+	## A row is selected while it is in the table and `selectable` lets it.
+	## What the writes of an event did to the table is followed when all of
+	## them are in place, and then what they asked of the selection is done,
+	## so the order of the two in a decision doesn't matter. A reset gives the
+	## table its first rows again and keeps the selected keys among them.
+	selectable : Cells(whole, wrapped, Cell(whole, wrapped)), (wrapped -> Table(k, v)), (wrapped, Bool -> wrapped), (k, v -> Bool), { wrap : (SelectionCore.Picks(k) -> picks), unwrap : (picks -> SelectionCore.Picks(k)) } -> Cells(whole, (wrapped, picks), Selectable(whole, wrapped, k, v))
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selectable = |table_cells, rows_of, next, lets, { wrap: wrap_picks, unwrap: unwrap_picks }| {
+		make_table = table_cells.make
+		list_tables = table_cells.tables
+		restart_table = table_cells.restart
+		first_of = |get| |w| pair_first(get(w))
+		change_first = |modify| |w, f| modify(w, |(a, b)| (f(a), b))
+		# The first row that is selected starts the table's record.
+		with_record = |t, picks| if (picks.selected().len() > 0 and !TableCore.is_recorded(rows_of(t))) next(t, True) else t
+		{
+			init: (next(table_cells.init, False), wrap_picks(SelectionCore.Picks.none(rows_of(table_cells.init)))),
+			count: 2,
+			make: |base, get, modify| {
+				rows: make_table(base, first_of(get), change_first(modify)),
+				selection: {
+					cell: base + 1,
+					get: |w| unwrap_picks(pair_second(get(w))),
+					modify: |w, f| modify(w, |(a, b)| (a, wrap_picks(f(unwrap_picks(b))))),
+					# A gesture has worked out its rows on the table as it is now,
+					# and what the app then writes must be followed.
+					put: |w, value| modify(w, |(a, _)| (with_record(a, value), wrap_picks(value))),
+				},
+				lets,
+				keys_of: |held, picks| picks.keys_in(rows_of(held)),
+				keeps: |held, picks, key| {
+					now = rows_of(held)
+					# Only a table that this event wrote has something to follow.
+					followed = if (TableCore.is_ready(now)) picks else SelectionCore.Picks.follow(picks, now, lets)
+					followed.answer(now, lets).holds(now, key)
+				},
+			},
+			restart: |(a, b)| (restart_table(a), b),
+			tables: |base, get, modify| {
+				stepped = |change| Follow({
+					due: |w| {
+						(t, picks) = get(w)
+						!SelectionCore.Picks.is_idle(unwrap_picks(picks), rows_of(t))
+					},
+					step: |w| {
+						after = modify(w, change)
+						{ wrote: if (SelectionCore.Picks.is_changed(unwrap_picks(pair_second(get(after))))) Sig.one_cell(base + 1) else Sig.none, st: after }
+					},
+				})
+				follow_table = |(t, picks)| {
+					followed = SelectionCore.Picks.follow(unwrap_picks(picks), rows_of(t), lets)
+					(next(t, followed.selected().len() > 0), wrap_picks(followed))
+				}
+				owned = |change| |w| modify(
+					change(w),
+					|(t, picks)| {
+						mine = SelectionCore.Picks.owned_by(unwrap_picks(picks), rows_of(t))
+						(t, wrap_picks(mine))
+					},
+				)
+				list_tables(base, first_of(get), change_first(modify)).map(
+					|described| {
+						clear = described.clear
+						{
+							..described,
+							# A start that was given to the table is a change of it, which the
+							# selection follows before the change is forgotten.
+							clear: |w| clear(if (TableCore.is_ready(rows_of(pair_first(get(w))))) w else modify(w, follow_table)),
+							stamp: owned(described.stamp),
+							live: owned(described.live),
+							follow: stepped(follow_table),
+						}
+					},
+				).append({
+					cell: base + 1,
+					# The table's own step comes first and can change the selection.
+					clear: |w| modify(w, |(t, picks)| (t, wrap_picks(SelectionCore.Picks.rest(unwrap_picks(picks))))),
+					stamp: |w| w,
+					live: |w| w,
+					finish: |w| modify(w, |(t, picks)| (t, wrap_picks(SelectionCore.Picks.rest(unwrap_picks(picks))))),
+					ready: |w| {
+						(t, picks) = get(w)
+						unwrapped = unwrap_picks(picks)
+						SelectionCore.Picks.is_ready(unwrapped) and SelectionCore.Picks.drift(unwrapped, rows_of(t), lets).is_empty()
+					},
+					follow: stepped(
+						|(t, picks)| {
+							answered = SelectionCore.Picks.answer(unwrap_picks(picks), rows_of(t), lets)
+							(with_record(t, answered), wrap_picks(answered))
+						},
+					),
+				})
+			},
 		}
 	}
 
 	## A program's store, built once from its [Cells]: the storage it starts
 	## with, its cells, and the bookkeeping for its table cells.
-	Store(st, h) := { init : st, cells : h, tables : Dict(U64, TableCell(st)), table_bits : Sig.Mask }.{
+	Store(st, h) := { init : st, cells : h, tables : Tables(st), senders : List(StoreSender(st)) }.{
 
 		## The record of cells the [Cells] described.
 		cells : Store(st, h) -> h
@@ -561,17 +817,28 @@ Core := [].{
 		## those writes in the changes and nothing else.
 		with_initial : Store(st, h), Cell(st, a), a -> Store(st, h)
 		with_initial = |s, c, value| {
-			m = c.modify
-			{ init: s.tables.fold(m(s.init, |_| value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables, table_bits: s.table_bits }
+			put = c.put
+			{ init: s.tables.cells.fold(put(s.init, value), |st, _, t| (t.clear)(st)), cells: s.cells, tables: s.tables, senders: s.senders }
 		}
 
 		## What the root site starts with: storage whose tables have no changes
 		## and carry live identities, and its table-cell bookkeeping. Restamping
 		## only here keeps pure Store values out of the live identity space.
+		## A store that leaves an outbox without a sender doesn't start.
 		initial : Store(st, h) -> Start(st)
-		initial = |s| { st: s.tables.fold(s.init, |st, _, t| (t.live)((t.clear)(st))), tables: s.tables }
+		initial = |s| match sender_problem(s.tables.outboxes, s.senders) {
+			Some(problem) => crash problem
+			None => { st: s.tables.cells.fold(s.init, |st, _, t| (t.live)((t.clear)(st))), tables: s.tables, senders: s.senders }
+		}
 
-		## Apply one pure turn, validating the same-cell rule before any write.
+		## The same store with what sends its outboxes. Each has exactly one, a site
+		## at the root for as long as the program runs, so an answer that comes when
+		## its part of the page has gone can still post.
+		sending : Store(st, h), List(StoreSender(st)) -> Store(st, h)
+		sending = |{ init, cells: handles, tables, senders }, more| { init, cells: handles, tables, senders: senders.concat(more) }
+
+		## Apply one pure turn: the writes in order, each to what the ones before
+		## it left.
 		## Generated table modifiers begin recording once; the live root's
 		## end-of-turn lookup rearms only table cells in the exact write set.
 		## Unwritten tables retain their records. The generated descriptor index
@@ -579,24 +846,29 @@ Core := [].{
 		## A first modifier may reclaim its preceding writing turn's recorded
 		## keys before applying its function.
 		after : Store(st, h), List(Write(st)) -> Store(st, h)
-		after = |{ init, cells: handles, tables, table_bits }, writes| {
-			wrote = writes_cells(writes, After)
-			next = writes.fold(init, |st, w| (w.apply)(st))
-			{ init: end_tables(next, { cells: tables, written: table_bits }, wrote), cells: handles, tables, table_bits }
+		after = |{ init, cells: handles, tables, senders }, writes| {
+			named = writes_cells(writes)
+			sent = clear_cells(init, tables, tables.outboxes)
+			{ st: next, wrote } = follow_tables(writes.fold(sent, |st, w| (w.apply)(st)), tables, named)
+			{ init: end_tables(next, tables, wrote), cells: handles, tables, senders }
 		}
 
 		## What `c` holds in the store's starting storage: with `after`, what
 		## a transition left in a cell.
 		read : Store(st, h), Cell(st, a) -> a
 		read = |s, c| (c.get)(s.init)
+
+		## What the last `after` posted to `box`, in order.
+		posted : Store(st, h), OutboxCell(st, a) -> List(a)
+		posted = |s, box| (box.get)(s.init).lists.joined()
 	}
 
 	## What a root site starts with (see `Store.initial`).
-	Start(st) : { st : st, tables : Dict(U64, TableCell(st)) }
+	Start(st) : { st : st, tables : Tables(st), senders : List(StoreSender(st)) }
 
 	## The start of a program without a store.
 	no_store : Start({})
-	no_store = { st: {}, tables: Dict.empty() }
+	no_store = { st: {}, tables: index_tables(Dict.empty()), senders: [] }
 
 	## The store the cells `d` describe, named by `tag`: a value of a type
 	## the app declares for this store and no other. Its storage is
@@ -612,7 +884,7 @@ Core := [].{
 			{ st: f(held) }
 		}
 		tables = (d.tables)(0, |w| w.st, over).fold(Dict.empty(), |index, descriptor| index.insert(descriptor.cell, descriptor))
-		{ init: tables.fold({ st: d.init }, |st, _, t| (t.stamp)(st)), cells: m(0, |w| w.st, over), tables, table_bits: tables.fold(Sig.empty, |bits, position, _| Sig.mask_or(bits, Sig.cell_bit(position))) }
+		{ init: tables.fold({ st: d.init }, |st, _, t| (t.stamp)(st)), cells: m(0, |w| w.st, over), tables: index_tables(tables), senders: [] }
 	}
 
 	# Nominal rather than opaque (`::`): with the pinned compiler an opaque
@@ -724,21 +996,21 @@ Core := [].{
 	## is the handler's answer, not a property known before it runs, so a
 	## handler that decides what to write from what it reads (`store_handler`)
 	## reports only the writes it made.
-	HandlerOf(ctx, p) := { run : (ctx, p, HandlerAt -> (ctx, Sig.Wrote)) }.{
+	HandlerOf(ctx, p) := { run : (ctx, p -> (ctx, Sig.Wrote)) }.{
 
 		## Map an incoming payload using a reading taken before this handler writes.
 		from_payload_by : HandlerOf(ctx, q), Signal(ctx, b), (b, p -> q) -> HandlerOf(ctx, p)
 		from_payload_by = |{ run }, { read, .. }, convert| {
-			run: |env, payload, site| run(env, convert(read(env), payload), site),
+			run: |env, payload| run(env, convert(read(env), payload)),
 		}
 
 		## Use a handler from the enclosing context inside a `state` or `derive` body
 		## nested in it.
 		lift : HandlerOf(ctx, p) -> HandlerOf(In(ctx, s), p)
 		lift = |{ run }| {
-			run: |e, p, site| {
+			run: |e, p| {
 				{ outer, value } = e
-				(next, wrote) = run(outer, p, site)
+				(next, wrote) = run(outer, p)
 				(In.{ outer: next, value }, wrote)
 			},
 		}
@@ -751,7 +1023,7 @@ Core := [].{
 			## The row context's type, named so its method can be called.
 			Row : row
 			swap = Row.row_key().swap
-			{ run: |e, p, site| swap(e, |outer| run(outer, p, site)) }
+			{ run: |e, p| swap(e, |outer| run(outer, p)) }
 		}
 
 		## One handler that runs `first` and then `second` for the same
@@ -768,9 +1040,9 @@ Core := [].{
 			run_first = first.run
 			run_second = second.run
 			{
-				run: |e, p, site| {
-					(e1, w1) = run_first(e, p, site)
-					(e2, w2) = run_second(e1, p, site)
+				run: |e, p| {
+					(e1, w1) = run_first(e, p)
+					(e2, w2) = run_second(e1, p)
 					(e2, Sig.union(w1, w2))
 				},
 			}
@@ -787,10 +1059,10 @@ Core := [].{
 	## receive the value uniquely owned, so list and record updates happen in place.
 	##
 	## `mask` is what a reader of the handle listens to and `writes` what a
-	## write through it reports. For a state layer both name the layer; a
+	## write through it reports (`Sig.written_by`). For a state layer both name the layer; a
 	## store cell seen as a state (`Cell.as_state`) names the cell, and a view
 	## row's handle reads the row's layer and writes the table's cell.
-	State(ctx, s) := { mask : Sig.Mask, writes : Sig.Wrote, get : (ctx -> s), modify : (ctx, (s -> s) -> ctx) }.{
+	State(ctx, s) := { mask : Sig.Mask, writes : Sig.Target, get : (ctx -> s), modify : (ctx, (s -> s) -> ctx) }.{
 
 		## The state's current value.
 		signal : State(ctx, s) -> Signal(ctx, s)
@@ -800,7 +1072,7 @@ Core := [].{
 		## payload.
 		update : State(ctx, s), (s -> s) -> HandlerOf(ctx, p)
 		update = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, _, _| (modify(e, f), wrote) }
+			{ run: |e, _| (modify(e, f), Sig.written_by(wrote)) }
 		}
 
 		## A handler whose reducer also receives `v`, read in the handler's context
@@ -810,9 +1082,9 @@ Core := [].{
 		update_by = |{ mask: _, writes: wrote, get: _, modify }, v, f| {
 			read = v.read
 			{
-				run: |e, _, _| {
+				run: |e, _| {
 					b = read(e)
-					(modify(e, |s| f(s, b)), wrote)
+					(modify(e, |s| f(s, b)), Sig.written_by(wrote))
 				},
 			}
 		}
@@ -823,19 +1095,19 @@ Core := [].{
 		## counted (`skipped`).
 		on_result : State(ctx, s), (s, a, result -> s) -> Reaction(ctx, a, result)
 		on_result = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, a, r, _| (modify(e, |s| f(s, a, r)), wrote), progress: NoUpdates }
+			{ run: |e, a, r| (modify(e, |s| f(s, a, r)), Sig.written_by(wrote)), progress: NoUpdates }
 		}
 
 		## Reduce a sampled transfer count into this state. Reparented writes to
 		## retired state are skipped in the same way as final-result writes.
 		on_progress : State(ctx, s), (s, a, Transfer -> s) -> ProgressReaction(ctx, a)
-		on_progress = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, transfer, _| (modify(env, |value| f(value, a, transfer)), wrote) }
+		on_progress = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, transfer| (modify(env, |value| f(value, a, transfer)), Sig.written_by(wrote)) }
 
 		## A handler whose reducer receives its typed payload: text, received
 		## file handles, or another kind chosen by its attach function.
 		set_value : State(ctx, s), (s, p -> s) -> HandlerOf(ctx, p)
 		set_value = |{ mask: _, writes: wrote, get: _, modify }, f| {
-			{ run: |e, p, _| (modify(e, |s| f(s, p)), wrote) }
+			{ run: |e, p| (modify(e, |s| f(s, p)), Sig.written_by(wrote)) }
 		}
 
 		## A handler whose reducer receives both `v`, read when the event fires, and
@@ -844,9 +1116,9 @@ Core := [].{
 		set_value_by = |{ mask: _, writes: wrote, get: _, modify }, v, f| {
 			read = v.read
 			{
-				run: |e, p, _| {
+				run: |e, p| {
 					b = read(e)
-					(modify(e, |s| f(s, b, p)), wrote)
+					(modify(e, |s| f(s, b, p)), Sig.written_by(wrote))
 				},
 			}
 		}
@@ -1000,6 +1272,31 @@ Core := [].{
 		}
 	}
 
+	## Whether each row is selected, for the rows of a table whose rows can be
+	## (`selectable`): what a drawn row reads through `select`. `serial_of`
+	## finds a row's serial in the store. A turn that names a few keys
+	## re-evaluates at most their rows.
+	picked_rows : Cell(st, SelectionCore.Picks(k)), (st, k -> Try(U64, [Missing])) -> Selection(ctx, k, Bool)
+		where [ctx.store : () -> StoreReach(ctx, st)]
+	picked_rows = |selection, serial_of| {
+		## The context's type, named so its method can be called.
+		Ctx : ctx
+		store_get = Ctx.store().get
+		cell_get = selection.get
+		{
+			mask: Sig.cell_bit(selection.cell),
+			read: |e, key| {
+				st = Box.unbox(store_get(e))
+				picks = cell_get(st)
+				match serial_of(st, key) {
+					Ok(serial) => SelectionCore.Picks.selected(picks).contains(serial)
+					Err(Missing) => False
+				}
+			},
+			tracker: picks_tracker(|e| cell_get(Box.unbox(store_get(e))), Unknown),
+		}
+	}
+
 	## The current row of an `each` template. The template runs once per `each`
 	## site, not once per row, so it reads the row through these accessors rather
 	## than receiving a row value.
@@ -1029,7 +1326,10 @@ Core := [].{
 	## `ctx`. Make one with `attr`, `attr_s`, `attr_presence`, `class`,
 	## `class_s`, `test_id`,
 	## `test_id_s`, `on`, `on_click`, `ref` or `ref_s`.
-	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Signal(ctx, [Absent, Present(Str)])), On(EventDecl, RoutedHandler(ctx)), KeyOn(EventDecl, RoutedHandler(ctx), Signal(ctx, Str)), ShownOn(U8, Signal(ctx, Str), HandlerOf(ctx, Bool), Str), Property(U8, Str), PropertyV(U8, Signal(ctx, Str)), Ref(Signal(ctx, Str))]
+	##
+	## What is wider than a fixed attribute is boxed: engine/design.md, "Cost
+	## of a mounted view".
+	Attr(ctx) :: [Static(Web.AttrName, Str), Dyn(Web.AttrName, Box(Signal(ctx, Reading))), On(EventDecl, RoutedHandler(ctx)), KeyOn(Box({ event : EventDecl, handler : RoutedHandler(ctx), keymap : Signal(ctx, Str) })), ShownOn(Box({ property : U8, value : Signal(ctx, Str), handler : HandlerOf(ctx, Bool), showing : Str })), EditedOn(Box({ name : Web.AttrName, value : Signal(ctx, Str), event : Str, shown : (Str -> Str), handler : HandlerOf(ctx, Str) })), Several(List(Attr(ctx))), Part(Web.AttrName, { nth : U64, all : Box(Signal(ctx, Reading)) }), Property(U8, Str), PropertyV(U8, Box(Signal(ctx, Str))), Ref(Box(Signal(ctx, Str)))]
 
 	## A piece of UI in context `ctx`: an element, a text node or a dynamic site
 	## (`state`, `derive`, `resource`, `when`, `switch`, `remount_on`, `each`,
@@ -1040,6 +1340,10 @@ Core := [].{
 		Element({ name : Web.Tag, container : [Children, TemplateContent] }, List(Attr(ctx)), List(Elem(ctx))),
 		Comment(Str),
 		Placed(List([Svg]), Elem(ctx)),
+
+		## A view's site that sets attributes of its parent element, or hears
+		## an event on it.
+		Reporting(Box(Reported), Elem(ctx)),
 		Text(Str),
 		Fragment(List(Elem(ctx))),
 		TextV(Signal(ctx, Str)),
@@ -1047,6 +1351,9 @@ Core := [].{
 		## A dynamic site and its conservative read mask, given the depth the
 		## site is mounted at (computed without mounting it).
 		Site(Mount(ctx), (U64 -> Sig.Mask)),
+
+		## A site that shows one of several branches (`when`, `switch`).
+		Branching(Branches(ctx)),
 	]
 
 	## `state(init, body)` adds a state layer, starting at `init`, for the elements
@@ -1061,20 +1368,12 @@ Core := [].{
 		Mount(
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
-				elem = body(state_handle(depth))
-				(block, tx1) = mount_block(In.{ outer: env, value: init }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, tx)
-				reads = Sig.without(block.reads, Sig.own_bit(depth))
-				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: State, depth, reads, static: Sig.without(elem_reads(body(state_handle(depth)), depth), Sig.own_bit(depth)) })) else tx1
-				(state_inst(init, block, depth, Settled), reads, mounted)
+				mount_layer(init, body(state_handle(depth)), State(depth), env, args, tx)
 			},
 		),
-		# The static reads exclude this layer's own bit below depth 64: a write
-		# to this state starts at this site or joins a pass of an outer write
-		# that reaches it, so no pass from above ever carries this layer's bit.
 		|d| {
 			d1 = Sig.layer(d)
-			Sig.without(elem_reads(body(state_handle(d1)), d1), Sig.own_bit(d1))
+			layer_reads(body(state_handle(d1)), d1)
 		},
 	)
 
@@ -1129,9 +1428,51 @@ Core := [].{
 			{ items, keys: $keys }
 		}
 
+		## The rows from 0-based position `start`, at most `count` of them, each
+		## with the key it has: a part of a page whose keys were checked once.
+		## Only the rows that exist are given, so a part past the end is empty.
+		## No key is computed or compared, and no row is copied: the part shares
+		## the lists of `rows`, which stay in memory as long as it does.
+		slice : Rows(item), { start : U64, count : U64 } -> Rows(item)
+		slice = |rows, { start, count }| {
+			items: rows.items.sublist({ start, len: count }),
+			keys: rows.keys.sublist({ start, len: count }),
+		}
+
+		## The rows of `rows`, then those of `more` whose keys `rows` does not
+		## have: a part of one page and a row of another, for example. Where
+		## both hold a key, the row of `rows` is the one kept. So rows keyed by
+		## position lose rows here: the first of `more` has the key `"0"` as
+		## the first of `rows` does. Looks at every key of both, and copies
+		## `rows` when it is a slice or still in use: cheap for a part and one
+		## row, and as dear as the page for a whole page.
+		union : Rows(item), Rows(item) -> Rows(item)
+		union = |rows, more| {
+			var $held = Dict.with_capacity(rows.keys.len())
+			for key in rows.keys {
+				$held = $held.insert(key, {})
+			}
+			var $items = rows.items
+			var $keys = rows.keys
+			var $at = 0.U64
+			for key in more.keys {
+				if !$held.contains(key) {
+					item = more.items.get($at) ?? crash "internal: Core.Rows.union: item"
+					$items = $items.append(item)
+					$keys = $keys.append(key)
+				}
+				$at = $at + 1
+			}
+			{ items: $items, keys: $keys }
+		}
+
 		## The items in order, without their keys.
 		to_list : Rows(item) -> List(item)
 		to_list = |{ items, keys: _ }| items
+
+		## The keys in order, without the items.
+		keys : Rows(item) -> List(Str)
+		keys = |{ items: _, keys: held }| held
 
 		## The number of rows.
 		len : Rows(item) -> U64
@@ -1171,7 +1512,7 @@ Core := [].{
 					check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
 					(a, t) = alloc_id(tx2)
 					before = args.before
-					(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
+					(a, emit_text(t, { id: a, parent: args.parent, at: before }, ""))
 				}
 				var $om = Sig.empty
 				var $sm = Sig.empty
@@ -1182,16 +1523,15 @@ Core := [].{
 				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
 				smask_all = $sm
 				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
-				ncols = plan.ncols
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, source: eff_mask(rows), over: args.over, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
 				list = (rows.read)(env)
-				(cols, tx4) = append_rows(cfg, cols_empty(ncols, plan_selectors(plan)), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
+				(cols, tx4) = append_rows(cfg, cols_for(plan, list.items.len()), |k, it| Row.{ outer: env, key: k, item: it }, list, 0, count_evals(tx3, 1))
 				# Nested sites in the template report their static reads (kreads),
 				# which also covers rows mounted later.
 				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: Each, depth, reads: Sig.mask_or(Sig.mask_or(eff_mask(rows), outer_mask), smask_all), static: Sig.mask_or(eff_mask(rows), Sig.mask_and(elem_reads(template(RowRef.{ depth }), depth), Sig.above_bits(depth))) })) else tx4
-				(each_inst(cfg, rows, [], cols), reads, mounted)
+				(each_inst(cfg, rows, no_orphans(), cols), reads, if (plan.mounts.is_empty()) mounted else acts_on(mounted, Sig.mask_or(cfg.over, cfg.source)))
 			},
 		),
 		|d| {
@@ -1211,11 +1551,151 @@ Core := [].{
 	## `start` of the view's order.
 	Window : { start : U64, count : U64 }
 
+	## Whether a view site also sets the attribute of this name on its parent
+	## element to the number of rows it keeps, in decimal.
+	RowCount : [Uncounted, Counted(Web.AttrName)]
+
+	## Whether a view site also answers an event of its parent element with
+	## the keys at windows of its order ([Core.view_ranges]).
+	RowRanges(ctx, k, v) : [Unranged, Ranged(ViewRanges(ctx, k)), Selecting(RowGestures(ctx, k, v))]
+
+	## The gestures of a list that selects rows, for a view of its table.
+	## `read` reads an event of the parent element into a gesture. The site
+	## applies it to the selection `picks` finds (`Gestures.apply`) and
+	## `answered` writes what it did, and says to which place the list should
+	## scroll. The attribute `answer` of the parent then holds the gesture's
+	## number and that place. `cell` is the table's, which must be the view's, and
+	## `chosen` the selection's.
+	RowGestures(ctx, k, v) : { cell : U64, chosen : U64, order : Web.AttrName, answer : Web.AttrName, event : Str, lets : (k, v -> Bool), read : (Payload, List(U32) -> { number : U64, order : U64, gesture : Gestures.Gesture }), picks : (ctx -> SelectionCore.Picks(k)), answered : (ctx, Gestures.Done(k) -> { env : ctx, wrote : Sig.Wrote, place : [At(U64), NoPlace] }) }
+
+	## What a gesture leaves selected: how many rows, and their keys when they
+	## are asked for.
+	Chosen(k) : { count : U64, keys : ({} -> List(k)) }
+
+	## The rows that the user dragged, in the order of the list that they came
+	## from, and where they go: before a row that isn't one of them, or last.
+	Moved(k) : { keys : List(k), place : [First, Last, Before(k), After(k)] }
+
+	## The gestures of a list on the rows of a selectable table. `on_change`
+	## runs after a gesture that changed the selection, and can change it again
+	## in the same turn. `on_activate` gets the row that a gesture opens, and
+	## `on_menu` the rows that a menu is for. `on_move` gets the rows that the
+	## user dropped.
+	row_gestures : Selectable(st, wrapped, k, v), { event : Str, order : Web.AttrName, answer : Web.AttrName, read : (Str -> { number : U64, order : U64, gesture : Gestures.Gesture }), on_change : [NoHandler, Runs(HandlerOf(ctx, Chosen(k)))], on_activate : [NoHandler, Runs(HandlerOf(ctx, k))], on_menu : [NoHandler, Runs(HandlerOf(ctx, List(k)))], on_move : [NoHandler, Runs(HandlerOf(ctx, Moved(k)))] } -> RowGestures(ctx, k, v)
+		where [ctx.store : () -> StoreReach(ctx, st)]
+	row_gestures = |{ rows, selection, lets, keys_of, keeps }, { event: heard, order, answer, read, on_change, on_activate, on_menu, on_move }| {
+		## The context's type, named so its methods can be called.
+		Ctx : ctx
+		{ get: store_get, over: store_over } = Ctx.store()
+		{
+			cell: rows.cell,
+			chosen: selection.cell,
+			order,
+			answer,
+			event: heard,
+			lets,
+			read: |payload, site| read((text_kind.decode)(payload, site)),
+			picks: |env| (selection.get)(Box.unbox(store_get(env))),
+			answered: |env, { picks, place, opens }| {
+				# The ends of the range are kept too, which no reader sees.
+				env1 = store_over(env, |st| (selection.put)(st, picks))
+				changed = SelectionCore.Picks.is_changed(picks)
+				wrote1 = if (changed) Sig.one_cell(selection.cell) else Sig.none
+				had_focus = match (on_change, picks.ends_of()) {
+					(Runs(_), Ends({ focus, .. })) if place != NoPlace and changed => {
+						st = Box.unbox(store_get(env1))
+						keeps((rows.get)(st), (selection.get)(st), focus.key)
+					}
+					_ => False
+				}
+				(env2, wrote2) = match on_change {
+					Runs({ run }) if changed => {
+						chosen = {
+							count: picks.selected().len(),
+							keys: |_| {
+								st = Box.unbox(store_get(env1))
+								keys_of((rows.get)(st), (selection.get)(st))
+							},
+						}
+						run(env1, chosen)
+					}
+					_ => (env1, Sig.none)
+				}
+				# A row that the gesture selected and the app then refused is no place
+				# to scroll to.
+				kept = match (on_change, picks.ends_of()) {
+					(Runs(_), Ends({ focus, .. })) if place != NoPlace and changed => {
+						st = Box.unbox(store_get(env2))
+						keeps((rows.get)(st), (selection.get)(st), focus.key) or !had_focus
+					}
+					_ => True
+				}
+				(env3, wrote3) = match opens {
+					Row(key) => match on_activate {
+						Runs({ run }) => run(env2, key)
+						NoHandler => (env2, Sig.none)
+					}
+					MenuOf(keys) => match on_menu {
+						Runs(handler) => (holding(handler).run)(env2, keys)
+						NoHandler => (env2, Sig.none)
+					}
+					Dropped(moved) => match on_move {
+						Runs(handler) => (holding(handler).run)(env2, moved)
+						NoHandler => (env2, Sig.none)
+					}
+					NoRow => (env2, Sig.none)
+				}
+				{ env: env3, wrote: Sig.union(wrote1, Sig.union(wrote2, wrote3)), place: if (kept) place else NoPlace }
+			},
+		}
+	}
+
+	## An event of a view's parent element that the view's site answers:
+	## `ask` reads the event's text into the order it was made against, the
+	## windows, and the handler that takes their keys. The windows' tags stay
+	## inside `ask`, so a site needs no type for them.
+	ViewRanges(ctx, k) : { order : Web.AttrName, event : Str, ask : (Payload, List(U32) -> { order : U64, windows : List(Window), answer : (ctx, Try(List(List(k)), [OrderChanged]) -> (ctx, Sig.Wrote)) }) }
+
+	## Keys at windows of a view's order, for an event that names rows by
+	## position. The site sets the attribute `order` of its parent element to
+	## its order's revision, listens there for `event`, and runs `on_keys`
+	## with the keys at the windows `read` finds in the event's text, or with
+	## `OrderChanged` when the text names another revision.
+	view_ranges : { event : Str, order : Web.AttrName, read : (Str -> { order : U64, windows : List({ tag : t, window : Window }) }), on_keys : HandlerOf(ctx, Try(List({ tag : t, keys : List(k) }), [OrderChanged])) } -> ViewRanges(ctx, k)
+	view_ranges = |{ event: heard, order, read, on_keys: { run } }| {
+		order,
+		event: heard,
+		ask: |payload, site| {
+			asked = read((text_kind.decode)(payload, site))
+			{
+				order: asked.order,
+				windows: asked.windows.map(|{ window, .. }| window),
+				answer: |env, found| {
+					range_result = found.map_ok(|lists| List.map2(asked.windows, lists, |{ tag, .. }, keys| { tag, keys }))
+					holder = [range_result]
+					kept_until(holder, run(env, range_result))
+				},
+			}
+		},
+	}
+
 	## What a `table_view` site shows of its table. `query` is plain
 	## data the site can compare (a filter and an order the user chose),
 	## and `plan` turns it into the [QueryPlan] that selects and orders rows;
-	## `window` is the part of that order to draw.
-	TableViewProps(ctx, q, k, v, s) : { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window) }
+	## `window` is the part of that order to draw. `count` and `ranges` are
+	## what the site does with its parent element ([RowCount], [RowRanges]):
+	## the parent must be an element the site's own block mounts. A site at
+	## the top of a branch or of the page, or anywhere in a drawn row, knows
+	## only an anchor, and using either there is a contract error at mount, as
+	## is a reserved transport name.
+	TableViewProps(ctx, q, k, v, s) := { query : Signal(ctx, q), plan : (q -> QueryPlan(k, v, s)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
+
+	## What an `ordered_view` site shows of its table.
+	OrderedViewProps(ctx, k, v) := { window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
+
+	## What an `ordered_view_where` site shows of its table: the rows
+	## `keep(query)` lets through.
+	OrderedViewWhereProps(ctx, q, k, v) := { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window), count : RowCount ?? Uncounted, ranges : RowRanges(ctx, k, v) ?? Unranged }
 
 	## `table_view(table, props, template)` renders one row for each
 	## row of `table` in the window of a filtered, sorted view of it
@@ -1244,39 +1724,14 @@ Core := [].{
 	## the key.
 	table_view : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view = |source, props, template| Core.table_view_site(source, props, Uncounted, template)
-
-	## `table_view_counted(table, props, name, template)` is a `table_view`
-	## whose site also sets the attribute `name` of its parent element to
-	## the number of rows its query keeps, in decimal (`ATTR`): at mount,
-	## and in each pass that changes that number, which the site reads
-	## from its view's ordered keys, so the count costs no pass over the
-	## table. The parent must be an element the site's own block mounts: a
-	## site at the top of a branch or of the page, or anywhere in a drawn
-	## row, knows only an anchor, and a counted view there is a contract
-	## error at mount, as is a reserved transport name.
-	table_view_counted : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view_counted = |source, props, name, template| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
-		}
-		Core.table_view_site(source, props, Counted(name), template)
-	}
-
-	## The site of a table view, counted into its parent's attribute or not
-	## (see [Core.table_view_counted]). An uncounted site emits exactly what
-	## a view without a count emits.
-	table_view_site : Cell(st, Table(k, v)), TableViewProps(ctx, q, k, v, s), ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
-	table_view_site = |source, props, counted, template| {
+	table_view = |source, props, template| {
 		plan = props.plan
 		view_site(
 			{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| TableCore.read_or_was(held, key), write: |held, key, f| held.update(key, f), kind: "table_view" }) },
 			{
 				query: props.query,
 				window: props.window,
-				counted,
+				report: view_report(props.count, props.ranges, source.cell),
 				kind: "held view",
 				name: "table_view",
 				orphan_stamp: |held, key| TableCore.orphan_stamp(held, key),
@@ -1285,9 +1740,9 @@ Core := [].{
 					built = View.build(held, { query: plan(q), window, limit: view_chunk, site })
 					{ view: built, placed: held.len() }
 				},
-				follow: |view, held, _drawn| {
-					{ view: followed, placed, reached, touched, wrote, .. } = view.follow(held)
-					{ view: followed, placed, reached, touched, wrote }
+				follow: |view, held, _asked| {
+					{ view: followed, placed, reached, touched, reordered, wrote, .. } = view.follow(held)
+					{ view: followed, placed, reached, touched, reordered, wrote }
 				},
 				draw: |view, held, { query, window, wrote }| match query {
 					Same => {
@@ -1301,8 +1756,11 @@ Core := [].{
 					}
 				},
 				kept: |view| view.len(),
+				place_of: |view, held, key| view.place_of(held, key),
 				window_of: |view| view.window_of(),
 				shown: |view| view.shown_keys(),
+				keys_at: |view, _held, windows| view.keys_at(windows).keys,
+				gesture: |view, held, { picks, gesture, at, lets }| Gestures.apply(picks, gesture, at, Sorted(view, held), lets),
 				drift: |view, held, q, window| {
 					fresh = View.build(held, { query: plan(q), window, limit: view_chunk, site: "" })
 					if !TableCore.is_ready(held) {
@@ -1333,20 +1791,9 @@ Core := [].{
 	## reaches the window, changes the rows drawn once, from the window
 	## before to the window after. The template is a table view's: a row's
 	## key and a [State] of its row.
-	ordered_view : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view : Cell(st, OrderedTable(k, v)), OrderedViewProps(ctx, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view = |source, { window }, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window }, Uncounted, template)
-
-	## `ordered_view` whose site also counts the rows into an attribute of
-	## its parent element, as `table_view_counted` does.
-	ordered_view_counted : Cell(st, OrderedTable(k, v)), { window : Signal(ctx, Window) }, Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-	ordered_view_counted = |source, { window }, name, template| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
-		}
-		Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window }, Counted(name), template)
-	}
+	ordered_view = |source, props, template| Core.ordered_view_site(source, { query: Core.const({}), filter: |_| Every, window: props.window }, view_report(props.count, props.ranges, source.cell), template)
 
 	## `ordered_view_where(table, { query, keep, window }, template)` draws
 	## the rows of an ordered table that `keep(query)` lets through, in the
@@ -1355,39 +1802,31 @@ Core := [].{
 	## a key the turn placed is found its place again by a search against the
 	## table's order. A change of `query` (to an unequal value), a whole
 	## rewrite and changes large next to the table pass over the table.
-	ordered_view_where : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view_where : Cell(st, OrderedTable(k, v)), OrderedViewWhereProps(ctx, q, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_where = |source, { query, keep, window }, template| Core.ordered_view_site(source, { query, filter: |q| Kept(keep(q)), window }, Uncounted, template)
-
-	## `ordered_view_where` whose site also counts the rows its query keeps
-	## into an attribute of its parent element.
-	ordered_view_where_counted : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), keep : (q -> (k, v -> Bool)), window : Signal(ctx, Window) }, Web.AttrName, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
-		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_where_counted = |source, { query, keep, window }, name, template| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
-		}
-		Core.ordered_view_site(source, { query, filter: |q| Kept(keep(q)), window }, Counted(name), template)
+	ordered_view_where = |source, props, template| {
+		keep = props.keep
+		Core.ordered_view_site(source, { query: props.query, filter: |q| Kept(keep(q)), window: props.window }, view_report(props.count, props.ranges, source.cell), template)
 	}
 
-	## The site of an ordered view, filtered or not, counted or not: the
+	## The site of an ordered view, filtered or not: the
 	## view site of every table view, over an [OrderedView].
-	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewCount, (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
+	ordered_view_site : Cell(st, OrderedTable(k, v)), { query : Signal(ctx, q), filter : (q -> [Every, Kept((k, v -> Bool))]), window : Signal(ctx, Window) }, ViewReport(ctx, k, v), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 		where [ctx.store : () -> StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-	ordered_view_site = |source, { query, filter, window }, counted, template| view_site(
+	ordered_view_site = |source, { query, filter, window }, report, template| view_site(
 		{ cell: source.cell, get: source.get, row: |depth, path| view_row_of(source, depth, path, { read: |held, key| OrderedTableCore.read_or_was(held, key), write: |held, key, f| held.update(key, f), kind: "ordered_view" }) },
 		{
 			query,
 			window,
-			counted,
+			report,
 			kind: "ordered view",
 			name: "ordered_view",
 			orphan_stamp: |held, key| OrderedTableCore.orphan_stamp(held, key),
 			live_stamp: |held, key| OrderedTableCore.stamp_of(held, key),
 			build: |held, q, shown_window, site| OrderedView.build(held, { filter: filter(q), window: shown_window, limit: ordered_chunk, site }),
-			follow: |view, held, drawn| {
-				{ view: followed, placed, reached, touched, wrote, .. } = view.follow(held, drawn)
-				{ view: followed, placed, reached, touched, wrote }
+			follow: |view, held, asked| {
+				{ view: followed, placed, reached, touched, reordered, wrote, .. } = view.follow(held, asked)
+				{ view: followed, placed, reached, touched, reordered, wrote }
 			},
 			draw: |view, held, { query: asked, window: shown_window, wrote }|
 				view.draw(
@@ -1402,8 +1841,11 @@ Core := [].{
 					},
 				),
 			kept: |view| view.len(),
+			place_of: |view, held, key| view.place_of(held, key),
 			window_of: |view| view.window_of(),
 			shown: |view| view.shown_keys(),
+			keys_at: |view, held, windows| view.keys_at(held, windows).keys,
+			gesture: |view, held, { picks, gesture, at, lets }| Gestures.apply(picks, gesture, at, one_listing(Placed(view, held)), lets),
 			drift: |view, held, q, shown_window| view.drift(held, filter(q), shown_window),
 		},
 		template,
@@ -1414,32 +1856,19 @@ Core := [].{
 	## Because the unselected branch is never built, recursive UI can be expressed
 	## directly.
 	when : Signal(ctx, Bool), (() -> Elem(ctx)), (() -> Elem(ctx)) -> Elem(ctx)
-	when = |cond, yes, no| Site(
-		Mount(
-			|env, args, tx| {
-				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
-				(anchor, tx1) = alloc_id(tx)
-				before = args.before
-				tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, anchor), args.parent), before), ""))
-				c = (cond.read)(env)
-				elem = if (c) yes() else no()
-				(block, tx3) = mount_block(env, elem, args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
-				# Listen to the condition, this branch, and what the other branch
-				# would read once mounted (or the cap, when the parent knows it).
-				reads = if Sig.any_bit(args.cap) {
-					args.cap
-				} else {
-					other = if (c) no() else yes()
-					Sig.mask_or(Sig.mask_or(eff_mask(cond), block.reads), elem_reads(other, args.depth))
-				}
-				w = { cond, yes, no, anchor, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
-				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: When, depth: args.depth, reads: Sig.mask_or(eff_mask(cond), block.reads), static: Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), args.depth)), elem_reads(no(), args.depth)) })) else tx3
-				(when_inst(w, c, [], True, block), reads, mounted)
+	when = |cond, yes, no| {
+		read = cond.read
+		Branching({
+			kind: When,
+			mask: eff_mask(cond),
+			count: 2,
+			mount: |at, env, place, tx| mount_branch(if (at == 0) yes() else no(), env, place, tx),
+			tell: |asked| match asked {
+				Which(env) => At(Ok(if (read(env)) 0 else 1))
+				About(at, question) => about_branch(if (at == 0) yes() else no(), question)
 			},
-		),
-		|d| Sig.mask_or(Sig.mask_or(eff_mask(cond), elem_reads(yes(), d)), elem_reads(no(), d)),
-	)
+		})
+	}
 
 	## An owning deferred body. Static content is an ordinary checked description;
 	## only the active block owns live state and effects. Readiness is sampled by
@@ -1450,22 +1879,22 @@ Core := [].{
 			|env, args, tx| {
 				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (placeholder anchor)" })
 				(anchor, tx1) = alloc_id(tx)
-				tx2 = emit_op(tx1, 10, |bytes| put_str(put_u32(put_u32(put_u32(bytes, anchor), args.parent), args.before), ""))
+				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: args.before }, "")
 				id = tx2.fx.startup.next
 				if id == 18446744073709551615 {
 					crash "resource_limit: placeholder lifetime address exhausted"
 				}
 				tx3 = with_fx(tx2, |effects| { ..effects, startup: { ..effects.startup, next: id + 1 } })
-				(block, tx4) = mount_block(env, static, args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx3, 1), w_scopes_created, 1))
+				(block, tx4) = mount_block(env, static, args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx3, 1), w_scopes_created, 1))
 				eligible = (ready.read)(env)
 				tx5 = if eligible {
 					ready_append(tx4, id, args.path)
 				} else tx4
 				reads = Sig.mask_or(eff_mask(ready), elem_reads(body(), args.depth))
-				cfg = { ready, body, anchor, id, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
+				cfg = { ready, body, anchor, id, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx5)) probe_note(tx5, Mounted({ cap: args.cap, kind: Placeholder, depth: args.depth, reads: Sig.mask_or(eff_mask(ready), block.reads), static: Sig.mask_or(eff_mask(ready), elem_reads(body(), args.depth)) })) else tx5
-				(placeholder_inst(cfg, True, block), reads, mounted)
+				(placeholder_inst(cfg, True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(ready))))
 			},
 		),
 		|depth| Sig.mask_or(eff_mask(ready), elem_reads(body(), depth)),
@@ -1477,24 +1906,23 @@ Core := [].{
 	## could read; a value outside `cases` is a contract error.
 	switch : Signal(ctx, k), List(k), (k -> Elem(ctx)) -> Elem(ctx)
 		where [k.is_eq : k, k -> Bool]
-	switch = |sel, cases, body| Site(
-		Mount(
-			|env, args, tx| {
-				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
-				(anchor, tx1) = alloc_id(tx)
-				before = args.before
-				tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, anchor), args.parent), before), ""))
-				k = switch_value(sel, cases, env, args.path)
-				(block, tx3) = mount_block(env, body(k), args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
-				reads = if (Sig.any_bit(args.cap)) args.cap else switch_reads(sel, cases, body, args.depth)
-				w = { sel, cases, body, anchor, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
-				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Switch, depth: args.depth, reads: Sig.mask_or(eff_mask(sel), block.reads), static: switch_reads(sel, cases, body, args.depth) })) else tx3
-				(switch_inst(w, k, [], True, block), reads, mounted)
+	switch = |sel, cases, body| {
+		read = sel.read
+		branch = |at| cases.get(at) ?? crash "internal: Core.switch: case"
+		Branching({
+			kind: Switch,
+			mask: eff_mask(sel),
+			count: cases.len(),
+			mount: |at, env, place, tx| mount_branch(body(branch(at)), env, place, tx),
+			tell: |asked| match asked {
+				Which(env) => {
+					now = read(env)
+					At(cases.find_first_index(|case| case == now).map_err(|_| NotACase))
+				}
+				About(at, question) => about_branch(body(branch(at)), question)
 			},
-		),
-		|d| switch_reads(sel, cases, body, d),
-	)
+		})
+	}
 
 	## `remount_on(key, body)` builds `body()` and, whenever `key`
 	## changes to a value unequal to the one the body was built for,
@@ -1518,14 +1946,14 @@ Core := [].{
 				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
 				(anchor, tx1) = alloc_id(tx)
 				before = args.before
-				tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, anchor), args.parent), before), ""))
+				tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: before }, "")
 				k = (key.read)(env)
-				(block, tx3) = mount_block(env, body(), args.depth, args.path, 0, anchor, { cap: args.cap, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
+				(block, tx3) = mount_block(env, body(), args.depth, args.path, 0, anchor, { cap: args.cap, over: args.over, enclosing: args.enclosing }, bump(count_evals(tx2, 1), w_scopes_created, 1))
 				reads = if (Sig.any_bit(args.cap)) args.cap else Sig.mask_or(eff_mask(key), block.reads)
-				w = { key, body, anchor, depth: args.depth, path: args.path, cap: args.cap, enclosing: args.enclosing }
+				w = { key, body, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
 				# The probe's `Mounted` fact, built only while a harness records.
 				mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: Remount, depth: args.depth, reads: Sig.mask_or(eff_mask(key), block.reads), static: Sig.mask_or(eff_mask(key), elem_reads(body(), args.depth)) })) else tx3
-				(remount_inst(w, k, [], True, block), reads, mounted)
+				(remount_inst(w, Box.box(k), no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, eff_mask(key))))
 			},
 		),
 		|d| Sig.mask_or(eff_mask(key), elem_reads(body(), d)),
@@ -1538,27 +1966,113 @@ Core := [].{
 	## places. Values from the enclosing context enter `body` with `lift`.
 	derive : Signal(ctx, a), (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool]
-	derive = |input, body| Site(
+	derive = |input, body| kept_reading({ mask: eff_mask(input), first: input.read, next: |e, _| Now((input.read)(e)), equal: Old }, body)
+
+	## A `derive` whose reading is made from the one before, which its site
+	## keeps: `first` gives the first value from the context, and `next` is also
+	## given the last one, which it can keep without working out another
+	## (`Still`). A new value that equals the last wakes nothing. `equal`
+	## says which of the two the site then keeps: the old one, so that every
+	## reader has the same value also if `is_eq` leaves a part of it out, or
+	## the new one, if the readers can see no such part.
+	kept_reading : KeptReading(ctx, a), (Signal(In(ctx, a), a) -> Elem(In(ctx, a))) -> Elem(ctx)
+		where [a.is_eq : a, a -> Bool]
+	kept_reading = |input, body| Site(
 		Mount(
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
-				v = (input.read)(env)
+				v = (input.first)(env)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
-				(block, tx1) = mount_block(In.{ outer: env, value: v }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, count_evals(tx, 1))
+				(block, tx1) = mount_block(In.{ outer: env, value: v }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: Sig.mask_or(args.over, input.mask), enclosing: args.enclosing }, count_evals(tx, 1))
 				# Everything the body reads except this layer, which only this
 				# site changes (refreshing its block itself): a state below it
 				# reports its bit upward, and the Changed pass must find it here.
-				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), eff_mask(input))
+				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), input.mask)
 				# The probe's `Mounted` fact, built only while a harness records.
-				mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: Derive, depth, reads, static: Sig.mask_or(eff_mask(input), Sig.without(elem_reads(body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel }), depth), Sig.own_bit(depth))) })) else tx1
+				mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: Derive, depth, reads, static: Sig.mask_or(input.mask, Sig.without(elem_reads(body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel }), depth), Sig.own_bit(depth))) })) else tx1
 				(derive_inst(input, v, block, depth), reads, mounted)
 			},
 		),
 		|d| {
 			d1 = Sig.layer(d)
-			Sig.mask_or(eff_mask(input), Sig.without(elem_reads(body({ mask: Sig.bit(d1), read: |e| e.value, sel: NoSel }), d1), Sig.own_bit(d1)))
+			Sig.mask_or(input.mask, Sig.without(elem_reads(body({ mask: Sig.bit(d1), read: |e| e.value, sel: NoSel }), d1), Sig.own_bit(d1)))
 		},
 	)
+
+	## `body`, given how many of a table's selected rows `keep` of the query
+	## lets through, and the key of the row if it is one. The site keeps its count and corrects it from the keys
+	## that a turn wrote or selected (`SelectionCore.Picks.tally`), so a click
+	## doesn't pass over the table.
+	selected_in : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }, (wrapped -> Table(k, v)), Signal(ctx, q), (q -> (k, v -> Bool)), ({ count : Signal(In(ctx, Tallied(q, k)), U64), only : Signal(In(ctx, Tallied(q, k)), [One(k), NotOne]) } -> Elem(In(ctx, Tallied(q, k)))) -> Elem(ctx)
+		where [ctx.store : () -> StoreReach(ctx, st), q.is_eq : q, q -> Bool, k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	selected_in = |{ rows, selection }, rows_of, query, keep, body| {
+		## The context's type, named so its method can be called.
+		Ctx : ctx
+		store_get = Ctx.store().get
+		kept_reading(
+			{
+				mask: Sig.mask_or(eff_mask(query), Sig.mask_or(Sig.cell_bit(rows.cell), Sig.cell_bit(selection.cell))),
+				first: |env| {
+					st = Box.unbox(store_get(env))
+					asked = (query.read)(env)
+					{ query: asked, tally: (selection.get)(st).tally(rows_of((rows.get)(st)), keep(asked), First) }
+				},
+				next: |env, last| {
+					st = Box.unbox(store_get(env))
+					picks = (selection.get)(st)
+					# Whatever the turn wrote and whatever the query, nothing of
+					# nothing is let through.
+					was_none = SelectionCore.Tally.is_of_none(last.tally)
+					if was_none and picks.is_none() and SelectionCore.Tally.is_of(last.tally, picks) {
+						Still
+					} else {
+						asked = (query.read)(env)
+						seen = if (was_none or last.query == asked) After(last.tally) else First
+						Now({ query: asked, tally: picks.tally(rows_of((rows.get)(st)), keep(asked), seen) })
+					}
+				},
+				# The readers get the count and the key, which `is_eq` compares.
+				equal: New,
+			},
+			|kept| body({
+				count: kept.map(|{ tally, .. }| SelectionCore.Tally.count_of(tally)),
+				only: kept.map(|{ tally, .. }| SelectionCore.Tally.only_of(tally)),
+			}),
+		)
+	}
+
+	## A decision about the selected rows a view shows. `listed` finds their
+	## keys, for the query, in the store as the handler finds it. Nothing is
+	## worked out before the handler runs.
+	handle_listed : { rows : Cell(st, wrapped), selection : Cell(st, SelectionCore.Picks(k)) }, Signal(ctx, q), (SelectionCore.Picks(k), wrapped, q -> List(k)), (Iter(k), p -> List(Write(st))) -> HandlerOf(ctx, p)
+		where [ctx.store : () -> StoreReach(ctx, st)]
+	handle_listed = |{ rows, selection }, query, listed, decide| {
+		## The context's type, named so its methods can be called.
+		Ctx : ctx
+		{ get: store_get, over: store_over } = Ctx.store()
+		read = query.read
+		{
+			run: |env, payload| {
+				st = Box.unbox(store_get(env))
+				keys = listed((selection.get)(st), (rows.get)(st), read(env))
+				store_writes(store_over, env, decide(keys.iter(), payload))
+			},
+		}
+	}
+
+	## What a `selected_in` site keeps: two are equal if they count the same
+	## number, and the same row if it is one.
+	Tallied(q, k) := { query : q, tally : SelectionCore.Tally(k) }.{
+
+		## Whether two readings say the same.
+		is_eq : Tallied(q, k), Tallied(q, k) -> Bool
+			where [k.is_eq : k, k -> Bool]
+		is_eq = |a, b| SelectionCore.Tally.count_of(a.tally) == SelectionCore.Tally.count_of(b.tally) and SelectionCore.Tally.only_of(a.tally) == SelectionCore.Tally.only_of(b.tally)
+
+		## The number, for a failure's text.
+		to_inspect : Tallied(q, k) -> Str
+		to_inspect = |{ tally, .. }| "${SelectionCore.Tally.count_of(tally).to_str()} selected"
+	}
 
 	## Opaque service data produced by a typed platform request.
 	ServiceRequest : Services.Request
@@ -1626,7 +2140,14 @@ Core := [].{
 
 		## Classify the whole typed result, for example an HTTP status as an error.
 		map : Ask(a, e), (Try(a, e) -> Try(b, f)) -> Ask(b, f)
-		map = |{ request, read }, f| { request, read: |raw_result| f(read(raw_result)) }
+		map = |{ request, read }, f| {
+			request,
+			read: |raw_result| {
+				answer = read(raw_result)
+				holder = [answer]
+				kept_until(holder, f(answer))
+			},
+		}
 
 		## The request as data, for pure tests of a plan's URL, payload and policies.
 		sent : Ask(o, e) -> Request
@@ -1668,13 +2189,13 @@ Core := [].{
 	Transfer : { direction : [Sending, Receiving], done : U64, total : [Known(U64), Unknown] }
 
 	## A progress decision, separate from a request’s final result reaction.
-	ProgressReaction(ctx, a) :: { run : (ctx, a, Transfer, List(U32) -> (ctx, Sig.Wrote)) }
+	ProgressReaction(ctx, a) :: { run : (ctx, a, Transfer -> (ctx, Sig.Wrote)) }
 
 	## Sampling interval requested by an application or platform; intervals below 16 ms use 16 ms.
 	ProgressProps := { every_ms : U32 ?? 100 }
 
 	## A platform reaction to non-final service frames, separate from a request's final result.
-	UpdateReaction(ctx, a) :: { run : (ctx, a, Services.Update, List(U32) -> (ctx, Sig.Wrote)) }
+	UpdateReaction(ctx, a) :: { run : (ctx, a, Services.Update -> (ctx, Sig.Wrote)) }
 
 	## Apply a pure decision’s writes for a sampled transfer count and the original item.
 	store_progress : (a, Transfer -> List(Write(st))) -> ProgressReaction(ctx, a)
@@ -1682,7 +2203,7 @@ Core := [].{
 	store_progress = |decide| {
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |env, a, transfer, site| store_writes(store_over, env, decide(a, transfer), Reaction(site)) }
+		{ run: |env, a, transfer| store_writes(store_over, env, decide(a, transfer)) }
 	}
 
 	## Apply a pure decision's writes for a non-final service frame and the original item.
@@ -1691,13 +2212,13 @@ Core := [].{
 	store_update = |decide| {
 		Ctx : ctx
 		store_over = Ctx.store().over
-		{ run: |env, a, frame, site| store_writes(store_over, env, decide(a, frame), Reaction(site)) }
+		{ run: |env, a, frame| store_writes(store_over, env, decide(a, frame)) }
 	}
 
 	## Reduce a non-final service frame into local state. Reparented writes to
 	## retired state are skipped in the same way as final-result writes.
 	state_update : State(ctx, s), (s, a, Services.Update -> s) -> UpdateReaction(ctx, a)
-	state_update = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, frame, _| (modify(env, |value| f(value, a, frame)), wrote) }
+	state_update = |{ mask: _, writes: wrote, get: _, modify }, f| { run: |env, a, frame| (modify(env, |value| f(value, a, frame)), Sig.written_by(wrote)) }
 
 	## Ask all requests at this site that support non-final frames to deliver them
 	## at the requested sampling interval, using the original issued-for item.
@@ -1706,17 +2227,16 @@ Core := [].{
 
 	## What an effect site does with a result: what it writes, given the value
 	## the request was issued for and its typed result. Make one with `State.on_result`
-	## or `store_reaction`, or use `ignore`. Like a handler's, its `run` is
-	## also given the path of the site whose reaction it is, and returns the
-	## set it wrote.
-	Reaction(ctx, a, result) :: { run : (ctx, a, result, List(U32) -> (ctx, Sig.Wrote)), progress : UpdateHandler(ctx, a) }.{
+	## or `store_reaction`, or use `ignore`. Like a handler's, its `run` returns
+	## the set it wrote.
+	Reaction(ctx, a, result) :: { run : (ctx, a, result -> (ctx, Sig.Wrote)), progress : UpdateHandler(ctx, a) }.{
 
 		## Ask all requests at this site that support progress to sample it, using
 		## the original issued-for item and ordinary turn settlement.
 		with_progress : Reaction(ctx, a, result), ProgressProps, ProgressReaction(ctx, a) -> Reaction(ctx, a, result)
 		with_progress = |reaction, props, progress_reaction| {
 			run = progress_reaction.run
-			{ ..reaction, progress: Reporting({ every_ms: clamp_interval(props.every_ms), run: |env, a, frame, site| run(env, a, decode_transfer_frame(frame), site) }) }
+			{ ..reaction, progress: Reporting({ every_ms: clamp_interval(props.every_ms), run: |env, a, frame| run(env, a, decode_transfer_frame(frame)) }) }
 		}
 
 		## One reaction that runs `first` and then `second` on the same
@@ -1729,9 +2249,9 @@ Core := [].{
 			run_first = first.run
 			run_second = second.run
 			{
-				run: |e, a, r, site| {
-					(e1, w1) = run_first(e, a, r, site)
-					(e2, w2) = run_second(e1, a, r, site)
+				run: |e, a, r| {
+					(e1, w1) = run_first(e, a, r)
+					(e2, w2) = run_second(e1, a, r)
 					(e2, Sig.union(w1, w2))
 				},
 				progress: combine_updates(first.progress, second.progress),
@@ -1741,7 +2261,7 @@ Core := [].{
 
 	## A reaction that discards every result, for sites that only issue commands.
 	ignore : {} -> Reaction(ctx, a, result)
-	ignore = |_| { run: |e, _, _, _| (e, Sig.none), progress: NoUpdates }
+	ignore = |_| { run: |e, _, _| (e, Sig.none), progress: NoUpdates }
 
 	## `on_cleanup(name, v, plan)` runs `plan` on `v`, read in the scope's last
 	## environment, when the scope this site is mounted in is disposed, and issues
@@ -1815,8 +2335,8 @@ Core := [].{
 			|env, args, tx| {
 				a = (v.read)(env)
 				cfg = { v, plan: |_, value| hold_asks(value, plan(value)), step: |_, old, value, path| hold_asks(value, replanned(plan)(old, value, path)), react: held_reaction(react), path: args.path, only: Every }
-				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan((cfg.plan)(env, a), { site: Latest, path: args.path }), [], progress_interval(cfg.react))
-				(latest_inst(cfg, a, owned), eff_mask(v), t1)
+				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan((cfg.plan)(env, a), { site: Latest, path: args.path }), no_waits(), progress_interval(cfg.react))
+				(latest_inst(cfg, a, owned), eff_mask(v), acts_on(t1, Sig.mask_or(args.over, eff_mask(v))))
 			},
 		),
 		|_| eff_mask(v),
@@ -1844,7 +2364,22 @@ Core := [].{
 	## layer knows which job answered.
 	resource_at : Signal(ctx, a), { init : s, pending : (s, a -> s), plan : (a -> List(Ask(output, error))), resolve : (s, a, U64, Try(output, error) -> s) }, (Signal(In(ctx, s), s) -> Elem(In(ctx, s))) -> Elem(ctx)
 		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-	resource_at = |input, cfg, body| resource_site(input, { init: cfg.init, pending: cfg.pending, plan: cfg.plan, resolve: cfg.resolve, update: NoResourceUpdate }, body)
+	resource_at = |input, cfg, body| {
+		pending = cfg.pending
+		resolve = cfg.resolve
+		resource_site(
+			input,
+			{
+				init: cfg.init,
+				pending: |s, a| compared(s, pending(s, a)),
+				plan: cfg.plan,
+				resolve: |s, a, at, res| compared(s, resolve(s, a, at, res)),
+				update: NoResourceUpdate,
+				value: |s| s,
+			},
+			body,
+		)
+	}
 
 	## Configuration for a resource whose layer is chosen by the platform and
 	## folds non-final service frames. `every_ms` defaults to 100 ms and is
@@ -1897,14 +2432,17 @@ Core := [].{
 		where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
 	resource_at_with_updates = |input, cfg, body| {
 		fold = cfg.update
+		pending = cfg.pending
+		resolve = cfg.resolve
 		resource_site(
 			input,
 			{
 				init: cfg.init,
-				pending: cfg.pending,
+				pending: |s, a| compared(s, pending(s, a)),
 				plan: cfg.plan,
-				resolve: cfg.resolve,
-				update: FoldUpdate({ every_ms: clamp_interval(cfg.every_ms), fold }),
+				resolve: |s, a, at, res| compared(s, resolve(s, a, at, res)),
+				update: FoldUpdate({ every_ms: clamp_interval(cfg.every_ms), fold: |s, a, at, frame| compared(s, fold(s, a, at, frame)) }),
+				value: |s| s,
 			},
 			body,
 		)
@@ -1933,12 +2471,14 @@ Core := [].{
 	## What a layer gathering the answers of several jobs holds: the
 	## current question's jobs in input order, and `all`, a [Remote] of the
 	## whole list, answered once every job has answered and kept while the
-	## next question is pending.
-	Gathered(output, error) : { all : Remote(List(output), error), jobs : List(JobState(output, error)) }
+	## next question is pending. `working` counts the jobs that have yet to
+	## answer.
+	Gathered(output, error) : GatheredOf(JobState(output, error), output, error)
 
 	## What a platform-typed `gather` holds: `jobs` in input order in the
-	## platform's chosen per-job state, and `all`, a [Remote] of the whole list.
-	GatheredOf(job, output, error) : { all : Remote(List(output), error), jobs : List(job) }
+	## platform's chosen per-job state, `all`, a [Remote] of the whole list, and
+	## `working`, how many jobs have yet to settle.
+	GatheredOf(job, output, error) : { all : Remote(List(output), error), jobs : List(job), working : U64 }
 
 	## Platform-defined per-job folding for `gather_with`.
 	GatherWith(input, job, output, error) := {
@@ -1949,117 +2489,80 @@ Core := [].{
 		settled : (job -> JobState(output, error)),
 	}
 
-	## The `resource_at` configuration of a layer that asks one request per
-	## input and gathers the answers (`Engine.gather`). A new list marks
-	## every job `Working` and `all` `Pending`, keeping its answer; each
-	## result settles the job at its position, and once none is working
-	## `all` settles too. An empty list is answered at once with `[]`.
-	gather : (input -> Ask(output, error)) -> { init : Gathered(output, error), pending : (Gathered(output, error), List(input) -> Gathered(output, error)), plan : (List(input) -> List(Ask(output, error))), resolve : (Gathered(output, error), List(input), U64, Try(output, error) -> Gathered(output, error)) }
-	gather = |ask| {
-		init: { all: { request: Idle, answer: Unanswered }, jobs: [] },
-		pending: |gathered, inputs|
-			if inputs.is_empty() {
-				{ all: { request: Idle, answer: Answered([]) }, jobs: [] }
-			} else {
-				{ all: { ..gathered.all, request: Pending }, jobs: inputs.map(|_| Working) }
+	## One request per input, and a layer that gathers the answers
+	## (`Engine.gather`). A new list marks every job `Working` and `all`
+	## `Pending`, keeping its answer; each result settles the job at its
+	## position, and the last one settles `all`. An empty list is answered at
+	## once with `[]`. An answer costs its own job, and the last one also the
+	## list of outputs.
+	gather : (input -> Ask(output, error)), Signal(ctx, List(input)), (Signal(In(ctx, Gathered(output, error)), Gathered(output, error)) -> Elem(In(ctx, Gathered(output, error)))) -> Elem(ctx)
+		where [input.is_eq : input, input -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather = |ask, inputs, body| resource_site(
+		inputs,
+		{
+			init: ungathered({}),
+			pending: |gathered, asked| gathering(gathered, asked.map(|_| Working), |job| job),
+			plan: |asked| asked.map(ask),
+			resolve: |gathered, _, at, res| {
+				job = match res {
+					Ok(output) => Answered(output)
+					Err(error) => Failed(error)
+				}
+				gathered_answer(gathered, at, gathered_job(gathered, at), job, |job_state| job_state)
 			},
-		plan: |inputs| inputs.map(ask),
-		resolve: |gathered, _inputs, at, res| {
-			job = match res {
-				Ok(output) => Answered(output)
-				Err(error) => Failed(error)
-			}
-			jobs = match gathered.jobs.set(at, job) {
-				Ok(updated) => updated
-				Err(_) => crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-			}
-			{ all: gathered_all(gathered.all, jobs), jobs }
+			update: NoResourceUpdate,
+			value: gathered_value,
 		},
-	}
+		body,
+	)
 
 	## Like `gather`, where each job's state is a platform-chosen type that
 	## folds non-final service frames per job in input order. While a newer
 	## input list has working jobs, `all` retains the previous question's answer.
-	gather_with : asker, GatherWith(input, job, output, error) -> ResourceAtUpdates(List(input), GatheredOf(job, output, error), output, error)
-		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error)]
-	gather_with = |asker, cfg| {
+	gather_with : asker, GatherWith(input, job, output, error), Signal(ctx, List(input)), (Signal(In(ctx, GatheredOf(job, output, error)), GatheredOf(job, output, error)) -> Elem(In(ctx, GatheredOf(job, output, error)))) -> Elem(ctx)
+		where [asker.request : asker, input -> Request, asker.result : asker, Result -> Try(output, error), input.is_eq : input, input -> Bool, job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+	gather_with = |asker, cfg, inputs, body| {
 		pending_job = cfg.pending
 		update_job = cfg.update
 		resolve_job = cfg.resolve
 		job_state = cfg.settled
-		{
-			init: { all: { request: Idle, answer: Unanswered }, jobs: [] },
-			pending: |gathered, inputs|
-				if inputs.is_empty() {
-					{ all: { request: Idle, answer: Answered([]) }, jobs: [] }
-				} else {
-					{ all: { ..gathered.all, request: Pending }, jobs: inputs.map(pending_job) }
+		resource_site(
+			inputs,
+			{
+				init: ungathered({}),
+				pending: |gathered, asked| gathering(gathered, asked.map(pending_job), job_state),
+				plan: |asked| asked.map(|input| Core.ask_of(asker, input)),
+				resolve: |gathered, asked, at, res| {
+					was = gathered_job(gathered, at)
+					gathered_answer(gathered, at, was, resolve_job(was, gathered_input(asked, at), res), job_state)
 				},
-			plan: |inputs| inputs.map(|input| Core.ask_of(asker, input)),
-			update: |gathered, inputs, at, frame| {
-				current = gathered.jobs.get(at) ?? crash "internal: a gathered update for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				item = inputs.get(at) ?? crash "internal: a gathered update for input ${at.to_str()} of ${inputs.len().to_str()}"
-				next_job = update_job(current, item, frame)
-				jobs = match gathered.jobs.set(at, next_job) {
-					Ok(updated) => updated
-					Err(_) => crash "internal: a gathered update for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				}
-				{ all: gathered.all, jobs }
+				update: FoldUpdate({
+					every_ms: clamp_interval(cfg.every_ms),
+					fold: |gathered, asked, at, frame| {
+						was = gathered_job(gathered, at)
+						gathered_write(gathered, at, was, update_job(was, gathered_input(asked, at), frame), job_state)
+					},
+				}),
+				value: gathered_value,
 			},
-			every_ms: cfg.every_ms,
-			resolve: |gathered, inputs, at, res| {
-				current = gathered.jobs.get(at) ?? crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				item = inputs.get(at) ?? crash "internal: a gathered answer for input ${at.to_str()} of ${inputs.len().to_str()}"
-				next_job = resolve_job(current, item, res)
-				jobs = match gathered.jobs.set(at, next_job) {
-					Ok(updated) => updated
-					Err(_) => crash "internal: a gathered answer for job ${at.to_str()} of ${gathered.jobs.len().to_str()}"
-				}
-				{ all: gathered_all_by(gathered.all, jobs, job_state), jobs }
-			},
-		}
+			body,
+		)
 	}
 
-	## An outbox: the latest thing a handler posted, numbered, for
-	## `on_post` to send. It lives in the app's state, so the reducer that
-	## changes the state also decides what is sent.
-	Outbox(a) :: { serial : U64, posted : [Unposted, Posted(a)] }.{
+	## `on_post(plan, react)` sends an outbox: at the end of a turn that posted to it,
+	## issue `plan(item)` for each post, in order; each result reaches `react` with
+	## its item. Nothing is cancelled. When every slot is taken, a request waits for
+	## one and is sent in the order of the posts, where other sites are answered
+	## `Refused`. A subscription never waits.
+	on_post : (item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Sender(ctx, item)
+	on_post = |plan, react| sender_of(|_, item| plan(item), react)
 
-		## Two outboxes are equal when they hold the same post: a post is
-		## never equal to the one before it, even with an equal item, so
-		## each post is sent and comparing costs nothing.
-		is_eq : Outbox(a), Outbox(a) -> Bool
-		is_eq = |x, y| x.serial == y.serial
-
-		## Post `item`: the `on_post` site watching this outbox sends it in
-		## the turn that posted it.
-		post : Outbox(a), a -> Outbox(a)
-		post = |box, item| { serial: box.serial + 1, posted: Posted(item) }
-
-		## The latest post, or `Unposted`: for tests of the reducer.
-		last : Outbox(a) -> [Unposted, Posted(a)]
-		last = |box| box.posted
-	}
-
-	## An outbox with nothing posted.
-	outbox : {} -> Outbox(a)
-	outbox = |_| { serial: 0, posted: Unposted }
-
-	## `on_post(v, plan, react)`: in the turn a handler posts `item` to the
-	## outbox `v`, issue `plan(item)`; each result reaches `react` with the
-	## item. Nothing is issued at mount and nothing is cancelled, as with
-	## `watch_changes`. Two posts to one outbox in one turn are a contract
-	## error, since the first would never be sent.
-	on_post : Signal(ctx, Outbox(item)), (item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
-	on_post = |v, plan, react| effect(v, False, |_| [], posted_step(plan), posted_reaction(react), Every)
-
-	## Issue a small posted intent using a reading sampled only when it is sent.
-	## Both signals declare reads, but the site's retained value and each result's
-	## issued-for value are the outbox item alone, never this transient reading.
-	on_post_by : Signal(ctx, Outbox(item)), Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
-	on_post_by = |box, reading, plan, react| {
-		watched = { ..box, mask: Sig.mask_or(eff_mask(box), eff_mask(reading)), sel: NoSel }
-		effect_reading(watched, False, |_, _| [], |env, before, value, path| posted_step(|item| plan((reading.read)(env), item))(before, value, path), posted_reaction(react), Every)
+	## `on_post` whose plan is given a reading, sampled when a post is sent. The
+	## site wakes for the posts alone, and keeps the item and never the reading.
+	on_post_by : Signal(ctx, reading), (reading, item -> List(Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Sender(ctx, item)
+	on_post_by = |reading, plan, react| {
+		read = reading.read
+		sender_of(|env, item| plan(read(env), item), react)
 	}
 
 	## The `resource` configuration of a layer that follows the answer to one
@@ -2133,16 +2636,16 @@ Core := [].{
 	}
 
 	## For test platforms and harnesses: the instance's effect counters (issued,
-	## delivered, stale, refused, cancelled, reparented, skipped) and the number
-	## of requests in flight.
-	fx_stats : App(st) -> { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64 }
+	## delivered, stale, refused, cancelled, reparented, skipped, waited, dropped) and the
+	## numbers of requests in flight and of those that wait.
+	fx_stats : App(st) -> { issued : U64, delivered : U64, stale : U64, refused : U64, cancelled : U64, live : U64, reparented : U64, skipped : U64, waited : U64, dropped : U64, waiting : U64 }
 	fx_stats = |App.(AppBody.({ tx, .. }))| {
-		{ counts, live, .. } = tx.fx.life
-		{ issued: counts.issued, delivered: counts.delivered, stale: counts.stale, refused: counts.refused, cancelled: counts.cancelled, live: live.len(), reparented: counts.reparented, skipped: counts.skipped }
+		{ counts, live, waits, .. } = tx.fx.life
+		{ issued: counts.issued, delivered: counts.delivered, stale: counts.stale, refused: counts.refused, cancelled: counts.cancelled, live: live.len(), reparented: counts.reparented, skipped: counts.skipped, waited: counts.waited, dropped: counts.dropped, waiting: waits.entries.len() }
 	}
 
 	## For test platforms and harnesses: the ids of the requests in flight, in issue order.
-	fx_live : App(st) -> List(U32)
+	fx_live : App(st) -> List(U64)
 	fx_live = |App.(AppBody.({ tx, .. }))| FxCore.live_ids(tx.fx.life)
 
 	## The measured mount element, retained separately from platform bytes.
@@ -2245,14 +2748,7 @@ Core := [].{
 	element_named : Web.Tag, List(Attr(ctx)), List(Elem(ctx)) -> Elem(ctx)
 	element_named = |tag, attrs, kids| Element(
 		{ name: tag, container: Children },
-		attrs.fold(
-			[],
-			|out, attribute| match attribute {
-				KeyOn(key_event, handler, keymap) => out.concat([PropertyV(if (key_event.event == "keydown") 4 else 5, keymap), On(key_event, handler)])
-				ShownOn(index, value, handler, showing) => out.concat([PropertyV(index, value), attach_open(index, showing, handler)])
-				_ => out.append(attribute)
-			},
-		),
+		held_attributes(attrs),
 		kids,
 	)
 
@@ -2268,11 +2764,13 @@ Core := [].{
 				Static(_, html) => Property(8, html)
 				Dyn(_, value) => PropertyV(
 					8,
-					value.map(
-						|presence| match presence {
-							Present(html) => html
-							Absent => crash "internal: Html.unsafe_html requires present content"
-						},
+					Box.box(
+						Box.unbox(value).map(
+							|presence| match one_value(presence) {
+								Present(html) => html
+								Absent => crash "internal: Html.unsafe_html requires present content"
+							},
+						),
 					),
 				)
 				_ => crash "internal: Html.unsafe_html content carrier"
@@ -2285,11 +2783,8 @@ Core := [].{
 	## names are known at construction even when their values are signals.
 	checked_link : Str, Web.Link, List(Attr(ctx)) -> Elem(ctx)
 	checked_link = |label, destination, attrs| {
-		for attribute in attrs {
-			match attribute {
-				Static(name, _) | Dyn(name, _) if (name.namespace() == None and (if (name.is_qualified()) name.local() else Spelling.ascii_lower(name.local())) == "href") => crash "contract: Html.link destination cannot be overridden by an extra href attribute (Html.link ${Str.inspect(label)})"
-				_ => {}
-			}
+		if attrs.any(sets_destination) {
+			crash "contract: Html.link destination cannot be overridden by an extra href attribute (Html.link ${Str.inspect(label)})"
 		}
 		Core.element("a", [Core.attr("href", destination.text())].concat(attrs), [Core.text(label)])
 	}
@@ -2298,7 +2793,7 @@ Core := [].{
 	controlled_dialog : { label : Str, open : Signal(ctx, Bool), on_close : HandlerOf(ctx, Bool), modal : [Modal, NonModal], attrs : List(Attr(ctx)), children : List(Elem(ctx)) } -> Elem(ctx)
 	controlled_dialog = |props| Core.element(
 		"dialog",
-		[ShownOn(6, props.open.map(|open| if (!open) "hidden" else if (props.modal == Modal) "modal" else "open"), props.on_close, if (props.modal == Modal) "modal" else "open"), Core.attr("aria-label", props.label)].concat(props.attrs),
+		[ShownOn(Box.box({ property: 6, value: props.open.map(|open| if (!open) "hidden" else if (props.modal == Modal) "modal" else "open"), handler: props.on_close, showing: if (props.modal == Modal) "modal" else "open" })), Core.attr("aria-label", props.label)].concat(props.attrs),
 		[Core.when(props.open, || Fragment(props.children), || Fragment([]))],
 	)
 
@@ -2306,7 +2801,7 @@ Core := [].{
 	controlled_popover : { label : Str, open : Signal(ctx, Bool), on_toggle : HandlerOf(ctx, Bool), dismiss : [Auto, Manual], attrs : List(Attr(ctx)), children : List(Elem(ctx)) } -> Elem(ctx)
 	controlled_popover = |props| Core.element(
 		"div",
-		[Core.attr("popover", if (props.dismiss == Auto) "auto" else "manual"), ShownOn(7, props.open.map(|open| if (open) "true" else "false"), props.on_toggle, "true"), Core.attr("aria-label", props.label)].concat(props.attrs),
+		[Core.attr("popover", if (props.dismiss == Auto) "auto" else "manual"), ShownOn(Box.box({ property: 7, value: props.open.map(|open| if (open) "true" else "false"), handler: props.on_toggle, showing: "true" })), Core.attr("aria-label", props.label)].concat(props.attrs),
 		props.children,
 	)
 
@@ -2314,6 +2809,11 @@ Core := [].{
 	## but never contributes to text content, diagnostics or routing.
 	comment : Str -> Elem(ctx)
 	comment = |value| Comment(value)
+
+	## An attribute that is what a control shows and the user edits, with the
+	## event that reports an edit. See [Engine.attr_edited].
+	attr_edited : { name : Web.AttrName, value : Signal(ctx, Str), event : Str, shown : (Str -> Str), on_edit : HandlerOf(ctx, Str) } -> Attr(ctx)
+	attr_edited = |{ name, value, event: reported, shown, on_edit }| EditedOn(Box.box({ name, value, event: reported, shown, handler: on_edit }))
 
 	## Select an HTML template's inert content fragment for its authored children.
 	## The choice belongs to the description; ordinary element construction keeps
@@ -2374,18 +2874,18 @@ Core := [].{
 		if resolved.namespace() != Explicit(Html) {
 			return Unclaimed
 		}
-		for index in [1.U8, 2] {
-			row = property_row(index)
-			if row.elements.contains(resolved.local()) and ordinary_attribute_is(attribute, row.name) {
-				return Claimed(row.name)
-			}
+		if property_claims(1, resolved, attribute) {
+			Claimed(property_row(1).name)
+		} else if property_claims(2, resolved, attribute) {
+			Claimed(property_row(2).name)
+		} else {
+			Unclaimed
 		}
-		Unclaimed
 	}
 
 	## One ordinary attribute reader with an explicitly checked name.
 	attr_named_s : Web.AttrName, Signal(ctx, Str) -> Attr(ctx)
-	attr_named_s = |name, value| Core.attr_named_presence(name, value.map(|encoded| Present(encoded)))
+	attr_named_s = |name, value| dynamic_attribute(name, value.map(|encoded| Present(encoded)))
 
 	## Follow explicit attribute presence. `Present("")` keeps an empty
 	## attribute; `Absent` alone removes it. Names claimed by control properties
@@ -2397,11 +2897,56 @@ Core := [].{
 	## Explicit presence shares the ordinary reader and equality cutoff while
 	## retaining the complete name through static and template construction.
 	attr_named_presence : Web.AttrName, Signal(ctx, [Absent, Present(Str)]) -> Attr(ctx)
-	attr_named_presence = |name, value| {
-		if Core.attribute_reserved(name) {
-			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+	attr_named_presence = |name, value| dynamic_attribute(
+		name,
+		value.map(
+			|presence| match presence {
+				Absent => Absent
+				Present(encoded) => Present(encoded)
+			},
+		),
+	)
+
+	## Several attributes of one element that follow one reading, which gives a
+	## value for each name, in their order. A write that the reading reads
+	## works it out once for all of them, and sends those that changed.
+	attrs_named_s : List(Web.AttrName), Signal(ctx, List([Absent, Present(Str)])) -> Attr(ctx)
+	attrs_named_s = |names, reading| {
+		count = names.len()
+		all = Box.box(
+			reading.map(
+				|values| match one_for_each(values, count) {
+					Ok(even) => Each(even)
+					Err(Uneven(why)) => crash why
+				},
+			),
+		)
+		var $parts = List.with_capacity(names.len())
+		while $parts.len() < names.len() {
+			nth = $parts.len()
+			$parts = $parts.append(Part(names.get(nth) ?? crash "internal: Core.attrs_named_s: name", { nth, all }))
 		}
-		Dyn(name, value)
+		Several($parts)
+	}
+
+	## The same attributes with values that never change, as fixed ones and
+	## without those that are absent.
+	attrs_named : List(Web.AttrName), List([Absent, Present(Str)]) -> Attr(ctx)
+	attrs_named = |names, given| {
+		values = match one_for_each(given, names.len()) {
+			Ok(even) => even
+			Err(Uneven(why)) => crash why
+		}
+		var $fixed = List.with_capacity(names.len())
+		var $nth = 0.U64
+		while $nth < names.len() {
+			$fixed = match part_value(values, $nth) {
+				Absent => $fixed
+				Present(value) => $fixed.append(Static(names.get($nth) ?? crash "internal: Core.attrs_named: name", value))
+			}
+			$nth = $nth + 1
+		}
+		Several($fixed)
 	}
 
 	## A static `class` attribute.
@@ -2578,7 +3123,7 @@ Core := [].{
 
 	## Follow a signal with a property, pruning equal encoded values at its hole.
 	prop_s : Prop(a), Signal(ctx, a) -> Attr(ctx)
-	prop_s = |{ index, encode }, value| PropertyV(index, value.map(encode))
+	prop_s = |{ index, encode }, value| PropertyV(index, Box.box(value.map(encode)))
 
 	## Listen for a text event with no synchronous browser policy.
 	on : Str, Handler(ctx) -> Attr(ctx)
@@ -2651,13 +3196,13 @@ Core := [].{
 	## among live elements and released with the element. An empty name names
 	## nothing. Use `ref_s` when the name depends on a signal or row key.
 	ref : Str -> Attr(ctx)
-	ref = |name| Ref(Core.const(name))
+	ref = |name| Ref(Box.box(Core.const(name)))
 
 	## Name this element from a signal, including a row key. An empty name
 	## registers nothing; two live elements with one name are a contract error
 	## checked at the end of the turn. Changing a name emits no DOM command.
 	ref_s : Signal(ctx, Str) -> Attr(ctx)
-	ref_s = |value| Ref(value)
+	ref_s = |value| Ref(Box.box(value))
 
 	## Receive the click's modifiers and nearest link facts captured at dispatch.
 	on_click : HandlerOf(ctx, Click) -> Attr(ctx)
@@ -2683,7 +3228,7 @@ Core := [].{
 			},
 		},
 		policy_bits(policy),
-		handler,
+		holding(handler),
 	)
 
 	## A mounted engine instance owns its store as plain data beside its site
@@ -2711,11 +3256,11 @@ Core := [].{
 
 	## Move the store out as plain data; no site captures it.
 	split : App(st) -> (st, Sites(st))
-	split = |App.(AppBody.({ store, root, tx, programs }))| (store, Sites.(SitesBody.{ root, tx, programs }))
+	split = |App.(AppBody.({ store, root, tx, programs }))| (unbox_root(store), Sites.(SitesBody.{ root, tx, programs }))
 
 	## Reunite the uniquely owned store with its site tree after host transfer.
 	join : st, Sites(st) -> App(st)
-	join = |store, Sites.(SitesBody.({ root, tx, programs }))| App.(AppBody.{ store, root, tx, programs })
+	join = |store, Sites.(SitesBody.({ root, tx, programs }))| App.(AppBody.{ store: Root.{ store: Box.box(store) }, root, tx, programs })
 
 	## What a program declares beside its view, kept beside the engine root
 	## (never in the turn, whose every field costs code at each site
@@ -2751,10 +3296,11 @@ Core := [].{
 		# O(1): the route gives a static node's block path or a row's site and
 		# slot (the site's path + slot). The handler number comes from the host
 		# (LISTEN or the template carried it per event name), so an element
-		# with several handlers reaches each one. A freed node id has NoRoute.
+		# with several handlers reaches each one, and one a view site hears
+		# for its parent names that site. A freed node id has NoRoute.
 		target = match tx.routes.get(node.to_u64()) ?? NoRoute {
 			NoRoute => Err(Stale)
-			Route(path, _) => Ok((path, handler))
+			Route(path, _) => Ok(handler_route(path, handler))
 			RowOf(site, slot) => {
 				match tx.paths.get(site.to_u64()) {
 					Ok(path) => if (path.is_empty()) Err(Stale) else Ok((path.append(slot), handler))
@@ -2791,24 +3337,56 @@ Core := [].{
 	## For test platforms and harnesses: deliver an effect result for request `id`,
 	## as one turn exactly like an event. An id that is not in flight is
 	## dropped and counted `stale`.
-	result : App(st), U32, Result -> App(st)
+	result : App(st), U64, Result -> App(st)
 	result = |App.(AppBody.({ store, root, tx, programs })), id, res| {
-		final_result(App.(AppBody.{ store, root, tx, programs }), { id, res, ended: False })
+		final_result(App.(AppBody.{ store, root, tx, programs }), Alone, { id, res, ended: False })
 	}
 
 	## Deliver platform bytes with no attachments to a mounted fixture.
-	receive_service : App(st), U32, List(U8) -> App(st)
-	receive_service = |instance, id, record| deliver_service(instance, { id, record, handles: [] })
+	receive_service : App(st), U64, List(U8) -> App(st)
+	receive_service = |instance, id, record| deliver_service(instance, Alone, { id, record, handles: [] })
 
 	## Deliver a sampled transfer through its live request’s owning path without
 	## retiring the request. An unsolicited report is a contract error.
-	progress : App(st), U32, Transfer -> App(st)
-	progress = |instance, id, transfer| deliver_update(instance, id, { tag: 26, payload: encode_transfer_payload(transfer), handles: [] })
+	progress : App(st), U64, Transfer -> App(st)
+	progress = |instance, id, transfer| deliver_update(instance, Alone, id, { tag: 26, payload: encode_transfer_payload(transfer), handles: [] })
 
 	## Deliver a non-final service frame through its live request's owning path
 	## without retiring the request. An unsolicited frame is a contract error.
-	service_update : App(st), U32, Services.Frame -> App(st)
-	service_update = |instance, id, frame| deliver_update(instance, id, frame)
+	service_update : App(st), U64, Services.Frame -> App(st)
+	service_update = |instance, id, frame| deliver_update(instance, Alone, id, frame)
+
+	## Deliver one of several answers that arrived together. Its handler runs
+	## now, and what it wrote is refreshed by the next `settle_collected`, which every
+	## call of `collect` needs before any other input. Where an app could tell,
+	## the answers before it are refreshed first: when they wrote something
+	## that an effect site acts on, or that decides whether a site with state
+	## or effects is there (design.md, "Answers that share a turn").
+	collect : App(st), U64, List(U8), List(Box(U64)) -> App(st)
+	collect = |instance, id, record, boxes| {
+		App.(AppBody.({ store, root, tx, programs })) = instance
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
+			crash "contract: bootstrap acknowledgement required before platform event ingress"
+		}
+		waiting = noticed(App.(AppBody.{ store, root, tx, programs }))
+		deliver_service(waiting, Shared, { id, record, handles: boxes.map(Services.from_box) })
+	}
+
+	## Refresh what the collected answers wrote, and hand over every command
+	## since the last batch as one.
+	settle_collected : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
+	settle_collected = |instance, buf, wbuf| {
+		App.(AppBody.({ store, root, tx, programs })) = settle_answers(instance)
+		# A no-op collected batch starts with the single header byte `[0]`
+		# (`start_batch`); keeping `tx.cmds` out of the host return avoids
+		# sidelining a larger recycled `buf` across later turns.
+		if tx.cmds.len() <= 1 and !tx.fx.batch.asked {
+			cleared = tx.cmds.clear()
+			finish(App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs }), cleared, wbuf)
+		} else {
+			finish(App.(AppBody.{ store, root, tx, programs }), buf, wbuf)
+		}
+	}
 
 	## For test platforms and harnesses: take the commands accumulated since the
 	## last call, reusing `buf` (cleared) for the next batch.
@@ -2816,8 +3394,8 @@ Core := [].{
 	take_cmds : App(st), List(U8) -> (App(st), List(U8))
 	take_cmds = |App.(AppBody.({ store, root, tx, programs })), buf| {
 		{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
-		{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
-		{ mounting, asked, types, seen: _ } = batch
+		{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
+		{ mounting, buffer, asked, types, seen: _ } = batch
 		var $cmds = cmds
 		if asked {
 			$cmds = $cmds.set(0, 1) ?? crash "internal: missing batch header"
@@ -2828,8 +3406,8 @@ Core := [].{
 		} else if $cmds.len() == 1 {
 			$cmds = $cmds.clear()
 		}
-		fx2 = { life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: False, types: [], seen: Dict.empty() } }
-		(App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
+		fx2 = { life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer: if (buffer == Mounting) Mounted else Recycled, asked: False, types: [], seen: Dict.empty() }, answers }
+		(App.(AppBody.{ store, root, tx: { cmds: emptied(buffer, buf), next, free, routes, work: add_work(work, 45, if (asked) 1 else 0), paths, site_free, observations, fx: fx2, probe }, programs }), $cmds)
 	}
 
 	## For test platforms and harnesses: how many app closures (holes, values,
@@ -2848,7 +3426,7 @@ Core := [].{
 			$out = $out.append(work_get(tx.work, $i))
 			$i = $i + 1
 		}
-		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.observed.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56)])
+		$out.concat(fx_counters(a)).concat([work_get(tx.work, w_service_commands), work_get(tx.work, 41), work_get(tx.work, 42), work_get(tx.work, 43), tx.fx.registered.live, work_get(tx.work, 45), work_get(tx.work, 46), work_get(tx.work, 47), work_get(tx.work, 48), work_get(tx.work, 49), work_get(tx.work, 50), work_get(tx.work, 51), work_get(tx.work, 52), work_get(tx.work, 53), work_get(tx.work, 54), work_get(tx.work, 55), work_get(tx.work, 56), work_get(tx.work, w_readers_tested), work_get(tx.work, w_branches_filled), tx.fx.life.counts.waited, tx.fx.life.counts.dropped, tx.fx.life.waits.entries.len()])
 	}
 
 	# ------------------------------------------------------------------
@@ -2891,8 +3469,8 @@ Core := [].{
 	settled : App(st) -> Try({}, { cmds : List(U8), note : Str })
 	settled = |App.(AppBody.({ store, root, tx, programs: _ }))| {
 		before = tx.fx
-		scratch = with_fx(tx, |effects| { ..effects, batch: { mounting: False, asked: False, types: [], seen: Dict.empty() } })
-		(_, _, after) = call(root, Root.{ store: Box.box(store) }, Changed(Check), { ..scratch, cmds: [], probe: Quiet })
+		scratch = with_fx(tx, |effects| { ..effects, batch: { ..effects.batch, mounting: False, asked: False, types: [], seen: Dict.empty() } })
+		(_, _, after) = call(root, store, Changed(Check), { ..scratch, cmds: [], probe: Quiet })
 		note = settle_note(before, after.fx)
 		if (after.cmds.is_empty() and note.is_empty()) Ok({}) else Err({ cmds: after.cmds, note })
 	}
@@ -2949,10 +3527,10 @@ Core := [].{
 		ChildAt({ index : U64, reads : Sig.Mask }),
 		RowAt({ slot : U32, node : U32, key : Str, reads : Sig.Mask, kids : Sig.Mask }),
 		Close,
-		Owns(List(U32)),
-		Adopted(List(U32)),
+		Owns(List(U64)),
+		Adopted(List(U64)),
 		Ids({ next : U32, free : List(U32) }),
-		Queued({ follow_ups : List(U32), live : List(U32) }),
+		Queued({ follow_ups : List(U64), live : List(U64) }),
 		TurnBegan,
 		RootPass(Sig.Mask),
 		PassFrom(U64),
@@ -2980,7 +3558,7 @@ Core := [].{
 	probe_tree : App(st) -> List(Fact)
 	probe_tree = |App.(AppBody.({ store, root, tx, programs: _ }))| {
 		start = { ..tx, cmds: [], probe: Recording([Ids({ next: tx.next, free: tx.free })]) }
-		(_, _, after) = call(root, Root.{ store: Box.box(store) }, Describe, start)
+		(_, _, after) = call(root, store, Describe, start)
 		match after.probe {
 			Recording(facts) => facts.append(Queued({ follow_ups: tx.fx.life.queue.entries.keep_if(|entry| tx.fx.life.queue.waiting.contains(entry.id)).map(|entry| entry.id), live: FxCore.live_ids(tx.fx.life) }))
 			Quiet => []
@@ -3012,7 +3590,7 @@ Core := [].{
 	## host exports it, and the runtime refuses an instance whose version it does
 	## not implement.
 	protocol_version : U32
-	protocol_version = 26
+	protocol_version = 28
 
 	## What the host drives: the protocol version, the declaration sections (read
 	## before mount), mount once with the boot bytes, then one turn per
@@ -3059,12 +3637,12 @@ Core := [].{
 			Receive(_) => crash "contract: with_root_ingress called twice at program root ingress"
 			NoIngress => {}
 		}
-		run_handler = handler.run
+		run_handler = holding(handler).run
 		receiver = {
 			phase: if (expect_initial) AwaitingInitial else LaterOnly,
 			run: |env, phase, record, handles| {
 				match decode(phase, record, handles) {
-					Ok(payload) => run_handler(env, payload, ProgramIngress)
+					Ok(payload) => run_handler(env, payload)
 					Err(reason) => crash "contract: malformed record at program root ingress: ${reason}"
 				}
 			},
@@ -3135,28 +3713,60 @@ Core := [].{
 		ingress : RootIngress(st),
 		service_budget : List(U8) -> Services.Budget,
 		init : Catalogue, RootIngress(st), (List(U8) -> Services.Budget), List(U8) -> (App(st), List(U8), List(U8)),
-		event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)),
 		check_service : (U16, List(U8) -> Try({}, Str)),
 	}
 
-	## The host gives a platform event or service result its staged boxes.
-	## A service result uses the effect node, so both enter ordinary routing.
+	## The host gives a platform event its staged boxes.
 	handle_ingress : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
 	handle_ingress = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, node, handler, record, boxes| {
 		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
 			crash "contract: bootstrap acknowledgement required before platform event ingress"
 		}
-		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
+		check_no_answers(tx)
+		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
 		handles = boxes.map(Services.from_box)
 		if node == fx_node {
-			finish(deliver_service(fresh, { id: handler, record, handles }), [], wbuf)
+			crash "contract: the effect node takes no event with handles"
+		}
+		finish(deliver(fresh, node, handler, HandleEvent(record, handles)), tx.cmds, wbuf)
+	}
+
+	## Deliver the result of request `id`, or a report of its transfer, with its
+	## staged boxes, as one turn. An id that is not in flight is counted stale.
+	deliver_answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_answer = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, id, record, boxes| {
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
+			crash "contract: bootstrap acknowledgement required before an answer"
+		}
+		check_no_answers(tx)
+		fresh = App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
+		if record.first() == Ok(26) {
+			if !boxes.is_empty() {
+				crash "contract: transfer progress takes no handles"
+			}
+			finish(Core.progress(fresh, id, decode_progress(record)), tx.cmds, wbuf)
 		} else {
-			finish(deliver(fresh, node, handler, HandleEvent(record, handles)), [], wbuf)
+			finish(deliver_service(fresh, Alone, { id, record, handles: boxes.map(Services.from_box) }), tx.cmds, wbuf)
 		}
 	}
 
+	## Deliver an event, or a startup record on the effect node, as one turn.
+	deliver_event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8))
+	deliver_event = |instance, buf, wbuf, node, handler, payload| result_event(instance, buf, wbuf, node, handler, payload)
+
+	## Deliver one untargeted occurrence to the store's root receiver.
+	deliver_ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8))
+	deliver_ingress = |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
+		if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
+			crash "contract: bootstrap acknowledgement required before program root ingress"
+		}
+		check_no_answers(tx)
+		fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }), programs })
+		finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), tx.cmds, wbuf)
+	}
+
 	## The platform's turn entry points, plus settle and liveness checks for harnesses.
-	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), live : App(st) -> List(U32) }
+	driver : Program(st) -> { version : U32, keys : () -> List(U8), init : List(U8) -> (App(st), List(U8), List(U8)), event : App(st), List(U8), List(U8), U32, U32, List(U8) -> (App(st), List(U8), List(U8)), ingress : App(st), List(U8), List(U8), U8, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), handles : App(st), List(U8), List(U8), U32, U32, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), answer : App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (App(st), List(U8), List(U8)), settled : App(st) -> Try({}, { cmds : List(U8), note : Str }), collect : App(st), U64, List(U8), List(Box(U64)) -> App(st), settle : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8)), live : App(st) -> List(U64) }
 	driver = |p| {
 		init = p.init
 		check_service = p.check_service
@@ -3166,15 +3776,12 @@ Core := [].{
 			version: p.version,
 			keys: || encode_declarations(sections.append({ section: 14, bytes: startup_declaration(startup) })),
 			init: |boot| init({ check_service: check_service }, p.ingress, p.service_budget, boot),
-			event: p.event,
-			ingress: |App.(AppBody.({ store, root, tx, programs })), buf, wbuf, phase, record, handles| {
-				if Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement: False }) == NeedAcknowledgement {
-					crash "contract: bootstrap acknowledgement required before program root ingress"
-				}
-				fresh = App.(AppBody.{ store, root, tx: start_batch({ ..tx, cmds: buf.clear() }), programs })
-				finish(drain(turn(fresh, [], 0, RootIngress(phase, record, handles.map(Services.from_box)))), [], wbuf)
-			},
+			event: Core.deliver_event,
+			ingress: Core.deliver_ingress,
 			handles: Core.handle_ingress,
+			answer: Core.deliver_answer,
+			collect: Core.collect,
+			settle: Core.settle_collected,
 			settled: Core.settled,
 			live: Core.fx_live,
 		}
@@ -3274,7 +3881,6 @@ mount_program = |{ max_inflight, profile, select_entry, build }| {
 					}
 				}
 			},
-			event: result_event,
 			check_service: |_, _| Ok({}),
 		},
 	)
@@ -3286,30 +3892,26 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 	acknowledgement = node == fx_node and handler == 0 and payload == [254]
 	match Core.bootstrap_gate({ pending: tx.fx.startup.pending, acknowledgement }) {
 		Commit => {
-			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: buf.clear() }, programs })
-			return finish(complete_startup(pending), [], wbuf)
+			pending = Core.App.(AppBody.{ store, root, tx: { ..tx, cmds: emptied(tx.fx.batch.buffer, buf) }, programs })
+			return finish(complete_startup(pending), tx.cmds, wbuf)
 		}
 		DuplicateAcknowledgement => crash "contract: bootstrap acknowledgement is not pending"
 		NeedAcknowledgement => crash "contract: bootstrap acknowledgement required before ordinary ingress"
 		Proceed => {}
 	}
-	{ cmds: _, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
-	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: buf.clear(), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
+	check_no_answers(tx)
+	{ cmds: spare, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
+	fresh = Core.App.(AppBody.{ store, root, tx: { cmds: emptied(tx.fx.batch.buffer, buf), next, free, routes, work, paths, site_free, observations, fx, probe }, programs })
 	if node == fx_node and handler == 0 and payload.first() == Ok(255) {
 		if payload.len() != 9 {
 			crash "contract: placeholder opportunity needs exactly one generation"
 		}
-		return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), [], wbuf)
+		return finish(Core.opportunity(fresh, get_u64(payload, 1, "placeholder opportunity")), spare, wbuf)
 	}
 	if node == fx_node {
-		if payload.first() == Ok(26) {
-			finish(Core.progress(fresh, handler, decode_progress(payload)), [], wbuf)
-		} else {
-			finish(deliver_service(fresh, { id: handler, record: payload, handles: [] }), [], wbuf)
-		}
-	} else {
-		finish(Core.deliver(fresh, node, handler, Ev(payload)), [], wbuf)
+		crash "contract: the effect node takes startup records only, and an answer has an entry of its own"
 	}
+	finish(Core.deliver(fresh, node, handler, Ev(payload)), spare, wbuf)
 }
 
 # ------------------------------------------------------------------
@@ -3408,6 +4010,43 @@ one_tracker = |selected, held| Tracker({
 	check: |e| if (selected(e) == held) "" else "a keyed selection holds ${Str.inspect(held)} but reads ${Str.inspect(selected(e))}",
 })
 
+## The tracker of `picked_rows`: the version of the selection its site last
+## saw, and from there the keys the selection says have changed.
+picks_tracker : (outer -> SelectionCore.Picks(k)), [Unknown, Seen(U64)] -> Tracker(outer, k)
+picks_tracker = |get, held| Tracker({
+	observe: |e| picks_tracker(get, Seen(SelectionCore.Picks.version_of(get(e)))),
+	changed: |e, drawn| {
+		picks = get(e)
+		marks = match held {
+			Unknown => All
+			Seen(seen) => match SelectionCore.Picks.changed_since(picks, { seen, most: drawn.count.minus_saturated(1) }) {
+				Many => All
+				Keys(keys) => {
+					find = drawn.slot
+					var $slots = []
+					for key in keys {
+						match find(key) {
+							Ok(slot) => {
+								$slots = $slots.append(slot)
+							}
+							Err(Missing) => {}
+						}
+					}
+					Slots($slots)
+				}
+			}
+		}
+		(marks, picks_tracker(get, Seen(SelectionCore.Picks.version_of(picks))))
+	},
+	check: |e| {
+		now = SelectionCore.Picks.version_of(get(e))
+		match held {
+			Unknown => "the selected rows of a table were never observed"
+			Seen(seen) => if (seen == now) "" else "the selected rows were seen at change ${seen.to_str()}, and there were ${now.to_str()}"
+		}
+	},
+})
+
 ## The tracker of a table read as a selection: it keeps the version of the
 ## table it is up to date with, never the table. A change at the version
 ## the table's changes start from concerns the keys they record, when they
@@ -3480,13 +4119,17 @@ eff_mask = |v| Sig.mask_or(v.mask, sel_mask(v.sel))
 ## `sole`: the site is the only child of `parent` and sits at its end.
 ## `cap` non-empty: a known superset of what the site can read; the site may
 ## report it instead of computing its reads (set inside each rows).
-Args : { depth : U64, path : List(U32), parent : U32, before : U32, sole : Bool, cap : Sig.Mask, enclosing : Enclosing }
+Args : { depth : U64, path : List(U32), parent : U32, reports_to : U32, before : U32, sole : Bool, cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## Actual parent identity and the raw constructor's child namespace travel
 ## through sites, never recovered by walking the engine tree or the DOM.
 Enclosing : { namespace : Web.Namespace, prefix : Web.Prefix, local : Str, raw_namespace : Web.Namespace, construction : ParsedHtml.RepairContext }
 
-Scope : { cap : Sig.Mask, enclosing : Enclosing }
+## `over` is what every enclosing `derive` reads. A `derive` doesn't know
+## whether a site below it acts on its value, so that site records it. Every
+## other site whose layer or scope is computed records what it reads itself
+## (see [acts_on]).
+Scope : { cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 root_enclosing : Enclosing
 root_enclosing = enclosing_root({ namespace: Html, prefix: Unprefixed, local: "div" })
@@ -3500,7 +4143,7 @@ Mount(ctx) := [Mount((ctx, Args, Tx -> (Inst(ctx), Sig.Mask, Tx)))]
 ## the written layers below it (`Sig.at_state`). Each of them joined that
 ## pass if the pass reached its site; the walk refreshes, at its own site,
 ## each one the pass did not reach, and stops at the deepest of them.
-Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Fx(EffectInput), Settle(Sig.Wrote, Bool), OpenState(Bool), Activate(U64)]
+Payload : [RootIngress(U8, List(U8), List(Services.HostHandle)), Ev(List(U8)), HandleEvent(List(U8), List(Services.HostHandle)), Fx(Arrived), Settle(Sig.Wrote, Bool), OpenState(Bool), TextState(Str), Activate(U64)]
 
 ## Whether a payload is a `Settle` walk, and if so whether it names a
 ## layer below index `depth`, so that it goes on past the state site there.
@@ -3535,6 +4178,42 @@ fires = |payload| match payload {
 ## mark of its own.
 walk_stops : Payload, Bool -> Bool
 walk_stops = |payload, fresh| fresh and !fires(payload)
+
+## Every reader of a derived value has the same version of it, also when its
+## equality leaves out a part (`Loose` compares only `a`). A change of `b`
+## alone keeps the old value, so a reader that wakes later for its own cell
+## must not find a newer `b` than the reader beside it shows.
+expect {
+	text = |id, signal| Core.element("p", [Core.attr("id", id), Core.attr_s("title", signal)], [])
+	view = Core.state(
+		{ a: 1.U64, b: 1.U64 },
+		|pair| Core.derive(
+			pair.signal().map(|{ a, b }| Loose.{ a, b }),
+			|loose| Core.state(
+				0.U64,
+				|own| Core.element(
+					"main",
+					[],
+					[
+						Core.element("button", [Core.on("click", pair.update(|{ a, b }| { a, b: b + 1 }).lift().lift())], []),
+						Core.element("button", [Core.on("click", own.update(|n| n + 1))], []),
+						text("one", loose.lift().map(|{ b, .. }| b.to_str())),
+						text("both", loose.lift().map2(own.signal(), |{ b, .. }, n| "${b.to_str()} ${n.to_str()}")),
+					],
+				),
+			),
+		),
+	)
+	(clean, _) = Core.take_cmds(Core.mount(view), [])
+	(first, _) = Core.take_cmds(Core.event(clean, 2, 0, ""), [])
+	(second, commands) = Core.take_cmds(Core.event(first, 3, 1, ""), [])
+	Core.settled(first).is_ok() and Core.settled(second).is_ok() and commands.len() > 1
+}
+
+Loose := { a : U64, b : U64 }.{
+	is_eq : Loose, Loose -> Bool
+	is_eq = |x, y| x.a == y.a
+}
 
 ## The branch a click left, three layers deep: the click writes the outer
 ## state and the inner one together, the outer state's pass switches the
@@ -3609,14 +4288,20 @@ expect {
 		),
 	)
 	(clean, _) = Core.take_cmds(Core.mount(view), [])
-	clicked = Core.event(clean, 5, 0, "")
+	clicked = Core.event(clean, 4, 0, "")
 	(after, commands) = Core.take_cmds(clicked, [])
 	!commands.drop_first(1).is_empty() and Core.settled(after).is_ok()
 }
 
 ## A handler in a mounted block has already fixed its payload kind. It
-## decodes once at this boundary and then calls its typed handler.
-RoutedHandler(ctx) : { run : (ctx, Payload, List(U32) -> (ctx, Sig.Wrote)), echo : [NoEcho, Echo({ property : U8, hole : U64, showing : Str })] }
+## decodes once at this boundary and then calls its typed handler. Few
+## handlers have an echo, so it is boxed: a handler takes no more room in a
+## list of attributes than a fixed attribute.
+RoutedHandler(ctx) : { run : (ctx, Payload, List(U32) -> (ctx, Sig.Wrote)), echo : [NoEcho, Echo(Box(Echo)), Edit(Box({ hole : U64, shown : (Str -> Str) }))] }
+
+## The property that a control has already changed when its event arrives,
+## and the hole that holds it.
+Echo : { property : U8, hole : U64, showing : Str }
 
 EventDecl : { event : Str, kind : U8, policies : U32 }
 
@@ -3624,8 +4309,134 @@ EventDecl : { event : Str, kind : U8, policies : U32 }
 attach_open : U8, Str, Core.HandlerOf(ctx, Bool) -> Core.Attr(ctx)
 attach_open = |property, showing, { run }| On(
 	{ event: if (property == 6) "close" else "toggle", kind: 5, policies: 0 },
-	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site), Site(site)), echo: Echo({ property, hole: 0, showing }) },
+	{ run: |env, payload, site| run(env, (open_kind.decode)(payload, site)), echo: Echo(Box.box({ property, hole: 0, showing })) },
 )
+
+## Whether an attribute, or one of several that follow one reading, is an `href`.
+sets_destination : Core.Attr(ctx) -> Bool
+sets_destination = |attribute| match attribute {
+	Static(name, _) | Dyn(name, _) | Part(name, _) => names_destination(name)
+	EditedOn(pair) => names_destination(Box.unbox(pair).name)
+	Several(parts) => parts.any(sets_destination)
+	_ => False
+}
+
+names_destination : Web.AttrName -> Bool
+names_destination = |name| name.namespace() == None and (if (name.is_qualified()) name.local() else Spelling.ascii_lower(name.local())) == "href"
+
+## A link refuses an `href` in each of the ways to give one: fixed, with a value
+## that varies, that an edit sets, and among attributes that follow one reading
+## or a constant.
+expect {
+	edited = |name| Core.attr_edited({ name, value: Core.const("/y"), event: "edit", shown: |sent| sent, on_edit: { run: |env, _| (env, Sig.none) } })
+	given = |names, values| [Core.attrs_named(names, values), Core.attrs_named_s(names, Core.const(values))]
+	[Core.attr("href", "/y"), Core.attr_s("Href", Core.const("/y")), edited("HREF")].concat(given(["title", "HREF"], [Present("Go"), Present("/y")])).all(sets_destination)
+		and ![edited("value")].concat(given(["title"], [Present("Go")])).any(sets_destination)
+}
+
+## The values of attributes that follow one reading, one for each name.
+one_for_each : List([Absent, Present(Str)]), U64 -> Try(List([Absent, Present(Str)]), [Uneven(Str)])
+one_for_each = |values, names| if values.len() == names {
+	Ok(values)
+} else {
+	Err(Uneven("contract: attributes that follow one reading get one value for each name (${names.to_str()} names, ${values.len().to_str()} values)"))
+}
+
+expect one_for_each([Absent, Present("a")], 2) == Ok([Absent, Present("a")])
+	and [[], [Absent], [Absent, Absent, Absent]].all(|values| one_for_each(values, 2).is_err())
+
+## An attribute with a hole of its own.
+dynamic_attribute : Web.AttrName, Core.Signal(ctx, Reading) -> Core.Attr(ctx)
+dynamic_attribute = |name, value| {
+	if Core.attribute_reserved(name) {
+		crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+	}
+	Dyn(name, Box.box(value))
+}
+
+## Whether an attribute is one that an element holds as several: a value paired
+## with a handler, or attributes that follow one reading.
+is_joined : Core.Attr(ctx) -> Bool
+is_joined = |attribute| match attribute {
+	KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => True
+	_ => False
+}
+
+## How many attributes an element holds for `attribute`.
+parts_of : Core.Attr(ctx) -> U64
+parts_of = |attribute| match attribute {
+	KeyOn(_) | ShownOn(_) | EditedOn(_) => 2
+	Several(parts) => parts.len()
+	_ => 1
+}
+
+## The attributes an element holds for those its author gave it: the same list
+## when each is held as one, and the list that a builder made when that is all.
+held_attributes : List(Core.Attr(ctx)) -> List(Core.Attr(ctx))
+held_attributes = |attrs| {
+	if !attrs.any(is_joined) {
+		return attrs
+	}
+	match attrs {
+		[Several(parts)] => parts
+		_ => {
+			var $count = 0.U64
+			var $at = 0.U64
+			while $at < attrs.len() {
+				$count = $count + parts_of(attrs.get($at) ?? crash "internal: Core.held_attributes")
+				$at = $at + 1
+			}
+			attrs.fold(List.with_capacity($count), taken_apart)
+		}
+	}
+}
+
+## `attribute` at the end of `out`: a pair as its value and its handler, and
+## attributes that follow one reading as its parts, one after the other. The
+## loops that evaluate them rely on that order to work the reading out once.
+taken_apart : List(Core.Attr(ctx)), Core.Attr(ctx) -> List(Core.Attr(ctx))
+taken_apart = |out, attribute| match attribute {
+	Several(parts) => out.concat(parts)
+	KeyOn(pair) => {
+		{ event, handler, keymap } = Box.unbox(pair)
+		out.append(PropertyV(if (event.event == "keydown") 4 else 5, Box.box(keymap))).append(On(event, handler))
+	}
+	ShownOn(pair) => {
+		{ property, value, handler, showing } = Box.unbox(pair)
+		out.append(PropertyV(property, Box.box(value))).append(attach_open(property, showing, handler))
+	}
+	EditedOn(pair) => {
+		{ name, value, event, shown, handler: { run } } = Box.unbox(pair)
+		text = Box.box(value.map(|held| Present(held)))
+		edit = { run: |env, payload, site| run(env, (text_kind.decode)(payload, site)), echo: Edit(Box.box({ hole: 0, shown })) }
+		out.append(Dyn(name, text)).append(On({ event, kind: text_kind.code, policies: edited_policy }, edit))
+	}
+	_ => out.append(attribute)
+}
+
+## Tells a host that its control shows an edit before the app hears of it, so
+## that no command after the event means the edit stands.
+edited_policy : U32
+edited_policy = 64
+
+## What a paired control shows once its event is reported: the hole that
+## holds it, and the event as its handler takes it. `Unpaired` for a handler
+## with no such hole.
+echo_of : RoutedHandler(ctx), Payload, List(U32) -> [Unpaired, Shows({ hole : U64, property : U8, value : Str, reported : Payload })]
+echo_of = |{ echo, .. }, payload, site| match echo {
+	NoEcho => Unpaired
+	Echo(boxed) => {
+		{ property, hole, showing } = Box.unbox(boxed)
+		open = (open_kind.decode)(payload, site)
+		value = if (open) showing else if (property == 6) "hidden" else "false"
+		Shows({ hole, property, value, reported: OpenState(open) })
+	}
+	Edit(boxed) => {
+		{ hole, shown } = Box.unbox(boxed)
+		text = (text_kind.decode)(payload, site)
+		Shows({ hole, property: 0, value: shown(text), reported: TextState(text) })
+	}
+}
 
 open_kind : Core.Kind(Bool)
 open_kind = {
@@ -3643,6 +4454,7 @@ text_kind : Core.Kind(Str)
 text_kind = {
 	code: 1,
 	decode: |payload, site| match payload {
+		TextState(text) => text
 		Ev(bytes) => Str.from_utf8(bytes) ?? crash "contract: text event payload is not UTF-8 at site ${show_path(site)}"
 		_ => crash "contract: event payload does not match text kind at site ${show_path(site)}"
 	},
@@ -3734,7 +4546,13 @@ pointer_kind = |event| {
 attach_key : Core.Signal(ctx, Core.Keymap), [Down, Up], Bool, Bool, Core.HandlerOf(ctx, Core.Key) -> Core.Attr(ctx)
 attach_key = |map, phase, stop, document, handler| {
 	{ run } = handler
-	KeyOn({ event: if (phase == Down) "keydown" else "keyup", kind: 4, policies: (if (stop) 2.U32 else 0).bitwise_or(if (document) 16 else 0) }, { run: |env, payload, site| run(env, (key_kind.decode)(payload, site), Site(site)), echo: NoEcho }, map.map(encode_keymap))
+	KeyOn(
+		Box.box({
+			event: { event: if (phase == Down) "keydown" else "keyup", kind: 4, policies: (if (stop) 2.U32 else 0).bitwise_or(if (document) 16 else 0) },
+			handler: { run: |env, payload, site| run(env, (key_kind.decode)(payload, site)), echo: NoEcho },
+			keymap: map.map(encode_keymap),
+		}),
+	)
 }
 
 ## Serialize only through the internal attach path; apps cannot inspect this encoding.
@@ -3845,13 +4663,13 @@ policy_bits = |{ prevent, stop }| (if (prevent) 1.U32 else 0).bitwise_or(if (sto
 
 ## A codec probe constructs declarations without keeping or running app state.
 protocol_handler : {} -> Core.HandlerOf(Core.Root({}), p)
-protocol_handler = |_| { run: |context, _, _| (context, Sig.none) }
+protocol_handler = |_| { run: |context, _| (context, Sig.none) }
 
 ## Observe the policies the real attachment path would put on the wire.
 protocol_policy : Core.Attr(ctx) -> U32
 protocol_policy = |attribute| match attribute {
 	On(declaration, _) => declaration.policies
-	KeyOn(declaration, _, _) => declaration.policies
+	KeyOn(pair) => Box.unbox(pair).event.policies
 	_ => crash "internal: protocol probe requires a listener"
 }
 
@@ -3876,7 +4694,7 @@ protocol_property_index = |elem| match elem {
 attach_kind : Str, Core.Kind(p), U32, Core.HandlerOf(ctx, p) -> Attr(ctx)
 attach_kind = |event, { code, decode }, policies, { run }| On(
 	{ event, kind: code, policies },
-	{ run: |env, payload, site| run(env, decode(payload, site), Site(site)), echo: NoEcho },
+	{ run: |env, payload, site| run(env, decode(payload, site)), echo: NoEcho },
 )
 
 ## `Describe` is the probe's question ([Core.probe_tree]), a harness's and
@@ -3884,7 +4702,15 @@ attach_kind = |event, { code, decode }, policies, { run }| On(
 ## (`Core.Fact`) and asking its children. It is sent only to a copy of the
 ## tree that is then dropped, so a site hands back `noop` and never rebuilds
 ## its closure for it.
-Msg := [Fire(List(U32), U64, U32, Payload), Changed(Sig.Pass), Dispose(Bool), Describe]
+##
+## `Asks(hit)` goes before an answer that shares its turn, when the answer
+## before it wrote `hit`, which some site acts on. It refreshes nothing. Each
+## site it reaches compares what it acts on with what it last saw, and notes in
+## the turn when they differ ([Answers]): the refresh then comes before the
+## next answer fires.
+## Many answers write a value that is already there, such as an outbox they
+## empty, and those go on sharing.
+Msg := [Fire(List(U32), U64, U32, Payload), Changed(Sig.Pass), Asks(Sig.Mask), Dispose(Bool), Describe]
 
 ## Fire always hands the (possibly transformed) environment back up with
 ## the exact set of layers it wrote that no site below has settled yet
@@ -3895,10 +4721,49 @@ Out(ctx) := [Done, Pending(ctx, Sig.Wrote), Orphaned(List(Orphan(ctx)))]
 ## "Disposal and reparenting"): it survives and reparents to the
 ## nearest surviving ancestor site. `run` applies its reaction in that
 ## ancestor's current environment: writes to states that were retired
-## with the disposed scope land in a snapshot that is discarded (the third
-## part of its answer counts them), writes to surviving states commit, and
+## with the disposed scope land in a snapshot that is discarded (`skipped`
+## counts them), writes to surviving states commit, and
 ## the write set names only surviving layers.
-Orphan(ctx) : { id : U32, run : (ctx, EffectInput -> (ctx, Sig.Wrote, U64)) }
+Orphan(ctx) : { id : U64, run : Answering(ctx) }
+
+Answering(ctx) := [Answering((ctx, EffectInput -> Answered(ctx)))]
+
+## What an orphan's reaction did: the environment after it, what it wrote, how many
+## of its writes went to a state that has gone, and what it posted to an outbox
+## that has gone. The site that adopted the orphan sends those posts, and their
+## requests are orphans that it adopts too.
+Answered(ctx) : { env : ctx, wrote : Sig.Wrote, skipped : U64, late : List(Late(ctx)) }
+
+Late(ctx) : { outbox : U64, requests : List({ held : HeldRequest, run : Answering(ctx) }) }
+
+answer_run : Answering(ctx), ctx, EffectInput -> Answered(ctx)
+answer_run = |answering, env, input| match answering {
+	Answering(run) => run(env, input)
+}
+
+## An answer that writes to nothing but its environment.
+plain_answer : (ctx, EffectInput -> (ctx, Sig.Wrote)) -> Answering(ctx)
+plain_answer = |run| Answering(
+	|env, input| {
+		(next, wrote) = run(env, input)
+		{ env: next, wrote, skipped: 0, late: [] }
+	},
+)
+
+## The orphans that one site has adopted, by id. An orphan is two words, so
+## each is in a box (see `IdIndex`).
+Adopted(ctx) : IdIndex.IdIndex(Box(Orphan(ctx)))
+
+no_orphans : () -> Adopted(ctx)
+no_orphans = || IdIndex.IdIndex.empty()
+
+## Take over the requests of a scope that the site disposed.
+adopts : Adopted(ctx), List(Orphan(ctx)) -> Adopted(ctx)
+adopts = |adopted, orphans| adopted.add_all(orphans.map(|orphan| { key: orphan.id, value: Box.box(orphan) }))
+
+## The orphans of a site that is itself disposed, by id.
+orphans_in : Adopted(ctx) -> List(Orphan(ctx))
+orphans_in = |adopted| adopted.values().map(Box.unbox)
 
 orphans_of : Out(ctx) -> List(Orphan(ctx))
 orphans_of = |out| match out {
@@ -3906,13 +4771,17 @@ orphans_of = |out| match out {
 	_ => []
 }
 
-## A site instance. `Spare` is never built: it is there for the compiler
-## (see `call`).
+## A site instance. `Spare` keeps the place of a child while that is called
+## (`vacant`). Its list is always empty: it is there for the compiler (see `call`).
 Inst(ctx) := [Inst((ctx, Msg, Tx -> (Inst(ctx), Out(ctx), Tx))), Spare(List(Inst(ctx)))]
 
 ## The site tree, the store and the turn of a [Core.App], behind its opaque
-## name (see [Core.App] for why the body is a type of its own).
-AppBody(st) := { root : Inst(Root(st)), store : st, tx : Tx, programs : Catalogue }
+## name (see [Core.App] for why the body is a type of its own). The store
+## stays in the box that the sites read it from, so that no field is a bare
+## value of the open type `st`.
+## TODO compiler: hold the plain store once this is fixed (design.md, compiler
+## limitations: "Boxy keeps the fields of a record with an open type shared").
+AppBody(st) := { root : Inst(Root(st)), store : Root(st), tx : Tx, programs : Catalogue }
 
 ## The site tree and the turn of a [Core.Sites], behind its opaque name.
 SitesBody(st) := { root : Inst(Root(st)), tx : Tx, programs : Catalogue }
@@ -3932,7 +4801,9 @@ Tx : {
 	work : Work,
 	paths : List(List(U32)),
 	site_free : List(U32),
-	observations : { echo : Bool, shown : List(ShownChange), shown_nodes : Dict(U32, {}) },
+	# `echo` is where the turn's edit was echoed, until its pass has settled
+	# it: at a hole of a block, or in a row, whose site keeps the place.
+	observations : { echo : [NoEcho, InBlock(U64), InRow], shown : List(ShownChange), shown_nodes : Dict(U32, {}) },
 	fx : Fx,
 	probe : Probe,
 }
@@ -4005,8 +4876,15 @@ Probe : [Quiet, Recording(List(Core.Fact))]
 
 ## Note one fact if a harness is recording. An event fact is built from
 ## scalars the call site already holds, so building it allocates nothing.
+## The turn's record is taken apart only to add a fact.
 probe_note : Tx, Core.Fact -> Tx
-probe_note = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, fact| match probe {
+probe_note = |tx, fact| match tx.probe {
+	Quiet => tx
+	Recording(_) => add_fact(tx, fact)
+}
+
+add_fact : Tx, Core.Fact -> Tx
+add_fact = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, fact| match probe {
 	Quiet => { cmds, next, free, routes, work, paths, site_free, observations, fx, probe: Quiet }
 	Recording(facts) => { cmds, next, free, routes, work, paths, site_free, observations, fx, probe: Recording(facts.append(fact)) }
 }
@@ -4035,14 +4913,14 @@ last_text = |last| match last {
 }
 
 ## The ids a list of orphans holds, for `Adopted`.
-orphan_ids : List(Orphan(ctx)) -> List(U32)
+orphan_ids : List(Orphan(ctx)) -> List(U64)
 orphan_ids = |orphans| orphans.map(|orphan| orphan.id)
 
 ## A block's answer to `Describe`: what it reports above it, its holes and
 ## nodes as they are stored, then each child, opened with the reads the
 ## block tests a pass against.
 describe_block : Block(ctx), ctx, Tx -> Tx
-describe_block = |{ holes, handlers: _, children, child_reads, child_top: _, nodes, tops: _, reads }, env, tx| {
+describe_block = |{ holes, handlers: _, children, child_facts, nodes, tops: _, reads, readers: _ }, env, tx| {
 	var $tx = probe_note(probe_note(tx, BlockReads(reads)), NodesHeld(nodes))
 	for hole in holes {
 		$tx = probe_note($tx, HoleHeld({ node: hole.node, mask: hole.mask, dirty: hole.dirty, last: last_text(hole.last) }))
@@ -4050,8 +4928,8 @@ describe_block = |{ holes, handlers: _, children, child_reads, child_top: _, nod
 	var $ks = children
 	var $j = 0.U64
 	while $j < $ks.len() {
-		{ list, prev } = $ks.replace($j, noop({})) ?? crash "internal: Core.describe_block: child"
-		(_, _, t1) = call(prev, env, Describe, probe_note($tx, ChildAt({ index: $j, reads: child_reads.get($j) ?? Sig.empty })))
+		{ list, prev } = $ks.replace($j, vacant({})) ?? crash "internal: Core.describe_block: child"
+		(_, _, t1) = call(prev, env, Describe, probe_note($tx, ChildAt({ index: $j, reads: child_facts.get($j).map_ok(|child| child.reads) ?? Sig.empty })))
 		$tx = probe_note(t1, Close)
 		$ks = list
 		$j = $j + 1
@@ -4061,8 +4939,8 @@ describe_block = |{ holes, handlers: _, children, child_reads, child_top: _, nod
 
 ## Work counters (design.md, "Work assertions"): one `Work` record in the
 ## turn accumulator, cumulative over the instance. Indices 1-18
-## count the commands emitted, by opcode (`INST` is a row created, `MOVE`
-## a row moved); the named indices below count engine work.
+## count the commands emitted, by opcode (`MOVE` is a row moved, and 1 is an
+## `INST` that creates a row); the named indices below count engine work.
 w_set_value : U64
 w_set_value = 19
 
@@ -4121,20 +4999,34 @@ fx_counters = |Core.App.(AppBody.({ tx, .. }))| {
 w_service_commands : U64
 w_service_commands = 40
 
+## Readers a pass went over to find the ones a write reaches, those tested by
+## their mask and those put in order from an index (design.md, "Work
+## assertions"). Each loop adds its readers once, after it.
+w_readers_tested : U64
+w_readers_tested = 57
+
+## Branches of a row filled in from their template. A row is an `INST` too, so
+## the two counters add up to the `INST` commands.
+w_branches_filled : U64
+w_branches_filled = 58
+
 ## The number of counters in the work record: the work counters, the eight
 ## effect counters, platform service commands (40), property commands (41–42), and
 ## released registrations (43), live observations (44), marked batches (45),
-## guard commands (46) and accepted transfer progress turns (47).
+## guard commands (46), accepted transfer progress turns (47), comments (48),
+## startup and opportunity commands (49–56), readers tested (57), branches
+## filled in (58), requests that waited (59) or were dropped while they waited
+## (60), and those that wait now (61).
 w_record_count : U64
-w_record_count = w_count + 25
+w_record_count = w_count + 30
 
 ## The work counters as plain fields (`c01` is counter 1): bumping one
 ## updates a value in the accumulator and never allocates, so counting
 ## cannot cost an allocation or a copy on any path.
-Work : { c01 : U64, c02 : U64, c03 : U64, c04 : U64, c05 : U64, c06 : U64, c07 : U64, c08 : U64, c09 : U64, c10 : U64, c11 : U64, c12 : U64, c13 : U64, c14 : U64, c15 : U64, c16 : U64, c17 : U64, c18 : U64, c19 : U64, c20 : U64, c21 : U64, c22 : U64, c23 : U64, c24 : U64, c25 : U64, c26 : U64, c27 : U64, c28 : U64, c29 : U64, c30 : U64, c31 : U64, c40 : U64, c41 : U64, c42 : U64, c43 : U64, c45 : U64, c46 : U64, c47 : U64, c48 : U64, c49 : U64, c50 : U64, c51 : U64, c52 : U64, c53 : U64, c54 : U64, c55 : U64, c56 : U64 }
+Work : { c01 : U64, c02 : U64, c03 : U64, c04 : U64, c05 : U64, c06 : U64, c07 : U64, c08 : U64, c09 : U64, c10 : U64, c11 : U64, c12 : U64, c13 : U64, c14 : U64, c15 : U64, c16 : U64, c17 : U64, c18 : U64, c19 : U64, c20 : U64, c21 : U64, c22 : U64, c23 : U64, c24 : U64, c25 : U64, c26 : U64, c27 : U64, c28 : U64, c29 : U64, c30 : U64, c31 : U64, c40 : U64, c41 : U64, c42 : U64, c43 : U64, c45 : U64, c46 : U64, c47 : U64, c48 : U64, c49 : U64, c50 : U64, c51 : U64, c52 : U64, c53 : U64, c54 : U64, c55 : U64, c56 : U64, c57 : U64, c58 : U64 }
 
 work_zero : Work
-work_zero = { c01: 0, c02: 0, c03: 0, c04: 0, c05: 0, c06: 0, c07: 0, c08: 0, c09: 0, c10: 0, c11: 0, c12: 0, c13: 0, c14: 0, c15: 0, c16: 0, c17: 0, c18: 0, c19: 0, c20: 0, c21: 0, c22: 0, c23: 0, c24: 0, c25: 0, c26: 0, c27: 0, c28: 0, c29: 0, c30: 0, c31: 0, c40: 0, c41: 0, c42: 0, c43: 0, c45: 0, c46: 0, c47: 0, c48: 0, c49: 0, c50: 0, c51: 0, c52: 0, c53: 0, c54: 0, c55: 0, c56: 0 }
+work_zero = { c01: 0, c02: 0, c03: 0, c04: 0, c05: 0, c06: 0, c07: 0, c08: 0, c09: 0, c10: 0, c11: 0, c12: 0, c13: 0, c14: 0, c15: 0, c16: 0, c17: 0, c18: 0, c19: 0, c20: 0, c21: 0, c22: 0, c23: 0, c24: 0, c25: 0, c26: 0, c27: 0, c28: 0, c29: 0, c30: 0, c31: 0, c40: 0, c41: 0, c42: 0, c43: 0, c45: 0, c46: 0, c47: 0, c48: 0, c49: 0, c50: 0, c51: 0, c52: 0, c53: 0, c54: 0, c55: 0, c56: 0, c57: 0, c58: 0 }
 
 ## Add `n` to counter `i`; counter 0 (and any index past the last) is the
 ## unused sink.
@@ -4187,6 +5079,8 @@ add_work = |w, i, n| match i {
 	54 => { ..w, c54: w.c54 + n }
 	55 => { ..w, c55: w.c55 + n }
 	56 => { ..w, c56: w.c56 + n }
+	57 => { ..w, c57: w.c57 + n }
+	58 => { ..w, c58: w.c58 + n }
 	_ => w
 }
 
@@ -4240,20 +5134,29 @@ work_get = |w, i| match i {
 	54 => w.c54
 	55 => w.c55
 	56 => w.c56
+	57 => w.c57
+	58 => w.c58
 	_ => 0
 }
 
-Hole(ctx) : { node : U32, mask : Sig.Mask, attr : [NoAttribute, Attribute(Web.AttrName)], reference : [NotReference, Reference(List(U32), Bool)], property : U8, read : (ctx -> [Absent, Present(Str)]), last : [Absent, Present(Str)], dirty : Bool }
+## A `Part` is one of several attributes that follow one reading, and takes the
+## value at its place in what `read` gives. The parts of one reading are next to
+## each other.
+Hole(ctx) : { node : U32, mask : Sig.Mask, attr : [NoAttribute, Attribute(Web.AttrName)], reference : [NotReference, Reference(List(U32), Bool)], property : U8, part : [Whole, Part(U8)], read : (ctx -> Reading), last : [Absent, Present(Str)], dirty : Bool }
 
 Block(ctx) : {
 	holes : List(Hole(ctx)),
 	handlers : List(RoutedHandler(ctx)),
 	children : List(Inst(ctx)),
-	child_reads : List(Sig.Mask),
-	child_top : List(Bool),
+	# Of each child, what its subtree reads, and whether its nodes are
+	# among the block's top ones.
+	child_facts : List({ reads : Sig.Mask, top : Bool }),
 	nodes : List(U32),
 	tops : List(U32),
 	reads : Sig.Mask,
+	# Where the block's readers are, its holes first and then its children:
+	# made once when the block has mounted (`with_readers`).
+	readers : Readers,
 }
 
 ## ------------------------------------------------------------------
@@ -4276,13 +5179,7 @@ put_u64 : List(U8), U64 -> List(U8)
 put_u64 = |buf, v| put_u32(put_u32(buf, v.to_u32_wrap()), v.shr_zf_wrap(32).to_u32_wrap())
 
 put_str : List(U8), Str -> List(U8)
-put_str = |buf, s| {
-	var $b = put_u32(buf, s.count_utf8_bytes().to_u32_wrap())
-	for byte in s.iter_utf8() {
-		$b = $b.append(byte)
-	}
-	$b
-}
+put_str = |buf, s| Text.append(put_u32(buf, s.count_utf8_bytes().to_u32_wrap()), s)
 
 ## Presence is explicit on the wire, so empty text never encodes removal.
 put_presence : List(U8), [Absent, Present(Str)] -> List(U8)
@@ -4295,7 +5192,23 @@ put_presence = |bytes, presence| match presence {
 ## opcode is counted in the work counters; property commands use the
 ## dedicated PROP and HPROP slots (design.md, "Work assertions").
 emit_op : Tx, U8, (List(U8) -> List(U8)) -> Tx
-emit_op = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, op, write| { cmds: write(cmds.append(op)), next, free, routes, work: add_work(work, if (op == 21) 41 else if (op == 22) 42 else if (op == 23) 43 else if (op == 25) 46 else if (op == 26) 48 else if (op >= 28 and op <= 31) op.to_u64() + 21 else op.to_u64(), 1), paths, site_free, observations, fx, probe }
+emit_op = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, op, write| { cmds: write(cmds.append(op)), next, free, routes, work: add_work(work, if (op == 21) 41 else if (op == 22) 42 else if (op == 23) 43 else if (op == 25) 46 else if (op == 26) 48 else if (op >= 28 and op <= 31) op.to_u64() + 21 else if (op >= 34) 0 else op.to_u64(), 1), paths, site_free, observations, fx, probe }
+
+## The commands that an element, an attribute, a text node and a listener are made of.
+## TODO compiler: go through `emit_op` once `fuzz/mount-cost` passes in every
+## lowering ("Boxy allocates a function given to a generic function" in
+## design.md's compiler limitations).
+emit_element : Tx, { id : U32, parent : U32, at : U32 }, Web.Tag, U8 -> Tx
+emit_element = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, { id, parent, at }, tag, container| { cmds: put_element_name(put_u32(put_u32(put_u32(cmds.append(8), id), parent), at), tag).append(container), next, free, routes, work: add_work(work, 8, 1), paths, site_free, observations, fx, probe }
+
+emit_attribute : Tx, U32, Web.AttrName, [Absent, Present(Str)] -> Tx
+emit_attribute = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, id, name, value| { cmds: put_presence(put_attribute_name(put_u32(cmds.append(9), id), name), value), next, free, routes, work: add_work(work, 9, 1), paths, site_free, observations, fx, probe }
+
+emit_text : Tx, { id : U32, parent : U32, at : U32 }, Str -> Tx
+emit_text = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, { id, parent, at }, value| { cmds: put_str(put_u32(put_u32(put_u32(cmds.append(10), id), parent), at), value), next, free, routes, work: add_work(work, 10, 1), paths, site_free, observations, fx, probe }
+
+emit_listener : Tx, { id : U32, handler : U32 }, EventDecl -> Tx
+emit_listener = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, { id, handler }, { event, kind, policies, .. }| { cmds: put_u32(put_str(put_u32(put_u32(cmds.append(11), id), handler), event).append(kind), policies), next, free, routes, work: add_work(work, 11, 1), paths, site_free, observations, fx, probe }
 
 ## Add `n` to work counter `i`.
 bump : Tx, U64, U64 -> Tx
@@ -4305,6 +5218,10 @@ bump = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, pr
 ## `derive` input, a prop read, an effect site's watched value).
 count_evals : Tx, U64 -> Tx
 count_evals = |tx, n| bump(tx, w_evals, n)
+
+## What a site reads to answer `Asks` is an evaluation like any other.
+count_asked : Tx, Bool -> Tx
+count_asked = |tx, reads| if (reads) count_evals(tx, 1) else tx
 
 ## A property's allowed elements, claimed attribute and work counter live
 ## beside its index. A later row extends this table, never attribute parsing.
@@ -4319,6 +5236,13 @@ property_row = |index| match index {
 	7 => { name: "popover_shown", elements: [], counter: 0 }
 	8 => { name: "inner_html", elements: [], counter: 0 }
 	_ => crash "internal: unknown property row ${index.to_str()}"
+}
+
+## Whether the property of row `index` stands for this attribute on the element.
+property_claims : U8, Web.Tag, Web.AttrName -> Bool
+property_claims = |index, element, attribute| {
+	row = property_row(index)
+	ordinary_attribute_is(attribute, row.name) and row.elements.contains(element.local())
 }
 
 ## Only control properties have a dedicated counter; every property command
@@ -4343,47 +5267,53 @@ alloc_id = |{ cmds, next, free, routes, work, paths, site_free, observations, fx
 	}
 }
 
-## A command address owns its registrations. The owner is the element's id
-## in a block, or the row root for a static template observation.
+## The node has one more size or seen observation, to release with it. The owner
+## is the element's id in a block, or the row root for one in a static template.
 observe_node : Tx, U32 -> Tx
 observe_node = |tx, owner| with_fx(
 	tx,
 	|fx| with_registrations(
 		fx,
-		|documents, { owners, live }| {
-			count = owners.get(owner) ?? 0
-			(documents, { owners: owners.insert(owner, count + 1), live: live + 1 })
+		|{ owners, live }| {
+			owners: owners.update(owner, |prior| Ok((prior ?? 0) + 1)),
+			live: live + 1,
+		},
+	),
+)
+
+## The node has a document key handler, to release with it.
+hear_document_keys : Tx, U32 -> Tx
+hear_document_keys = |tx, owner| with_fx(
+	tx,
+	|fx| with_registrations(
+		fx,
+		|{ owners, live }| {
+			owners: owners.update(owner, |prior| Ok(prior ?? 0)),
+			live,
 		},
 	),
 )
 
 ## Release only this owner's registrations before any ancestor is detached.
-## The direct count index keeps disposal proportional to its own scope.
+## The index by owner keeps disposal proportional to its own scope.
 release_node : Tx, U32 -> Tx
-release_node = |tx, owner| {
-	count = tx.fx.observed.owners.get(owner) ?? 0
-	document = tx.fx.document_nodes.contains(owner)
-	if count == 0 and !document {
-		return tx
-	}
-	with_fx(
+release_node = |tx, owner| match tx.fx.registered.owners.get(owner) {
+	Err(_) => tx
+	Ok(count) => with_fx(
 		emit_op(tx, 23, |commands| put_u32(commands, owner)),
-		|fx| with_registrations(
-			fx,
-			|documents, { owners, live }| (
-				if (document) documents.keep_if(|node| node != owner) else documents,
-				{ owners: owners.remove(owner), live: live - count },
-			),
-		),
+		|fx| with_registrations(fx, |{ owners, live }| { owners: drop_owner(owners, owner), live: live - count }),
 	)
 }
 
+## Forget an owner in place, as `drop_slot` forgets a row's slot.
+drop_owner : Dict(U32, U64), U32 -> Dict(U32, U64)
+drop_owner = |owners, owner| owners.update(owner, |_| Err(Missing))
+
 ## Move the registration index out before modifying it, leaving no second
-## holder in Fx that would make each observed-node change copy the index.
-with_registrations : Fx, (List(U32), LiveObservations -> (List(U32), LiveObservations)) -> Fx
-with_registrations = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
-	(documents, observations) = change(document_nodes, observed)
-	{ life, budget, document_nodes: documents, observed: observations, refs, focus, ref_pos, cleanups, guard, startup, batch }
+## holder in Fx that would make each change of a node copy the index.
+with_registrations : Fx, (Registrations -> Registrations) -> Fx
+with_registrations = |{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
+	{ life, budget, registered: change(registered), refs, focus, ref_pos, cleanups, guard, startup, batch, answers }
 }
 
 ## Release a static node id and its route.
@@ -4455,9 +5385,9 @@ drop_name = |fx, { node, name, path }| if (name.is_empty()) fx else with_refs(
 ## Move the reference indexes and pending checks out of the accumulator so
 ## updates retain one holder for each map, list and reverse-index column.
 with_refs : Fx, (RefMap, List(List(RefOwned)), List(TurnEnd) -> (RefMap, List(List(RefOwned)), List(TurnEnd))) -> Fx
-with_refs = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, change| {
+with_refs = |{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, change| {
 	(names, positions, checks) = change(refs, ref_pos, focus)
-	{ life, budget, document_nodes, observed, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch }
+	{ life, budget, registered, refs: names, focus: checks, ref_pos: positions, cleanups, guard, startup, batch, answers }
 }
 
 set_route : Tx, U32, List(U32), U32 -> Tx
@@ -4506,7 +5436,7 @@ free_site = |{ cmds, next, free, routes, work, paths, site_free, observations, f
 ## ------------------------------------------------------------------
 ## Blocks: the static content of one non-each site, flattened at mount.
 empty_block : {} -> Block(ctx)
-empty_block = |_| { holes: [], handlers: [], children: [], child_reads: [], child_top: [], nodes: [], tops: [], reads: Sig.empty }
+empty_block = |_| { holes: [], handlers: [], children: [], child_facts: [], nodes: [], tops: [], reads: Sig.empty, readers: Readers.each }
 
 ## ApplyValue can land only a value the renderer actually declared. The
 ## capability is retained with a reference, never a copy of the control's text.
@@ -4527,7 +5457,7 @@ initial_attribute_problem = |tag, attrs| {
 	var $seen = Dict.empty()
 	for attribute in attrs {
 		match attribute {
-			Static(name, _) | Dyn(name, _) => {
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
 				effective = resolve_attribute(name, tag)
 				key = (namespace_uri(effective.namespace()), effective.local())
 				if $seen.contains(key) {
@@ -4564,7 +5494,7 @@ cold_element_problem = |tag, attrs| {
 	}
 	for attribute in attrs {
 		match attribute {
-			Static(name, _) | Dyn(name, _) => {
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
 				effective = resolve_attribute(name, tag)
 				if effective.namespace() == None and effective.prefix() == Unprefixed {
 					if Spelling.ascii_lower(effective.local()).starts_with("on") {
@@ -4639,8 +5569,8 @@ first_static_text = |elem| match elem {
 		}
 		""
 	}
-	Comment(_) | TextV(_) | Site(_, _) => ""
-	Placed(_, child) => first_static_text(child)
+	Comment(_) | TextV(_) | Site(_, _) | Branching(_) => ""
+	Placed(_, child) | Reporting(_, child) => first_static_text(child)
 }
 
 ## Prefer explicit static addresses in a fixed order, then static text. A
@@ -4668,8 +5598,8 @@ element_hint = |elem| {
 ## this tree; successful mounts carry just its root and an existing count.
 static_element_path : Elem(ctx), U64 -> [Found(List(U64)), Remaining(U64)]
 static_element_path = |elem, ordinal| match elem {
-	Site(_, _) => Remaining(ordinal)
-	Placed(_, child) => static_element_path(child, ordinal)
+	Site(_, _) | Branching(_) => Remaining(ordinal)
+	Placed(_, child) | Reporting(_, child) => static_element_path(child, ordinal)
 	Fragment(kids) => static_child_path(kids, ordinal)
 	Element(_, _, kids) => if ordinal == 0 {
 		Found([])
@@ -4722,16 +5652,44 @@ static_element_place = |root, ordinal, elem| match static_element_path(root, ord
 	Remaining(_) => crash "internal: rejected element has no static construction position"
 }
 
+## What a check found wrong with an element: whose fault it is, and the
+## words before and after where the element is, which whoever mounts it adds.
+Refusal : { fault : [Contract, Internal], what : Str, then : Str }
+
+## Stop at an element that a check refused, `place` being where it is.
+refuse_element : Refusal, Str -> _
+refuse_element = |{ fault, what, then }, place| match fault {
+	Contract => crash "contract: ${what}${place}${then}"
+	Internal => crash "internal: ${what}${place}${then}"
+}
+
+## Check an element, and answer what its children are inside.
+checked_element : Enclosing, Web.Tag, List(Attr(ctx)), List(Elem(ctx)) -> Try(Enclosing, Refusal)
+checked_element = |enclosing, tag, attrs, kids| {
+	context = child_enclosing(enclosing, tag)?
+	check_element_attrs(attrs, tag)?
+	check_reports(attrs, kids, tag)?
+	Ok(context)
+}
+
+## `checked_element` for an element of a row template, where a view that
+## reports to its parent is refused by its site.
+checked_row_element : Enclosing, Web.Tag, List(Attr(ctx)) -> Try(Enclosing, Refusal)
+checked_row_element = |enclosing, tag, attrs| {
+	context = child_enclosing(enclosing, tag)?
+	check_element_attrs(attrs, tag)?
+	Ok(context)
+}
+
 ## Reject element contracts before allocating its nodes: one handler per
 ## bare event type (no retired suffix, an invariant `Web.EventType`
 ## keeps), and properties used only on their
 ## declared elements without duplicates or claimed ordinary attributes.
 ## Both plain blocks and row templates use this construction-site check.
-check_element_attrs : List(Attr(ctx)), Web.Tag, Str, List(U32), (() -> Str) -> {}
-check_element_attrs = |attrs, resolved, placed, path, describe| {
+check_element_attrs : List(Attr(ctx)), Web.Tag -> Try({}, Refusal)
+check_element_attrs = |attrs, resolved| {
 	tag = resolved.local()
 	html = resolved.namespace() == Explicit(Html)
-	location = || "${placed} at site ${show_path(path)}${describe()}"
 	controlled = attrs.any(
 		|attribute| match attribute {
 			PropertyV(index, _) => index == 6 or index == 7
@@ -4741,9 +5699,9 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 	if controlled {
 		for attribute in attrs {
 			match attribute {
-				On(event, _) if event.event == "beforetoggle" => crash "contract: beforetoggle is not supported on a controlled shown element${location()}"
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => crash "contract: popover and closedby are not supported on a controlled dialog${location()}"
-				Static(name, _) | Dyn(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => crash "contract: attribute open is owned by the controlled dialog${location()}"
+				On(event, _) if event.event == "beforetoggle" => return Err({ fault: Contract, what: "beforetoggle is not supported on a controlled shown element", then: "" })
+				Static(name, _) | Dyn(name, _) | Part(name, _) if tag == "dialog" and (ordinary_attribute_is(resolve_attribute(name, resolved), "popover") or ordinary_attribute_is(resolve_attribute(name, resolved), "closedby")) => return Err({ fault: Contract, what: "popover and closedby are not supported on a controlled dialog", then: "" })
+				Static(name, _) | Dyn(name, _) | Part(name, _) if tag == "dialog" and ordinary_attribute_is(resolve_attribute(name, resolved), "open") => return Err({ fault: Contract, what: "attribute open is owned by the controlled dialog", then: "" })
 				_ => {}
 			}
 		}
@@ -4762,54 +5720,223 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 		).len()
 		if static_popovers != 1 or attrs.any(
 			|attribute| match attribute {
-				Dyn(name, _) if ordinary_attribute_is(resolve_attribute(name, resolved), "popover") => True
+				Dyn(name, _) | Part(name, _) if ordinary_attribute_is(resolve_attribute(name, resolved), "popover") => True
 				_ => False
 			},
 		) {
-			crash "contract: the controlled popover owns one static popover declaration${location()}"
+			return Err({ fault: Contract, what: "the controlled popover owns one static popover declaration", then: "" })
 		}
 	}
 	var $properties = []
-	for attribute in attrs {
-		match attribute {
+	var $handlers = 0.U64
+	var $at = 0.U64
+	while $at < attrs.len() {
+		match attrs.get($at) ?? crash "internal: check_element_attrs" {
 			On(declaration, _) => {
+				$handlers = $handlers + 1
 				# Cannot occur: every public text handler takes a Web.EventType,
 				# whose from_str and from_quote refuse these names, and the
 				# platform's own handlers name neither.
 				if declaration.kind == 1 and (declaration.event == "keydown" or declaration.event == "keyup") {
-					crash "internal: check_element_attrs: a text handler on ${declaration.event}${location()}; Web.EventType refuses it"
+					return Err({ fault: Internal, what: "check_element_attrs: a text handler on ${declaration.event}", then: "; Web.EventType refuses it" })
 				}
 				if declaration.event.ends_with(":prevent") or declaration.event.ends_with(":files") {
-					crash "internal: check_element_attrs: a retired event suffix in \"${declaration.event}\"${location()}; Web.EventType refuses it"
+					return Err({ fault: Internal, what: "check_element_attrs: a retired event suffix in \"${declaration.event}\"", then: "; Web.EventType refuses it" })
 				}
 			}
 			Property(index, _) | PropertyV(index, _) => {
 				row = property_row(index)
 				if !row.elements.is_empty() and (!html or !row.elements.contains(tag)) {
-					crash "contract: property \"${row.name}\" is not allowed on <${tag}>${location()}"
+					return Err({ fault: Contract, what: "property \"${row.name}\" is not allowed on <${tag}>", then: "" })
 				}
 				if $properties.contains(index) {
-					crash "contract: property \"${row.name}\" is declared twice on <${tag}>${location()}"
+					return Err({ fault: Contract, what: "property \"${row.name}\" is declared twice on <${tag}>", then: "" })
 				}
 				$properties = $properties.append(index)
 			}
-			Static(name, _) | Dyn(name, _) => {
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
 				effective = resolve_attribute(name, resolved)
 				if Core.attribute_reserved(effective) {
-					crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport${location()}"
+					return Err({ fault: Contract, what: "attribute ${Str.inspect(name.text())} is reserved for startup transport", then: "" })
 				}
 				match Core.attribute_claim(resolved, effective) {
-					Claimed(_) => crash "contract: attribute \"${name.text()}\" on <${tag}> is claimed by a property${location()}; use prop or prop_s"
+					Claimed(_) => return Err({ fault: Contract, what: "attribute \"${name.text()}\" on <${tag}> is claimed by a property", then: "; use prop or prop_s" })
 					Unclaimed => {}
 				}
 			}
 			_ => {}
 		}
+		$at = $at + 1
+	}
+	if $handlers < 2 {
+		return Ok({})
 	}
 	match twice_handled(attrs) {
-		Ok(ev) => crash "contract: two handlers for the \"${ev}\" event on one <${tag}>${location()}: an element takes one handler per event; run both from one with Handler.also"
-		Err(Distinct) => {}
+		Ok(ev) => Err({ fault: Contract, what: "two handlers for the \"${ev}\" event on one <${tag}>", then: ": an element takes one handler per event; run both from one with Handler.also" })
+		Err(Distinct) => Ok({})
 	}
+}
+
+## Reject an element whose view hears an event the element, or another of its
+## views, already handles: one handler per event, whoever attaches it. Reject
+## it too when anything else sets the attribute a view names its order in:
+## the page would send back a number that is not that view's, and its ranges
+## would never be answered.
+check_reports : List(Attr(ctx)), List(Elem(ctx)), Web.Tag -> Try({}, Refusal)
+check_reports = |attrs, kids, tag| {
+	var $i = 0.U64
+	var $found = False
+	var $nested = False
+	while $i < kids.len() and !$found {
+		match kids.get($i) ?? crash "internal: Core.check_reports: child" {
+			Reporting(boxed, _) => {
+				if Box.unbox(boxed).ranges != Unheard {
+					$found = True
+				}
+			}
+			Fragment(_) | Placed(_, _) => {
+				$nested = True
+			}
+			_ => {}
+		}
+		$i = $i + 1
+	}
+	if !$found and !$nested {
+		return Ok({})
+	}
+	var $reports = []
+	var $pending = kids
+	while !$pending.is_empty() {
+		var $next = []
+		var $j = 0.U64
+		while $j < $pending.len() {
+			match $pending.get($j) ?? crash "internal: Core.check_reports: pending child" {
+				Reporting(boxed, _) => {
+					$reports = $reports.append(Box.unbox(boxed))
+				}
+				Fragment(children) => {
+					$next = $next.concat(children)
+				}
+				Placed(_, child) => {
+					$next = $next.append(child)
+				}
+				_ => {}
+			}
+			$j = $j + 1
+		}
+		$pending = $next
+	}
+	if !$reports.any(|report| report.ranges != Unheard) {
+		return Ok({})
+	}
+	element = "on one <${tag.local()}>"
+	var $heard = []
+	var $orders = []
+	var $others = []
+	for attribute in attrs {
+		match attribute {
+			On(declaration, _) => {
+				$heard = $heard.append(declaration.event)
+			}
+			Static(name, _) | Dyn(name, _) | Part(name, _) => {
+				$others = $others.append(resolve_attribute(name, tag))
+			}
+			_ => {}
+		}
+	}
+	for { count, ranges } in $reports {
+		match count {
+			Uncounted => {}
+			Counted(name) => {
+				$others = $others.append(resolve_attribute(name, tag))
+			}
+		}
+		match ranges {
+			Unheard => {}
+			Heard({ event, names }) => {
+				if $heard.contains(event) {
+					return Err({ fault: Contract, what: "two handlers for the \"${event}\" event ${element}", then: ": a view's `ranges` handles it, so nothing else on its parent element can" })
+				}
+				$heard = $heard.append(event)
+				$orders = $orders.concat(names.map(|name| resolve_attribute(name, tag)))
+			}
+		}
+	}
+	controlled_dialog = tag.local() == "dialog" and attrs.any(
+		|attribute| match attribute {
+			PropertyV(index, _) => index == 6 or index == 7
+			_ => False
+		},
+	)
+	for order in $orders {
+		if controlled_dialog and ordinary_attribute_is(order, "open") {
+			return Err({ fault: Contract, what: "attribute open is owned by the controlled dialog", then: "" })
+		}
+		match Core.attribute_claim(tag, order) {
+			Claimed(_) => return Err({ fault: Contract, what: "attribute \"${order.text()}\" on <${tag.local()}> is claimed by a property", then: "; use another attribute for a view's `ranges`" })
+			Unclaimed => {}
+		}
+		if $others.contains(order) or $orders.keep_if(|other| other == order).len() > 1 {
+			return Err({ fault: Contract, what: "the attribute ${Str.inspect(order.text())} is set twice ${element}", then: ": a view's `ranges` sets it, so nothing else on its parent element can set it" })
+		}
+	}
+	Ok({})
+}
+
+## Each refusal says what is wrong in the words before and after the place.
+expect {
+	says = |tag, attrs| {
+		name = resolve_element(Web.Tag.from_str(tag) ?? crash "internal: Core.expect: test tag", root_enclosing)
+		match checked_element(root_enclosing, name, attrs, []) {
+			Ok(_) => "accepted"
+			Err({ fault, what, then }) => "${Str.inspect(fault)}: ${what} HERE${then}"
+		}
+	}
+	handler = protocol_handler({})
+	[
+		says("p", [Core.attr("CLASS", "a"), Core.on("click", handler)]),
+		says("input", [Core.attr("VALUE", "a")]),
+		says("p", [Property(1, "a")]),
+		says("input", [Property(1, "a"), Property(1, "b")]),
+		says("p", [Core.on("click", handler), Core.on("click", handler)]),
+	]
+		== [
+			"accepted",
+			"Contract: attribute \"VALUE\" on <input> is claimed by a property HERE; use prop or prop_s",
+			"Contract: property \"value\" is not allowed on <p> HERE",
+			"Contract: property \"value\" is declared twice on <input> HERE",
+			"Contract: two handlers for the \"click\" event on one <p> HERE: an element takes one handler per event; run both from one with Handler.also",
+		]
+}
+
+## `check_reports` inspects `Reporting` children nested inside `Fragment` and
+## `Placed`, and rejects `order`/`answer` names claimed by properties or by a
+## controlled dialog's `open`.
+expect {
+	order_name = Web.AttrName.from_str("data-order") ?? crash "internal: Core.expect: order attr"
+	value_name = Web.AttrName.from_str("value") ?? crash "internal: Core.expect: value attr"
+	open_name = Web.AttrName.from_str("open") ?? crash "internal: Core.expect: open attr"
+	report = |names| Reporting(Box.box({ count: Uncounted, ranges: Heard({ event: "pick", names }) }), Text(""))
+	say = |tag, attrs, kids| {
+		name = resolve_element(Web.Tag.from_str(tag) ?? crash "internal: Core.expect: test tag", root_enclosing)
+		match check_reports(attrs, kids, name) {
+			Ok(_) => "ok"
+			Err({ what, .. }) => what
+		}
+	}
+	handler = protocol_handler({})
+	[
+		say("ul", [Core.on("pick", handler)], [Fragment([report([order_name])])]),
+		say("ul", [Core.on("pick", handler)], [Placed([Svg], report([order_name]))]),
+		say("select", [], [report([value_name])]),
+		say("dialog", [PropertyV(6, Box.box(Core.const("false")))], [report([open_name])]),
+	]
+		== [
+			"two handlers for the \"pick\" event on one <ul>",
+			"two handlers for the \"pick\" event on one <ul>",
+			"attribute \"value\" on <select> is claimed by a property",
+			"attribute open is owned by the controlled dialog",
+		]
 }
 
 ## Mount one authored node into the block. The block is taken apart with
@@ -4823,7 +5950,7 @@ check_element_attrs = |attrs, resolved, placed, path, describe| {
 mount_elem : Block(ctx), ctx, Elem(ctx), Elem(ctx), U64, List(U32), U32, U32, Bool, Bool, Scope, Tx -> (Block(ctx), Tx)
 mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sole, scope, tx| {
 	block = match taken {
-		{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } => { holes, handlers, children, child_reads, child_top, nodes, tops, reads }
+		{ holes, handlers, children, child_facts, nodes, tops, reads, readers } => { holes, handlers, children, child_facts, nodes, tops, reads, readers }
 	}
 	at = if (top) before else 0
 	match elem {
@@ -4832,13 +5959,19 @@ mount_elem = |taken, env, root_elem, elem, depth, path, parent, before, top, sol
 			check_parent(allowed, scope.enclosing, path)
 			mount_elem(block, env, root_elem, child, depth, path, parent, before, top, sole, scope, tx)
 		}
+		Reporting(_, child) => mount_elem(block, env, root_elem, child, depth, path, parent, before, top, sole, scope, tx)
 		Comment(value) => mount_comment(block, value, path, parent, at, top, scope, tx)
 		Fragment(children) => children.fold((block, tx), |(held, acc), child| mount_elem(held, env, root_elem, child, depth, path, parent, at, top, sole and children.len() == 1, scope, acc))
 		Text(s) => mount_text(block, s, path, parent, at, top, scope, tx)
 		TextV(v) => mount_text_v(block, env, v, path, parent, at, top, scope, tx)
 		Site(Mount(mount), _) => {
 			k = block.children.len().to_u32_wrap()
-			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, before: at, sole: sole and !top, cap: scope.cap, enclosing: scope.enclosing }, tx)
+			(inst, reads, tx1) = mount(env, { depth, path: path.append(k), parent, reports_to: if (top) 0 else parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
+			(add_child(block, inst, reads, top), tx1)
+		}
+		Branching(branches) => {
+			k = block.children.len().to_u32_wrap()
+			(inst, reads, tx1) = mount_branches(branches, env, { depth, path: path.append(k), parent, reports_to: if (top) 0 else parent, before: at, sole: sole and !top, cap: scope.cap, over: scope.over, enclosing: scope.enclosing }, tx)
 			(add_child(block, inst, reads, top), tx1)
 		}
 	}
@@ -4853,8 +5986,10 @@ mount_element : Block(ctx), ctx, Elem(ctx), Elem(ctx), { name : Web.Tag, contain
 mount_element = |block, env, root_elem, elem, authored, attrs, kids, depth, path, parent, at, top, scope, tx| {
 	tag = resolve_element(authored.name, scope.enclosing)
 	container = checked_container(tag, authored.container)
-	children_context = child_enclosing(scope.enclosing, { name: tag, site: path, placement: "", describe: || static_element_place(root_elem, block.nodes.len(), elem) })
-	check_element_attrs(attrs, tag, "", path, || static_element_place(root_elem, block.nodes.len(), elem))
+	children_context = match checked_element(scope.enclosing, tag, attrs, kids) {
+		Ok(context) => context
+		Err(refusal) => refuse_element(refusal, " at site ${show_path(path)}${static_element_place(root_elem, block.nodes.len(), elem)}")
+	}
 	if tx.fx.startup.pending {
 		problem = initial_attribute_problem(tag, attrs)
 		if !problem.is_empty() {
@@ -4868,20 +6003,38 @@ mount_element = |block, env, root_elem, elem, authored, attrs, kids, depth, path
 		}
 	}
 	(id, tx1) = alloc_id(tx)
-	tx2 = emit_op(tx1, 8, |c| put_element_name(put_u32(put_u32(put_u32(c, id), parent), at), tag).append(container))
+	tx2 = emit_element(tx1, { id, parent, at }, tag, container)
 	var $b = add_node(block, id, top)
 	var $t = tx2
 	value_control = declares_value(attrs)
-	for attr in attrs {
-		(b2, t2) = mount_attr($b, env, attr, id, path, value_control, tag, $t)
+	var $at = 0.U64
+	# What the reading of the parts at hand gave.
+	var $values = []
+	while $at < attrs.len() {
+		attr = attrs.get($at) ?? crash "internal: mount_element: attribute"
+		match attr {
+			Part(_, { nth, all }) if nth == 0 => {
+				$values = every_value((Box.unbox(all).read)(env))
+				$t = count_evals($t, 1)
+			}
+			_ => {}
+		}
+		(b2, t2) = match attr {
+			Part(name, { nth, all }) => mount_part($b, { id, name: resolve_attribute(name, tag), nth, all, value: part_value($values, nth) }, $t)
+			_ => mount_attr($b, env, attr, id, path, value_control, tag, $t)
+		}
 		$b = b2
 		$t = t2
+		$at = $at + 1
 	}
 	kid_sole = kids.len() == 1
-	for kid in kids {
+	$at = 0
+	while $at < kids.len() {
+		kid = kids.get($at) ?? crash "internal: mount_element: child"
 		(b3, t3) = mount_elem($b, env, root_elem, kid, depth, path, id, 0, False, kid_sole, { ..scope, enclosing: children_context }, $t)
 		$b = b3
 		$t = t3
+		$at = $at + 1
 	}
 	($b, $t)
 }
@@ -4898,49 +6051,103 @@ mount_text : Block(ctx), Str, List(U32), U32, U32, Bool, Scope, Tx -> (Block(ctx
 mount_text = |block, s, path, parent, at, top, scope, tx| {
 	check_construction_text(scope.enclosing.construction, { value: s, site: path, placement: "" })
 	(id, tx1) = alloc_id(tx)
-	tx2 = emit_op(tx1, 10, |c| put_str(put_u32(put_u32(put_u32(c, id), parent), at), s))
+	tx2 = emit_text(tx1, { id, parent, at }, s)
 	(add_node(block, id, top), tx2)
 }
 
 mount_text_v : Block(ctx), ctx, Signal(ctx, Str), List(U32), U32, U32, Bool, Scope, Tx -> (Block(ctx), Tx)
 mount_text_v = |block, env, v, path, parent, at, top, scope, tx| {
-	check_text_hole(scope.enclosing.construction, { varies: Sig.any_bit(eff_mask(v)), site: path, placement: "" })
+	mask = eff_mask(v)
+	varies = Sig.any_bit(mask)
+	check_text_hole(scope.enclosing.construction, { varies, site: path, placement: "" })
 	(id, tx1) = alloc_id(tx)
-	read = checked_text_read(v.read, { context: scope.enclosing.construction, site: path, placement: "" })
+	read = v.read
 	s = read(env)
-	tx2 = emit_op(count_evals(tx1, 1), 10, |c| put_str(put_u32(put_u32(put_u32(c, id), parent), at), s))
+	# A hole that varies is checked for any text above. Another holds this
+	# text for as long as it is mounted.
+	if !varies {
+		check_construction_text(scope.enclosing.construction, { value: s, site: path, placement: "" })
+	}
+	tx2 = emit_text(count_evals(tx1, 1), { id, parent, at }, s)
 	b1 = add_node(block, id, top)
-	(add_hole(b1, { node: id, mask: eff_mask(v), attr: NoAttribute, reference: NotReference, property: 0, read: |context| Present(read(context)), last: Present(s), dirty: False }), tx2)
+	(add_hole(b1, { node: id, mask, attr: NoAttribute, reference: NotReference, property: 0, part: Whole, read: |context| Present(read(context)), last: Present(s), dirty: False }), tx2)
 }
 
 mount_attr : Block(ctx), ctx, Attr(ctx), U32, List(U32), Bool, Web.Tag, Tx -> (Block(ctx), Tx)
 mount_attr = |block, env, attr, id, path, value_control, element_name, tx| {
 	match attr {
-		KeyOn(_, _, _) | ShownOn(_, _, _, _) => crash "internal: paired declaration was not lowered by element"
+		KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => crash "internal: a joined declaration was not taken apart by element"
+		Part(_, _) => crash "internal: a part is mounted by its element"
 		Static(authored, value) => {
 			name = resolve_attribute(authored, element_name)
-			(block, emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, id), name), Present(value))))
+			(block, emit_attribute(tx, id, name, Present(value)))
 		}
-		Dyn(authored, v) => {
+		Dyn(authored, held) => {
+			v = Box.unbox(held)
 			name = resolve_attribute(authored, element_name)
 			read = v.read
-			value = read(env)
-			tx1 = emit_op(count_evals(tx, 1), 9, |c| put_presence(put_attribute_name(put_u32(c, id), name), value))
-			(add_hole(block, { node: id, mask: eff_mask(v), attr: Attribute(name), reference: NotReference, property: 0, read, last: value, dirty: False }), tx1)
+			value = one_value(read(env))
+			tx1 = emit_attribute(count_evals(tx, 1), id, name, value)
+			(add_hole(block, { node: id, mask: eff_mask(v), attr: Attribute(name), reference: NotReference, property: 0, part: Whole, read, last: value, dirty: False }), tx1)
 		}
 		Property(index, value) => (block, emit_op(count_property(tx, index), 21, |commands| put_str(put_u32(commands, id).append(index), value)))
-		PropertyV(index, value) => {
+		PropertyV(index, held) => {
+			value = Box.unbox(held)
 			encoded = (value.read)(env)
 			next = shown_fact(emit_op(count_property(count_evals(tx, 1), index), 21, |commands| put_str(put_u32(commands, id).append(index), encoded)), id, 256, index, encoded)
-			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: NotReference, property: index, read: |context| Present((value.read)(context)), last: Present(encoded), dirty: False }), next)
+			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: NotReference, property: index, part: Whole, read: |context| Present((value.read)(context)), last: Present(encoded), dirty: False }), next)
 		}
 		On(ev, handler) => mount_handler(block, ev, handler, id, path, tx)
-		Ref(value) => {
+		Ref(held) => {
+			value = Box.unbox(held)
 			ref_path = path.append(block.holes.len().to_u32_wrap())
 			name = (value.read)(env)
-			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: Reference(ref_path, value_control), property: 0, read: |context| Present((value.read)(context)), last: Present(name), dirty: False }), with_fx(count_evals(tx, 1), |fx| add_ref(fx, { name, node: id, path: ref_path, value_control })))
+			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: Reference(ref_path, value_control), property: 0, part: Whole, read: |context| Present((value.read)(context)), last: Present(name), dirty: False }), with_fx(count_evals(tx, 1), |fx| add_ref(fx, { name, node: id, path: ref_path, value_control })))
 		}
 	}
+}
+
+## What a hole reads: its own value, or one for each of the attributes that
+## follow one reading. The two are one type so that a hole holds one function,
+## which a build of general functions allocates.
+Reading : [Absent, Present(Str), Each(List([Absent, Present(Str)]))]
+
+one_value : Reading -> [Absent, Present(Str)]
+one_value = |reading| match reading {
+	Absent => Absent
+	Present(text) => Present(text)
+	Each(_) => crash "internal: a hole of one attribute read several"
+}
+
+every_value : Reading -> List([Absent, Present(Str)])
+every_value = |reading| match reading {
+	Each(values) => values
+	_ => crash "internal: a part of several attributes read one"
+}
+
+## One of the attributes that follow a reading, with its value from there.
+mount_part : Block(ctx), { id : U32, name : Web.AttrName, nth : U64, all : Box(Signal(ctx, Reading)), value : [Absent, Present(Str)] }, Tx -> (Block(ctx), Tx)
+mount_part = |block, { id, name, nth, all, value }, tx| {
+	whole = Box.unbox(all)
+	tx1 = emit_attribute(tx, id, name, value)
+	if nth > 255 {
+		crash "resource_limit: one reading produced ${nth.to_str()} attributes; at most 256 are supported"
+	}
+	(add_hole(block, { node: id, mask: eff_mask(whole), attr: Attribute(name), reference: NotReference, property: 0, part: Part(nth.to_u8_wrap()), read: whole.read, last: value, dirty: False }), tx1)
+}
+
+## The value for the name at `nth`, of those a reading gives several
+## attributes.
+part_value : List([Absent, Present(Str)]), U64 -> [Absent, Present(Str)]
+part_value = |values, nth| values.get(nth) ?? crash "internal: Core.part_value"
+
+## Whether a hole of a row marks the rows that a change of its selection
+## concerns. Of attributes that follow one reading the first does, and the
+## rest are evaluated with it.
+leads : RHole(ctx) -> Bool
+leads = |hole| match hole.part {
+	Part(nth) => nth == 0
+	Whole => True
 }
 
 ## An event listener: its command, its route and the block's handler.
@@ -4950,15 +6157,10 @@ mount_attr = |block, env, attr, id, path, value_control, element_name, tx| {
 ## command buffer and mounting grew quadratically with the page.
 mount_handler : Block(ctx), EventDecl, RoutedHandler(ctx), U32, List(U32), Tx -> (Block(ctx), Tx)
 mount_handler = |block, ev, handler, id, path, tx| {
-	tx0 = if ev.policies.bitwise_and(16) != 0 {
-		if tx.fx.document_nodes.len() >= 32 {
-			crash "contract: more than 32 live document key handlers at site ${show_path(path)}"
-		}
-		with_fx(tx, |fx| { ..fx, document_nodes: fx.document_nodes.append(id) })
-	} else tx
+	tx0 = if (ev.policies.bitwise_and(16) != 0) hear_document_keys(tx, id) else tx
 	h = block.handlers.len().to_u32_wrap()
 	registered = if (ev.kind == 7 or ev.kind == 8) observe_node(tx0, id) else tx0
-	tx1 = emit_op(registered, 11, |c| put_u32(put_str(put_u32(put_u32(c, id), h), ev.event).append(ev.kind), ev.policies))
+	tx1 = emit_listener(registered, { id, handler: h }, ev)
 	(add_handler(block, bind_block_echo(handler, block.holes)), set_route(tx1, id, path, h))
 }
 
@@ -4972,27 +6174,41 @@ mount_handler = |block, ev, handler, id, path, tx| {
 ## records across modules. The `row-mount-scaling` gate holds it.
 add_node : Block(ctx), U32, Bool -> Block(ctx)
 add_node = |block, id, top| match block {
-	{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } => { holes, handlers, children, child_reads, child_top, nodes: nodes.append(id), tops: if (top) tops.append(id) else tops, reads }
+	{ holes, handlers, children, child_facts, nodes, tops, reads, readers } => { holes, handlers, children, child_facts, nodes: nodes.append(id), tops: if (top) tops.append(id) else tops, reads, readers }
 }
 
 add_hole : Block(ctx), Hole(ctx) -> Block(ctx)
-add_hole = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, hole| {
+add_hole = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, hole| {
 	m = hole.mask
-	{ holes: holes.append(hole), handlers, children, child_reads, child_top, nodes, tops, reads: Sig.mask_or(reads, m) }
+	{ holes: holes.append(hole), handlers, children, child_facts, nodes, tops, reads: Sig.mask_or(reads, m), readers }
 }
 
 add_handler : Block(ctx), RoutedHandler(ctx) -> Block(ctx)
-add_handler = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, h| {
-	{ holes, handlers: handlers.append(h), children, child_reads, child_top, nodes, tops, reads }
+add_handler = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, h| {
+	{ holes, handlers: handlers.append(h), children, child_facts, nodes, tops, reads, readers }
 }
 
 add_child : Block(ctx), Inst(ctx), Sig.Mask, Bool -> Block(ctx)
-add_child = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, inst, r, top| {
-	{ holes, handlers, children: children.append(inst), child_reads: child_reads.append(r), child_top: child_top.append(top), nodes, tops, reads: Sig.mask_or(reads, r) }
+add_child = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, inst, r, top| {
+	{ holes, handlers, children: children.append(inst), child_facts: child_facts.append({ reads: r, top }), nodes, tops, reads: Sig.mask_or(reads, r), readers }
 }
 
 mount_block : ctx, Elem(ctx), U64, List(U32), U32, U32, Scope, Tx -> (Block(ctx), Tx)
-mount_block = |env, elem, depth, path, parent, before, scope, tx| mount_elem(empty_block({}), env, elem, elem, depth, path, parent, before, True, False, scope, tx)
+mount_block = |env, elem, depth, path, parent, before, scope, tx| {
+	(block, mounted) = mount_elem(empty_block({}), env, elem, elem, depth, path, parent, before, True, False, scope, tx)
+	(with_readers(block, depth), mounted)
+}
+
+## A mounted block with the index of its readers. Their masks never change:
+## a site keeps its place and its reads whatever it shows. No pass that
+## reaches the block carries a layer below its own.
+with_readers : Block(ctx), U64 -> Block(ctx)
+with_readers = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers: _ }, depth| {
+	count = holes.len()
+	mask_at = |at| if (at < count) holes.get(at).map_ok(|hole| hole.mask) ?? Sig.empty else child_facts.get(at - count).map_ok(|child| child.reads) ?? Sig.empty
+	readers = Readers.over(count + child_facts.len(), Sig.mask_or(Sig.upto(depth), Sig.all_cells), mask_at)
+	{ holes, handlers, children, child_facts, nodes, tops, reads, readers }
+}
 
 noop : {} -> Inst(ctx)
 noop = |_| Inst(
@@ -5004,6 +6220,11 @@ noop = |_| Inst(
 	},
 )
 
+## The place of a child that is being called. It holds no function, so it
+## costs no allocation.
+vacant : {} -> Inst(ctx)
+vacant = |{}| Spare([])
+
 ## Call a site with the instance moved in, so it owns its storage and
 ## rebuilds its block in place. The host boxes the engine state, so a
 ## site's function is erased, and an erased call reads its captures
@@ -5012,41 +6233,75 @@ noop = |_| Inst(
 ## call in tail position is deferred, and a deferred call never hands its
 ## closure over, so the result is bound before it is returned; and a callee
 ## whose answer holds exactly one function keeps its own closure to build
-## that function in, so `Inst` has the `Spare` variant, which makes the
-## answer hold a list of functions too. Neither half alone keeps the
-## captures owned. Compiler workaround for roc-lang/roc#13374 (see
-## design.md's compiler limitations): bind the call and drop `Spare` once
-## the pinned compiler owns an erased callee's captures.
+## that function in, so `Inst` has the `Spare` variant with a list, which makes
+## the answer hold a list of functions too. Neither half alone keeps the
+## captures owned.
+## TODO compiler(https://github.com/roc-lang/roc/issues/13374): bind the call
+## and drop `Spare` once the pinned compiler owns an erased callee's captures
+## (design.md, compiler limitations).
 call : Inst(ctx), ctx, Msg, Tx -> (Inst(ctx), Out(ctx), Tx)
 call = |inst, env, msg, tx| match inst {
 	Inst(f) => {
 		(next, out, tx1) = f(env, msg, tx)
 		(next, out, tx1)
 	}
-	Spare(_) => crash "internal: a spare instance is never built"
+	Spare(_) => crash "internal: a child was called while a call of it was running"
 }
 
 ## Re-evaluate the holes that read a changed layer, then descend into the
-## children whose subtrees read one. The settle check (`Check`) re-evaluates
-## every hole and descends into every child, whatever the masks say.
+## children whose subtrees read one: in a wide block only those its index
+## names, so the width of the block costs nothing. The settle check
+## (`Check`) re-evaluates every hole and descends into every child,
+## whatever the masks and the index say.
 refresh : Block(ctx), ctx, Sig.Pass, Tx -> (Block(ctx), Tx)
-refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, reads }, env, pass, tx| {
+refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, env, pass, tx| {
 	(all, mask) = match pass {
 		Turn(m) => (Bool.False, m)
 		Check => (Bool.True, Sig.every)
 	}
+	{ selection, steps } = if (all) { selection: Everybody, steps: 0 } else Readers.select(readers, mask)
+	# The turn's echo, when it is one of this block's holes.
+	owed = match tx.observations.echo {
+		InBlock(at) => if (holes.get(at).map_ok(|hole| hole.dirty) ?? False) at else Readers.beyond
+		_ => Readers.beyond
+	}
 	var $holes = holes
 	var $tx = tx
-	var $i = 0.U64
-	while $i < $holes.len() {
-		hm = $holes.get($i).map_ok(|h| h.mask) ?? Sig.empty
-		if all or Sig.intersects(hm, mask) or ($holes.get($i).map_ok(|hole| hole.dirty) ?? False) {
-			{ list, prev } = $holes.replace($i, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: Core.refresh: hole"
-			{ node, mask: m, attr, reference, property, read, last, dirty: _ } = prev
-			v = read(env)
-			t1 = probe_note(count_evals($tx, 1), Evaluated({ node, hole: $i, carried: mask, kept: v == last }))
-			if v == last {
-				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last, dirty: False }) ?? crash "internal: Core.refresh: hole"
+	var $tested = steps
+	var $evals = 0.U64
+	# What the reading of several attributes gave, and the first of their
+	# holes. They are next to each other and read the same layers.
+	var $values = []
+	var $values_of = Readers.beyond
+	var $here = Readers.first(selection, owed)
+	while $here.at < $holes.len() {
+		at = $here.at
+		hole = $holes.get(at) ?? crash "internal: Core.refresh: hole"
+		if all or Sig.intersects(hole.mask, mask) or at == owed {
+			{ node, mask: _, attr, reference, property, part, read, last, dirty } = hole
+			again = match part {
+				Whole => Bool.True
+				Part(nth) => $values_of != at - nth.to_u64()
+			}
+			v = match part {
+				Whole => one_value(read(env))
+				Part(nth) => {
+					if again {
+						$values = every_value(read(env))
+						$values_of = at - nth.to_u64()
+					}
+					part_value($values, nth.to_u64())
+				}
+			}
+			kept = v == last
+			if again {
+				$evals = $evals + 1
+			}
+			t1 = if (recording($tx)) probe_note($tx, Evaluated({ node, hole: at, carried: mask, kept })) else $tx
+			if kept {
+				if dirty {
+					$holes = $holes.set(at, { ..hole, dirty: False }) ?? crash "internal: Core.refresh: hole"
+				}
 				$tx = t1
 			} else {
 				$tx = if property != 0 {
@@ -5055,27 +6310,29 @@ refresh = |{ holes, handlers, children, child_reads, child_top, nodes, tops, rea
 					Reference(path, value_control) => with_fx(t1, |fx| add_ref(drop_name(fx, { node, name: observed_text(last), path }), { name: observed_text(v), node, path, value_control }))
 					NotReference => match attr {
 						NoAttribute => emit_op(t1, 12, |c| put_str(put_u32(c, node), observed_text(v)))
-						Attribute(name) => emit_op(t1, 9, |c| put_presence(put_attribute_name(put_u32(c, node), name), v))
+						Attribute(name) => emit_attribute(t1, node, name, v)
 					}
 				}
-				$holes = list.set($i, { node, mask: m, attr, reference, property, read, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
+				$holes = $holes.set(at, { ..hole, last: v, dirty: False }) ?? crash "internal: Core.refresh: hole"
 			}
 		}
-		$i = $i + 1
+		$tested = $tested + 1
+		$here = Readers.next(selection, owed, $here)
 	}
 	var $kids = children
-	var $j = 0.U64
-	while $j < $kids.len() {
-		r = child_reads.get($j) ?? Sig.empty
+	while $here.at - $holes.len() < $kids.len() {
+		at = $here.at - $holes.len()
+		r = child_facts.get(at).map_ok(|child| child.reads) ?? Sig.empty
 		if all or Sig.intersects(r, mask) {
-			{ list, prev } = $kids.replace($j, noop({})) ?? crash "internal: Core.refresh: child"
-			(next, _, t2) = call(prev, env, Changed(pass), probe_note($tx, Entered($j)))
-			$kids = list.set($j, next) ?? crash "internal: Core.refresh: child"
-			$tx = probe_note(t2, Left)
+			{ list, prev } = $kids.replace(at, vacant({})) ?? crash "internal: Core.refresh: child"
+			(next, _, t2) = call(prev, env, Changed(pass), if (recording($tx)) probe_note($tx, Entered(at)) else $tx)
+			$kids = list.set(at, next) ?? crash "internal: Core.refresh: child"
+			$tx = if (recording(t2)) probe_note(t2, Left) else t2
 		}
-		$j = $j + 1
+		$tested = $tested + 1
+		$here = Readers.next(selection, owed, $here)
 	}
-	({ holes: $holes, handlers, children: $kids, child_reads, child_top, nodes, tops, reads }, $tx)
+	({ holes: $holes, handlers, children: $kids, child_facts, nodes, tops, reads, readers }, bump(count_evals($tx, $evals), w_readers_tested, $tested))
 }
 
 ## Route an event down the site path; the owning block runs the handler.
@@ -5110,16 +6367,14 @@ fire_leaf = |block, env, h, payload, site, tx| {
 	}
 	match block.handlers.get(h.to_u64()) {
 		Ok(handler) => {
-			(block2, prepared, tx2) = match handler.echo {
-				NoEcho => (block, payload, tx)
-				Echo(echo) => {
-					open = (open_kind.decode)(payload, site)
-					value = if (open) echo.showing else if (echo.property == 6) "hidden" else "false"
-					{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } = block
-					{ list, prev } = holes.replace(echo.hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
+			(block2, prepared, tx2) = match echo_of(handler, payload, site) {
+				Unpaired => (block, payload, tx)
+				Shows({ hole, property, value, reported }) => {
+					{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
+					{ list, prev } = holes.replace(hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, part: Whole, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
 					next = { ..prev, last: Present(value), dirty: True }
-					fact = shown_fact(tx, prev.node, 256, echo.property, value)
-					({ holes: list.set(echo.hole, next) ?? crash "internal: paired shown hole", handlers, children, child_reads, child_top, nodes, tops, reads }, OpenState(open), { ..fact, observations: { ..fact.observations, echo: True } })
+					fact = shown_fact(tx, prev.node, 256, property, value)
+					({ holes: list.set(hole, next) ?? crash "internal: paired shown hole", handlers, children, child_facts, nodes, tops, reads, readers }, reported, { ..fact, observations: { ..fact.observations, echo: InBlock(hole) } })
 				}
 			}
 			(next, wrote) = (handler.run)(env, prepared, site)
@@ -5133,50 +6388,62 @@ fire_leaf = |block, env, h, payload, site, tx| {
 bind_block_echo : RoutedHandler(ctx), List(Hole(ctx)) -> RoutedHandler(ctx)
 bind_block_echo = |handler, holes| match handler.echo {
 	NoEcho => handler
-	Echo(echo) => {
+	Echo(boxed) => {
+		echo = Box.unbox(boxed)
 		hole = holes.last() ?? crash "internal: shown handler needs its property"
 		if hole.property != echo.property {
 			crash "internal: shown handler and property disagree"
 		}
-		{ ..handler, echo: Echo({ ..echo, hole: holes.len() - 1 }) }
+		{ ..handler, echo: Echo(Box.box({ ..echo, hole: holes.len() - 1 })) }
 	}
+	Edit(boxed) => { ..handler, echo: Edit(Box.box({ ..Box.unbox(boxed), hole: holes.len() - 1 })) }
+}
+
+## The hole paired with a row's handler needs a column for what its control
+## shows, also when the app's value never changes and it would have none.
+keep_echo_column : List(RHole(ctx)), U64 -> (List(RHole(ctx)), U64)
+keep_echo_column = |holes, ncols| {
+	hole = holes.last() ?? crash "internal: paired row handler needs its hole"
+	if (hole.live) (holes, ncols) else (holes.drop_last(1).append({ ..hole, live: True, col: ncols }), ncols + 1)
 }
 
 ## Template handler metadata addresses its paired property directly, never by a scan.
 bind_row_echo : RoutedHandler(ctx), List(RHole(ctx)) -> RoutedHandler(ctx)
 bind_row_echo = |handler, holes| match handler.echo {
 	NoEcho => handler
-	Echo(echo) => {
+	Echo(boxed) => {
+		echo = Box.unbox(boxed)
 		hole = holes.last() ?? crash "internal: shown row handler needs its property"
 		if hole.property != echo.property {
 			crash "internal: shown row handler and property disagree"
 		}
-		{ ..handler, echo: Echo({ ..echo, hole: holes.len() - 1 }) }
+		{ ..handler, echo: Echo(Box.box({ ..echo, hole: holes.len() - 1 })) }
 	}
+	Edit(boxed) => { ..handler, echo: Edit(Box.box({ ..Box.unbox(boxed), hole: holes.len() - 1 })) }
 }
 
 ## Forward the event to child `path[pos]`, which must exist.
 fire_kid : Block(ctx), ctx, List(U32), U64, U32, Payload, Tx -> (Block(ctx), Out(ctx), Tx)
 fire_kid = |block, env, path, pos, h, payload, tx| {
 	k = (path.get(pos) ?? 0).to_u64()
-	{ holes, handlers, children, child_reads, child_top, nodes, tops, reads } = block
-	{ list, prev } = children.replace(k, noop({})) ?? crash "internal: Core.fire_kid: child"
+	{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
+	{ list, prev } = children.replace(k, vacant({})) ?? crash "internal: Core.fire_kid: child"
 	(next, out, tx1) = call(prev, env, Fire(path, pos + 1, h, payload), probe_note(tx, Entered(k)))
-	({ holes, handlers, children: list.set(k, next) ?? crash "internal: Core.fire_kid: child", child_reads, child_top, nodes, tops, reads }, out, probe_note(tx1, Left))
+	({ holes, handlers, children: list.set(k, next) ?? crash "internal: Core.fire_kid: child", child_facts, nodes, tops, reads, readers }, out, probe_note(tx1, Left))
 }
 
 ## Dispose a block's children (and its nodes); returns the orphans its
 ## nested sites left, typed by this block's environment.
 dispose_block : Block(ctx), ctx, Bool, Tx -> (List(Orphan(ctx)), Tx)
 dispose_block = |block, env, remove, tx| match block {
-	{ holes: _, handlers: _, children, child_reads: _, child_top, nodes, tops, reads: _ } => {
+	{ holes: _, handlers: _, children, child_facts, nodes, tops, reads: _, readers: _ } => {
 		var $tx = tx
 		var $j = 0.U64
 		var $ks = children
 		var $orph = []
 		while $j < $ks.len() {
-			kid_top = child_top.get($j) ?? False
-			(list, prev) = match $ks.replace($j, noop({})) {
+			kid_top = child_facts.get($j).map_ok(|child| child.top) ?? False
+			(list, prev) = match $ks.replace($j, vacant({})) {
 				Ok(r) => (r.list, r.prev)
 				Err(_) => crash "internal: Core.dispose_block: child"
 			}
@@ -5215,8 +6482,9 @@ dispose_block = |block, env, remove, tx| match block {
 ## the layers written below it join, and then sends the `Settle` walk down
 ## the event's path (`path`, `pos` and `h` are the event's) for those the
 ## pass did not reach.
-state_settle : Block(In(ctx, s)), U64, Out(In(ctx, s)), List(U32), U64, U32, Tx -> (Inst(ctx), Out(ctx), Tx)
-state_settle = |block, depth, out, path, pos, h, tx| {
+state_settle : Block(In(ctx, s)), Layer(ctx, s), Out(In(ctx, s)), List(U32), U64, U32, Tx -> (Inst(ctx), Out(ctx), Tx)
+state_settle = |block, layer, out, path, pos, h, tx| {
+	depth = depth_of(layer)
 	match out {
 		Done => crash "internal: fire must hand the environment back"
 		Orphaned(_) => crash "internal: fire must hand the environment back"
@@ -5225,20 +6493,30 @@ state_settle = |block, depth, out, path, pos, h, tx| {
 			# The write set is exact: whether this layer was written, and
 			# what is handed up, never depend on a shared signature bit.
 			match Sig.at_state(mask, depth) {
-				Untouched => (state_inst(s2, block, depth, Settled), Pending(next_outer, mask), tx)
-				Waits => (state_inst(s2, block, depth, Waiting), Pending(next_outer, mask), tx)
+				# An earlier answer of the same turn may have written it.
+				Untouched => match waits_of(layer) {
+					Settled => {
+						sent = turn_sent(layer, s2, tx)
+						(state_inst(emptied_layer(layer, s2, sent), block, layer_settled(layer)), Pending(next_outer, mask), forget_layer(layer, sent, tx))
+					}
+					Waiting => (state_inst(s2, block, layer_waiting(layer)), Pending(next_outer, mask), tx)
+				}
+				Starts(_) if answers_of(tx).open => (state_inst(s2, block, layer_waiting(layer)), Pending(next_outer, mask), tx)
+				Waits => (state_inst(s2, block, layer_waiting(layer)), Pending(next_outer, mask), tx)
 				Starts({ walk: waiting }) => {
 					# Every write of the turn is in place by now, and this is the
 					# outermost layer it wrote: its pass starts here.
-					(b3, t3) = refresh(block, In.{ outer: next_outer, value: s2 }, Turn(Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), PassFrom(depth)))
+					(b3, t3) = refresh(block, In.{ outer: next_outer, value: s2 }, Turn(Sig.bit(depth)), probe_note(bump(order_posts(tx, mask), w_dirty_roots, 1), PassFrom(depth)))
 					if Sig.is_empty(waiting) or pos >= path.len() {
-						(state_inst(s2, b3, depth, Settled), Pending(next_outer, Sig.none), t3)
+						sent = turn_sent(layer, s2, t3)
+						(state_inst(emptied_layer(layer, s2, sent), b3, layer_settled(layer)), Pending(next_outer, Sig.none), forget_layer(layer, sent, t3))
 					} else {
 						# Then the walk for the written layers below it that the
 						# pass did not reach: they lie on the event's path.
 						(b4, settled, t4) = fire_kid(b3, In.{ outer: next_outer, value: s2 }, path, pos, h, Settle(waiting, False), t3)
 						(outer, s4) = state_out(settled)
-						(state_inst(s4, b4, depth, Settled), Pending(outer, Sig.none), t4)
+						sent = turn_sent(layer, s4, t4)
+						(state_inst(emptied_layer(layer, s4, sent), b4, layer_settled(layer)), Pending(outer, Sig.none), forget_layer(layer, sent, t4))
 					}
 				}
 			}
@@ -5252,36 +6530,42 @@ state_settle = |block, depth, out, path, pos, h, tx| {
 ## and the layers written below it join as that refresh reaches them. The
 ## walk then goes on down the event's path while it names a layer further
 ## down.
-state_walk : s, Block(In(ctx, s)), ctx, U64, [Settled, Waiting], [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
-state_walk = |s, block, env, depth, waits, on, path, pos, h, payload, tx| {
-	match waits {
+state_walk : s, Block(In(ctx, s)), ctx, Layer(ctx, s), [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
+state_walk = |s, block, env, layer, on, path, pos, h, payload, tx| {
+	depth = depth_of(layer)
+	match waits_of(layer) {
 		Waiting => {
 			(b2, t2) = refresh(block, In.{ outer: env, value: s }, Turn(Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), Walked(depth)))
-			state_walk_on(s, b2, env, depth, on, path, pos, h, payload, t2)
+			state_walk_on(s, b2, env, layer, on, path, pos, h, payload, t2)
 		}
-		Settled => state_walk_on(s, block, env, depth, on, path, pos, h, payload, tx)
+		Settled => state_walk_on(s, block, env, layer, on, path, pos, h, payload, tx)
 	}
 }
 
 ## The rest of a `Settle` walk at a state site whose own layer is settled:
 ## on to the child the event's path names, if the walk names a layer
 ## further down.
-state_walk_on : s, Block(In(ctx, s)), ctx, U64, [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
-state_walk_on = |s, block, env, depth, on, path, pos, h, payload, tx| {
+state_walk_on : s, Block(In(ctx, s)), ctx, Layer(ctx, s), [Further, Ends], List(U32), U64, U32, Payload, Tx -> (Inst(ctx), Out(ctx), Tx)
+state_walk_on = |s, block, env, layer, on, path, pos, h, payload, tx| {
 	match (on, fire_target(block, path, pos)) {
 		(Further, Kid) => {
 			(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
 			(outer, s2) = state_out(out)
-			(state_inst(s2, b2, depth, Settled), Pending(outer, Sig.none), t2)
+			sent = turn_sent(layer, s2, t2)
+			(state_inst(emptied_layer(layer, s2, sent), b2, layer_settled(layer)), Pending(outer, Sig.none), forget_layer(layer, sent, t2))
 		}
 		(_, Leaf) => {
 			(b2, t2) = match payload {
 				Settle(_, True) => refresh(block, In.{ outer: env, value: s }, Turn(Sig.empty), tx)
 				_ => (block, tx)
 			}
-			(state_inst(s, b2, depth, Settled), Pending(env, Sig.none), t2)
+			sent = turn_sent(layer, s, t2)
+			(state_inst(emptied_layer(layer, s, sent), b2, layer_settled(layer)), Pending(env, Sig.none), forget_layer(layer, sent, t2))
 		}
-		_ => (state_inst(s, block, depth, Settled), Pending(env, Sig.none), tx)
+		_ => {
+			sent = turn_sent(layer, s, tx)
+			(state_inst(emptied_layer(layer, s, sent), block, layer_settled(layer)), Pending(env, Sig.none), forget_layer(layer, sent, tx))
+		}
 	}
 }
 
@@ -5297,8 +6581,124 @@ state_out = |out| match out {
 	Orphaned(_) => crash "internal: fire must hand the environment back"
 }
 
+## A layer: a state, or an outbox, whose value is emptied when its posts were
+## sent. Each at its absolute depth, and again while it waits (`state_inst`). A
+## plain state is no larger for what an outbox needs.
+Layer(ctx, s) : [State(U64), StateWaits(U64), Outbox(OutboxEnd(ctx, s)), OutboxWaits(OutboxEnd(ctx, s))]
+
+## What the end of a turn needs of a local outbox: its `Outbox.id`, whether it
+## holds posts, its value without any, and its site, which an error names. When the
+## layer has gone, also what an answer that came later posted (`lower_in`).
+##
+## TODO compiler: remove the `Box` around this function once Roc 0.1.0 stops
+## copying a state block's sites beside an unboxed function (`turn-cost` holds
+## the unspecialized copy of the block beside a record depending on the state's
+## type, and `design.md` compiler limitations tracks the specialized copy:
+## "in a specialized build a state site's list of sites was copied while its
+## layer could hold a function").
+OutboxEnd(ctx, s) : Box((AskedEnd(ctx, s) -> ToldEnd(ctx, s)))
+
+AskedEnd(ctx, s) : [Depth, Id, Holds(s), Empty, Late(In(ctx, s))]
+
+ToldEnd(ctx, s) : [At(U64), Holding(List(U32)), HoldsNone, Emptied(s), Posted(List(Late(In(ctx, s))))]
+
+outbox_end : Core.Sender(ctx, a), { depth : U64, id : U64 }, List(U32) -> OutboxEnd(ctx, Core.Posts(a))
+outbox_end = |sender, { depth, id }, path| Box.box(
+	|asked| match asked {
+		Depth => At(depth)
+		Id => At(id)
+		Late(env) => Posted((sender.late)(env, id, path))
+		Holds({ lists }) => if (lists.is_empty()) HoldsNone else Holding(path)
+		Empty => Emptied(no_posts())
+	},
+)
+
+ask_end : OutboxEnd(ctx, s), AskedEnd(ctx, s) -> ToldEnd(ctx, s)
+ask_end = |end, asked| (Box.unbox(end))(asked)
+
+depth_of : Layer(ctx, s) -> U64
+depth_of = |layer| match layer {
+	State(depth) | StateWaits(depth) => depth
+	Outbox(end) | OutboxWaits(end) => match ask_end(end, Depth) {
+		At(depth) => depth
+		_ => crash "internal: Core.depth_of: an outbox without a depth"
+	}
+}
+
+waits_of : Layer(ctx, s) -> [Settled, Waiting]
+waits_of = |layer| match layer {
+	State(_) | Outbox(_) => Settled
+	StateWaits(_) | OutboxWaits(_) => Waiting
+}
+
+layer_settled : Layer(ctx, s) -> Layer(ctx, s)
+layer_settled = |layer| match layer {
+	StateWaits(depth) => State(depth)
+	OutboxWaits(end) => Outbox(end)
+	_ => layer
+}
+
+layer_waiting : Layer(ctx, s) -> Layer(ctx, s)
+layer_waiting = |layer| match layer {
+	State(depth) => StateWaits(depth)
+	Outbox(end) => OutboxWaits(end)
+	_ => layer
+}
+
+outbox_id : OutboxEnd(ctx, s) -> U64
+outbox_id = |end| match ask_end(end, Id) {
+	At(id) => id
+	_ => crash "internal: Core.outbox_id: an outbox without an id"
+}
+
+## Whether this turn sent what the layer holds. It is asked when everything below
+## the layer was refreshed or is gone, its sender with it, so an outbox that wasn't
+## sent holds nothing.
+turn_sent : Layer(ctx, s), s, Tx -> Bool
+turn_sent = |layer, s, tx| match layer {
+	State(_) | StateWaits(_) => False
+	Outbox(end) | OutboxWaits(end) => if FxCore.is_sent(tx.fx.life.used.posts, outbox_id(end)) {
+		True
+	} else match ask_end(end, Holds(s)) {
+		Holding(path) => crash "internal: Core.turn_sent: the outbox at site ${show_path(path)} still holds posts"
+		_ => False
+	}
+}
+
+emptied_layer : Layer(ctx, s), s, Bool -> s
+emptied_layer = |layer, s, sent| match layer {
+	Outbox(end) | OutboxWaits(end) if sent => match ask_end(end, Empty) {
+		Emptied(empty) => empty
+		_ => crash "internal: Core.emptied_layer: an outbox without an empty value"
+	}
+	_ => s
+}
+
+forget_layer : Layer(ctx, s), Bool, Tx -> Tx
+forget_layer = |layer, sent, tx| match layer {
+	Outbox(end) | OutboxWaits(end) if sent => with_life(tx, |life| FxCore.sent_done(life, outbox_id(end)))
+	_ => tx
+}
+
+## Mount a layer's block and make its instance.
+mount_layer : s, Elem(In(ctx, s)), Layer(ctx, s), ctx, Args, Tx -> (Inst(ctx), Sig.Mask, Tx)
+mount_layer = |init, elem, layer, env, args, tx| {
+	depth = depth_of(layer)
+	(block, tx1) = mount_block(In.{ outer: env, value: init }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, tx)
+	reads = Sig.without(block.reads, Sig.own_bit(depth))
+	# The probe's `Mounted` fact, built only while a harness records.
+	mounted = if (recording(tx1)) probe_note(tx1, Mounted({ cap: args.cap, kind: State, depth, reads, static: layer_reads(elem, depth) })) else tx1
+	(state_inst(init, block, layer), reads, mounted)
+}
+
+## The static reads exclude the layer's own bit below depth 64: a write
+## to this state starts at this site or joins a pass of an outer write
+## that reaches it, so no pass from above ever carries this layer's bit.
+layer_reads : Elem(In(ctx, s)), U64 -> Sig.Mask
+layer_reads = |elem, depth| Sig.without(elem_reads(elem, depth), Sig.own_bit(depth))
+
 ## A state site: `s` is this layer's value at absolute depth `depth`.
-## `waits` is `Waiting` from the moment an event that wrote this layer
+## The layer is waiting (`waits_of`) from the moment an event that wrote this layer
 ## below another of its writes unwinds through the site (`Sig.at_state`)
 ## until its readers are refreshed, in the same turn: by the pass of the
 ## outer write, if that pass reaches the site, and otherwise by the
@@ -5306,56 +6706,65 @@ state_out = |out| match out {
 ## TODO compiler: through the host's box, a Boxy build copies a large local
 ## state on each write; a specialized build writes it in place (design.md,
 ## compiler limitations: the Boxy sparse-write row, Roc 0.1.0 only).
-state_inst : s, Block(In(ctx, s)), U64, [Settled, Waiting] -> Inst(ctx)
-state_inst = |s0, block0, depth0, waits0| {
-	held = { s: s0, block: block0, depth: depth0, waits: waits0 }
+state_inst : s, Block(In(ctx, s)), Layer(ctx, s) -> Inst(ctx)
+state_inst = |s0, block0, layer0| {
+	held = { s: s0, block: block0, layer: layer0 }
 	Inst(
 		|env, msg, tx| {
-			{ s, block, depth, waits } = held
+			{ s, block, layer } = held
+			depth = depth_of(layer)
 			match msg {
 				Changed(pass) => {
-					match waits {
+					match waits_of(layer) {
 						Waiting => {
 							# The pass of a write above this layer has reached its
 							# site: the layer joins it. Its bit is added here, so it
 							# is carried in this subtree and nowhere else, and a
 							# reader below of both writes is evaluated once.
-							(b2, t2) = refresh(block, In.{ outer: env, value: s }, Sig.joined(pass, Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), Joined(depth)))
-							(state_inst(s, b2, depth, Settled), Done, t2)
+							inside = In.{ outer: env, value: s }
+							(b2, t2) = refresh(block, inside, Sig.joined(pass, Sig.bit(depth)), probe_note(bump(tx, w_dirty_roots, 1), Joined(depth)))
+							sent = turn_sent(layer, inside.value, t2)
+							(state_inst(emptied_layer(layer, inside.value, sent), b2, layer_settled(layer)), Done, forget_layer(layer, sent, t2))
 						}
-						Settled => match pass {
-							Turn(mask) if !Sig.intersects(mask, block.reads) => (state_inst(s, block, depth, Settled), Done, tx)
-							_ => {
-								(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, tx)
-								(state_inst(s, b2, depth, Settled), Done, t2)
-							}
+						Settled => if Sig.enters(pass, block.reads) {
+							inside = In.{ outer: env, value: s }
+							(b2, t2) = refresh(block, inside, pass, tx)
+							sent = turn_sent(layer, inside.value, t2)
+							(state_inst(emptied_layer(layer, inside.value, sent), b2, layer_settled(layer)), Done, forget_layer(layer, sent, t2))
+						} else {
+							(state_inst(s, block, layer_settled(layer)), Done, tx)
 						}
 					}
 				}
 				Fire(path, pos, h, payload) => {
 					match finish_event(payload, depth) {
-						Ok(on) => state_walk(s, block, env, depth, waits, on, path, pos, h, payload, tx)
+						Ok(on) => state_walk(s, block, env, layer, on, path, pos, h, payload, tx)
 						Err(Fires) => {
 							# `s` moves into the environment here and is never used again on
 							# this path, so a reducer below sees it uniquely owned.
 							match fire_target(block, path, pos) {
 								Leaf => {
 									(b2, out, t2) = fire_leaf(block, In.{ outer: env, value: s }, h, payload, path, tx)
-									state_settle(b2, depth, out, path, pos, h, t2)
+									state_settle(b2, layer, out, path, pos, h, t2)
 								}
 								Kid => {
 									(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
-									state_settle(b2, depth, out, path, pos, h, t2)
+									state_settle(b2, layer, out, path, pos, h, t2)
 								}
-								Miss => state_settle(block, depth, Pending(In.{ outer: env, value: s }, Sig.none), path, pos, h, tx)
+								Miss => state_settle(block, layer, Pending(In.{ outer: env, value: s }, Sig.none), path, pos, h, tx)
 							}
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(tx, AtSite({ kind: State, depth, waiting: is_waiting(waits), own: Sig.empty, cap: Sig.empty })), ValueHeld(Str.inspect(s)))))
+				Asks(hit) => {
+					inside = In.{ outer: env, value: s }
+					(b2, t2) = ask_kids(block, inside, hit, tx)
+					(state_inst(inside.value, b2, layer), Done, t2)
+				}
+				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(tx, AtSite({ kind: State, depth, waiting: is_waiting(waits_of(layer)), own: Sig.empty, cap: Sig.empty })), ValueHeld(Str.inspect(s)))))
 				Dispose(remove) => {
 					(orph, t2) = dispose_block(block, In.{ outer: env, value: s }, remove, tx)
-					(noop({}), Orphaned(lower_in(orph, s, depth)), t2)
+					(noop({}), Orphaned(lower_layer(orph, s, layer)), forget_layer(layer, turn_sent(layer, s, t2), t2))
 				}
 			}
 		},
@@ -5364,11 +6773,11 @@ state_inst = |s0, block0, depth0, waits0| {
 
 ## A waiting placeholder owns its one-shot factory and readiness recipe.
 ## Activation consumes both: the live instance retains only its anchor and block.
-Placeholder(ctx) : { ready : Signal(ctx, Bool), body : (() -> Elem(ctx)), anchor : U32, id : U64, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
+Placeholder(ctx) : { ready : Signal(ctx, Bool), body : (() -> Elem(ctx)), anchor : U32, id : U64, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## Rebuild each owned closure directly in its returning branch, preserving
 ## unique block ownership on the compiler's optimized paths (roc#12846).
-## `fresh` is as for a `when` site ([when_inst]): set at mount. Activation
+## `fresh` is as for a site of branches ([branches_inst]): set at mount. Activation
 ## builds the live block in a turn of its own that writes nothing, so no
 ## walk follows it.
 placeholder_inst : Placeholder(ctx), Bool, Block(ctx) -> Inst(ctx)
@@ -5406,7 +6815,7 @@ placeholder_inst = |cfg0, fresh0, block0| {
 							if !orphans.is_empty() {
 								crash "internal: placeholder static body owned requests"
 							}
-							(next, tx3) = mount_block(env, (cfg.body)(), cfg.depth, cfg.path, 0, cfg.anchor, { cap: cfg.cap, enclosing: cfg.enclosing }, tx2)
+							(next, tx3) = mount_block(env, (cfg.body)(), cfg.depth, cfg.path, 0, cfg.anchor, { cap: cfg.cap, over: cfg.over, enclosing: cfg.enclosing }, tx2)
 							(active_placeholder_inst(cfg.anchor, next), Pending(env, Sig.none), tx3)
 						} else (placeholder_inst(cfg, False, block), Pending(env, Sig.none), tx1)
 					} else match fire_target(block, path, pos) {
@@ -5420,6 +6829,12 @@ placeholder_inst = |cfg0, fresh0, block0| {
 						}
 						Miss => (placeholder_inst(cfg, False, block), Pending(env, Sig.none), tx)
 					}
+				}
+				Asks(hit) => if Sig.intersects(hit, eff_mask(cfg.ready)) {
+					(placeholder_inst(cfg, fresh, block), Done, answers_due(tx))
+				} else {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(placeholder_inst(cfg, fresh, b2), Done, t2)
 				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(tx, AtSite({ kind: Placeholder, depth: cfg.depth, waiting: False, own: eff_mask(cfg.ready), cap: cfg.cap })), NodesHeld([cfg.anchor]))))
 				Dispose(remove) => {
@@ -5461,6 +6876,10 @@ active_placeholder_inst = |anchor0, block0| {
 					}
 					Miss => (active_placeholder_inst(anchor, block), Pending(env, Sig.none), tx)
 				}
+				Asks(hit) => {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(active_placeholder_inst(anchor, b2), Done, t2)
+				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(tx, AtSite({ kind: Placeholder, depth: 0, waiting: False, own: Sig.empty, cap: Sig.empty })), NodesHeld([anchor]))))
 				Dispose(remove) => {
 					(orphans, tx1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
@@ -5476,7 +6895,7 @@ active_placeholder_inst = |anchor0, block0| {
 
 ## FIFO links address live ready lifetimes through a compressed U64 radix index.
 ## Each index operation traverses at most two paths of 64 forks; no operation
-## scans pending owners or retains a disposed owner. See ReadyIndex for storage costs.
+## scans pending owners or retains a disposed owner. See IdIndex for storage costs.
 ready_append : Tx, U64, List(U32) -> Tx
 ready_append = |tx, id, path| with_fx(
 	tx,
@@ -5570,65 +6989,151 @@ ready_arm = |tx| {
 	}
 }
 
-When(ctx) : { cond : Signal(ctx, Bool), yes : (() -> Elem(ctx)), no : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
+## Several branches of which a site shows one, as `when` and `switch` describe
+## them. `mask` is what the choice reads. `mount` mounts one, and `tell` says
+## which one the context chooses, what one reads, or its template. They are two
+## functions, as a `Site` has, because a page allocates each of them for every
+## site. They describe the branch themselves, because a view that holds a function which
+## gives a view makes a specialized build put every reading of that program in
+## a block of its own.
+## `count` lists every branch, so that the site listens to everything that any
+## of them could read.
+Branches(ctx) : { kind : Core.SiteKind, mask : Sig.Mask, count : U64, mount : (U64, ctx, BranchPlace, Tx -> (Block(ctx), Tx)), tell : (BranchAsked(ctx) -> BranchTold(ctx)) }
+
+BranchAsked(ctx) : [Which(ctx), About(U64, BranchQuestion)]
+
+BranchQuestion : [ReadsAt(U64), TemplateIn(BranchTemplate)]
+
+BranchTold(ctx) : [At(Try(U64, [NotACase])), Reads(Sig.Mask), Template(Try(Plan(ctx), [NoTemplate]))]
+
+## Where a site of branches mounts the one it shows.
+BranchPlace : { depth : U64, path : List(U32), before : U32, scope : Scope }
+
+## What the template of a branch is made with. `branches` is how many the
+## rows of its site have already.
+BranchTemplate : { branches : U64, depth : U64, site : List(U32), enclosing : Enclosing }
+
+mount_branch : Elem(ctx), ctx, BranchPlace, Tx -> (Block(ctx), Tx)
+mount_branch = |elem, env, { depth, path, before, scope }, tx| mount_block(env, elem, depth, path, 0, before, scope, tx)
+
+about_branch : Elem(ctx), BranchQuestion -> BranchTold(ctx)
+about_branch = |elem, question| match question {
+	ReadsAt(depth) => Reads(elem_reads(elem, depth))
+	TemplateIn({ branches, depth, site, enclosing }) => Template(
+		template_holes(elem, 0).map_ok(|_| compile_elem({ ..plan_empty({}), branches }, elem, [], depth, site, "", enclosing)),
+	)
+}
+
+## What a mounted site of branches keeps for as long as it lives.
+Branched(ctx) : { branches : Branches(ctx), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
+
+branch_at : Branches(ctx), ctx, List(U32) -> U64
+branch_at = |branches, env, path| match (branches.tell)(Which(env)) {
+	At(Ok(at)) => at
+	At(Err(NotACase)) => crash "contract: switch value is not one of its cases at site ${show_path(path)}"
+	_ => crash "internal: Core.branch_at: answer"
+}
+
+## `known`, and what every branch but `except` reads when mounted at `depth`.
+branch_reads : Branches(ctx), Sig.Mask, U64, U64 -> Sig.Mask
+branch_reads = |branches, known, except, depth| {
+	var $reads = known
+	var $at = 0.U64
+	while $at < branches.count {
+		if $at != except {
+			$reads = match (branches.tell)(About($at, ReadsAt(depth))) {
+				Reads(mask) => Sig.mask_or($reads, mask)
+				_ => crash "internal: Core.branch_reads: answer"
+			}
+		}
+		$at = $at + 1
+	}
+	$reads
+}
+
+mount_branches : Branches(ctx), ctx, Args, Tx -> (Inst(ctx), Sig.Mask, Tx)
+mount_branches = |branches, env, args, tx| {
+	check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (branch anchor)" })
+	(anchor, tx1) = alloc_id(tx)
+	tx2 = emit_text(tx1, { id: anchor, parent: args.parent, at: args.before }, "")
+	at = branch_at(branches, env, args.path)
+	(block, tx3) = (branches.mount)(at, env, { depth: args.depth, path: args.path, before: anchor, scope: { cap: args.cap, over: args.over, enclosing: args.enclosing } }, bump(count_evals(tx2, 1), w_scopes_created, 1))
+	# Listen to the choice, this branch, and what the others would read once
+	# mounted (or the cap, when the parent knows it).
+	own = Sig.mask_or(branches.mask, block.reads)
+	reads = if (Sig.any_bit(args.cap)) args.cap else branch_reads(branches, own, at, args.depth)
+	w = { branches, anchor, depth: args.depth, path: args.path, cap: args.cap, over: args.over, enclosing: args.enclosing }
+	# The probe's `Mounted` fact, built only while a harness records.
+	mounted = if (recording(tx3)) probe_note(tx3, Mounted({ cap: args.cap, kind: branches.kind, depth: args.depth, reads: own, static: branch_reads(branches, branches.mask, branches.count, args.depth) })) else tx3
+	(branches_inst(w, at, no_orphans(), True, block), reads, acts_on(mounted, Sig.mask_or(args.over, branches.mask)))
+}
 
 ## `adopted`: orphans reparented to this site when a branch it disposed
 ## left admitted requests behind. `fresh`: the branch was built since the
 ## last event came down through this site (see [walk_stops]).
-when_inst : When(ctx), Bool, List(Orphan(ctx)), Bool, Block(ctx) -> Inst(ctx)
-when_inst = |w0, cur0, adopted0, fresh0, block0| {
+branches_inst : Branched(ctx), U64, Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
+branches_inst = |w0, cur0, adopted0, fresh0, block0| {
 	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
 	Inst(
 		|env, msg, tx| {
 			{ w, cur, adopted, fresh, block } = held
 			match msg {
 				Changed(pass) => {
-					if Sig.meets(pass, eff_mask(w.cond)) {
-						c = (w.cond.read)(env)
+					if Sig.meets(pass, w.branches.mask) {
+						c = branch_at(w.branches, env, w.path)
 						t1 = probe_note(count_evals(tx, 1), Chose({ kept: c == cur }))
 						if c == cur {
 							(b2, t2) = refresh(block, env, pass, t1)
-							(when_inst(w, cur, adopted, fresh, b2), Done, t2)
+							(branches_inst(w, cur, adopted, fresh, b2), Done, t2)
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
-							elem = if (c) (w.yes)() else (w.no)()
-							(b3, t3) = mount_block(env, elem, w.depth, w.path, 0, w.anchor, { cap: w.cap, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(when_inst(w, c, adopted.concat(orph), True, b3), Done, t3)
+							(b3, t3) = (w.branches.mount)(c, env, { depth: w.depth, path: w.path, before: w.anchor, scope: { cap: w.cap, over: w.over, enclosing: w.enclosing } }, fx_adopt(t2, w.path, orph))
+							(branches_inst(w, c, adopts(adopted, orph), True, b3), Done, t3)
 						}
 					} else {
 						(b2, t2) = refresh(block, env, pass, tx)
-						(when_inst(w, cur, adopted, fresh, b2), Done, t2)
+						(branches_inst(w, cur, adopted, fresh, b2), Done, t2)
 					}
 				}
 				Fire(path, pos, h, payload) => {
 					if walk_stops(payload, fresh) {
-						return (when_inst(w, cur, adopted, fresh, block), Pending(env, Sig.none), tx)
+						return (branches_inst(w, cur, adopted, fresh, block), Pending(env, Sig.none), tx)
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
-							(when_inst(w, cur, ad2, False, block), out, t2)
+							(ad2, out, t2) = adopt_deliver(adopted, env, res, w.path, tx)
+							(branches_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
 							match fire_target(block, path, pos) {
 								Leaf => {
 									(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-									(when_inst(w, cur, adopted, False, b2), out, t2)
+									(branches_inst(w, cur, adopted, False, b2), out, t2)
 								}
 								Kid => {
 									(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-									(when_inst(w, cur, adopted, False, b2), out, t2)
+									(branches_inst(w, cur, adopted, False, b2), out, t2)
 								}
-								Miss => (when_inst(w, cur, adopted, False, block), Pending(env, Sig.none), tx)
+								Miss => (branches_inst(w, cur, adopted, False, block), Pending(env, Sig.none), tx)
 							}
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: When, depth: w.depth, waiting: False, own: eff_mask(w.cond), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
+				Asks(hit) => {
+					reads = Sig.intersects(hit, w.branches.mask)
+					asked = count_asked(tx, reads)
+					if reads and branch_at(w.branches, env, w.path) != cur {
+						(branches_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, env, hit, asked)
+						(branches_inst(w, cur, adopted, fresh, b2), Done, t2)
+					}
+				}
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: w.branches.kind, depth: w.depth, waiting: False, own: w.branches.mask, cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
 					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_id(t2, w.anchor))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_id(t2, w.anchor))
 				}
 			}
 		},
@@ -5660,6 +7165,10 @@ block_inst = |block0| {
 						Miss => (block_inst(block), Pending(env, Sig.none), tx)
 					}
 				}
+				Asks(hit) => {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(block_inst(b2), Done, t2)
+				}
 				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Plain, depth: 0, waiting: False, own: Sig.empty, cap: Sig.empty }))))
 				Dispose(remove) => {
 					(orph, t2) = dispose_block(block, env, remove, tx)
@@ -5674,19 +7183,22 @@ block_inst = |block0| {
 ## The instance moves the store into each call's Root context and takes it back
 ## from Pending. The Changed pass rearms only written tables after refreshing
 ## readers; their last writing turn's record remains until the next write.
+## The bookkeeping never changes, so it is in a box: each turn makes this
+## instance twice, and would copy it each time.
 ## TODO compiler: through the host's box, a Boxy build copies a large store
 ## cell or a table's rows on each sparse write of it; a specialized build
 ## writes them in place (design.md, compiler limitations: the Boxy
 ## sparse-write row, Roc 0.1.0 only).
-store_inst : Tables(st), Sig.Wrote, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
-store_inst = |tables0, wrote0, block0, ingress0| {
-	held = { tables: tables0, wrote: wrote0, block: block0, ingress: ingress0 }
+store_inst : Box(Tables(st)), Sig.Cells, Block(Root(st)), RootIngress(st) -> Inst(Root(st))
+store_inst = |shelf0, cells0, block0, ingress0| {
+	held = { shelf: shelf0, cells: cells0, block: block0, ingress: ingress0 }
 	Inst(
 		|env, msg, tx| {
-			{ tables, wrote, block, ingress } = held
+			{ shelf, cells, block, ingress } = held
 			match msg {
 				Changed(pass) => {
 					(b2, t2) = refresh(block, env, pass, tx)
+					tables = Box.unbox(shelf)
 					# The settle check (`Core.settled`) also asks every table cell,
 					# drawn or not, whether its last writing turn rearmed it:
 					# O(tables), which only a harness pays.
@@ -5694,12 +7206,14 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 						Check => unrearmed(tables, Box.unbox(env.store), t2)
 						Turn(_) => t2
 					}
-					ended = if !Sig.intersects(Sig.mask_of(wrote), tables.written) {
-						env
-					} else match env {
+					(after, t4) = empty_sent(env, tables, t3)
+					wrote = Sig.of_cells(cells)
+					ended = if !Sig.reaches(wrote, tables.written) {
+						after
+					} else match after {
 						Root.({ store: boxed }) => Root.{ store: Box.box(end_tables(Box.unbox(boxed), tables, wrote)) }
 					}
-					(store_inst(tables, Sig.none, b2, ingress), Pending(ended, Sig.none), t3)
+					(store_inst(shelf, Sig.no_cells, b2, ingress), Pending(ended, Sig.none), t4)
 				}
 				Fire([], 0, 0, RootIngress(phase, record, handles)) => match ingress {
 					NoIngress => match Core.ingress_phase(NoReceiver, phase) {
@@ -5710,7 +7224,7 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 						match Core.ingress_phase(Receives(receiver.phase), phase) {
 							Ok({ phase: accepted, next }) => {
 								(updated, writes) = (receiver.run)(env, accepted, record, handles)
-								store_settle(block, tables, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
+								store_settle(block, shelf, cells, Pending(updated, writes), tx, Receive({ ..receiver, phase: next }))
 							}
 							Err(reason) => crash "contract: ${reason} at program root ingress"
 						}
@@ -5719,15 +7233,19 @@ store_inst = |tables0, wrote0, block0, ingress0| {
 				Fire(path, pos, h, payload) => match fire_target(block, path, pos) {
 					Leaf => {
 						(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-						store_settle(b2, tables, out, t2, ingress)
+						store_settle(b2, shelf, cells, out, t2, ingress)
 					}
 					Kid => {
 						(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-						store_settle(b2, tables, out, t2, ingress)
+						store_settle(b2, shelf, cells, out, t2, ingress)
 					}
-					Miss => store_settle(block, tables, Pending(env, Sig.none), tx, ingress)
+					Miss => store_settle(block, shelf, cells, Pending(env, Sig.none), tx, ingress)
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Root, depth: 0, waiting: !Sig.is_empty(wrote), own: Sig.empty, cap: Sig.empty }))))
+				Asks(hit) => {
+					(b2, t2) = ask_kids(block, env, hit, tx)
+					(store_inst(shelf, cells, b2, ingress), Pending(env, Sig.none), t2)
+				}
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(tx, AtSite({ kind: Root, depth: 0, waiting: !Sig.is_empty(Sig.of_cells(cells)), own: Sig.empty, cap: Sig.empty }))))
 				Dispose(remove) => {
 					(_, t2) = dispose_block(block, env, remove, tx)
 					(noop({}), Orphaned([]), t2)
@@ -5782,8 +7300,38 @@ expect {
 }
 
 ## The store's table cells, as the root site holds them: what it needs of
-## each, and the signature bits of all of them.
-Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask }
+## each, the signature bits of all of them, and those of the cells that take
+## part in a selection, so a store without one never looks for any. `followers`
+## are the same cells, to ask whether one has something to do. `outboxes` are the
+## positions of the outboxes.
+Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask, outboxes : List(U64), following : Sig.Mask, followers : List({ cell : U64, due : (st -> Bool) }) }
+
+index_tables : Dict(U64, Core.TableCell(st)) -> Tables(st)
+index_tables = |cells| {
+	cells,
+	written: cells.fold(Sig.empty, |bits, position, _| Sig.mask_or(bits, Sig.cell_bit(position))),
+	followers: cells.fold(
+		[],
+		|found, cell, { follow, .. }| match follow {
+			Follow({ due, .. }) => found.append({ cell, due })
+			Alone | Outbox => found
+		},
+	),
+	outboxes: cells.fold(
+		[],
+		|found, cell, { follow, .. }| match follow {
+			Outbox => found.append(cell)
+			Alone | Follow(_) => found
+		},
+	),
+	following: cells.fold(
+		Sig.empty,
+		|bits, position, { follow, .. }| match follow {
+			Follow(_) => Sig.mask_or(bits, Sig.cell_bit(position))
+			Alone | Outbox => bits
+		},
+	),
+}
 
 ## The end of a turn visits the existing exact write-set words, looking up
 ## only their set cell IDs in the immutable generated descriptor index. This
@@ -5791,7 +7339,7 @@ Tables(st) : { cells : Dict(U64, Core.TableCell(st)), written : Sig.Mask }
 ## lookup has its ordinary expected constant cost. No rows are inspected.
 end_tables : st, Tables(st), Sig.Wrote -> st
 end_tables = |st, tables, wrote| {
-	if !Sig.intersects(Sig.mask_of(wrote), tables.written) {
+	if !Sig.reaches(wrote, tables.written) {
 		st
 	} else {
 		# A word has at most 64 positions and a zero word needs no lookup. A
@@ -5809,14 +7357,164 @@ end_tables = |st, tables, wrote| {
 	}
 }
 
+no_posts : () -> Core.Posts(a)
+no_posts = || { lists: PostStack.PostStack.empty() }
+
+## Add a post to what an outbox holds.
+posted_one : Core.Posts(a), a -> Core.Posts(a)
+posted_one = |{ lists }, item| { lists: lists.push([item]) }
+
+posted_all : Core.Posts(a), List(a) -> Core.Posts(a)
+posted_all = |{ lists }, more| { lists: lists.push(more) }
+
+## An outbox whose posts are in `posts`.
+outbox_of : State(ctx, Core.Posts(a)), U64 -> Core.Outbox(ctx, a)
+outbox_of = |{ mask, writes, get, modify }, id| {
+	posts: {
+		mask,
+		writes: PostAt(
+			id,
+			match writes {
+				CellAt(_) | PostAt(_, OfCell) => OfCell
+				LayerAt(depth) | PostAt(_, OfLayer(depth)) => OfLayer(depth)
+			},
+		),
+		get,
+		modify,
+	},
+	id,
+}
+
+## Post what a handler or a reaction decided on, and nothing for no items.
+post_all : Core.Outbox(ctx, a), ctx, List(a) -> (ctx, Sig.Wrote)
+post_all = |{ posts: { writes, modify, .. }, id }, env, items| if items.is_empty() {
+	(env, Sig.none)
+} else {
+	(modify(env, |held| posted_all(held, items)), Sig.posting(Sig.written_by(writes), { outbox: id, count: items.len() }))
+}
+
+## Why a store can't start with these senders: each of its outboxes needs one.
+sender_problem : List(U64), List(Core.StoreSender(st)) -> [None, Some(Str)]
+sender_problem = |outboxes, senders| outboxes.fold(
+	None,
+	|problem, cell| if (problem != None) problem else match senders.count_if(|sender| sender.cell == cell) {
+		0 => Some("contract: the outbox in cell ${cell.to_str()} of the store has no sender, so nothing would send its posts. Add one to the list of Store.sending.")
+		1 => None
+		_ => Some("contract: the outbox in cell ${cell.to_str()} of the store has more than one sender. Leave one in the list of Store.sending.")
+	},
+)
+
+## Clear the cells at these positions.
+clear_cells : st, Tables(st), List(U64) -> st
+clear_cells = |st, tables, cells| {
+	var $st = st
+	var $at = 0
+	while $at < cells.len() {
+		$st = match tables.cells.get(cells.get($at) ?? crash "internal: Core.clear_cells: position") {
+			Ok({ clear, .. }) => clear($st)
+			Err(_) => crash "internal: Core.clear_cells: a cell the root doesn't hold"
+		}
+		$at = $at + 1
+	}
+	$st
+}
+
+## Empty the outboxes that this turn sent. A site can't, because a refresh reads
+## the store and doesn't write it. Costs nothing in a turn that sent none.
+empty_sent : Root(st), Tables(st), Tx -> (Root(st), Tx)
+empty_sent = |env, tables, tx| if !FxCore.has_posts(tx.fx.life.used.posts) {
+	(env, tx)
+} else match env {
+	Root.({ store: boxed }) => {
+		(sent, t1) = life_step(tx, FxCore.take_sent)
+		(Root.{ store: Box.box(clear_cells(Box.unbox(boxed), tables, sent)) }, t1)
+	}
+}
+
+## Once the writes of an event are in place, let the cells it wrote that take
+## part in a selection follow, and name the selections that changed too, so
+## their readers refresh in the same pass. Costs what `end_tables` does.
+follow_tables : st, Tables(st), Sig.Wrote -> { st : st, wrote : Sig.Wrote }
+follow_tables = |st, tables, wrote|
+	if !Sig.reaches(wrote, tables.following) {
+		{ st, wrote }
+	} else {
+		Sig.fold_cells(
+			wrote,
+			{ st, wrote },
+			|{ st: state, wrote: so_far }, cell| match tables.cells.get(cell) {
+				Ok({ follow: Follow({ step, .. }), .. }) => {
+					{ st: after, wrote: too } = step(state)
+					{ st: after, wrote: Sig.union(so_far, too) }
+				}
+				_ => { st: state, wrote: so_far }
+			},
+		)
+	}
+
+## Whether a selection has something to follow or to answer. A step answers a
+## record, which a build that is not specialized allocates, and this doesn't.
+any_due : st, Tables(st), Sig.Wrote -> Bool
+any_due = |st, tables, wrote| {
+	var $at = 0
+	while $at < tables.followers.len() {
+		match tables.followers.get($at) {
+			Ok({ cell, due }) if Sig.has_cell(wrote, cell) and due(st) => {
+				return True
+			}
+			_ => {}
+		}
+		$at = $at + 1
+	}
+	False
+}
+
 ## After an event, return its root environment intact to the instance and
 ## keep only the write set for end-of-turn table rearming. The turn moves that
 ## store into its one Changed pass before any later input can write again.
-store_settle : Block(Root(st)), Tables(st), Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
-store_settle = |block, tables, out, tx, ingress| match out {
-	Pending(env, writes) => (store_inst(tables, writes, block, ingress), Pending(env, writes), tx)
+store_settle : Block(Root(st)), Box(Tables(st)), Sig.Cells, Out(Root(st)), Tx, RootIngress(st) -> (Inst(Root(st)), Out(Root(st)), Tx)
+store_settle = |block, shelf, before, out, tx, ingress| match out {
+	# Answers that share a turn end their tables together.
+	Pending(env, named) => {
+		tables = Box.unbox(shelf)
+		open = answers_of(tx).open
+		due = Sig.reaches(named, tables.following) and (
+			match env {
+				Root.({ store }) => any_due(Box.unbox(store), tables, named)
+			}
+		)
+		if !due {
+			(store_inst(shelf, Sig.only_cells(if (open) Sig.union(Sig.of_cells(before), named) else named), block, ingress), Pending(env, named), tx)
+		} else match env {
+			Root.({ store: boxed }) => {
+				{ st, wrote } = follow_tables(Box.unbox(boxed), tables, named)
+				(store_inst(shelf, Sig.only_cells(if (open) Sig.union(Sig.of_cells(before), wrote) else wrote), block, ingress), Pending(Root.{ store: Box.box(st) }, wrote), tx)
+			}
+		}
+	}
 	_ => crash "internal: fire must hand the environment back"
 }
+
+## A handler of values that nothing else holds, such as a list of dropped files or the
+## keys that a menu is for, which holds each one while the app's function runs
+## (`kept_until`).
+holding : Core.HandlerOf(ctx, p) -> Core.HandlerOf(ctx, p)
+holding = |{ run }| {
+	run: |env, payload| {
+		holder = [payload]
+		kept_until(holder, run(env, payload))
+	},
+}
+
+## What an app's function made of a value that has just arrived, and which `holder`
+## held until then. Nothing else holds such a value, so a function that uses it twice
+## would get a wrong result. The holder is a list, because its length is asked for
+## here, after the function. Nothing is captured, so the environment, which the function
+## writes, keeps its only holder.
+## TODO compiler: give the value away once this is fixed (design.md, compiler
+## limitations: "a call that gets one value twice").
+kept_until : List(a), b -> b
+kept_until = |holder, made| if (holder.is_empty()) crash "internal: Core.kept_until: the list that holds the value is empty" else made
 
 ## The halves of a pair of store cells, for the generated lenses.
 pair_first : (a, b) -> a
@@ -5825,63 +7523,44 @@ pair_first = |(a, _)| a
 pair_second : (a, b) -> b
 pair_second = |(_, b)| b
 
-## Who decided a list of writes: the handler or the reaction of the site at
-## a path, or a test through `Store.after`. The contract error of a
-## replaced write names it.
-HandlerAt : [Site(List(U32)), ProgramIngress]
-
-Decider : [Handler(HandlerAt), Reaction(List(U32)), After]
-
 ## Apply a decision's writes to the store the context reaches (through
 ## `store_over`, its [StoreReach]'s `over`), in order, and report the cells
 ## they name: the set an event wrote is what its handler did, known only
 ## now. An empty list touches nothing and reports nothing, so no reader is
 ## woken.
-store_writes : (ctx, (st -> st) -> ctx), ctx, List(Core.Write(st)), Decider -> (ctx, Sig.Wrote)
-store_writes = |store_over, env, writes, by| {
+store_writes : (ctx, (st -> st) -> ctx), ctx, List(Core.Write(st)) -> (ctx, Sig.Wrote)
+store_writes = |store_over, env, writes| {
 	if writes.is_empty() {
 		(env, Sig.none)
 	} else {
-		cells = writes_cells(writes, by)
+		cells = writes_cells(writes)
 		(store_over(env, |st| writes.fold(st, |acc, w| (w.apply)(acc))), cells)
 	}
 }
 
-## The cells a decision's writes name. A write that replaces a cell an
-## earlier write of the same list wrote would discard that write, which no
-## decision means: it is a contract error naming who decided, the cell's
-## position in the store and the two writes. The one exception is the
-## write it refines: a reset of a group, then a write of one of the
-## group's cells ("start again, but with this"). A change after another
-## write of its cell is applied to that write's result.
-writes_cells : List(Core.Write(st)), Decider -> Sig.Wrote
-writes_cells = |writes, by| {
+## The cells a decision's writes name, and what they post. A cell that several
+## writes name was written once as far as its readers can tell.
+writes_cells : List(Core.Write(st)) -> Sig.Wrote
+writes_cells = |writes| {
 	var $cells = Sig.none
-	var $i = 0.U64
+	# `Sig.union` would copy the posts so far for each one more.
+	var $posts = []
 	for w in writes {
-		if w.kind == Replace {
-			var $j = 0.U64
-			while $j < $i {
-				earlier = writes.get($j) ?? crash "internal: a write before this one"
-				meets = earlier.first < w.first + w.count and w.first < earlier.first + earlier.count
-				refines = earlier.kind == Replace and earlier.count > w.count and earlier.first <= w.first and w.first + w.count <= earlier.first + earlier.count
-				if meets and !refines {
-					at = if (earlier.first > w.first) earlier.first else w.first
-					who = match by {
-						Handler(ProgramIngress) => "the decision at program root ingress"
-						Handler(Site(site)) => "the decision of the handler at site ${show_path(site)}"
-						Reaction(site) => "the decision of the reaction at site ${show_path(site)}"
-						After => "the writes given to Store.after"
-					}
-					crash "contract: ${who} wrote cell ${at.to_str()} of the store and then replaced it (write ${($i + 1).to_str()} of the list replaces what write ${($j + 1).to_str()} wrote), which would discard the earlier write; write the cell once, or make the later write an update of what the earlier one left"
+		$cells = Sig.union($cells, Sig.cells_span(w.first, w.count))
+		if w.kind == Post {
+			match $posts.last() {
+				Ok({ outbox, count }) if outbox == w.first => {
+					at = $posts.len() - 1
+					$posts = $posts.set(at, { outbox, count: count + 1 }) ?? crash "internal: Core.writes_cells: last post"
 				}
-				$j = $j + 1
+				_ => {
+					$posts = $posts.append({ outbox: w.first, count: 1 })
+				}
 			}
 		}
-		$cells = Sig.union($cells, Sig.cells_span(w.first, w.count))
-		$i = $i + 1
 	}
-	$cells
+	posts = $posts
+	{ ..$cells, posts }
 }
 
 ## ------------------------------------------------------------------
@@ -6037,14 +7716,18 @@ index_remove = |{ hs, vals, count, bits, by_slot }, slot| {
 ## `ctl`: the work counter a property hole's updates also count in
 ## (`w_set_value`, `w_set_checked`), or 0; for a reference, its index
 ## among reference holes, after the nested-site ids in the row's bindings.
-RHole(ctx) : { is_observation : Bool, evaluated : Bool, kind : U8, mask : Sig.Mask, smask : Sig.Mask, selector : Selector(ctx), read : (ctx -> [Absent, Present(Str)]), col : U64, live : Bool, ctl : U64, value_control : Bool, property : U8 }
+RHole(ctx) : { is_observation : Bool, evaluated : Bool, kind : U8, mask : Sig.Mask, smask : Sig.Mask, selector : Selector(ctx), part : [Whole, Part(U8)], read : (ctx -> Reading), col : U64, live : Bool, ctl : U64, value_control : Bool, property : U8 }
 
 Plan(ctx) : {
 	tree : List(U8),
 	htab : List(U8),
 	holes : List(RHole(ctx)),
 	handlers : List(RoutedHandler(ctx)),
-	mounts : List(Mount(ctx)),
+	mounts : List(Nested(ctx)),
+
+	## How many branches the choices among `mounts` have, each with an entry
+	## in [Cols]' `made`.
+	branches : U64,
 	ncols : U64,
 	kreads : Sig.Mask,
 	adoption_problem : Str,
@@ -6052,7 +7735,7 @@ Plan(ctx) : {
 }
 
 plan_empty : {} -> Plan(ctx)
-plan_empty = |_| { tree: [], htab: [], holes: [], handlers: [], mounts: [], ncols: 0, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }
+plan_empty = |_| { tree: [], htab: [], holes: [], handlers: [], mounts: [], branches: 0, ncols: 0, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }
 
 put_path : List(U8), U8, List({ container : U8, index : U8 }) -> List(U8)
 put_path = |buf, kind, path| path.fold(buf.append(kind).append(narrow(path.len(), "nesting depth of a hole")), |out, step| out.append(step.container).append(step.index))
@@ -6062,8 +7745,8 @@ put_path = |buf, kind, path| path.fold(buf.append(kind).append(narrow(path.len()
 narrow : U64, Str -> U8
 narrow = |n, what| if (n > 255) crash "resource_limit: a row template's ${what} is ${n.to_str()}; the template encoding allows at most 255" else n.to_u8_wrap()
 
-val_hole : Plan(ctx), { kind : U8, value : Signal(ctx, [Absent, Present(Str)]), extra : List(U8), counter : U64, evaluated : Bool } -> Plan(ctx)
-val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, extra, counter, evaluated }| {
+val_hole : Plan(ctx), { kind : U8, value : Signal(ctx, Reading), part : [Whole, Part(U8)], extra : List(U8), counter : U64, evaluated : Bool } -> Plan(ctx)
+val_hole = |{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, part, extra, counter, evaluated }| {
 	{ mask, read, sel } = v
 	(smask, selector) = match sel {
 		NoSel => (Sig.empty, no_selector({}))
@@ -6071,8 +7754,8 @@ val_hole = |{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_probl
 	}
 	property = if (kind == 6) extra.last() ?? crash "internal: property row has an index" else 0
 	live = Sig.any_bit(Sig.mask_or(mask, smask)) or property == 6 or property == 7
-	hole = { is_observation: False, evaluated, kind, mask, smask, selector, read, col: if (live) ncols else 0, live, ctl: if (kind == 5) holes.keep_if(|prior| prior.kind == 5).len() else counter, value_control: kind == 5 and counter == 1, property }
-	{ tree, htab: htab.concat(extra), holes: holes.append(hole), handlers, mounts, ncols: if (live) ncols + 1 else ncols, kreads, adoption_problem, initial_problem }
+	hole = { is_observation: False, evaluated, kind, mask, smask, selector, part, read, col: if (live) ncols else 0, live, ctl: if (kind == 5) holes.keep_if(|prior| prior.kind == 5).len() else counter, value_control: kind == 5 and counter == 1, property }
+	{ tree, htab: htab.concat(extra), holes: holes.append(hole), handlers, mounts, branches, ncols: if (live) ncols + 1 else ncols, kreads, adoption_problem, initial_problem }
 }
 
 compile_elem : Plan(ctx), Elem(ctx), List({ container : U8, index : U8 }), U64, List(U32), Str, Enclosing -> Plan(ctx)
@@ -6081,8 +7764,10 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 		Element(authored, attrs, kids) => {
 			tag = resolve_element(authored.name, enclosing)
 			container = checked_container(tag, authored.container)
-			children_context = child_enclosing(enclosing, { name: tag, site, placement: placed, describe: || element_place(elem, path.map(|step| step.index.to_u64())) })
-			check_element_attrs(attrs, tag, placed, site, || element_place(elem, path.map(|step| step.index.to_u64())))
+			children_context = match checked_row_element(enclosing, tag, attrs) {
+				Ok(context) => context
+				Err(refusal) => refuse_element(refusal, "${placed} at site ${show_path(site)}${element_place(elem, path.map(|step| step.index.to_u64()))}")
+			}
 			value_control = declares_value(attrs)
 			var $nstatic = 0.U64
 			for a0 in attrs {
@@ -6103,7 +7788,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 					initial_attribute_problem(tag, attrs)
 				} else plan.initial_problem,
 			}
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = $p
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = $p
 			var $tree = put_element_name(tree.append(1), tag).append(container).append(narrow(nstatic, "static attributes on one element"))
 			var $htab = htab
 			var $holes = holes
@@ -6111,36 +7796,54 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			var $ncols = ncols
 			for a in attrs {
 				match a {
-					KeyOn(_, _, _) | ShownOn(_, _, _, _) => crash "internal: paired declaration was not lowered by element"
+					KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => crash "internal: a joined declaration was not taken apart by element"
 					Static(name, value) => {
 						$tree = put_str(put_attribute_name($tree, resolve_attribute(name, tag)), value)
 					}
-					Dyn(name, v) => {
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
+					Dyn(name, held) => {
+						v = Box.unbox(held)
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Whole, extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
+						$htab = $htab.concat(r.htab)
+						$holes = r.holes
+						$ncols = r.ncols
+					}
+					Part(name, { nth, all }) => {
+						v = Box.unbox(all)
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 2, value: v, part: Part(narrow(nth, "attributes of one reading")), extra: put_attribute_name(put_path([], 2, path), resolve_attribute(name, tag)), counter: 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
 					Property(index, encoded) => {
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: Core.const(Present(encoded)), extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: False })
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: Core.const(Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: False })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
-					PropertyV(index, value) => {
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: value.map(|encoded| Present(encoded)), extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: True })
+					PropertyV(index, held) => {
+						value = Box.unbox(held)
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 6, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 6, path).append(index), counter: property_row(index).counter, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
 					}
 					On(ev, handler) => {
 						bound = bind_row_echo(handler, $holes)
+						match bound.echo {
+							NoEcho => {}
+							Echo(_) | Edit(_) => {
+								(kept, width) = keep_echo_column($holes, $ncols)
+								$holes = kept
+								$ncols = width
+							}
+						}
 						$htab = put_u32(put_str(put_path($htab, 3, path).append(narrow($handlers.len(), "event handler count")), ev.event).append(ev.kind), ev.policies)
-						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
+						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), part: Whole, read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
 						$handlers = $handlers.append(bound)
 					}
-					Ref(value) => {
-						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 5, value: value.map(|encoded| Present(encoded)), extra: put_path([], 5, path), counter: if (value_control) 1 else 0, evaluated: True })
+					Ref(held) => {
+						value = Box.unbox(held)
+						r = val_hole({ tree: [], htab: [], holes: $holes, handlers: [], mounts: [], branches: 0, ncols: $ncols, kreads: Sig.empty, adoption_problem: "", initial_problem: "" }, { kind: 5, value: value.map(|encoded| Present(encoded)), part: Whole, extra: put_path([], 5, path), counter: if (value_control) 1 else 0, evaluated: True })
 						$htab = $htab.concat(r.htab)
 						$holes = r.holes
 						$ncols = r.ncols
@@ -6148,7 +7851,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 				}
 			}
 			$tree = $tree.append(narrow(kids.len(), "children of one element"))
-			$p = { tree: $tree, htab: $htab, holes: $holes, handlers: $handlers, mounts, ncols: $ncols, kreads, adoption_problem, initial_problem }
+			$p = { tree: $tree, htab: $htab, holes: $holes, handlers: $handlers, mounts, branches, ncols: $ncols, kreads, adoption_problem, initial_problem }
 			var $i = 0.U8
 			for kid in kids {
 				$p = compile_elem($p, kid, path.append({ container, index: $i }), depth, site, placed, children_context)
@@ -6160,6 +7863,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 			check_parent(allowed, enclosing, site)
 			compile_elem(plan, child, path, depth, site, placed, enclosing)
 		}
+		Reporting(_, child) => compile_elem(plan, child, path, depth, site, placed, enclosing)
 		Comment(value) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (comment)" })
 			{ ..plan, tree: put_str(plan.tree.append(3), value) }
@@ -6167,25 +7871,33 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 		Fragment(_) => crash "internal: a fragment is only a dynamic branch, never a row template node"
 		Text(s) => {
 			check_construction_text(enclosing.construction, { value: s, site, placement: placed })
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
-			{ tree: put_str(tree.append(2), s), htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree: put_str(tree.append(2), s), htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem }
 		}
 		TextV(v) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: placed })
 			check_text_hole(enclosing.construction, { varies: Sig.any_bit(eff_mask(v)), site, placement: placed })
 			checked = checked_text_read(v.read, { context: enclosing.construction, site, placement: placed })
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
 			t2 = put_str(tree.append(2), "")
-			val_hole({ tree: t2, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem }, { kind: 1, value: { ..v.map(|encoded| Present(encoded)), read: |context| Present(checked(context)) }, extra: put_path([], 1, path), counter: 0, evaluated: True })
+			val_hole({ tree: t2, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem }, { kind: 1, value: { ..v.map(|encoded| Present(encoded)), read: |context| Present(checked(context)) }, part: Whole, extra: put_path([], 1, path), counter: 0, evaluated: True })
 		}
 		Site(m, rf) => {
 			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (nested site anchor)" })
-			{ tree, htab, holes, handlers, mounts, ncols, kreads, adoption_problem, initial_problem } = plan
-			hole = { is_observation: False, evaluated: False, kind: 4, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), read: |_| Absent, col: mounts.len(), live: False, ctl: 0, value_control: False, property: 0 }
-			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(hole), handlers, mounts: mounts.append(mount_in_context(m, enclosing)), ncols, kreads: Sig.mask_or(kreads, rf(depth)), adoption_problem, initial_problem }
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(bind_hole(mounts.len())), handlers, mounts: mounts.append(Whole(mount_in_context(m, enclosing))), branches, ncols, kreads: Sig.mask_or(kreads, rf(depth)), adoption_problem, initial_problem }
+		}
+		Branching(choice) => {
+			check_construction_text(enclosing.construction, { value: "", site, placement: "${placed} (nested site anchor)" })
+			{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem } = plan
+			{ tree: put_str(tree.append(2), ""), htab: put_path(htab, 4, path), holes: holes.append(bind_hole(mounts.len())), handlers, mounts: mounts.append(Choice({ branches: Box.box(choice), enclosing, first: branches })), branches: branches + choice.count, ncols, kreads: Sig.mask_or(kreads, branch_reads(choice, choice.mask, choice.count, depth)), adoption_problem, initial_problem }
 		}
 	}
 }
+
+## The placeholder of the nested site at `at` among a template's `mounts`.
+bind_hole : U64 -> RHole(ctx)
+bind_hole = |at| { is_observation: False, evaluated: False, kind: 4, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), part: Whole, read: |_| Absent, col: at, live: False, ctl: 0, value_control: False, property: 0 }
 
 ## Compile an `each` row template for the each site at `site`.
 compile : Elem(ctx), U64, List(U32), Str, Enclosing -> Plan(ctx)
@@ -6204,6 +7916,541 @@ template_bytes : Plan(ctx) -> List(U8)
 template_bytes = |plan| plan.tree.append(narrow(plan.holes.len(), "hole count")).concat(plan.htab)
 
 ## ------------------------------------------------------------------
+## The branches in a row (design.md, "A branch in a row"). A branch of a
+## `when` or `switch` in a row's template has a template of its own, so that
+## a row fills it in with one INST where it would describe and mount it.
+
+## What stands at a nested site of a template. `first` is where the templates
+## of a choice's branches begin among those of its rows ([Cols]' `made`).
+Nested(ctx) := [Whole(Mount(ctx)), Choice({ branches : Box(Branches(ctx)), enclosing : Enclosing, first : U64 })]
+
+## The template of one branch. A branch that no row has shown is `Unmade`,
+## and `Outside` is one that no template can hold ([template_holes]), which
+## each row mounts as a page does.
+Made(r) := [Unmade, Outside, Made({ id : U32, plan : Plan(r), readers : Readers })]
+
+## The nested site of one row. `Gone` stands in its place while it is out.
+Kid(r) := [Gone, Plain(Inst(r)), Branch(ShownBranch(r))]
+
+## The branch a choice shows in one row. `adopted` and `fresh` are as for a
+## site of branches on a page ([branches_inst]).
+ShownBranch(r) : {
+	choice : { branches : Box(Branches(r)), enclosing : Enclosing, first : U64 },
+	at : U64,
+	adopted : Adopted(r),
+	fresh : Bool,
+	body : [Mounted(Block(r)), Filled(FilledBranch(r))],
+}
+
+## A branch filled in from its template: its element, the ids its template
+## binds (its nested sites' and then its references'), what each hole that can
+## change last showed, by column, and its own nested sites.
+FilledBranch(r) : { node : U32, binds : List(U32), lasts : List([Absent, Present(Str)]), kids : List(Kid(r)) }
+
+## What every site nested in the rows of one site mounts with.
+RowScope : { depth : U64, cap : Sig.Mask, over : Sig.Mask }
+
+## Where a nested site is: below `above`, in a row's slot or directly, and the
+## text node it stands before. Its path is made only when something needs it.
+Place : { above : List(U32), slot : [NoSlot, Slot(U32)], child : U32, anchor : U32 }
+
+path_of : Place -> List(U32)
+path_of = |{ above, slot, child, .. }| match slot {
+	Slot(row) => above.concat([row, child])
+	NoSlot => above.append(child)
+}
+
+## A nested site can read any layer below the row, which no row above it knows.
+## The cells that it reads are in `kreads`: named as every cell, a write of any of
+## them would take the turn into every row.
+row_scope : EachCfg(r, find) -> RowScope
+row_scope = |cfg| { depth: cfg.depth, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.all_layer_bits, Sig.upto(cfg.depth))), over: cfg.over }
+
+## The holes a template of `elem` would have, or why it can have none. A
+## template counts in single bytes, where a page has no such limit. It also
+## has no place for a control that reports what a person did to it, for what a
+## view reports on its parent, or for a dialog that is shown, whose order the
+## row keeps.
+template_holes : Elem(ctx), U64 -> Try(U64, [NoTemplate])
+template_holes = |elem, above| match elem {
+	Element(_, attrs, kids) => {
+		if kids.len() > 255 or attrs.len() > 255 or above >= 255 {
+			return Err(NoTemplate)
+		}
+		var $holes = 0.U64
+		for attr in attrs {
+			match attr {
+				Static(_, _) => {}
+				On(event, handler) => {
+					paired = match handler.echo {
+						NoEcho => False
+						_ => True
+					}
+					if paired or event.kind == 7 or event.kind == 8 or event.policies.bitwise_and(16) != 0 {
+						return Err(NoTemplate)
+					}
+					$holes = $holes + 1
+				}
+				Property(index, _) | PropertyV(index, _) => {
+					if index == 6 or index == 7 {
+						return Err(NoTemplate)
+					}
+					$holes = $holes + 1
+				}
+				Dyn(_, _) | Part(_, _) | Ref(_) => {
+					$holes = $holes + 1
+				}
+				KeyOn(_) | ShownOn(_) | EditedOn(_) | Several(_) => return Err(NoTemplate)
+			}
+		}
+		for kid in kids {
+			$holes = $holes + template_holes(kid, above + 1)?
+		}
+		if ($holes > 255) Err(NoTemplate) else Ok($holes)
+	}
+	Placed(_, child) => template_holes(child, above)
+	Text(_) => Ok(0)
+	TextV(_) => Ok(1)
+	Comment(_) | Site(_, _) | Branching(_) if above == 0 => Err(NoTemplate)
+	Comment(_) => Ok(0)
+	Site(_, _) | Branching(_) => Ok(1)
+	Reporting(_, _) | Fragment(_) => Err(NoTemplate)
+}
+
+## Make the template of the branch at `at` of a choice, and send it.
+make_branch : ShownChoice(r), U64, List(Made(r)), RowScope, Place, Tx -> (Made(r), List(Made(r)), Tx)
+make_branch = |choice, at, made, scope, place, tx| {
+	index = choice.first + at
+	site = path_of(place)
+	plan = match (Box.unbox(choice.branches).tell)(About(at, TemplateIn({ branches: made.len(), depth: scope.depth, site, enclosing: choice.enclosing }))) {
+		Template(Ok(made_now)) => made_now
+		Template(Err(NoTemplate)) => return (Outside, made.set(index, Outside) ?? crash "internal: Core.make_branch: branch", tx)
+		_ => crash "internal: Core.make_branch: answer"
+	}
+	if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
+		crash "contract: ${plan.initial_problem} at site ${show_path(site)}"
+	}
+	if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
+		crash "contract: ${plan.adoption_problem} at site ${show_path(site)}"
+	}
+	# No route goes through the id's path: a branch's element has its own.
+	(id, tx1) = alloc_site(tx, [])
+	bytes = template_bytes(plan)
+	tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, id), bytes.len().to_u32_wrap()).concat(bytes))
+	entry = Made({ id, plan, readers: template_readers(plan.holes, scope.depth) })
+	grown = made.concat(List.repeat(Unmade, plan.branches - made.len()))
+	(entry, grown.set(index, entry) ?? crash "internal: Core.make_branch: branch", tx2)
+}
+
+ShownChoice(r) : { branches : Box(Branches(r)), enclosing : Enclosing, first : U64 }
+
+## Release the ids of the templates with the site whose rows used them.
+free_made : List(Made(r)), Tx -> Tx
+free_made = |made, tx| made.fold(
+	tx,
+	|acc, entry| match entry {
+		Made({ id, .. }) => free_site(acc, id)
+		_ => acc
+	},
+)
+
+## Mount one nested site of a row, or of a branch in one, before its anchor.
+place_nested : Nested(r), List(Made(r)), r, RowScope, Place, Tx -> (Kid(r), Sig.Mask, List(Made(r)), Tx)
+place_nested = |nested, made, env, scope, place, tx| match nested {
+	Whole(Mount(mount)) => {
+		(inst, reads, tx1) = mount(env, { depth: scope.depth, path: path_of(place), parent: 0, reports_to: 0, before: place.anchor, sole: False, cap: scope.cap, over: scope.over, enclosing: root_enclosing }, tx)
+		(Plain(inst), reads, made, tx1)
+	}
+	Choice(choice) => {
+		branches = Box.unbox(choice.branches)
+		at = branch_in_row(branches, env, place)
+		(body, made2, tx1) = show_branch(choice, at, made, env, scope, place, bump(count_evals(tx, 1), w_scopes_created, 1))
+		(Branch({ choice, at, adopted: no_orphans(), fresh: True, body }), scope.cap, made2, acts_on(tx1, Sig.mask_or(scope.over, branches.mask)))
+	}
+}
+
+branch_in_row : Branches(r), r, Place -> U64
+branch_in_row = |branches, env, place| match (branches.tell)(Which(env)) {
+	At(Ok(at)) => at
+	_ => branch_at(branches, env, path_of(place))
+}
+
+show_branch : ShownChoice(r), U64, List(Made(r)), r, RowScope, Place, Tx -> ([Mounted(Block(r)), Filled(FilledBranch(r))], List(Made(r)), Tx)
+show_branch = |choice, at, made, env, scope, place, tx| {
+	(entry, made1, tx1) = match made.get(choice.first + at) ?? crash "internal: Core.show_branch: branch" {
+		Unmade => make_branch(choice, at, made, scope, place, tx)
+		known => (known, made, tx)
+	}
+	match entry {
+		Made(_) => {
+			(filled, made2, tx2) = fill_branch(choice.first + at, made1, env, scope, place, tx1)
+			(Filled(filled), made2, tx2)
+		}
+		_ => {
+			(block, tx2) = (Box.unbox(choice.branches).mount)(at, env, { depth: scope.depth, path: path_of(place), before: place.anchor, scope: { cap: scope.cap, over: scope.over, enclosing: choice.enclosing } }, tx1)
+			(Mounted(block), made1, tx2)
+		}
+	}
+}
+
+## Fill in one branch from its template, the one at `index`: emit INST before
+## the anchor, and mount its nested sites. `place_row` does the same for a row.
+fill_branch : U64, List(Made(r)), r, RowScope, Place, Tx -> (FilledBranch(r), List(Made(r)), Tx)
+fill_branch = |index, made, env, scope, place, tx| {
+	{ id, plan, .. } = made_at(made, index)
+	(node, tx0) = alloc_id(tx)
+	path = if (plan.handlers.is_empty() and plan.mounts.is_empty() and !plan.holes.any(|hole| hole.kind == 5)) [] else path_of(place)
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = if (plan.handlers.is_empty()) tx0 else set_route(tx0, node, path, 0)
+	var $c = put_u32(put_u32(put_u32(put_u32(cmds.append(1), node), 0), place.anchor), id)
+	var $t = { cmds: [], next, free, routes, work, paths, site_free, observations, fx, probe }
+	var $lasts = if (plan.ncols == 0) [] else List.with_capacity(plan.ncols)
+	var $binds = []
+	var $evals = 0.U64
+	# What the reading of the parts at hand gave.
+	var $values = []
+	var $at = 0.U64
+	while $at < plan.holes.len() {
+		hole = plan.holes.get($at) ?? crash "internal: Core.fill_branch: hole"
+		if hole.kind == 4 {
+			(bid, t1) = alloc_id($t)
+			$t = t1
+			$c = put_u32($c, bid)
+			$binds = $binds.append(bid)
+		} else if hole.kind != 3 {
+			worked = match hole.part {
+				Whole => hole.evaluated
+				Part(nth) => nth == 0
+			}
+			v = match hole.part {
+				Whole => one_value((hole.read)(env))
+				Part(nth) => {
+					if worked {
+						$values = every_value((hole.read)(env))
+					}
+					part_value($values, nth.to_u64())
+				}
+			}
+			$evals = $evals + if (worked) 1 else 0
+			$c = if hole.kind == 5 {
+				(bid, t1) = alloc_id($t)
+				$t = with_fx(t1, |fx1| add_ref(fx1, { name: observed_text(v), node: bid, path: path.append($at.to_u32_wrap()), value_control: hole.value_control }))
+				$binds = $binds.append(bid)
+				put_u32($c, bid)
+			} else if hole.kind == 2 {
+				put_presence($c, v)
+			} else {
+				$t = bump($t, hole.ctl, if (hole.ctl == 0) 0 else 1)
+				put_str($c, observed_text(v))
+			}
+			if hole.live {
+				$lasts = $lasts.append(v)
+			}
+		}
+		$at = $at + 1
+	}
+	var $made = made
+	var $kids = if (plan.mounts.is_empty()) [] else List.with_capacity(plan.mounts.len())
+	var $tx = bump(count_evals({ ..$t, cmds: $c }, $evals), w_branches_filled, 1)
+	(sites, _) = bound_ids(plan, $binds)
+	var $j = 0.U64
+	while $j < plan.mounts.len() {
+		nested = plan.mounts.get($j) ?? crash "internal: Core.fill_branch: site"
+		(kid, _, made1, t1) = place_nested(nested, $made, env, scope, { above: path, slot: NoSlot, child: $j.to_u32_wrap(), anchor: sites.get($j) ?? crash "internal: Core.fill_branch: bind" }, $tx)
+		$kids = $kids.append(kid)
+		$made = made1
+		$tx = t1
+		$j = $j + 1
+	}
+	({ node, binds: $binds, lasts: $lasts, kids: $kids }, $made, $tx)
+}
+
+## Bring one nested site of a row up to date.
+change_kid : Kid(r), List(Made(r)), r, Sig.Pass, RowScope, Place, Tx -> (Kid(r), List(Made(r)), Tx)
+change_kid = |kid, made, env, pass, scope, place, tx| match kid {
+	Gone => crash "internal: Core.change_kid: site"
+	Plain(inst) => {
+		(next, _, tx1) = call(inst, env, Changed(pass), tx)
+		(Plain(next), made, tx1)
+	}
+	Branch({ choice, at, adopted, fresh, body }) => {
+		branches = Box.unbox(choice.branches)
+		if Sig.meets(pass, branches.mask) {
+			now = branch_in_row(branches, env, place)
+			tx1 = probe_note(count_evals(tx, 1), Chose({ kept: now == at }))
+			if now == at {
+				(body2, made2, tx2) = refresh_branch(body, choice.first + at, made, env, pass, scope, place, tx1)
+				(Branch({ choice, at, adopted, fresh, body: body2 }), made2, tx2)
+			} else {
+				(left, tx2) = dispose_branch(body, env, True, bump(bump(tx1, w_scopes_disposed, 1), w_scopes_created, 1))
+				kept = if (left.is_empty()) tx2 else fx_adopt(tx2, path_of(place), left)
+				(body2, made2, tx3) = show_branch(choice, now, made, env, scope, place, kept)
+				(Branch({ choice, at: now, adopted: if (left.is_empty()) adopted else adopts(adopted, left), fresh: True, body: body2 }), made2, tx3)
+			}
+		} else {
+			(body2, made2, tx2) = refresh_branch(body, choice.first + at, made, env, pass, scope, place, tx)
+			(Branch({ choice, at, adopted, fresh, body: body2 }), made2, tx2)
+		}
+	}
+}
+
+## Evaluate the holes of a branch that read what changed, then its nested
+## sites. `settle` does the same for a row's own holes.
+refresh_branch : [Mounted(Block(r)), Filled(FilledBranch(r))], U64, List(Made(r)), r, Sig.Pass, RowScope, Place, Tx -> ([Mounted(Block(r)), Filled(FilledBranch(r))], List(Made(r)), Tx)
+refresh_branch = |body, index, made, env, pass, scope, place, tx| match body {
+	Mounted(block) => {
+		(next, tx1) = refresh(block, env, pass, tx)
+		(Mounted(next), made, tx1)
+	}
+	Filled({ node, binds, lasts, kids }) => {
+		{ plan, readers, .. } = made_at(made, index)
+		(all, mask) = match pass {
+			Turn(m) => (Bool.False, m)
+			Check => (Bool.True, Sig.every)
+		}
+		{ selection, steps } = if (all) { selection: Everybody, steps: 0 } else Readers.select(readers, mask)
+		var $lasts = lasts
+		var $tx = tx
+		var $tested = steps
+		var $evals = 0.U64
+		# As in `settle`: what the reading of several attributes gave.
+		var $values = []
+		var $values_of = Readers.beyond
+		var $here = Readers.first(selection, Readers.beyond)
+		while $here.at < plan.holes.len() {
+			at = $here.at
+			hole = plan.holes.get(at) ?? crash "internal: Core.refresh_branch: hole"
+			if hole.live and (all or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), mask)) {
+				again = match hole.part {
+					Whole => Bool.True
+					Part(nth) => $values_of != at - nth.to_u64()
+				}
+				v = match hole.part {
+					Whole => one_value((hole.read)(env))
+					Part(nth) => {
+						if again {
+							$values = every_value((hole.read)(env))
+							$values_of = at - nth.to_u64()
+						}
+						part_value($values, nth.to_u64())
+					}
+				}
+				old = $lasts.get(hole.col) ?? crash "internal: Core.refresh_branch: last"
+				$evals = $evals + if (again) 1 else 0
+				$tx = probe_note($tx, Evaluated({ node, hole: at, carried: mask, kept: v == old }))
+				if v != old {
+					$tx = if hole.kind == 5 {
+						(_, refs) = bound_ids(plan, binds)
+						id = refs.get(hole.ctl) ?? crash "internal: Core.refresh_branch: reference"
+						path = path_of(place).append(at.to_u32_wrap())
+						with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path }), { name: observed_text(v), node: id, path, value_control: hole.value_control }))
+					} else {
+						op = if (hole.kind == 1) 2 else if (hole.kind == 6) 22 else 3
+						emit_op(bump($tx, hole.ctl, if (hole.ctl == 0) 0 else 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(at.to_u8_wrap()), v) else put_str(put_u32(c, node).append(at.to_u8_wrap()), observed_text(v)))
+					}
+					$lasts = $lasts.set(hole.col, v) ?? crash "internal: Core.refresh_branch: last"
+				}
+			}
+			$tested = $tested + 1
+			$here = Readers.next(selection, Readers.beyond, $here)
+		}
+		var $made = made
+		var $kids = kids
+		if !$kids.is_empty() {
+			(sites, _) = bound_ids(plan, binds)
+			above = path_of(place)
+			var $j = 0.U64
+			while $j < $kids.len() {
+				{ list, prev } = $kids.replace($j, Gone) ?? crash "internal: Core.refresh_branch: site"
+				(kid, made1, tx1) = change_kid(prev, $made, env, pass, scope, { above, slot: NoSlot, child: $j.to_u32_wrap(), anchor: sites.get($j) ?? crash "internal: Core.refresh_branch: bind" }, probe_note($tx, Entered($j)))
+				$kids = list.set($j, kid) ?? crash "internal: Core.refresh_branch: site"
+				$made = made1
+				$tx = probe_note(tx1, Left)
+				$j = $j + 1
+			}
+			$tested = $tested + $j
+		}
+		(Filled({ node, binds, lasts: $lasts, kids: $kids }), $made, bump(count_evals($tx, $evals), w_readers_tested, $tested))
+	}
+}
+
+made_at : List(Made(r)), U64 -> { id : U32, plan : Plan(r), readers : Readers }
+made_at = |made, index| match made.get(index) {
+	Ok(Made(entry)) => entry
+	_ => crash "internal: Core.made_at: a branch filled in without its template"
+}
+
+## The bound ids of a filled branch: those of its nested sites and those of
+## its references, each in the order of the template's holes.
+bound_ids : Plan(r), List(U32) -> (List(U32), List(U32))
+bound_ids = |plan, binds| {
+	if plan.mounts.is_empty() {
+		return ([], binds)
+	}
+	if plan.mounts.len() == binds.len() {
+		return (binds, [])
+	}
+	var $sites = []
+	var $refs = []
+	var $at = 0.U64
+	for hole in plan.holes {
+		if hole.kind == 4 or hole.kind == 5 {
+			id = binds.get($at) ?? crash "internal: Core.bound: id"
+			if hole.kind == 4 {
+				$sites = $sites.append(id)
+			} else {
+				$refs = $refs.append(id)
+			}
+			$at = $at + 1
+		}
+	}
+	($sites, $refs)
+}
+
+## Dispose the nested site of a row whose element goes with it.
+dispose_kid : Kid(r), r, Tx -> (List(Orphan(r)), Tx)
+dispose_kid = |kid, env, tx| match kid {
+	Gone => crash "internal: Core.dispose_kid: site"
+	Plain(inst) => {
+		(_, out, tx1) = call(inst, env, Dispose(False), tx)
+		(orphans_of(out), tx1)
+	}
+	Branch({ adopted, body, .. }) => {
+		(left, tx1) = dispose_branch(body, env, False, bump(tx, w_scopes_disposed, 1))
+		(orphans_in(adopted).concat(left), tx1)
+	}
+}
+
+dispose_branch : [Mounted(Block(r)), Filled(FilledBranch(r))], r, Bool, Tx -> (List(Orphan(r)), Tx)
+dispose_branch = |body, env, remove, tx| match body {
+	Mounted(block) => dispose_block(block, env, remove, tx)
+	Filled({ node, binds, kids, .. }) => {
+		var $tx = tx
+		var $left = []
+		var $kids = kids
+		var $j = 0.U64
+		while $j < $kids.len() {
+			{ list, prev } = $kids.replace($j, Gone) ?? crash "internal: Core.dispose_branch: site"
+			(orphans, tx1) = dispose_kid(prev, env, $tx)
+			if !orphans.is_empty() {
+				$left = $left.concat(orphans)
+			}
+			$kids = list
+			$tx = tx1
+			$j = $j + 1
+		}
+		var $at = 0.U64
+		while $at < binds.len() {
+			$tx = free_id($tx, binds.get($at) ?? crash "internal: Core.dispose_branch: id")
+			$at = $at + 1
+		}
+		released = release_node($tx, node)
+		removed = if (remove) emit_op(released, 5, |c| put_u32(c, node)) else released
+		($left, free_id(removed, node))
+	}
+}
+
+## What comes down a path to a nested site of a row.
+Arriving : { path : List(U32), pos : U64, handler : U32, payload : Payload }
+
+## Route an event into a nested site of a row, as [branches_inst] does for a
+## site of branches on a page.
+fire_nested : Kid(r), List(Made(r)), r, Arriving, Tx -> (Kid(r), Out(r), Tx)
+fire_nested = |kid, made, env, arriving, tx| match kid {
+	Gone => crash "internal: Core.fire_nested: site"
+	Plain(inst) => {
+		(next, out, tx1) = call(inst, env, Fire(arriving.path, arriving.pos, arriving.handler, arriving.payload), tx)
+		(Plain(next), out, tx1)
+	}
+	Branch({ choice, at, adopted, fresh, body }) => {
+		{ path, pos, handler, payload } = arriving
+		if walk_stops(payload, fresh) {
+			return (Branch({ choice, at, adopted, fresh, body }), Pending(env, Sig.none), tx)
+		}
+		match leaf_fx(path, pos, payload) {
+			Ok(arrived) => {
+				(adopted2, out, tx1) = adopt_deliver(adopted, env, arrived, path, tx)
+				(Branch({ choice, at, adopted: adopted2, fresh: False, body }), out, tx1)
+			}
+			Err(_) => {
+				(body2, out, tx1) = match body {
+					Mounted(block) => {
+						(block2, answered, t1) = match fire_target(block, path, pos) {
+							Leaf => fire_leaf(block, env, handler, payload, path, tx)
+							Kid => fire_kid(block, env, path, pos, handler, payload, tx)
+							Miss => (block, Pending(env, Sig.none), tx)
+						}
+						(Mounted(block2), answered, t1)
+					}
+					Filled(filled) => {
+						(filled2, answered, t1) = fire_filled(filled, choice.first + at, made, env, arriving, tx)
+						(Filled(filled2), answered, t1)
+					}
+				}
+				(Branch({ choice, at, adopted, fresh: False, body: body2 }), out, tx1)
+			}
+		}
+	}
+}
+
+fire_filled : FilledBranch(r), U64, List(Made(r)), r, Arriving, Tx -> (FilledBranch(r), Out(r), Tx)
+fire_filled = |{ node, binds, lasts, kids }, index, made, env, arriving, tx| {
+	{ path, pos, handler, payload } = arriving
+	if pos >= path.len() {
+		match made_at(made, index).plan.handlers.get(handler.to_u64()) {
+			Ok(found) if fires(payload) => {
+				(next, wrote) = (found.run)(env, payload, path)
+				({ node, binds, lasts, kids }, Pending(next, wrote), tx)
+			}
+			_ => ({ node, binds, lasts, kids }, Pending(env, Sig.none), tx)
+		}
+	} else {
+		j = (path.get(pos) ?? 0).to_u64()
+		if j < kids.len() {
+			{ list, prev } = kids.replace(j, Gone) ?? crash "internal: Core.fire_filled: site"
+			(kid, out, tx1) = fire_nested(prev, made, env, { path, pos: pos + 1, handler, payload }, probe_note(tx, Entered(j)))
+			({ node, binds, lasts, kids: list.set(j, kid) ?? crash "internal: Core.fire_filled: site" }, out, probe_note(tx1, Left))
+		} else {
+			({ node, binds, lasts, kids }, Pending(env, Sig.none), tx)
+		}
+	}
+}
+
+## One nested site's answer to `Describe`.
+describe_kid : Kid(r), List(Made(r)), r, { depth : U64, cap : Sig.Mask }, Tx -> Tx
+describe_kid = |kid, made, env, scope, tx| match kid {
+	Gone => crash "internal: Core.describe_kid: site"
+	Plain(inst) => {
+		(_, _, tx1) = call(inst, env, Describe, tx)
+		tx1
+	}
+	Branch({ choice, at, adopted, body, .. }) => {
+		branches = Box.unbox(choice.branches)
+		opened = probe_note(probe_note(tx, AtSite({ kind: branches.kind, depth: scope.depth, waiting: False, own: branches.mask, cap: scope.cap })), Adopted(orphan_ids(orphans_in(adopted))))
+		match body {
+			Mounted(block) => describe_block(block, env, opened)
+			Filled({ node, binds, lasts, kids }) => {
+				{ plan, .. } = made_at(made, choice.first + at)
+				var $tx = probe_note(probe_note(opened, BlockReads(scope.cap)), NodesHeld([node].concat(binds)))
+				for hole in plan.holes {
+					if hole.live {
+						$tx = probe_note($tx, HoleHeld({ node, mask: Sig.mask_or(hole.mask, hole.smask), dirty: False, last: last_text(lasts.get(hole.col) ?? Absent) }))
+					}
+				}
+				var $kids = kids
+				var $j = 0.U64
+				while $j < $kids.len() {
+					{ list, prev } = $kids.replace($j, Gone) ?? crash "internal: Core.describe_kid: site"
+					$tx = probe_note(describe_kid(prev, made, env, scope, probe_note($tx, ChildAt({ index: $j, reads: scope.cap }))), Close)
+					$kids = list
+					$j = $j + 1
+				}
+				$tx
+			}
+		}
+	}
+}
+
+## ------------------------------------------------------------------
 ## The each site, and the rows it shares with the view site.
 
 ## Fixed per site that draws rows. `key` is how the site knows a row: for
@@ -6216,12 +8463,18 @@ EachCfg(r, key) : {
 	anchor : U32,
 	sole : Bool,
 	depth : U64,
+
+	## What chooses the rows, and what the derives above a row read.
+	source : Sig.Mask,
+	over : Sig.Mask,
 	path : List(U32),
 	key : key,
 	plan : Plan(r),
 	dynamic : Bool,
 	outer_mask : Sig.Mask,
 	sel_mask : Sig.Mask,
+	# Where the readers among the template's holes are, for every row.
+	readers : Readers,
 }
 
 ## The live shown addresses of a row retain show-intent order. Exact command
@@ -6338,6 +8591,17 @@ shown_fact = |tx, node, hole, property, value| {
 	{ ..tx, observations: { echo: tx.observations.echo, shown: tx.observations.shown.append(SetShown({ node, hole, property, value })), shown_nodes } }
 }
 
+## The shown column after the changes from `start` on, which are all of the row
+## in slot `si`. Most passes show nothing, and then the column isn't written.
+row_shown_since : List(ShownMap), U64, U64, Tx -> List(ShownMap)
+row_shown_since = |shown, si, start, tx| {
+	if start >= tx.observations.shown.len() {
+		return shown
+	}
+	{ list, prev } = shown.replace(si, shown_empty) ?? crash "internal: Core.row_shown_since: column"
+	list.set(si, shown_since(prev, start, tx)) ?? crash "internal: Core.row_shown_since: column"
+}
+
 shown_since : ShownMap, U64, Tx -> ShownMap
 shown_since = |shown, start, tx| {
 	var $shown = shown
@@ -6373,33 +8637,24 @@ clear_row_echo = |pending, slot| match pending {
 ## Record the browser fact before invoking the one typed handler. The row's
 ## ordinary dirty queue settles this one hole even when no layer was written.
 row_echo : Cols(r, item), Plan(r), U32, RoutedHandler(r), Payload, List(U32), Tx -> (Cols(r, item), Payload, Tx)
-row_echo = |cols, plan, slot, handler, payload, path, tx| match handler.echo {
-	NoEcho => (cols, payload, tx)
-	Echo(echo) => {
-		open = (open_kind.decode)(payload, path)
-		value = if open {
-			echo.showing
-		} else if echo.property == 6 {
-			"hidden"
-		} else {
-			"false"
-		}
+row_echo = |cols, plan, slot, handler, payload, path, tx| match echo_of(handler, payload, path) {
+	Unpaired => (cols, payload, tx)
+	Shows(echo) => {
 		hole = plan.holes.get(echo.hole) ?? crash "internal: Core.row_echo: paired row shown hole"
 		si = slot.to_u64()
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo: _, rnodes } = cols
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo: _, rnodes } = cols
 		{ list: columns, prev: column } = lasts.replace(hole.col, []) ?? crash "internal: Core.row_echo: paired row shown column"
-		lasts2 = columns.set(hole.col, column.set(si, Present(value)) ?? crash "internal: Core.row_echo: paired row shown slot") ?? crash "internal: Core.row_echo: paired row shown column"
+		lasts2 = columns.set(hole.col, column.set(si, Present(echo.value)) ?? crash "internal: Core.row_echo: paired row shown slot") ?? crash "internal: Core.row_echo: paired row shown column"
 		node = rnodes.get(si) ?? crash "internal: Core.row_echo: paired row node"
 		start = tx.observations.shown.len()
-		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, value)
-		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.row_echo: shown column"
-		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.row_echo: shown column"
+		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, echo.value)
+		shown2 = row_shown_since(shown, si, start, t2)
 		dirty2 = if !Sig.any_bit(pend.get(si) ?? Sig.empty) {
 			dirty.append(slot)
 		} else {
 			dirty
 		}
-		({ items, keys, order, free, index, lasts: lasts2, kids, binds, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, OpenState(open), { ..t2, observations: { ..t2.observations, echo: True } })
+		({ items, keys, order, free, index, lasts: lasts2, kids, binds, made, pend, dirty: dirty2, sels, known, kid_mask, dropped, shown: shown2, pending_echo: Echo({ slot, hole: echo.hole }), rnodes }, echo.reported, { ..t2, observations: { ..t2.observations, echo: InRow } })
 	}
 }
 
@@ -6436,7 +8691,11 @@ Cols(r, item) : {
 	free : List(U32),
 	index : KeyIndex,
 	lasts : List(List([Absent, Present(Str)])),
-	kids : List(List(Inst(r))),
+	kids : List(List(Kid(r))),
+
+	## The templates of the branches in the rows, each made when a row first
+	## shows it ([Made]). The site's rows share them.
+	made : List(Made(r)),
 	binds : List(List(U32)),
 	pend : List(Sig.Mask),
 	dirty : List(U32),
@@ -6465,25 +8724,35 @@ Cols(r, item) : {
 	rnodes : List(U32),
 }
 
-cols_empty : U64, List(Selector(r)) -> Cols(r, item)
-cols_empty = |ncols, sels| {
-	items: [],
-	keys: [],
-	order: [],
-	free: [],
-	index: index_empty,
-	lasts: List.repeat([], ncols),
-	kids: [],
-	binds: [],
-	pend: [],
-	dirty: [],
-	sels,
-	known: False,
-	kid_mask: Sig.empty,
-	dropped: [],
-	shown: [],
-	pending_echo: NoEcho,
-	rnodes: [],
+## The columns of a site without a row yet, with room for the `count` that it
+## mounts with, so that no column grows while they are placed.
+cols_for : Plan(r), U64 -> Cols(r, item)
+cols_for = |plan, count| {
+	nested = if (plan.mounts.is_empty()) 0 else count
+	var $lasts = List.with_capacity(plan.ncols)
+	while $lasts.len() < plan.ncols {
+		$lasts = $lasts.append(List.with_capacity(count))
+	}
+	{
+		items: List.with_capacity(count),
+		keys: List.with_capacity(count),
+		order: List.with_capacity(count),
+		free: [],
+		index: index_empty,
+		lasts: $lasts,
+		kids: List.with_capacity(nested),
+		made: List.repeat(Unmade, plan.branches),
+		binds: List.with_capacity(nested),
+		pend: List.with_capacity(count),
+		dirty: [],
+		sels: plan_selectors(plan),
+		known: False,
+		kid_mask: Sig.empty,
+		dropped: [],
+		shown: List.with_capacity(count),
+		pending_echo: NoEcho,
+		rnodes: List.with_capacity(count),
+	}
 }
 
 ## Construction-site path for diagnostics: child positions from the root.
@@ -6517,12 +8786,12 @@ create_row_h = |cfg, cols, env, item, key, before, known_hash, tx| {
 		Err(Unhashed) => (hash_str(key), 1)
 	}
 	slot = next_slot(cols)
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	# The index compares with the keys of the rows it holds, never with the
 	# slot this row is about to take, so the key column need not hold the
 	# new key yet.
 	(index2, compares) = index_insert(index, keys, key, h, slot, cfg.path)
-	indexed = { items, keys, order, free, index: index2, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+	indexed = { items, keys, order, free, index: index2, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 	place_row(cfg, indexed, env, item, key, before, { hashes, compares }, tx)
 }
 
@@ -6542,7 +8811,7 @@ next_slot = |cols| match cols.free.last() {
 place_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), item, Str, U32, { hashes : U64, compares : U64 }, Tx -> (Cols(r, item), U32, Tx)
 place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 	shown_start = tx.observations.shown.len()
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	(slot, free2) = match free.last() {
 		Ok(s) => (s, free.drop_last(1))
 		Err(_) => (items.len().to_u32_wrap(), free)
@@ -6565,11 +8834,26 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 	var $t = { cmds: [], next, free: idfree, routes, work, paths, site_free, observations, fx, probe }
 	var $bound = List.repeat(0.U32, cfg.plan.mounts.len())
 	var $hi = 0.U64
-	for hole in cfg.plan.holes {
+	# What the reading of the parts at hand gave.
+	var $values = []
+	while $hi < cfg.plan.holes.len() {
+		hole = cfg.plan.holes.get($hi) ?? crash "internal: Core.place_row: hole"
 		if hole.kind == 1 or hole.kind == 2 or hole.kind == 6 {
-			v = (hole.read)(row_env)
+			worked = match hole.part {
+				Whole => hole.evaluated
+				Part(nth) => nth == 0
+			}
+			v = match hole.part {
+				Whole => one_value((hole.read)(row_env))
+				Part(nth) => {
+					if worked {
+						$values = every_value((hole.read)(row_env))
+					}
+					part_value($values, nth.to_u64())
+				}
+			}
 			$t = shown_observation($t, node, $hi.to_u16_wrap(), hole.property, v)
-			$ev = $ev + if (hole.evaluated) 1 else 0
+			$ev = $ev + if (worked) 1 else 0
 			if hole.ctl == w_set_value {
 				$set_value = $set_value + 1
 			} else if hole.ctl == w_set_checked {
@@ -6580,12 +8864,12 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.place_row: lasts"
 				$lasts = list.set(hole.col, put_at(prev, si, v)) ?? crash "internal: Core.place_row: lasts"
 			}
-			if Sig.any_bit(hole.smask) and !known {
-				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
+			if leads(hole) and Sig.any_bit(hole.smask) and !known {
+				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? crash "internal: Core.place_row: sels"
 			}
 		} else if hole.kind == 5 {
 			(bid, t2) = alloc_id($t)
-			name = observed_text((hole.read)(row_env))
+			name = observed_text(one_value((hole.read)(row_env)))
 			$t = with_fx(t2, |fx2| add_ref(fx2, { name, node: bid, path: cfg.path.concat([slot, $hi.to_u32_wrap()]), value_control: hole.value_control }))
 			$c = put_u32($c, bid)
 			$bound = $bound.append(bid)
@@ -6594,8 +8878,8 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.place_row: lasts"
 				$lasts = list.set(hole.col, put_at(prev, si, Present(name))) ?? crash "internal: Core.place_row: lasts"
 			}
-			if Sig.any_bit(hole.smask) and !known {
-				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? $sels
+			if leads(hole) and Sig.any_bit(hole.smask) and !known {
+				$sels = $sels.set($hi, observe_selector(hole.selector, row_env)) ?? crash "internal: Core.place_row: sels"
 			}
 		} else if hole.is_observation {
 			$t = observe_node($t, node)
@@ -6614,24 +8898,25 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 	w4 = add_work(add_work(add_work(add_work(add_work(add_work(add_work(w3, 1, 1), w_evals, $ev), w_scopes_created, 1), w_key_hashes, keyed.hashes), w_key_compares, keyed.compares), w_set_value, $set_value), w_set_checked, $set_checked)
 	var $tx = { cmds: $c, next: n3, free: f3, routes: r3, work: w4, paths: p3, site_free: sf3, observations: ob3, fx: fx3, probe: pr3 }
 	if cfg.dynamic {
-		var $insts = []
+		var $insts = List.with_capacity(cfg.plan.mounts.len())
 		var $km = kid_mask
 		var $j = 0.U64
-		for m in cfg.plan.mounts {
-			mount = match m {
-				Mount(f) => f
-			}
+		var $made = made
+		scope = row_scope(cfg)
+		while $j < cfg.plan.mounts.len() {
+			nested = cfg.plan.mounts.get($j) ?? crash "internal: Core.place_row: site"
 			bid = $bound.get($j) ?? crash "internal: Core.place_row: bind"
-			(inst, reads, t4) = mount(row_env, { depth: cfg.depth, path: cfg.path.concat([slot, $j.to_u32_wrap()]), parent: 0, before: bid, sole: False, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.every, Sig.upto(cfg.depth))), enclosing: root_enclosing }, $tx)
-			$insts = $insts.append(inst)
+			(kid, reads, made2, t4) = place_nested(nested, $made, row_env, scope, { above: cfg.path, slot: Slot(slot), child: $j.to_u32_wrap(), anchor: bid }, $tx)
+			$insts = $insts.append(kid)
 			$km = Sig.mask_or($km, reads)
+			$made = made2
 			$tx = t4
 			$j = $j + 1
 		}
-		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids: put_at(kids, si, $insts), binds: put_at(binds, si, $bound), pend: pend2, dirty, sels: $sels, known: known2, kid_mask: $km, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
+		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids: put_at(kids, si, $insts), binds: put_at(binds, si, $bound), made: $made, pend: pend2, dirty, sels: $sels, known: known2, kid_mask: $km, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
 		(cols2, slot, $tx)
 	} else {
-		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids, binds, pend: pend2, dirty, sels: $sels, known: known2, kid_mask, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
+		cols2 = { items: items2, keys: keys2, order, free: free2, index, lasts: $lasts, kids, binds, made, pend: pend2, dirty, sels: $sels, known: known2, kid_mask, dropped, shown: put_at(shown, si, shown_since(shown_empty, shown_start, $tx)), pending_echo, rnodes: rnodes2 }
 		(cols2, slot, $tx)
 	}
 }
@@ -6640,8 +8925,8 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 ## release the row. `remove` emits REMOVE.
 drop_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), U32, Bool, Tx -> (Cols(r, item), Tx)
 drop_row = |cfg, cols, env, slot, remove, tx| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
-	unindexed = { items, keys, order, free, index: index_remove(index, slot), lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	unindexed = { items, keys, order, free, index: index_remove(index, slot), lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 	remove_row(cfg, unindexed, env, slot, remove, tx)
 }
 
@@ -6659,8 +8944,8 @@ clear_mark = |cols, slot| {
 }
 
 clear_mark_dirty : Cols(r, item), U64 -> Cols(r, item)
-clear_mark_dirty = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, si| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend: pend.set(si, Sig.empty) ?? crash "internal: row marks", dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+clear_mark_dirty = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, si| {
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend: pend.set(si, Sig.empty) ?? crash "internal: row marks", dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## Release one row's storage and nested sites, and forget its node, which
@@ -6668,7 +8953,7 @@ clear_mark_dirty = |{ items, keys, order, free, index, lasts, kids, binds, pend,
 ## REMOVE. Like `place_row`, it leaves the key index to the site.
 remove_row : EachCfg(r, find), Cols(r, item), (Str, item -> r), U32, Bool, Tx -> (Cols(r, item), Tx)
 remove_row = |cfg, cols0, env, slot, remove, tx| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = clear_mark(cols0, slot)
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes: nodes } = clear_mark(cols0, slot)
 	si = slot.to_u64()
 	key = keys.get(si) ?? crash "internal: Core.remove_row: key"
 	node = nodes.get(si) ?? crash "internal: row node"
@@ -6685,28 +8970,30 @@ remove_row = |cfg, cols0, env, slot, remove, tx| {
 		var $j = 0.U64
 		var $orph = []
 		while $j < $rk.len() {
-			{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.remove_row: kid"
-			(_, out, t2) = call(kid, row_env, Dispose(False), $t)
-			$orph = $orph.concat(orphans_of(out))
+			{ list: rl, prev: kid } = $rk.replace($j, Gone) ?? crash "internal: Core.remove_row: kid"
+			(left, t2) = dispose_kid(kid, row_env, $t)
+			$orph = $orph.concat(left)
 			$rk = rl
 			$t = t2
 			$j = $j + 1
 		}
-		for b in row_binds {
-			$t = free_id($t, b)
+		var $at = 0.U64
+		while $at < row_binds.len() {
+			$t = free_id($t, row_binds.get($at) ?? crash "internal: Core.remove_row: id")
+			$at = $at + 1
 		}
 		$t = release_node($t, node)
 		$t = if (remove) emit_op($t, 5, |commands| put_u32(commands, node)) else $t
 		$t = free_id($t, node)
 		dropped2 = if ($orph.is_empty()) dropped else dropped.append({ key, item, orphans: $orph })
-		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, pend, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
+		({ items, keys, order, free: free.append(slot), index, lasts, kids: kl, binds: bl, made, pend, dirty, sels, known, kid_mask, dropped: dropped2, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, $t)
 	} else {
 		released = release_node(t1, node)
 		removed = if (remove) emit_op(released, 5, |commands| put_u32(commands, node)) else released
 		# Every per-row mark goes with the row, as in the dynamic branch: a
 		# browser echo of the row's open state left pending would be settled
 		# against the removed slot and address its released node.
-		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
+		({ items, keys, order, free: free.append(slot), index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown: shown.set(si, shown_empty) ?? crash "internal: row shown", pending_echo: clear_row_echo(pending_echo, slot), rnodes }, free_id(removed, node))
 	}
 }
 
@@ -6731,7 +9018,7 @@ mark_all = |cols, m| {
 }
 
 mark : Cols(r, item), U32, Sig.Mask -> Cols(r, item)
-mark = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, m| {
+mark = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, m| {
 	si = slot.to_u64()
 	p = pend.get(si) ?? Sig.empty
 	already_echo = match pending_echo {
@@ -6742,7 +9029,7 @@ mark = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels
 	# fallback naming the column would make each row copy it under Boxy
 	# (see `set_row_route`).
 	dirty2 = if (!Sig.any_bit(p) and !already_echo) dirty.append(slot) else dirty
-	{ items, keys, order, free, index, lasts, kids, binds, pend: pend.set(si, Sig.mask_or(p, m)) ?? crash "internal: row marks", dirty: dirty2, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend: pend.set(si, Sig.mask_or(p, m)) ?? crash "internal: row marks", dirty: dirty2, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## A kept row whose new item may differ: equal items are pruned here.
@@ -6758,19 +9045,19 @@ keep_row_n = |cols, slot, item, row_bit| {
 	if same {
 		(cols, 0)
 	} else {
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
-		(mark({ items: items.set(si, item) ?? crash "internal: Core.keep_row_n: item", keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, row_bit), 1)
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+		(mark({ items: items.set(si, item) ?? crash "internal: Core.keep_row_n: item", keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, slot, row_bit), 1)
 	}
 }
 
 set_order : Cols(r, item), List(U32) -> Cols(r, item)
-set_order = |{ items, keys, order: _, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+set_order = |{ items, keys, order: _, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order| {
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 take_order : Cols(r, item) -> (Cols(r, item), List(U32))
-take_order = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
-	({ items, keys, order: [], free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order)
+take_order = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
+	({ items, keys, order: [], free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, order)
 }
 
 end_ref : EachCfg(r, find) -> U32
@@ -6806,9 +9093,9 @@ clear_rows = |cfg, cols, env, dom, tx| {
 					var $j = 0.U64
 					var $orph = []
 					while $j < $rk.len() {
-						{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.clear_rows: kid"
-						(_, out, t2) = call(kid, row_env, Dispose(False), $tx)
-						$orph = $orph.concat(orphans_of(out))
+						{ list: rl, prev: kid } = $rk.replace($j, Gone) ?? crash "internal: Core.clear_rows: kid"
+						(left, t2) = dispose_kid(kid, row_env, $tx)
+						$orph = $orph.concat(left)
 						$rk = rl
 						$tx = t2
 						$j = $j + 1
@@ -6841,10 +9128,10 @@ clear_rows = |cfg, cols, env, dom, tx| {
 	for slot in cols.order {
 		$tx = free_id($tx, node_of(cols, slot))
 	}
-	{ sels, known, kid_mask, lasts, dropped: dropped0, shown: _, pending_echo: _, items: _, keys: _, order: _, free: _, index: _, kids: _, binds: _, pend: _, dirty: _, rnodes: _ } = cols
+	{ sels, known, kid_mask, lasts, made, dropped: dropped0, shown: _, pending_echo: _, items: _, keys: _, order: _, free: _, index: _, kids: _, binds: _, pend: _, dirty: _, rnodes: _ } = cols
 	dropped = dropped0.concat($dropped)
 	ncols = lasts.len()
-	({ items: [], keys: [], order: [], free: [], index: index_empty, lasts: List.repeat([], ncols), kids: [], binds: [], pend: [], dirty: [], sels, known, kid_mask, dropped, shown: [], pending_echo: NoEcho, rnodes: [] }, $tx)
+	({ items: [], keys: [], order: [], free: [], index: index_empty, lasts: List.repeat([], ncols), kids: [], binds: [], made, pend: [], dirty: [], sels, known, kid_mask, dropped, shown: [], pending_echo: NoEcho, rnodes: [] }, $tx)
 }
 
 ## Append rows new_rows[from..] at the end of the site.
@@ -7081,6 +9368,16 @@ placed_order = |{ at: _, cols, order, tx, updated, tail, placed, created: _, has
 	(set_order(cols, $order), bump(tx, w_rows_updated, updated))
 }
 
+## The index of a row template's holes. The rows of a site share it.
+template_readers : List(RHole(r)), U64 -> Readers
+template_readers = |holes, depth| {
+	mask_at = |at| match holes.get(at) {
+		Ok(hole) => if (hole.live) Sig.mask_or(hole.mask, hole.smask) else Sig.empty
+		Err(_) => Sig.empty
+	}
+	Readers.over(holes.len(), Sig.mask_or(Sig.upto(depth), Sig.all_cells), mask_at)
+}
+
 ## Evaluate the marked holes of the dirty rows and forward changes to
 ## their nested sites. A row's marks are the bits its own layer and the
 ## layers above it changed by, so a turn's nested sites get a pass of
@@ -7089,14 +9386,18 @@ placed_order = |{ at: _, cols, order, tx, updated, tail, placed, created: _, has
 ## a row's handler settles as a turn: its rows carry their own marks.
 settle : EachCfg(r, find), Cols(r, item), (Str, item -> r), Sig.Pass, Tx -> (Cols(r, item), Tx)
 settle = |cfg, cols, env, pass, tx| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	var $lasts = lasts
 	var $pend = pend
 	var $kids = kids
+	var $made = made
 	var $shown = shown
 	var $tx = tx
+	scope = row_scope(cfg)
 	# Hole evaluations, counted once after the loop.
 	var $evals = 0.U64
+	# Template holes and nested sites gone over, counted once after the loop.
+	var $tested = 0.U64
 	for slot in dirty {
 		start = $tx.observations.shown.len()
 		si = slot.to_u64()
@@ -7109,33 +9410,54 @@ settle = |cfg, cols, env, pass, tx| {
 		row_env = env(key, item)
 		node = rnodes.get(si) ?? crash "internal: row node"
 		$tx = probe_note($tx, EnteredRow(slot))
-		var $hi = 0.U64
-		for hole in cfg.plan.holes {
-			echo_dirty = match pending_echo {
-				NoEcho => False
-				Echo(e) => e.slot == slot and e.hole == $hi
-			}
-			if hole.live and (echo_dirty or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), m)) {
-				v = (hole.read)(row_env)
+		owed = match pending_echo {
+			NoEcho => Readers.beyond
+			Echo(e) => if (e.slot == slot) e.hole else Readers.beyond
+		}
+		{ selection, steps } = if (pass == Check) { selection: Everybody, steps: 0 } else Readers.select(cfg.readers, m)
+		$tested = $tested + steps
+		# As in `refresh`: what the reading of several attributes gave.
+		var $values = []
+		var $values_of = Readers.beyond
+		var $here = Readers.first(selection, owed)
+		while $here.at < cfg.plan.holes.len() {
+			hi = $here.at
+			hole = cfg.plan.holes.get(hi) ?? crash "internal: Core.settle: hole"
+			if hole.live and (hi == owed or Sig.intersects(Sig.mask_or(hole.mask, hole.smask), m)) {
+				again = match hole.part {
+					Whole => Bool.True
+					Part(nth) => $values_of != hi - nth.to_u64()
+				}
+				v = match hole.part {
+					Whole => one_value((hole.read)(row_env))
+					Part(nth) => {
+						if again {
+							$values = every_value((hole.read)(row_env))
+							$values_of = hi - nth.to_u64()
+						}
+						part_value($values, nth.to_u64())
+					}
+				}
 				{ list, prev } = $lasts.replace(hole.col, []) ?? crash "internal: Core.settle: lasts"
 				old = prev.get(si) ?? crash "internal: missing row hole observation"
-				$evals = $evals + 1
-				$tx = probe_note($tx, Evaluated({ node, hole: $hi, carried: m, kept: v == old }))
+				$evals = $evals + if (again) 1 else 0
+				$tx = probe_note($tx, Evaluated({ node, hole: hi, carried: m, kept: v == old }))
 				if v == old {
 					$lasts = list.set(hole.col, prev) ?? crash "internal: Core.settle: lasts"
 				} else {
 					if hole.kind == 5 {
 						id = (binds.get(si) ?? []).get(cfg.plan.mounts.len() + hole.ctl) ?? crash "internal: reference binding"
-						$tx = with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path: cfg.path.concat([slot, $hi.to_u32_wrap()]) }), { name: observed_text(v), node: id, path: cfg.path.concat([slot, $hi.to_u32_wrap()]), value_control: hole.value_control }))
+						$tx = with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path: cfg.path.concat([slot, hi.to_u32_wrap()]) }), { name: observed_text(v), node: id, path: cfg.path.concat([slot, hi.to_u32_wrap()]), value_control: hole.value_control }))
 					} else {
 						op = if (hole.kind == 1) 2 else if (hole.kind == 6) 22 else 3
-						hidx = $hi.to_u8_wrap()
-						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(hidx), v) else put_str(put_u32(c, node).append(hidx), observed_text(v))), node, $hi.to_u16_wrap(), hole.property, v)
+						hidx = hi.to_u8_wrap()
+						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(hidx), v) else put_str(put_u32(c, node).append(hidx), observed_text(v))), node, hi.to_u16_wrap(), hole.property, v)
 					}
 					$lasts = list.set(hole.col, prev.set(si, v) ?? crash "internal: Core.settle: lasts") ?? crash "internal: Core.settle: lasts"
 				}
 			}
-			$hi = $hi + 1
+			$tested = $tested + 1
+			$here = Readers.next(selection, owed, $here)
 		}
 		kid_pass = match pass {
 			Check => Check
@@ -7146,19 +9468,21 @@ settle = |cfg, cols, env, pass, tx| {
 			var $rk = row_kids
 			var $j = 0.U64
 			while $j < $rk.len() {
-				{ list: rl, prev: kid } = $rk.replace($j, noop({})) ?? crash "internal: Core.settle: kid"
-				(k2, _, t2) = call(kid, row_env, Changed(kid_pass), probe_note($tx, Entered($j)))
+				{ list: rl, prev: kid } = $rk.replace($j, Gone) ?? crash "internal: Core.settle: kid"
+				anchor = (binds.get(si) ?? []).get($j) ?? crash "internal: Core.settle: bind"
+				(k2, made2, t2) = change_kid(kid, $made, row_env, kid_pass, scope, { above: cfg.path, slot: Slot(slot), child: $j.to_u32_wrap(), anchor }, probe_note($tx, Entered($j)))
+				$made = made2
 				$rk = rl.set($j, k2) ?? crash "internal: Core.settle: kid"
 				$tx = probe_note(t2, Left)
 				$j = $j + 1
 			}
+			$tested = $tested + $j
 			$kids = kl.set(si, $rk) ?? crash "internal: Core.settle: kids"
 		}
-		{ list: maps, prev: row_shown } = $shown.replace(si, shown_empty) ?? crash "internal: Core.settle: shown column"
-		$shown = maps.set(si, shown_since(row_shown, start, $tx)) ?? crash "internal: Core.settle: shown column"
+		$shown = row_shown_since($shown, si, start, $tx)
 		$tx = probe_note($tx, Left)
 	}
-	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, count_evals($tx, $evals))
+	({ items, keys, order, free, index, lasts: $lasts, kids: $kids, binds, made: $made, pend: $pend, dirty: dirty.clear(), sels, known, kid_mask, dropped, shown: $shown, pending_echo: NoEcho, rnodes }, bump(count_evals($tx, $evals), w_readers_tested, $tested))
 }
 
 ## A keyed selection changed: mark the rows each selector hole's change
@@ -7169,10 +9493,10 @@ settle = |cfg, cols, env, pass, tx| {
 ## drawn when they are as many or it cannot tell. A site with no rows
 ## drawn has no row context to read the selection through, so its
 ## selectors start again and observe the first row placed.
-select_changed : EachCfg(r, find), Cols(r, item), (Str, item -> r), (Cols(r, item), r -> Try(U32, [Missing])), Sig.Pass -> Cols(r, item)
-select_changed = |cfg, cols, env, find, pass| {
+select_changed : EachCfg(r, find), Cols(r, item), (Str, item -> r), (Cols(r, item), r -> Try(U32, [Missing])), Sig.Pass, Tx -> (Cols(r, item), Tx)
+select_changed = |cfg, cols, env, find, pass, tx| {
 	match cols.order.first() {
-		Err(_) => with_sels(cols, plan_selectors(cfg.plan), False)
+		Err(_) => (with_sels(cols, plan_selectors(cfg.plan), False), bump(tx, w_readers_tested, cfg.plan.holes.len()))
 		Ok(s0) => {
 			key0 = cols.keys.get(s0.to_u64()) ?? crash "internal: Core.select_changed: key"
 			item0 = cols.items.get(s0.to_u64()) ?? crash "internal: Core.select_changed: item"
@@ -7182,15 +9506,22 @@ select_changed = |cfg, cols, env, find, pass| {
 			(taken, sels) = take_sels(cols)
 			var $cols = taken
 			var $sels = sels
-			var $hi = 0.U64
-			for hole in cfg.plan.holes {
-				if Sig.meets(pass, hole.smask) {
+			{ selection, steps } = match pass {
+				Check => { selection: Everybody, steps: 0 }
+				Turn(mask) => Readers.select(cfg.readers, mask)
+			}
+			var $tested = steps
+			var $here = Readers.first(selection, Readers.beyond)
+			while $here.at < cfg.plan.holes.len() {
+				hi = $here.at
+				hole = cfg.plan.holes.get(hi) ?? crash "internal: Core.select_changed: hole"
+				if leads(hole) and Sig.meets(pass, hole.smask) {
 					if known {
-						{ list, prev } = $sels.replace($hi, no_selector({})) ?? crash "internal: a selector hole without its selector"
+						{ list, prev } = $sels.replace(hi, no_selector({})) ?? crash "internal: a selector hole without its selector"
 						Selector({ changed, .. }) = prev
 						held = $cols
 						(marks, next) = changed(probe, { count, slot: |row| find(held, row) })
-						$sels = list.set($hi, next) ?? crash "internal: a selector hole without its selector"
+						$sels = list.set(hi, next) ?? crash "internal: a selector hole without its selector"
 						$cols = match marks {
 							All => mark_all($cols, hole.smask)
 							Slots(slots) => slots.fold($cols, |acc, slot| mark(acc, slot, hole.smask))
@@ -7198,12 +9529,13 @@ select_changed = |cfg, cols, env, find, pass| {
 					} else {
 						# Unknown previous selection: every row may be stale.
 						$cols = mark_all($cols, hole.smask)
-						$sels = $sels.set($hi, observe_selector(hole.selector, probe)) ?? crash "internal: a selector hole without its selector"
+						$sels = $sels.set(hi, observe_selector(hole.selector, probe)) ?? crash "internal: a selector hole without its selector"
 					}
 				}
-				$hi = $hi + 1
+				$tested = $tested + 1
+				$here = Readers.next(selection, Readers.beyond, $here)
 			}
-			with_sels($cols, $sels, True)
+			(with_sels($cols, $sels, True), bump(tx, w_readers_tested, $tested))
 		}
 	}
 }
@@ -7225,7 +9557,7 @@ select_drift = |cfg, cols, env| {
 				var $drift = ""
 				var $hi = 0.U64
 				for hole in cfg.plan.holes {
-					if Sig.any_bit(hole.smask) and $drift.is_empty() {
+					if leads(hole) and Sig.any_bit(hole.smask) and $drift.is_empty() {
 						Selector({ check, .. }) = cols.sels.get($hi) ?? crash "internal: a selector hole without its selector"
 						$drift = check(probe)
 					}
@@ -7238,14 +9570,14 @@ select_drift = |cfg, cols, env| {
 
 ## The columns without their selectors, and the selectors.
 take_sels : Cols(r, item) -> (Cols(r, item), List(Selector(r)))
-take_sels = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
-	({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels: [], known, kid_mask, dropped, shown, pending_echo, rnodes }, sels)
+take_sels = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }| {
+	({ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels: [], known, kid_mask, dropped, shown, pending_echo, rnodes }, sels)
 }
 
 ## The columns with these selectors, which have observed a row or not.
 with_sels : Cols(r, item), List(Selector(r)), Bool -> Cols(r, item)
-with_sels = |{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels: _, known: _, kid_mask, dropped, shown, pending_echo, rnodes }, sels, known| {
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
+with_sels = |{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels: _, known: _, kid_mask, dropped, shown, pending_echo, rnodes }, sels, known| {
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }
 }
 
 ## The drawn rows' answer to `Describe`, in drawn order: each row opened
@@ -7274,9 +9606,8 @@ describe_rows = |cfg, cols, env, tx| {
 		var $rk = cols.kids.get(si) ?? []
 		var $j = 0.U64
 		while $j < $rk.len() {
-			{ list, prev } = $rk.replace($j, noop({})) ?? crash "internal: Core.describe_rows: kid"
-			(_, _, t1) = call(prev, row_env, Describe, probe_note($tx, ChildAt({ index: $j, reads: cols.kid_mask })))
-			$tx = probe_note(t1, Close)
+			{ list, prev } = $rk.replace($j, Gone) ?? crash "internal: Core.describe_rows: kid"
+			$tx = probe_note(describe_kid(prev, cols.made, row_env, { depth: cfg.depth, cap: cols.kid_mask }, probe_note($tx, ChildAt({ index: $j, reads: cols.kid_mask }))), Close)
 			$rk = list
 			$j = $j + 1
 		}
@@ -7299,19 +9630,18 @@ each_fire_kid : Cols(r, item), r, U64, List(U32), U64, U32, Payload, Tx -> (Cols
 each_fire_kid = |cols, row_env, si, path, pos, h, payload, tx| {
 	start = tx.observations.shown.len()
 	j = (path.get(pos + 1) ?? 0).to_u64()
-	{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+	{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 	{ list: kl, prev: row_kids } = kids.replace(si, []) ?? crash "internal: Core.each_fire_kid: kids"
 	if j < row_kids.len() {
-		{ list: rl, prev: kid } = row_kids.replace(j, noop({})) ?? crash "internal: Core.each_fire_kid: kid"
-		(k2, out, t3) = call(kid, row_env, Fire(path, pos + 2, h, payload), probe_note(probe_note(tx, EnteredRow(si.to_u32_wrap())), Entered(j)))
+		{ list: rl, prev: kid } = row_kids.replace(j, Gone) ?? crash "internal: Core.each_fire_kid: kid"
+		(k2, out, t3) = fire_nested(kid, made, row_env, { path, pos: pos + 2, handler: h, payload }, probe_note(probe_note(tx, EnteredRow(si.to_u32_wrap())), Entered(j)))
 		t2 = probe_note(probe_note(t3, Left), Left)
 		kids2 = kl.set(si, rl.set(j, k2) ?? crash "internal: Core.each_fire_kid: kid") ?? crash "internal: Core.each_fire_kid: kids"
 		(outer, m) = row_out(out)
-		{ list: maps, prev: row_shown } = shown.replace(si, shown_empty) ?? crash "internal: Core.each_fire_kid: shown column"
-		shown2 = maps.set(si, shown_since(row_shown, start, t2)) ?? crash "internal: Core.each_fire_kid: shown column"
-		({ items, keys, order, free, index, lasts, kids: kids2, binds, pend, dirty, sels, known, kid_mask, dropped, shown: shown2, pending_echo, rnodes }, outer, m, t2)
+		shown2 = row_shown_since(shown, si, start, t2)
+		({ items, keys, order, free, index, lasts, kids: kids2, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown: shown2, pending_echo, rnodes }, outer, m, t2)
 	} else {
-		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "internal: Core.each_fire_kid: kids", binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
+		({ items, keys, order, free, index, lasts, kids: kl.set(si, row_kids) ?? crash "internal: Core.each_fire_kid: kids", binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes }, row_outer(row_env), Sig.none, tx)
 	}
 }
 
@@ -7337,7 +9667,7 @@ each_find : Cols(Row(ctx, item), item), Row(ctx, item) -> Try(U32, [Missing])
 each_find = |cols, row| index_find(cols.index, cols.keys, row.key, hash_str(row.key))
 
 ## `adopted`: orphans reparented here from removed rows.
-each_inst : EachCfg(Row(ctx, item), {}), Signal(ctx, Core.Rows(item)), List(Orphan(ctx)), Cols(Row(ctx, item), item) -> Inst(ctx)
+each_inst : EachCfg(Row(ctx, item), {}), Signal(ctx, Core.Rows(item)), Adopted(ctx), Cols(Row(ctx, item), item) -> Inst(ctx)
 	where [item.is_eq : item, item -> Bool]
 each_inst = |cfg0, rows0, adopted0, cols0| {
 	held = { cfg: cfg0, rows: rows0, adopted: adopted0, cols: cols0 }
@@ -7362,16 +9692,16 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					# locally, so the settle check reaches into them whole.
 					full = row_marks(pass, Sig.mask_or(cfg.outer_mask, cols.kid_mask), cfg.depth)
 					c1 = if (Sig.any_bit(full)) mark_all(cols, full) else cols
-					c2 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c1, mk, each_find, pass) else c1
+					(c2, marked) = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c1, mk, each_find, pass, tx) else (c1, tx)
 					(c3, t1) = if Sig.meets(pass, eff_mask(rows)) {
 						list = (rows.read)(env)
-						reconcile(cfg, c2, mk, list, count_evals(tx, 1))
+						reconcile(cfg, c2, mk, list, count_evals(marked, 1))
 					} else {
-						(c2, tx)
+						(c2, marked)
 					}
 					(c4, t4) = settle(cfg, c3, mk, pass, t1)
 					(c5, orph) = take_dropped(c4, cfg.depth)
-					(each_inst(cfg, rows, adopted.concat(orph), c5), Done, fx_adopt(t4, cfg.path, orph))
+					(each_inst(cfg, rows, adopts(adopted, orph), c5), Done, fx_adopt(t4, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
 					slot = path.get(pos) ?? 0
@@ -7379,7 +9709,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
 						res = fx ?? crash "internal: Core.each_inst: fx"
-						(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
+						(ad2, out, t2) = adopt_deliver(adopted, env, res, cfg.path, tx)
 						(each_inst(cfg, rows, ad2, cols), out, t2)
 					} else if !is_live(cols, si) {
 						# No such row any more, or a `Settle` come as far as a row's
@@ -7416,7 +9746,12 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: Each, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(rows), cfg.sel_mask), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
+				Asks(hit) => {
+					# A row that leaves or whose item changes takes sites with it.
+					acts = !cfg.plan.mounts.is_empty() and Sig.intersects(hit, Sig.mask_or(cfg.source, cols.kid_mask))
+					(each_inst(cfg, rows, adopted, cols), Done, if (acts) answers_due(tx) else tx)
+				}
+				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: Each, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(rows), cfg.sel_mask), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					# Row node ids come from the shared pool: release them even when
 					# nothing else needs doing for a static row set.
@@ -7425,7 +9760,7 @@ each_inst = |cfg0, rows0, adopted0, cols0| {
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_site(t2, cfg.site))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(free_made(c1.made, t2), cfg.site))
 				}
 			}
 		},
@@ -7446,29 +9781,34 @@ ordered_chunk : U64
 ordered_chunk = 512
 
 ## What a view site (`table_view`, `ordered_view`) needs of the kind of
-## view it keeps, fixed per site: the query and the window, the attribute
-## that counts the rows the query keeps, if any, and the operations of its
-## view (`vw`) on its table (`tb`). `build` makes the view at mount and
+## view it keeps, fixed per site: the query and the window, what it reports
+## to its parent element, if anything, and the operations of its view (`vw`)
+## on its table (`tb`). `build` makes the view at mount and
 ## answers how many rows it placed with the query; `follow` brings it up
 ## to date with the table, `draw` changes the rows drawn once, `drift` is
 ## the settle check against a view built from scratch. `drawn` (an
-## argument of `follow`) says whether the site draws a row of a key. The
+## argument of `follow`) says whether the site draws a row of a key, and
+## `ranged` whether the page hears of the view's order. If it does,
+## `reordered` (of the answer) says whether the order has changed anywhere. `keys_at` reads the keys at windows of that order. The
 ## site itself is one for every kind: its rows, its selection, its one
 ## change of the rows drawn and its settle check do not depend on it.
 ViewParts(ctx, q, k, v, tb, vw) : {
 	query : Signal(ctx, q),
 	window : Signal(ctx, Core.Window),
-	counted : ViewCount,
+	report : ViewReport(ctx, k, v),
 	kind : Str,
 	name : Str,
 	orphan_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
 	live_stamp : (tb, k -> Try(TableCore.Stamp, [Missing])),
 	build : (tb, q, Core.Window, Str -> { view : vw, placed : U64 }),
-	follow : (vw, tb, (k -> Bool) -> { view : vw, placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
+	follow : (vw, tb, { drawn : (k -> Bool), ranged : Bool } -> { view : vw, placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }),
 	draw : (vw, tb, { query : [Same, New(q)], window : Core.Window, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] } -> { view : vw, changes : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : U64 }),
 	kept : (vw -> U64),
+	place_of : (vw, tb, k -> Try(U64, [Missing])),
 	window_of : (vw -> Core.Window),
 	shown : (vw -> List(k)),
+	keys_at : (vw, tb, List(Core.Window) -> List(List(k))),
+	gesture : (vw, tb, { picks : SelectionCore.Picks(k), gesture : Gestures.Gesture, at : { list : List(U32), order : U64, saw : U64 }, lets : (k, v -> Bool) } -> Try(Gestures.Done(k), [OldOrder])),
 	drift : (vw, tb, q, Core.Window -> Str),
 }
 
@@ -7480,79 +9820,255 @@ Shows(ctx, q, k, v, tb, vw) : { get : (ctx -> tb), parts : ViewParts(ctx, q, k, 
 ## row is handed.
 view_site : { cell : U64, get : (st -> tb), row : (U64, List(U32) -> State(ViewRow(ctx, k), v)) }, ViewParts(ctx, q, k, v, tb, vw), (Signal(ViewRow(ctx, k), k), State(ViewRow(ctx, k), v) -> Elem(ViewRow(ctx, k))) -> Elem(ctx)
 	where [ctx.store : () -> Core.StoreReach(ctx, st), k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-view_site = |source, parts, template| Site(
-	Mount(
-		|env, args, tx| {
-			get = {
-				## The context's type, named so its method can be called.
-				Ctx : ctx
-				store_get = Ctx.store().get
-				cell_get = source.get
-				|e| cell_get(Box.unbox(store_get(e)))
-			}
-			depth = Sig.layer(args.depth)
-			plan = compile(template(view_key({}), (source.row)(depth, args.path)), depth, args.path, "a ${parts.kind}", args.enclosing)
-			if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
-				crash "contract: ${plan.initial_problem} at site ${show_path(args.path)}"
-			}
-			if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
-				crash "contract: ${plan.adoption_problem} at site ${show_path(args.path)}"
-			}
-			(site, tx1) = alloc_site(tx, args.path)
-			tpl = template_bytes(plan)
-			tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, site), tpl.len().to_u32_wrap()).concat(tpl))
-			(anchor, tx3) = if args.sole {
-				(0, tx2)
-			} else {
-				check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
-				(a, t) = alloc_id(tx2)
-				before = args.before
-				(a, emit_op(t, 10, |c| put_str(put_u32(put_u32(put_u32(c, a), args.parent), before), "")))
-			}
-			var $om = Sig.empty
-			var $sm = Sig.empty
-			for h in plan.holes {
-				$om = Sig.mask_or($om, h.mask)
-				$sm = Sig.mask_or($sm, h.smask)
-			}
-			outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
-			smask_all = $sm
-			dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
-			cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all }
-			q = (parts.query.read)(env)
-			window = (parts.window.read)(env)
-			rows = get(env)
-			{ view, placed } = (parts.build)(rows, q, window, show_path(args.path))
-			# The query, the window, and the rows the build placed with the query.
-			(cols, slots, tx4) = view_enter(cfg, cols_empty(plan.ncols, plan_selectors(plan)), |_, key| ViewRow.{ outer: env, key }, (parts.shown)(view), count_evals(tx3, 2 + placed))
-			base_reads = Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window))
-			reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
-			if parts.counted != Uncounted and args.parent == 0 {
-				crash "contract: a counted ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it inside an element, outside the rows of an `each` or a table view"
-			}
-			shows = { get, parts }
-			# The probe's `Mounted` fact, built only while a harness records.
-			mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
-			(view_inst(cfg, shows, q, view, [], cols, slots), reads, view_count(shows, cfg.parent, (parts.kept)(view), mounted))
+view_site = |source, parts, template| reporting(
+	parts.report,
+	Site(
+		Mount(
+			|env, args, tx| {
+				get = {
+					## The context's type, named so its method can be called.
+					Ctx : ctx
+					store_get = Ctx.store().get
+					cell_get = source.get
+					|e| cell_get(Box.unbox(store_get(e)))
+				}
+				depth = Sig.layer(args.depth)
+				plan = compile(template(view_key({}), (source.row)(depth, args.path)), depth, args.path, "a ${parts.kind}", args.enclosing)
+				if tx.fx.startup.pending and !plan.initial_problem.is_empty() {
+					crash "contract: ${plan.initial_problem} at site ${show_path(args.path)}"
+				}
+				if tx.fx.startup.adopting and !plan.adoption_problem.is_empty() {
+					crash "contract: ${plan.adoption_problem} at site ${show_path(args.path)}"
+				}
+				(site, tx1) = alloc_site(tx, args.path)
+				tpl = template_bytes(plan)
+				tx2 = emit_op(tx1, 7, |c| put_u32(put_u32(c, site), tpl.len().to_u32_wrap()).concat(tpl))
+				(anchor, tx3) = if args.sole {
+					(0, tx2)
+				} else {
+					check_construction_text(args.enclosing.construction, { value: "", site: args.path, placement: " (row anchor)" })
+					(a, t) = alloc_id(tx2)
+					before = args.before
+					(a, emit_text(t, { id: a, parent: args.parent, at: before }, ""))
+				}
+				var $om = Sig.empty
+				var $sm = Sig.empty
+				for h in plan.holes {
+					$om = Sig.mask_or($om, h.mask)
+					$sm = Sig.mask_or($sm, h.smask)
+				}
+				outer_mask = Sig.mask_and($om, Sig.above_bits(depth))
+				smask_all = $sm
+				dynamic = !plan.mounts.is_empty() or plan.holes.any(|hole| hole.kind == 5)
+				cfg = { site, parent: args.parent, anchor, sole: args.sole, depth, path: args.path, source: Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window)), over: args.over, key: {}, plan, dynamic, outer_mask, sel_mask: smask_all, readers: template_readers(plan.holes, depth) }
+				q = (parts.query.read)(env)
+				window = (parts.window.read)(env)
+				rows = get(env)
+				{ view, placed } = (parts.build)(rows, q, window, show_path(args.path))
+				# The query, the window, and the rows the build placed with the query.
+				keys = (parts.shown)(view)
+				(cols, slots, tx4) = view_enter(cfg, cols_for(plan, keys.len()), |_, key| ViewRow.{ outer: env, key }, keys, count_evals(tx3, 2 + placed))
+				base_reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), report_reads(parts.report)), eff_mask(parts.query)), eff_mask(parts.window))
+				reads = Sig.mask_or(Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), Sig.mask_and(plan.kreads, Sig.above_bits(depth)))
+				if args.reports_to == 0 and reports(parts.report) {
+					crash "contract: a counted or ranged ${parts.kind} sets an attribute of its parent element, and the view at site ${show_path(args.path)} has none it can name: place it directly inside an element, outside any wrapper site (`state`, `derive`, `selected_in`, `outbox`, `resource`), branch, or row"
+				}
+				shows = { get, parts: { ..parts, report: revised(parts.report, tx4) } }
+				# The probe's `Mounted` fact, built only while a harness records.
+				mounted = if (recording(tx4)) probe_note(tx4, Mounted({ cap: args.cap, kind: View, depth, reads: Sig.mask_or(Sig.mask_or(base_reads, outer_mask), smask_all), static: Sig.mask_or(base_reads, Sig.mask_and(elem_reads(template(view_key({}), (source.row)(depth, [])), depth), Sig.above_bits(depth))) })) else tx4
+				told = view_listen(shows, args.reports_to, args.path, view_show(shows, args.reports_to, view, rows, env, view_order(shows, args.reports_to, view_count(shows, args.reports_to, (parts.kept)(view), mounted))))
+				(view_inst(cfg, shows, Box.box(q), Box.box(view), no_orphans(), cols, slots), reads, if (plan.mounts.is_empty()) told else acts_on(told, Sig.mask_or(cfg.over, cfg.source)))
+			},
+		),
+		|d| {
+			d1 = Sig.layer(d)
+			Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), report_reads(parts.report)), eff_mask(parts.query)), eff_mask(parts.window)), Sig.mask_and(elem_reads(template(view_key({}), (source.row)(d1, [])), d1), Sig.above_bits(d1)))
 		},
 	),
-	|d| {
-		d1 = Sig.layer(d)
-		Sig.mask_or(Sig.mask_or(Sig.mask_or(Sig.cell_bit(source.cell), eff_mask(parts.query)), eff_mask(parts.window)), Sig.mask_and(elem_reads(template(view_key({}), (source.row)(d1, [])), d1), Sig.above_bits(d1)))
-	},
 )
 
-## Whether a view site counts the rows its query keeps into an attribute
-## of its parent element.
-ViewCount : [Uncounted, Counted(Web.AttrName)]
+## What a view site tells its parent element, and hears from it: nothing;
+## the number of rows it keeps; or, with a number or without, the revision of
+## its order, and an event that asks for keys at windows of that order. The
+## last is boxed, so a site without it holds no more than it did.
+ViewReport(ctx, k, v) : [Silent, Counting(Web.AttrName), Ranging(Box({ count : Core.RowCount, order : Web.AttrName, event : Str, hears : [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], revision : U64, answered : U64 }))]
+
+## What a view's report reads beside the rows: the selection, for the row that
+## the app wants on screen ([view_show]). The rows needn't read it.
+report_reads : ViewReport(ctx, k, v) -> Sig.Mask
+report_reads = |report| match report {
+	Ranging(boxed) => match Box.unbox(boxed).hears {
+		Rows(gestures) => Sig.cell_bit(gestures.chosen)
+		Keys(_) => Sig.empty
+	}
+	_ => Sig.empty
+}
+
+## What the parent element's checks need of a view's report.
+Reported : { count : Core.RowCount, ranges : [Unheard, Heard({ event : Str, names : List(Web.AttrName) })] }
+
+## A view's report from its props, with its attribute names, and the table
+## of its gestures, checked where the view is described. `cell` is the
+## table's.
+view_report : Core.RowCount, Core.RowRanges(ctx, k, v), U64 -> ViewReport(ctx, k, v)
+view_report = |count, ranges, cell| {
+	reserved = |name| if Core.attribute_reserved(name) {
+		crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+	} else {}
+	match count {
+		Uncounted => {}
+		Counted(name) => reserved(name)
+	}
+	match ranges {
+		Unranged => match count {
+			Uncounted => Silent
+			Counted(name) => Counting(name)
+		}
+		Ranged(asked) => ranging(count, asked.order, asked.event, Keys(asked), [{ role: "order", name: asked.order }])
+		Selecting(asked) => {
+			if asked.order == asked.answer {
+				crash "contract: a list's order and its answers cannot both be the attribute ${Str.inspect(asked.order.text())}"
+			}
+			if asked.cell != cell {
+				crash "contract: a view shows the rows of one table, and its gestures select rows of another: give `row_gestures` the table that the view shows"
+			}
+			ranging(count, asked.order, asked.event, Rows(asked), [{ role: "order", name: asked.order }, { role: "answer", name: asked.answer }])
+		}
+	}
+}
+
+ranging : Core.RowCount, Web.AttrName, Str, [Keys(Core.ViewRanges(ctx, k)), Rows(Core.RowGestures(ctx, k, v))], List({ role : Str, name : Web.AttrName }) -> ViewReport(ctx, k, v)
+ranging = |count, order, event, hears, names| {
+	for { role, name } in names {
+		if Core.attribute_reserved(name) {
+			crash "contract: attribute ${Str.inspect(name.text())} is reserved for startup transport"
+		}
+		if count == Counted(name) {
+			crash "contract: a view's count and its ${role} cannot both be the attribute ${Str.inspect(name.text())}"
+		}
+	}
+	Ranging(Box.box({ count, order, event, hears, revision: 0, answered: 0 }))
+}
+
+## An ordered table has no values to sort by.
+one_listing : Gestures.Listing(k, v, U64) -> Gestures.Listing(k, v, U64)
+one_listing = |listing| listing
+
+## Whether a view site needs a parent element.
+reports : ViewReport(ctx, k, v) -> Bool
+reports = |report| match report {
+	Silent => False
+	_ => True
+}
+
+## Whether the page hears of the view's order.
+is_ranged : ViewReport(ctx, k, v) -> Bool
+is_ranged = |report| match report {
+	Ranging(_) => True
+	_ => False
+}
+
+## The element of a view's site, with what it sets on its parent and hears
+## from it, so the parent can refuse a second use of either
+## ([check_reports]).
+reporting : ViewReport(ctx, k, v), Elem(ctx) -> Elem(ctx)
+reporting = |report, site| match report {
+	Silent => site
+	Counting(name) => Reporting(Box.box({ count: Counted(name), ranges: Unheard }), site)
+	Ranging(boxed) => {
+		{ count, order, event, hears, .. } = Box.unbox(boxed)
+		names = match hears {
+			Keys(_) => [order]
+			Rows({ answer, .. }) => [order, answer]
+		}
+		Reporting(Box.box({ count, ranges: Heard({ event, names }) }), site)
+	}
+}
+
+## The report with its order at the revision of this turn, for a view whose
+## order is new. The revision is the number of the turn
+## that last changed the order, so it never repeats in an instance: not for
+## one view, and not for a view mounted later in the same place. The page
+## sees a turn's commands only when the turn is over, so two changes in one
+## turn are one.
+revised : ViewReport(ctx, k, v), Tx -> ViewReport(ctx, k, v)
+revised = |report, tx| match report {
+	Ranging(boxed) => Ranging(Box.box({ ..Box.unbox(boxed), revision: tx.work.c30 }))
+	_ => report
+}
 
 ## Set a counted view's parent attribute to `count`, the number of rows its
 ## query keeps (one `ATTR`); nothing for a view that is not counted.
 view_count : Shows(ctx, q, k, v, tb, vw), U32, U64, Tx -> Tx
-view_count = |shows, parent, count, tx| match shows.parts.counted {
-	Uncounted => tx
-	Counted(name) => emit_op(tx, 9, |c| put_presence(put_attribute_name(put_u32(c, parent), name), Present(count.to_str())))
+view_count = |shows, parent, count, tx| {
+	counted = match shows.parts.report {
+		Silent => Uncounted
+		Counting(name) => Counted(name)
+		Ranging(boxed) => Box.unbox(boxed).count
+	}
+	match counted {
+		Uncounted => tx
+		Counted(name) => emit_attribute(tx, parent, name, Present(count.to_str()))
+	}
 }
+
+## Set a ranged view's parent attribute to its order's revision (one `ATTR`);
+## nothing for a view that is not ranged.
+view_order : Shows(ctx, q, k, v, tb, vw), U32, Tx -> Tx
+view_order = |shows, parent, tx| match shows.parts.report {
+	Ranging(boxed) => {
+		{ order, revision, .. } = Box.unbox(boxed)
+		emit_attribute(tx, parent, order, Present(revision.to_str()))
+	}
+	_ => tx
+}
+
+## Tell the page the place of the row that the app wants on screen
+## (`RowSelection.show`), once the view is up to date. It goes with the number
+## of the last gesture answered, so a page that has sent another since leaves
+## it. A row that the view does not keep has no place.
+view_show : Shows(ctx, q, k, v, tb, vw), U32, vw, tb, ctx, Tx -> Tx
+view_show = |shows, parent, view, table, env, tx| match shows.parts.report {
+	Ranging(boxed) => {
+		{ hears, answered, .. } = Box.unbox(boxed)
+		match hears {
+			Rows(gestures) => match SelectionCore.Picks.to_show((gestures.picks)(env)) {
+				Row(key) => match (shows.parts.place_of)(view, table, key) {
+					Ok(place) => emit_attribute(tx, parent, gestures.answer, Present("${answered.to_str()} ${place.to_str()}"))
+					Err(Missing) => tx
+				}
+				NoRow => tx
+			}
+			Keys(_) => tx
+		}
+	}
+	_ => tx
+}
+
+## Listen on a ranged view's parent for its event. The parent's events route
+## to the block that mounts it, so the handler number names the site by its
+## place in that block ([view_handlers]).
+view_listen : Shows(ctx, q, k, v, tb, vw), U32, List(U32), Tx -> Tx
+view_listen = |shows, parent, path, tx| match shows.parts.report {
+	Ranging(boxed) => {
+		at = path.last() ?? crash "internal: Core.view_listen: a site has a place in its block"
+		event = Box.unbox(boxed).event
+		h = view_handlers + at
+		listened = emit_op(tx, 11, |c| put_u32(put_str(put_u32(put_u32(c, parent), h), event).append(text_kind.code), 0))
+		set_route(listened, parent, path.drop_last(1), h)
+	}
+	_ => tx
+}
+
+## Handler numbers from here on are not of the routed block: `view_handlers`
+## plus n is the event that the block's site n hears on its parent element.
+view_handlers : U32
+view_handlers = 2147483648
+
+## Where a static node's event goes: a handler of the node's block, or the
+## view site below it that hears the event.
+handler_route : List(U32), U32 -> (List(U32), U32)
+handler_route = |path, handler| if (handler >= view_handlers) (path.append(handler - view_handlers), 0) else (path, handler)
 
 ## A view row's key. It is fixed for the row's lifetime, so it never
 ## triggers a refresh.
@@ -7577,7 +10093,7 @@ view_row_of = |source, depth, path, { read, write, kind }| {
 	modify = source.modify
 	{
 		mask: Sig.bit(depth),
-		writes: Sig.one_cell(source.cell),
+		writes: CellAt(source.cell),
 		get: |e| match read(get(Box.unbox(store_get(e.outer))), e.key) {
 			Ok(row) => row
 			Err(Missing) => crash "contract: a drawn row of the ${kind} at site ${show_path(path)} was read after its key left the table: a handler that removes a row must not read that row afterwards in the same event"
@@ -7743,16 +10259,21 @@ view_check = |cfg, shows, q, view, cols, table, env| {
 ## key: how the site finds the row a change of its window names. A view's
 ## row has no text key, so its context's `key` is empty. `adopted`: orphans
 ## reparented here from removed rows.
-view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), q, vw, List(Orphan(ctx)), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
+## TODO compiler: a Boxy build copies the columns on each write unless the
+## query and the view are in boxes, because their types are open here (design.md,
+## compiler limitations).
+view_inst : EachCfg(ViewRow(ctx, k), {}), Shows(ctx, q, k, v, tb, vw), Box(q), Box(vw), Adopted(ctx), Cols(ViewRow(ctx, k), k), Dict(k, U32) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, q.is_eq : q, q -> Bool]
-view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
-	held = { cfg: cfg0, shows: shows0, q: q0, view: view0, adopted: adopted0, cols: cols0, slots: slots0 }
+view_inst = |cfg0, shows0, asked0, drawn0, adopted0, cols0, slots0| {
+	held = { cfg: cfg0, shows: shows0, asked: asked0, drawn: drawn0, adopted: adopted0, cols: cols0, slots: slots0 }
 	Inst(
 		|env, msg, tx| {
-			{ cfg, shows, q, view, adopted, cols, slots } = held
+			{ cfg, shows, asked, drawn, adopted, cols, slots } = held
 			mk = |_, key| ViewRow.{ outer: env, key }
 			match msg {
 				Changed(pass) => {
+					q = Box.unbox(asked)
+					view = Box.unbox(drawn)
 					# Whatever the pass is for, the table first: every write of the
 					# turn is in place, and when none was made it is a comparison of
 					# two counts. Then the query and the window, and only then the
@@ -7772,7 +10293,7 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 						Turn(_) => ""
 					}
 					if !drift.is_empty() {
-						return (view_inst(cfg, shows, q, view, adopted, cols, slots), Done, with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Drift(drift)) }))
+						return (view_inst(cfg, shows, Box.box(q), Box.box(view), adopted, cols, slots), Done, with_fx(tx, |fx| { ..fx, focus: fx.focus.append(Drift(drift)) }))
 					}
 					full = row_marks(pass, Sig.mask_or(cfg.outer_mask, cols.kid_mask), cfg.depth)
 					c0 = if (Sig.any_bit(full)) mark_all(cols, full) else cols
@@ -7781,13 +10302,13 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					# a row that leaves drops its mark, one that enters is
 					# evaluated once, at creation, and observes the selection.
 					found = slots
-					c1 = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c0, mk, |_, row| view_find(found, row.key), pass) else c0
+					(c1, marked) = if (Sig.meets(pass, cfg.sel_mask)) select_changed(cfg, c0, mk, |_, row| view_find(found, row.key), pass, tx) else (c0, tx)
 					parts = shows.parts
 					window = (parts.window_of)(view)
 					kept = (parts.kept)(view)
 					# `view` moves into `follow` and is not used again, so what it
 					# keeps is changed in place.
-					{ view: v1, placed, reached, touched, wrote } = (parts.follow)(view, table, |key| found.contains(key))
+					{ view: v1, placed, reached, touched, reordered, wrote } = (parts.follow)(view, table, { drawn: |key| found.contains(key), ranged: is_ranged(parts.report) })
 					# The pass names what it brings of the query and the window. It
 					# carries every write of the event that this site can read: a
 					# layer written with the table joined the pass at its own site,
@@ -7798,13 +10319,16 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					q2 = if (names_query) (parts.query.read)(env) else q
 					w2 = if (names_window) (parts.window.read)(env) else window
 					draws = reached or (names_query and q2 != q) or (names_window and w2 != window)
-					t1 = count_evals(tx, placed + view_read(names_query) + view_read(names_window))
-					(v2, changes, t2) = if !draws {
-						(v1, touched.map(|key| Changed(key)), t1)
+					t1 = count_evals(marked, placed + view_read(names_query) + view_read(names_window))
+					# The turn stays out of this tuple: beside a view, whose type is open,
+					# its lists would stay shared (design.md, compiler limitations).
+					(v2, changes, drew) = if !draws {
+						(v1, touched.map(|key| Changed(key)), 0)
 					} else {
-						drawn = (parts.draw)(v1, table, { query: if (q2 == q) Same else New(q2), window: w2, wrote })
-						(drawn.view, drawn.changes, count_evals(t1, drawn.placed))
+						moved = (parts.draw)(v1, table, { query: if (q2 == q) Same else New(q2), window: w2, wrote })
+						(moved.view, moved.changes, moved.placed)
 					}
+					t2 = count_evals(t1, drew)
 					# The rows drawn after, in order, are needed only to order
 					# the rows when one entered, left or moved. A pass that only
 					# marks rows (a keyed selection, a write of drawn rows that
@@ -7814,9 +10338,19 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					# A counted view's parent learns the rows its query keeps when
 					# their number changed, after the rows drawn.
 					t4c = if ((parts.kept)(v2) == kept) t4 else view_count(shows, cfg.parent, (parts.kept)(v2), t4)
-					(c5, t5) = settle(cfg, c4, mk, pass, t4c)
+					# A ranged view's learns of any change of the order, inside
+					# the window or not, in the batch that makes it.
+					(shows2, t4o) = match parts.report {
+						Ranging(_) if reordered or q2 != q => {
+							later = { ..shows, parts: { ..parts, report: revised(parts.report, t4c) } }
+							(later, view_order(later, cfg.parent, t4c))
+						}
+						_ => (shows, t4c)
+					}
+					t4s = view_show(shows2, cfg.parent, v2, table, env, t4o)
+					(c5, t5) = settle(cfg, c4, mk, pass, t4s)
 					(c6, orph) = take_dropped_view(c5, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
-					(view_inst(cfg, shows, q2, v2, adopted.concat(orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
+					(view_inst(cfg, shows2, Box.box(q2), Box.box(v2), adopts(adopted, orph), c6, s4), Done, fx_adopt(t5, cfg.path, orph))
 				}
 				Fire(path, pos, h, payload) => {
 					slot = path.get(pos) ?? 0
@@ -7824,48 +10358,89 @@ view_inst = |cfg0, shows0, q0, view0, adopted0, cols0, slots0| {
 					fx = leaf_fx(path, pos, payload)
 					if fx.is_ok() {
 						res = fx ?? crash "internal: Core.view_inst: fx"
-						(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
-						(view_inst(cfg, shows, q, view, ad2, cols, slots), out, t2)
+						(ad2, out, t2) = adopt_deliver(adopted, env, res, cfg.path, tx)
+						(view_inst(cfg, shows, asked, drawn, ad2, cols, slots), out, t2)
+					} else if pos >= path.len() and fires(payload) {
+						# The site's own event, heard on its parent element. The
+						# keys are read before the handler writes, of the view as
+						# the last pass left it, which is the one the page shows.
+						match shows.parts.report {
+							Ranging(boxed) => {
+								{ hears, revision, .. } = Box.unbox(boxed)
+								match hears {
+									Keys(ranges) => {
+										next = view_inst(cfg, shows, asked, drawn, adopted, cols, slots)
+										{ order, windows, answer } = (ranges.ask)(payload, cfg.path)
+										found = if (order == revision) Ok((shows.parts.keys_at)(Box.unbox(drawn), (shows.get)(env), windows)) else Err(OrderChanged)
+										(env2, wrote) = answer(env, found)
+										(next, Pending(env2, wrote), tx)
+									}
+									Rows(gestures) => {
+										{ number, order, gesture } = (gestures.read)(payload, cfg.path)
+										did = match (shows.parts.gesture)(Box.unbox(drawn), (shows.get)(env), { picks: (gestures.picks)(env), gesture, at: { list: cfg.path, order: revision, saw: order }, lets: gestures.lets }) {
+											Ok(done) => done
+											Err(OldOrder) => {
+												crash "contract: a gesture at site ${show_path(cfg.path)} names a place in order ${order.to_str()}, and the list has order ${revision.to_str()}: the page must send a gesture before it takes the next turn"
+											}
+										}
+										{ env: env2, wrote, place } = (gestures.answered)(env, did)
+										scroll = match place {
+											At(at) => " ${at.to_str()}"
+											NoPlace => ""
+										}
+										told = emit_attribute(tx, cfg.parent, gestures.answer, Present("${number.to_str()}${scroll}"))
+										after = { ..shows, parts: { ..shows.parts, report: Ranging(Box.box({ ..Box.unbox(boxed), answered: number })) } }
+										(view_inst(cfg, after, asked, drawn, adopted, cols, slots), Pending(env2, wrote), told)
+									}
+								}
+							}
+							_ => (view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Pending(env, Sig.none), tx)
+						}
 					} else if !is_live(cols, si) {
 						# No such row any more, or a `Settle` come as far as a row's
 						# handler: nothing to run.
-						(view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(env, Sig.none), tx)
+						(view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Pending(env, Sig.none), tx)
 					} else {
 						key = cols.items.get(si) ?? crash "internal: Core.view_inst: item"
 						row_env = ViewRow.{ outer: env, key }
 						if pos + 1 >= path.len() and !fires(payload) {
 							(c2, t2) = settle(cfg, cols, mk, Turn(Sig.empty), tx)
-							(view_inst(cfg, shows, q, view, adopted, c2, slots), Pending(env, Sig.none), t2)
+							(view_inst(cfg, shows, asked, drawn, adopted, c2, slots), Pending(env, Sig.none), t2)
 						} else if pos + 1 >= path.len() {
 							match cfg.plan.handlers.get(h.to_u64()) {
 								Ok(handler) => {
 									# Rebuild the site before running the row handler, as
 									# an each site does (roc-lang/roc#12846).
 									(c2, prepared, t2) = row_echo(cols, cfg.plan, slot, handler, payload, cfg.path, tx)
-									next = view_inst(cfg, shows, q, view, adopted, c2, slots)
+									next = view_inst(cfg, shows, asked, drawn, adopted, c2, slots)
 									(row, wrote) = (handler.run)(row_env, prepared, cfg.path)
 									{ outer, key: _ } = row
 									(next, Pending(outer, wrote), t2)
 								}
 								Err(_) => {
 									{ outer, key: _ } = row_env
-									(view_inst(cfg, shows, q, view, adopted, cols, slots), Pending(outer, Sig.none), tx)
+									(view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Pending(outer, Sig.none), tx)
 								}
 							}
 						} else {
 							(cols2, outer, m, t2) = each_fire_kid(cols, row_env, si, path, pos, h, payload, tx)
-							(view_inst(cfg, shows, q, view, adopted, cols2, slots), Pending(outer, m), t2)
+							(view_inst(cfg, shows, asked, drawn, adopted, cols2, slots), Pending(outer, m), t2)
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(shows.parts.query), eff_mask(shows.parts.window)), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(adopted)))))
+				Asks(hit) => {
+					# A row that enters or leaves takes the sites in it along.
+					acts = !cfg.plan.mounts.is_empty() and Sig.intersects(hit, Sig.mask_or(cfg.source, cols.kid_mask))
+					(view_inst(cfg, shows, asked, drawn, adopted, cols, slots), Done, if (acts) answers_due(tx) else tx)
+				}
+				Describe => (noop({}), Done, describe_rows(cfg, cols, mk, probe_note(probe_note(probe_note(tx, AtSite({ kind: View, depth: cfg.depth, waiting: False, own: Sig.mask_or(eff_mask(shows.parts.query), eff_mask(shows.parts.window)), cap: Sig.empty })), NodesHeld(if (cfg.sole) [] else [cfg.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(c1, t1) = if (remove or cfg.dynamic) clear_rows(cfg, cols, mk, remove, tx) else (cols, free_rows(cols, tx))
 					(_, orph) = take_dropped_view(c1, cfg.depth, env, |e, key| (shows.parts.orphan_stamp)((shows.get)(e), key), |e, key| (shows.parts.live_stamp)((shows.get)(e), key))
 					t2 = if !cfg.sole {
 						if (remove) free_id(emit_op(t1, 5, |c| put_u32(c, cfg.anchor)), cfg.anchor) else free_id(t1, cfg.anchor)
 					} else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_site(t2, cfg.site))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_site(free_made(c1.made, t2), cfg.site))
 				}
 			}
 		},
@@ -7882,10 +10457,13 @@ elem_reads = |elem, depth| match elem {
 		for a in attrs {
 			match a {
 				Dyn(_, v) => {
-					$m = Sig.mask_or($m, eff_mask(v))
+					$m = Sig.mask_or($m, eff_mask(Box.unbox(v)))
 				}
 				PropertyV(_, v) | Ref(v) => {
-					$m = Sig.mask_or($m, eff_mask(v))
+					$m = Sig.mask_or($m, eff_mask(Box.unbox(v)))
+				}
+				Part(_, { nth, all }) if nth == 0 => {
+					$m = Sig.mask_or($m, eff_mask(Box.unbox(all)))
 				}
 				_ => {}
 			}
@@ -7897,15 +10475,16 @@ elem_reads = |elem, depth| match elem {
 	}
 	Fragment(children) => children.fold(Sig.empty, |mask, child| Sig.mask_or(mask, elem_reads(child, depth)))
 	Text(_) | Comment(_) => Sig.empty
-	Placed(_, child) => elem_reads(child, depth)
+	Placed(_, child) | Reporting(_, child) => elem_reads(child, depth)
 	TextV(v) => eff_mask(v)
 	Site(_, rf) => rf(depth)
+	Branching(branches) => branch_reads(branches, branches.mask, branches.count, depth)
 }
 
 state_handle : U64 -> State(In(ctx, s), s)
 state_handle = |depth| {
 	mask: Sig.bit(depth),
-	writes: Sig.one_layer(depth),
+	writes: LayerAt(depth),
 	get: |e| e.value,
 	modify: |e, f| {
 		{ outer, value } = e
@@ -7914,100 +10493,19 @@ state_handle = |depth| {
 }
 
 ## ------------------------------------------------------------------
-## A conditional over a value: the content is `body(k)` for the current
-## value `k` of `sel`, rebuilt when it changes. `cases` lists every value
-## `sel` can take; the site's static reads are the union over them (so it
-## listens exactly), and a value outside `cases` is a contract error.
-Switch(ctx, k) : { sel : Signal(ctx, k), cases : List(k), body : (k -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
-
-switch_reads : Signal(ctx, k), List(k), (k -> Elem(ctx)), U64 -> Sig.Mask
-switch_reads = |sel, cases, body, d| {
-	var $m = eff_mask(sel)
-	for c in cases {
-		$m = Sig.mask_or($m, elem_reads(body(c), d))
-	}
-	$m
-}
-
-switch_value : Signal(ctx, k), List(k), ctx, List(U32) -> k
-	where [k.is_eq : k, k -> Bool]
-switch_value = |sel, cases, env, path| {
-	k = (sel.read)(env)
-	if (cases.contains(k)) k else crash "contract: switch value is not one of its cases at site ${show_path(path)}"
-}
-
-## A `switch` site holding the body built for case `cur`. `adopted` and
-## `fresh` are as for a `when` site ([when_inst]).
-switch_inst : Switch(ctx, k), k, List(Orphan(ctx)), Bool, Block(ctx) -> Inst(ctx)
-	where [k.is_eq : k, k -> Bool]
-switch_inst = |w0, cur0, adopted0, fresh0, block0| {
-	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
-	Inst(
-		|env, msg, tx| {
-			{ w, cur, adopted, fresh, block } = held
-			match msg {
-				Changed(pass) => {
-					if Sig.meets(pass, eff_mask(w.sel)) {
-						k = switch_value(w.sel, w.cases, env, w.path)
-						t1 = probe_note(count_evals(tx, 1), Chose({ kept: k == cur }))
-						if k == cur {
-							(b2, t2) = refresh(block, env, pass, t1)
-							(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
-						} else {
-							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
-							(b3, t3) = mount_block(env, (w.body)(k), w.depth, w.path, 0, w.anchor, { cap: w.cap, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(switch_inst(w, k, adopted.concat(orph), True, b3), Done, t3)
-						}
-					} else {
-						(b2, t2) = refresh(block, env, pass, tx)
-						(switch_inst(w, cur, adopted, fresh, b2), Done, t2)
-					}
-				}
-				Fire(path, pos, h, payload) => {
-					if walk_stops(payload, fresh) {
-						return (switch_inst(w, cur, adopted, fresh, block), Pending(env, Sig.none), tx)
-					}
-					match leaf_fx(path, pos, payload) {
-						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
-							(switch_inst(w, cur, ad2, False, block), out, t2)
-						}
-						Err(_) => {
-							match fire_target(block, path, pos) {
-								Leaf => {
-									(b2, out, t2) = fire_leaf(block, env, h, payload, path, tx)
-									(switch_inst(w, cur, adopted, False, b2), out, t2)
-								}
-								Kid => {
-									(b2, out, t2) = fire_kid(block, env, path, pos, h, payload, tx)
-									(switch_inst(w, cur, adopted, False, b2), out, t2)
-								}
-								Miss => (switch_inst(w, cur, adopted, False, block), Pending(env, Sig.none), tx)
-							}
-						}
-					}
-				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Switch, depth: w.depth, waiting: False, own: eff_mask(w.sel), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
-				Dispose(remove) => {
-					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
-					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_id(t2, w.anchor))
-				}
-			}
-		},
-	)
-}
-
 ## A `remount_on` site's fixed part: its key, its body, its anchor
 ## and where the body mounts.
-Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, enclosing : Enclosing }
+Remount(ctx, k) : { key : Signal(ctx, k), body : (() -> Elem(ctx)), anchor : U32, depth : U64, path : List(U32), cap : Sig.Mask, over : Sig.Mask, enclosing : Enclosing }
 
 ## A `remount_on` site holding the body built for key `cur`.
 ## `adopted`: orphans reparented to this site when a body it disposed left
-## admitted requests behind; `fresh` is as for a `when` site
-## ([when_inst]). Like `switch_inst`, every case returns a rebuilt site
+## admitted requests behind; `fresh` is as for a site of branches
+## ([branches_inst]). Like it, every case returns a rebuilt site
 ## directly (roc-lang/roc#12846).
-remount_inst : Remount(ctx, k), k, List(Orphan(ctx)), Bool, Block(ctx) -> Inst(ctx)
+## TODO compiler: a Boxy build copies the lists of the block on each write
+## unless the key is in a box, because its type is open here (design.md,
+## compiler limitations).
+remount_inst : Remount(ctx, k), Box(k), Adopted(ctx), Bool, Block(ctx) -> Inst(ctx)
 	where [k.is_eq : k, k -> Bool]
 remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 	held = { w: w0, cur: cur0, adopted: adopted0, fresh: fresh0, block: block0 }
@@ -8018,14 +10516,14 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 				Changed(pass) => {
 					if Sig.meets(pass, eff_mask(w.key)) {
 						k = (w.key.read)(env)
-						t1 = probe_note(count_evals(tx, 1), Chose({ kept: k == cur }))
-						if k == cur {
+						t1 = probe_note(count_evals(tx, 1), Chose({ kept: k == Box.unbox(cur) }))
+						if k == Box.unbox(cur) {
 							(b2, t2) = refresh(block, env, pass, t1)
 							(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
 						} else {
 							(orph, t2) = dispose_block(block, env, True, bump(bump(t1, w_scopes_disposed, 1), w_scopes_created, 1))
-							(b3, t3) = mount_block(env, (w.body)(), w.depth, w.path, 0, w.anchor, { cap: w.cap, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
-							(remount_inst(w, k, adopted.concat(orph), True, b3), Done, t3)
+							(b3, t3) = mount_block(env, (w.body)(), w.depth, w.path, 0, w.anchor, { cap: w.cap, over: w.over, enclosing: w.enclosing }, fx_adopt(t2, w.path, orph))
+							(remount_inst(w, Box.box(k), adopts(adopted, orph), True, b3), Done, t3)
 						}
 					} else {
 						(b2, t2) = refresh(block, env, pass, tx)
@@ -8038,7 +10536,7 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 					}
 					match leaf_fx(path, pos, payload) {
 						Ok(res) => {
-							(ad2, out, t2) = adopt_deliver(adopted, env, h, res, tx)
+							(ad2, out, t2) = adopt_deliver(adopted, env, res, w.path, tx)
 							(remount_inst(w, cur, ad2, False, block), out, t2)
 						}
 						Err(_) => {
@@ -8056,18 +10554,37 @@ remount_inst = |w0, cur0, adopted0, fresh0, block0| {
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Remount, depth: w.depth, waiting: False, own: eff_mask(w.key), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(adopted)))))
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(w.key))
+					asked = count_asked(tx, reads)
+					if reads and (w.key.read)(env) != Box.unbox(cur) {
+						(remount_inst(w, cur, adopted, fresh, block), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, env, hit, asked)
+						(remount_inst(w, cur, adopted, fresh, b2), Done, t2)
+					}
+				}
+				Describe => (noop({}), Done, describe_block(block, env, probe_note(probe_note(probe_note(tx, AtSite({ kind: Remount, depth: w.depth, waiting: False, own: eff_mask(w.key), cap: w.cap })), NodesHeld([w.anchor])), Adopted(orphan_ids(orphans_in(adopted))))))
 				Dispose(remove) => {
 					(orph, t1) = dispose_block(block, env, remove, bump(tx, w_scopes_disposed, 1))
 					t2 = if (remove) emit_op(t1, 5, |c| put_u32(c, w.anchor)) else t1
-					(noop({}), Orphaned(adopted.concat(orph)), free_id(t2, w.anchor))
+					(noop({}), Orphaned(orphans_in(adopted).concat(orph)), free_id(t2, w.anchor))
 				}
 			}
 		},
 	)
 }
 
-derive_inst : Signal(ctx, a), a, Block(In(ctx, a)), U64 -> Inst(ctx)
+## What a derived site evaluates, at first and given what it gave last.
+KeptReading(ctx, a) : { mask : Sig.Mask, first : (ctx -> a), next : (ctx, a -> [Still, Now(a)]), equal : [Old, New] }
+
+is_news : [Still, Now(a)], a -> Bool where [a.is_eq : a, a -> Bool]
+is_news = |next, v| match next {
+	Still => False
+	Now(v2) => v2 != v
+}
+
+derive_inst : KeptReading(ctx, a), a, Block(In(ctx, a)), U64 -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
 derive_inst = |input0, v0, block0, depth0| {
 	held = { input: input0, v: v0, block: block0, depth: depth0 }
@@ -8076,22 +10593,22 @@ derive_inst = |input0, v0, block0, depth0| {
 			{ input, v, block, depth } = held
 			match msg {
 				Changed(pass) => {
-					if Sig.meets(pass, eff_mask(input)) {
-						v2 = (input.read)(env)
-						t1 = probe_note(count_evals(tx, 1), Derived({ depth, kept: v2 == v }))
-						if v2 == v {
-							(b2, t2) = refresh(block, In.{ outer: env, value: v }, pass, t1)
-							(derive_inst(input, v, b2, depth), Done, t2)
-						} else {
-							(b2, t2) = refresh(block, In.{ outer: env, value: v2 }, Sig.joined(pass, Sig.bit(depth)), t1)
-							(derive_inst(input, v2, b2, depth), Done, t2)
+					if Sig.meets(pass, input.mask) {
+						(v2, kept) = match (input.next)(env, v) {
+							Still => (v, True)
+							Now(next) if next == v => (if (input.equal == Old) v else next, True)
+							Now(next) => (next, False)
 						}
-					} else match pass {
-						Turn(mask) if !Sig.intersects(mask, block.reads) => (derive_inst(input, v, block, depth), Done, tx)
-						_ => {
-							(b2, t2) = refresh(block, In.{ outer: env, value: v }, pass, tx)
-							(derive_inst(input, v, b2, depth), Done, t2)
-						}
+						t1 = probe_note(count_evals(tx, 1), Derived({ depth, kept }))
+						inside = In.{ outer: env, value: v2 }
+						(b2, t2) = refresh(block, inside, if (kept) pass else Sig.joined(pass, Sig.bit(depth)), t1)
+						(derive_inst(input, inside.value, b2, depth), Done, t2)
+					} else if Sig.enters(pass, block.reads) {
+						inside = In.{ outer: env, value: v }
+						(b2, t2) = refresh(block, inside, pass, tx)
+						(derive_inst(input, inside.value, b2, depth), Done, t2)
+					} else {
+						(derive_inst(input, v, block, depth), Done, tx)
 					}
 				}
 				Fire(path, pos, h, payload) => {
@@ -8107,7 +10624,18 @@ derive_inst = |input0, v0, block0, depth0| {
 						Miss => (derive_inst(input, v, block, depth), Pending(env, Sig.none), tx)
 					}
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: v }, probe_note(probe_note(tx, AtSite({ kind: Derive, depth, waiting: False, own: eff_mask(input), cap: Sig.empty })), ValueHeld(Str.inspect(v)))))
+				Asks(hit) => {
+					reads = Sig.intersects(hit, input.mask)
+					asked = count_asked(tx, reads)
+					if reads and is_news((input.next)(env, v), v) {
+						(derive_inst(input, v, block, depth), Done, answers_due(asked))
+					} else {
+						inside = In.{ outer: env, value: v }
+						(b2, t2) = ask_kids(block, inside, hit, asked)
+						(derive_inst(input, inside.value, b2, depth), Done, t2)
+					}
+				}
+				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: v }, probe_note(probe_note(tx, AtSite({ kind: Derive, depth, waiting: False, own: input.mask, cap: Sig.empty })), ValueHeld(Str.inspect(v)))))
 				Dispose(remove) => {
 					(orph, t2) = dispose_block(block, In.{ outer: env, value: v }, remove, tx)
 					(noop({}), Orphaned(lower_in(orph, v, depth)), t2)
@@ -8119,7 +10647,7 @@ derive_inst = |input0, v0, block0, depth0| {
 
 ## A derived layer has no write handle, so an event below it can only have
 ## changed an outer layer (which will refresh this site) or nothing.
-derive_settle : Signal(ctx, a), Block(In(ctx, a)), U64, Out(In(ctx, a)), Tx -> (Inst(ctx), Out(ctx), Tx)
+derive_settle : KeptReading(ctx, a), Block(In(ctx, a)), U64, Out(In(ctx, a)), Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
 derive_settle = |input, block, depth, out, tx| {
 	match out {
@@ -8167,7 +10695,7 @@ derive_settle = |input, block, depth, out, tx| {
 # - `Self` asks for a follow-up turn with result `Now`: how an effect site
 #   changes state in response to its value changing, without writing
 #   during the turn that is evaluating. Follow-up ids are a separate
-#   space (high bit set) so host-visible ids stay consecutive.
+#   space, from 2^63, so host-visible ids stay consecutive.
 # - Follow-up turns run after the current turn, in order. Each has
 #   its chain depth: a follow-up queued by an external turn (a DOM event,
 #   an effect result, the mount) is depth 1, one queued by a follow-up of
@@ -8184,7 +10712,7 @@ derive_settle = |input, block, depth, out, tx| {
 ## Mount `elem` with the in-flight bound `max` and the program's catalogue,
 ## running any follow-up turns the mount queued.
 mount_in : U64, Catalogue, st, Elem(Root(st)) -> App(st)
-mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: Dict.empty() }, elem)
+mount_in = |max, programs, st, elem| mount_start(max, programs, { st, tables: index_tables(Dict.empty()), senders: [] }, elem)
 
 ## `mount_in` for a root whose store starts as `start`: the root
 ## site also takes what it needs of the store's table cells.
@@ -8193,7 +10721,7 @@ mount_start = |max, programs, start, elem| mount_initial(max, programs, start, e
 
 ## Build a cold plan before draining its queued initial reactions.
 mount_initial : U64, Catalogue, Core.Start(st), Elem(Root(st)), Enclosing, [None, Some({ mode : U8, entry : U32 })], RootIngress(st), Services.Budget -> App(st)
-mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, budget| {
+mount_initial = |max, programs, { st, tables, senders }, view, enclosing, cold, ingress, budget| {
 	{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = new_tx([])
 	tx0 = {
 		cmds,
@@ -8224,9 +10752,11 @@ mount_initial = |max, programs, { st, tables }, elem, enclosing, cold, ingress, 
 		Some({ mode, entry }) => emit_op(tx0, 28, |bytes| put_u32(bytes.append(mode), entry))
 	}
 	boxed = Box.box(st)
-	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, enclosing }, tx1)
-	written = tables.fold(Sig.empty, |acc, cell, _| Sig.mask_or(acc, Sig.cell_bit(cell)))
-	initial = Core.App.(AppBody.{ store: Box.unbox(boxed), root: store_inst({ cells: tables, written }, Sig.none, block, ingress), tx: flush_turn(tx, programs), programs })
+	# After the view, so a command that a post sends meets the page as the turn
+	# leaves it.
+	elem = if (senders.is_empty()) view else Fragment([view].concat(senders.map(|{ site, .. }| site)))
+	(block, tx) = mount_block(Root.{ store: boxed }, elem, 0, [], 0, 0, { cap: Sig.empty, over: Sig.empty, enclosing }, tx1)
+	initial = Core.App.(AppBody.{ store: Root.{ store: boxed }, root: store_inst(Box.box(tables), Sig.no_cells, block, ingress), tx: flush_turn(tx, programs), programs })
 	match cold {
 		Some(_) => {
 			Core.App.(AppBody.({ store, root, tx: waiting, programs: names })) = initial
@@ -8253,33 +10783,38 @@ RefMap : Dict(Str, List({ node : U32, path : List(U32), value_control : Bool }))
 
 RefOwned : { name : Str, path : List(U32) }
 
-## Registration owners are node addresses, not application data or identity.
-LiveObservations : { owners : Dict(U32, U64), live : U64 }
+## The nodes that a RELEASE must name before they leave, each with the number
+## of its size and seen observations, and how many of these are live in all. A
+## node with only a document key handler has 0. Owners are node addresses, not
+## application data or identity, and a row owns every observation in its static
+## template.
+Registrations : { owners : Dict(U32, U64), live : U64 }
 
 ReadyEntry : { path : List(U32), previous : U64, next : U64 }
 
-StartupState : { pending : Bool, adopting : Bool, next : U64, head : U64, tail : U64, ready : ReadyIndex.ReadyIndex(ReadyEntry), armed : [None, Some(U64)], generation : U64 }
+StartupState : { pending : Bool, adopting : Bool, next : U64, head : U64, tail : U64, ready : IdIndex.IdIndex(ReadyEntry), armed : [None, Some(U64)], generation : U64 }
 
 startup_empty : StartupState
-startup_empty = { pending: False, adopting: False, next: 1, head: 0, tail: 0, ready: ReadyIndex.ReadyIndex.empty(), armed: None, generation: 0 }
+startup_empty = { pending: False, adopting: False, next: 1, head: 0, tail: 0, ready: IdIndex.IdIndex.empty(), armed: None, generation: 0 }
+
+## A request that waits for a slot, as the end of a turn encodes it.
+HeldRequest : { request : Request, progress_ms : U32 }
 
 Fx : {
-	## Request ids, the in-flight table, the follow-up queue and the effect
-	## counters: the lifecycle state machine every lifecycle decision is
+	## Request ids, the in-flight table, the requests that wait, the follow-up
+	## queue and the effect counters: the lifecycle state machine every lifecycle decision is
 	## asked of (see `FxCore`). One field, so a site that rebuilds `Fx`
 	## carries one value for all of it.
-	life : FxCore.Life(Result),
+	life : FxCore.Life(HeldRequest, Result),
 
 	## A deployment bound decided once from the platform's mount facts.
 	budget : Services.Budget,
 
+	## The nodes with something to release before they leave.
+	registered : Registrations,
+
 	## Focus names and their live nodes with construction sites, and the checks awaiting the end of the
 	## turn (see [TurnEnd]).
-	document_nodes : List(U32),
-
-	## The registrations owned by each addressed node, and their live gauge.
-	## A row owns every observation in its static template.
-	observed : LiveObservations,
 	refs : RefMap,
 	focus : List(TurnEnd),
 
@@ -8294,6 +10829,83 @@ Fx : {
 
 	## Types accumulated across every turn of one host call, never across calls.
 	batch : TransitionBatch,
+
+	## What answers that share a turn have written so far. Boxed, since every
+	## site rebuilds `Fx`.
+	answers : Box(Answers),
+}
+
+## Answers that share one turn ([Core.collect], design.md "Answers that share
+## a turn").
+## - `acts`: the reads that must see each answer on its own. It only grows: a
+##   site adds to it when it mounts and nothing is taken away, so it can cost a
+##   refresh too many and never misses one.
+## - `open`: whether an answer is being fired, so that each layer it writes
+##   waits for the turn's end.
+## - `begun`: whether an answer has fired since the last refresh.
+## - `due`: whether a site has yet to see a change in what it acts on.
+## - `asks`: the cells in `acts` that the last answer wrote. The sites are asked
+##   about them when another answer comes.
+## - `cells`: the store cells they wrote.
+## - `walks`: the path of each answer that wrote a layer, with those layers.
+Answers : { acts : Sig.Mask, open : Bool, begun : Bool, due : Bool, asks : Sig.Mask, cells : Sig.Wrote, walks : List(Walk) }
+
+Walk : { path : List(U32), waiting : Sig.Wrote }
+
+answers_none : Answers
+answers_none = { acts: Sig.empty, open: False, begun: False, due: False, asks: Sig.empty, cells: Sig.none, walks: [] }
+
+answers_of : Tx -> Answers
+answers_of = |tx| Box.unbox(tx.fx.answers)
+
+with_answers : Tx, Answers -> Tx
+with_answers = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, answers| {
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: _ } = fx
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers: Box.box(answers) }, probe }
+}
+
+## Record what a site must see change by change: an answer that changes some
+## of `reads` is refreshed before the next one fires. An effect site records
+## what it watches, a `resource` its input, and a site that builds scopes what
+## it builds them from, whatever they hold: a branch that is not there yet may
+## hold requests. Each adds what the derives above it read. Rows that mount
+## alike add nothing after the first.
+acts_on : Tx, Sig.Mask -> Tx
+acts_on = |tx, reads| {
+	answers = answers_of(tx)
+	if (Sig.any_bit(Sig.without(reads, answers.acts))) with_answers(tx, { ..answers, acts: Sig.mask_or(answers.acts, reads) }) else tx
+}
+
+## The answer just fired needs its refresh before the next.
+answers_due : Tx -> Tx
+answers_due = |tx| {
+	answers = answers_of(tx)
+	if (answers.due) tx else with_answers(tx, { ..answers, due: True })
+}
+
+## Ask the children that read something in `hit`, which the last answer wrote,
+## until one says that it has yet to see it. The refresh then comes before the
+## next answer fires.
+ask_kids : Block(ctx), ctx, Sig.Mask, Tx -> (Block(ctx), Tx)
+ask_kids = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers }, env, hit, tx| {
+	{ selection, steps: _ } = Readers.select(readers, hit)
+	var $kids = children
+	var $tx = tx
+	var $here = Readers.first(selection, Readers.beyond)
+	while $here.at < holes.len() + $kids.len() and !answers_of($tx).due {
+		if $here.at >= holes.len() {
+			at = $here.at - holes.len()
+			r = child_facts.get(at).map_ok(|child| child.reads) ?? Sig.empty
+			if Sig.intersects(r, hit) {
+				{ list, prev } = $kids.replace(at, vacant({})) ?? crash "internal: Core.ask_kids: child"
+				(next, _, t2) = call(prev, env, Asks(hit), $tx)
+				$kids = list.set(at, next) ?? crash "internal: Core.ask_kids: child"
+				$tx = t2
+			}
+		}
+		$here = Readers.next(selection, Readers.beyond, $here)
+	}
+	({ holes, handlers, children: $kids, child_facts, nodes, tops, reads, readers }, $tx)
 }
 
 ## What the end of a turn settles, in issue order: a focus command on a named
@@ -8314,19 +10926,23 @@ Fx : {
 ## is discarded.
 TurnEnd : [CheckRef(Str), Focus(U8, Str), ScrollIntoView(Str, { block : Align, inline : Align, behavior : ScrollBehavior }), ScrollTo(Str, { top : Edge, left : Edge, behavior : ScrollBehavior }), CheckService(U16, List(U8), List(U32)), Drift(Str)]
 
-TransitionBatch : { mounting : Bool, asked : Bool, types : List(Str), seen : Dict(Str, {}) }
+## Whose command buffer the host lends the engine: none while the page mounts,
+## the mount's in the first call after it, and then that of an earlier turn.
+LentBuffer : [Mounting, Mounted, Recycled]
+
+TransitionBatch : { mounting : Bool, buffer : LentBuffer, asked : Bool, types : List(Str), seen : Dict(Str, {}) }
 
 unlimited_services : Services.Budget
 unlimited_services = |_| None
 
 fx_empty : Fx
-fx_empty = { life: FxCore.empty({}), budget: unlimited_services, document_nodes: [], observed: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, asked: False, types: [], seen: Dict.empty() } }
+fx_empty = { life: FxCore.empty({}), budget: unlimited_services, registered: { owners: Dict.empty(), live: 0 }, refs: Dict.empty(), focus: [], ref_pos: [], cleanups: [], guard: { live: 0, emitted: False }, startup: startup_empty, batch: { mounting: True, buffer: Mounting, asked: False, types: [], seen: Dict.empty() }, answers: Box.box(answers_none) }
 
 ## Collect a request without allocating an awaited id. Removing the batch from
 ## its holder before updating keeps its hash set and ordered list unique.
 collect_transition : Fx, List(Str) -> Fx
-collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, names| {
-	{ mounting, asked, types, seen } = batch
+collect_transition = |{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, names| {
+	{ mounting, buffer, asked, types, seen } = batch
 	var $types = types
 	var $seen = seen
 	if !mounting {
@@ -8337,17 +10953,40 @@ collect_transition = |{ life, budget, document_nodes, observed, refs, focus, ref
 			}
 		}
 	}
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, asked: asked or !mounting, types: $types, seen: $seen } }
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch: { mounting, buffer, asked: asked or !mounting, types: $types, seen: $seen }, answers }
 }
 
 ## The host node id that marks an event as an effect result.
 fx_node : U32
 fx_node = 4294967295
 
-## A request the site owns: its id, whether it is a subscription, whether
-## it is kept on disposal, its held snapshot and position in the plan. Typed
-## asks keep the issued-for value and reader together in that snapshot.
-Owned(a) : { id : U32, sub : Bool, keep : Bool, a : a, at : U64 }
+## A request the site owns: its id (its ticket when it waited for a slot), whether
+## it is kept on disposal, its held snapshot, its position in the plan and the step that issued it (counted for `keep_current`
+## only). Typed asks keep the issued-for value and reader together in that snapshot.
+Owned(a) : { id : U64, keep : Bool, a : a, at : U64, step : U64 }
+
+## The requests that one site waits for, by id. An answer takes its own out and
+## with it the value it was asked for, so a handle in it is released then.
+## Each is in a box of its own, so that a step in the index stays small.
+Waits(a) : IdIndex.IdIndex(Box(Owned(a)))
+
+no_waits : () -> Waits(a)
+no_waits = || IdIndex.IdIndex.empty()
+
+## A request as the index takes it.
+by_id : Owned(a) -> { key : U64, value : Box(Owned(a)) }
+by_id = |entry| { key: entry.id, value: Box.box(entry) }
+
+## Take the request that `id` answers: what it is, and the requests that
+## still wait after its answer.
+take_answered : Waits(a), U64, EffectInput -> Try((Owned(a), Waits(a)), [Missing])
+take_answered = |waits, id, input| {
+	entry = waits.get(id)?
+	Ok((Box.unbox(entry), if (keeps_owned(input)) waits else waits.remove(id)))
+}
+
+wait_ids : Waits(a) -> List(U64)
+wait_ids = |waits| waits.values().map(|entry| Box.unbox(entry).id)
 
 ## Every issued request keeps the value and reader chosen by its plan.
 ## The reader is consumed only by a final result, never a progress report.
@@ -8362,53 +11001,166 @@ held_reaction : Core.Reaction(ctx, a, Try(output, error)) -> Core.Reaction(ctx, 
 held_reaction = |reaction| {
 	run = reaction.run
 	{
-		run: |env, held, result, site| run(env, held.value, (held.read)(result), site),
+		run: |env, held, result| {
+			answer = (held.read)(result)
+			holder = [answer]
+			kept_until(holder, run(env, held.value, answer))
+		},
 		progress: match reaction.progress {
 			NoUpdates => NoUpdates
-			Reporting(report) => Reporting({ every_ms: report.every_ms, run: |env, held, frame, site| (report.run)(env, held.value, frame, site) })
+			Reporting(report) => Reporting({ every_ms: report.every_ms, run: |env, held, frame| (report.run)(env, held.value, frame) })
 		},
 	}
 }
 
+## Whether an answer has a turn of its own, or shares one with the answers
+## around it until the next [Core.settle_collected] ([Core.collect]).
+Sharing : [Alone, Shared]
+
 ## Apply the lifecycle's retirement decision before reaching the owner.
-final_result : App(st), { id : U32, res : Result, ended : Bool } -> App(st)
-final_result = |Core.App.(AppBody.({ store, root, tx, programs })), { id, res, ended }| {
+final_result : App(st), Sharing, { id : U64, res : Result, ended : Bool } -> App(st)
+final_result = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { id, res, ended }| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Final({ ends: ended })))
 	match route {
-		Deliver({ path, live }) => drain(turn(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(Final(res, live))))
+		Deliver({ path, owner, live }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id: owner, input: Final(res, live) })
 		Stale | Unasked(_) => Core.App.(AppBody.{ store, root, tx: tx1, programs })
 	}
 }
 
 ## Deliver a non-final service frame without retiring the request.
-deliver_update : App(st), U32, Services.Frame -> App(st)
-deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), id, frame| {
+deliver_update : App(st), Sharing, U64, Services.Frame -> App(st)
+deliver_update = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, id, frame| {
 	(route, tx1) = life_step(tx, |life| FxCore.arrive(life, id, Report))
 	match route {
-		Deliver({ path, .. }) => drain(turn(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), path, id, Fx(ServiceUpdate(frame))))
+		Deliver({ path, owner, .. }) => enter_answer(Core.App.(AppBody.{ store, root, tx: start_batch(tx1), programs }), sharing, { path, id: owner, input: ServiceUpdate(frame) })
 		Stale => Core.App.(AppBody.{ store, root, tx: tx1, programs })
 		Unasked(path) => crash "contract: service update was not requested for effect ${id.to_str()} at site ${show_path(path)}"
 	}
 }
 
-deliver_service : App(st), { id : U32, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
-deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), { id, record, handles }| {
+deliver_service : App(st), Sharing, { id : U64, record : List(U8), handles : List(Services.HostHandle) } -> App(st)
+deliver_service = |Core.App.(AppBody.({ store, root, tx, programs })), sharing, { id, record, handles }| {
 	match Services.read_answer(record, handles) {
 		Ok({ ended, answer }) => {
 			is_update = match tx.fx.life.live.get(id) {
-				Ok(entry) => !ended and !entry.sub and entry.progress
+				Ok(entry) => !ended and entry.answers == Once and entry.progress
 				Err(_) => False
 			}
 			instance = Core.App.(AppBody.{ store, root, tx, programs })
 			if is_update {
-				deliver_update(instance, id, answer)
+				deliver_update(instance, sharing, id, answer)
 			} else {
-				final_result(instance, { id, res: ServiceResult(Services.result(Answered(answer))), ended })
+				final_result(instance, sharing, { id, res: ServiceResult(Services.result(Answered(answer))), ended })
 			}
 		}
 		Err(reason) => crash "contract: malformed service result for request ${id.to_str()}: ${Str.inspect(reason)}"
 	}
 }
+
+## Fire a routed answer: as a turn of its own, or into the shared one.
+enter_answer : App(st), Sharing, { path : List(U32), id : U64, input : EffectInput } -> App(st)
+enter_answer = |instance, sharing, { path, id, input }| match sharing {
+	Alone => drain(turn(instance, path, 0, Fx({ id, input })))
+	Shared => {
+		Core.App.(AppBody.({ store, root, tx, programs })) = instance
+		(walks, tx1) = answer_begins(tx)
+		match call(root, store, Fire(path, 0, 0, Fx({ id, input })), tx1) {
+			(root2, out, tx2) => {
+				(env, wrote) = root_env_answer(out)
+				Core.App.(AppBody.{ store: env, root: root2, tx: answer_wrote(tx2, walks, path, wrote), programs })
+			}
+		}
+	}
+}
+
+## Settle the answers collected so far when a site has to see what the last of
+## them wrote before the next handler runs. The question waits until there is a
+## next answer: a settle reads the same values, and asking before it would read
+## them twice.
+noticed : App(st) -> App(st)
+noticed = |Core.App.(AppBody.({ store, root, tx, programs }))| {
+	answers = answers_of(tx)
+	hit = answers.asks
+	if answers.due or !Sig.any_bit(hit) {
+		waiting = Core.App.(AppBody.{ store, root, tx, programs })
+		if (answers.due) settle_answers(waiting) else waiting
+	} else match call(root, store, Asks(hit), with_answers(tx, { ..answers, asks: Sig.empty })) {
+		(root2, out, tx2) => {
+			asked = Core.App.(AppBody.{ store: root_env_answer(out).0, root: root2, tx: tx2, programs })
+			if (answers_of(tx2).due) settle_answers(asked) else asked
+		}
+	}
+}
+
+## Open the shared turn for an answer, and take the walks out of it. The turn
+## would hold the list a second time while the answer runs, and a list held
+## twice is copied when `answer_wrote` adds to it.
+answer_begins : Tx -> (List(Walk), Tx)
+answer_begins = |tx| {
+	{ acts, open: _, begun, due, asks, cells, walks } = answers_of(tx)
+	tx1 = if (begun) tx else probe_note(bump(tx, w_turns, 1), TurnBegan)
+	(walks, with_answers(tx1, { acts, open: True, begun: True, due, asks, cells, walks: [] }))
+}
+
+## Add what an answer wrote to what the shared turn will refresh, and put its
+## walks back.
+answer_wrote : Tx, List(Walk), List(U32), Sig.Wrote -> Tx
+answer_wrote = |tx, walks, path, wrote| {
+	{ acts, open: _, begun, due, asks: _, cells, walks: _ } = answers_of(tx)
+	waiting = Sig.from(wrote, 0)
+	written = Sig.cells_of(wrote)
+	with_answers(
+		tx,
+		{
+			acts,
+			open: False,
+			begun,
+			due: due or Sig.intersects(acts, Sig.mask_of(waiting)),
+			asks: Sig.mask_and(acts, Sig.mask_of(written)),
+			cells: Sig.union(cells, written),
+			walks: if (Sig.is_empty(waiting)) walks else walks.append({ path, waiting }),
+		},
+	)
+}
+
+## The rest of a shared turn: one root pass for every cell its answers wrote,
+## then a walk down the path of each answer that wrote layers, in arrival
+## order, then the end of the turn and its follow-ups. A walk finds the
+## layers that the pass or an earlier walk refreshed already settled.
+settle_answers : App(st) -> App(st)
+settle_answers = |Core.App.(AppBody.({ store, root, tx, programs }))| {
+	{ acts, begun, cells, walks, .. } = answers_of(tx)
+	if begun {
+		var $env = store
+		var $root = root
+		var $tx = order_posts(with_answers(tx, { ..answers_none, acts }), cells)
+		if !Sig.is_empty(cells) {
+			mask = Sig.mask_of(cells)
+			(root2, out, tx2) = call($root, $env, Changed(Turn(mask)), probe_note(bump($tx, w_dirty_roots, Sig.count(cells)), RootPass(mask)))
+			(env2, _) = root_env_answer(out)
+			$root = root2
+			$env = env2
+			$tx = tx2
+		}
+		for { path, waiting } in walks {
+			(root2, out, tx2) = call($root, $env, Fire(path, 0, 0, Settle(waiting, False)), $tx)
+			(env2, _) = root_env_answer(out)
+			$root = root2
+			$env = env2
+			$tx = tx2
+		}
+		drain(Core.App.(AppBody.{ store: $env, root: $root, tx: flush_turn($tx, programs), programs }))
+	} else {
+		Core.App.(AppBody.{ store, root, tx, programs })
+	}
+}
+
+## Any other input ends the shared turn first, and only the host can publish
+## its commands.
+check_no_answers : Tx -> {}
+check_no_answers = |tx| if answers_of(tx).begun {
+	crash "contract: collected answers must be settled before another input"
+} else {}
 
 clamp_interval : U32 -> U32
 clamp_interval = |every_ms| if (every_ms < 16) 16 else every_ms
@@ -8468,7 +11220,10 @@ decode_progress = |bytes| {
 ## the id live.
 EffectInput : [Final(Result, Bool), ServiceUpdate(Services.Frame)]
 
-UpdateHandler(ctx, a) : [NoUpdates, Reporting({ every_ms : U32, run : (ctx, a, Services.Update, List(U32) -> (ctx, Sig.Wrote)) })]
+## An answer or a follow-up on its way to the site that waits for `id`.
+Arrived : { id : U64, input : EffectInput }
+
+UpdateHandler(ctx, a) : [NoUpdates, Reporting({ every_ms : U32, run : (ctx, a, Services.Update -> (ctx, Sig.Wrote)) })]
 
 is_progress : EffectInput -> Bool
 is_progress = |input| match input {
@@ -8502,9 +11257,9 @@ count_delivery = |tx, input| if (is_progress(input)) bump(tx, 47, 1) else fx_cou
 
 run_reaction : Core.Reaction(ctx, a, Result), ctx, a, EffectInput, List(U32) -> (ctx, Sig.Wrote)
 run_reaction = |reaction, env, a, input, site| match input {
-	Final(result, _) => (reaction.run)(env, a, result, site)
+	Final(result, _) => (reaction.run)(env, a, result)
 	ServiceUpdate(frame) => match reaction.progress {
-		Reporting(report) => (report.run)(env, a, frame, site)
+		Reporting(report) => (report.run)(env, a, frame)
 		NoUpdates => crash "contract: service update requires an update reaction at site ${show_path(site)}"
 	}
 }
@@ -8514,9 +11269,9 @@ combine_updates = |first, second| match (first, second) {
 	(NoUpdates, report) | (report, NoUpdates) => report
 	(Reporting(left), Reporting(right)) => Reporting({
 		every_ms: left.every_ms.min(right.every_ms),
-		run: |env, a, frame, site| {
-			(e1, w1) = (left.run)(env, a, frame, site)
-			(e2, w2) = (right.run)(e1, a, frame, site)
+		run: |env, a, frame| {
+			(e1, w1) = (left.run)(env, a, frame)
+			(e2, w2) = (right.run)(e1, a, frame)
 			(e2, Sig.union(w1, w2))
 		},
 	})
@@ -8528,30 +11283,25 @@ combine_updates = |first, second| match (first, second) {
 ## which checks the change).
 EffectCfg(ctx, a, h) : { v : Signal(ctx, a), plan : (ctx, a -> List(Planned(h))), step : (ctx, a, a, List(U32) -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32), only : Delivery(ctx, h) }
 
-## Current-step ids are metadata only. The question reads the environment
+## `step` is the last step, which each request carries. The question reads the environment
 ## supplied to an orphan's eventual turn, never a captured store or context.
-Delivery(ctx, h) : [Every, Current({ ids : Dict(U32, {}), question : (ctx, h -> Bool) })]
+Delivery(ctx, h) : [Every, Current({ step : U64, question : (ctx, h -> Bool) })]
 
-accepts_result : Delivery(ctx, h), U32 -> Bool
-accepts_result = |only, id| match only {
+accepts_result : Delivery(ctx, h), Owned(h) -> Bool
+accepts_result = |only, entry| match only {
 	Every => True
-	Current({ ids, .. }) => ids.contains(id)
+	Current({ step, .. }) => entry.step == step
 }
 
-## Build a fresh index from just this issuing step. Reading the old length
-## happens before append, so indexing cannot keep an old Owned list aliased.
-issue_effect : EffectCfg(ctx, a, h), { tx : Tx, planned : List(Planned(h)), owned : List(Owned(h)) } -> (EffectCfg(ctx, a, h), Tx, List(Owned(h)))
+## Issue the requests of one step. Only a site that keeps the current step
+## counts them.
+issue_effect : EffectCfg(ctx, a, h), { tx : Tx, planned : List(Planned(h)), owned : Waits(h) } -> (EffectCfg(ctx, a, h), Tx, Waits(h))
 issue_effect = |cfg, { tx, planned, owned }| {
-	previous = owned.len()
-	approved = match cfg.only {
-		Every => planned
-		Current(_) => check_site_plan(planned, { site: Current, path: cfg.path })
+	(only, approved, now) = match cfg.only {
+		Every => (Every, planned, 0)
+		Current({ step, question }) => (Current({ step: step + 1, question }), check_site_plan(planned, { site: Current, path: cfg.path }), step + 1)
 	}
-	(next, issued) = issue_progress(tx, cfg.path, approved, owned, progress_interval(cfg.react))
-	only = match cfg.only {
-		Every => Every
-		Current({ question, .. }) => Current({ ids: issued.drop_first(previous).fold(Dict.empty(), |ids, entry| ids.insert(entry.id, {})), question })
-	}
+	(next, issued) = issue_step(tx, cfg.path, approved, owned, { progress_ms: progress_interval(cfg.react), step: now })
 	({ ..cfg, only }, next, issued)
 }
 
@@ -8562,27 +11312,16 @@ check_site_plan = |planned, { site, path }| {
 	for ask in planned {
 		problem = match ask.request {
 			ServiceRequest(sent) => Services.site_problem(site, Services.request_data(sent).policy)
-			_ => if (site == Current and is_sub(ask.request)) CurrentSubscription else Allowed
+			_ => if (site == Current and answered_as(ask.request) != Once) CurrentRepeated else Allowed
 		}
 		match problem {
 			Allowed => {}
 			SupersedeForbidden => crash "contract: service request forbids supersession at site ${show_path(path)}"
 			CurrentForbidden => crash "contract: service request forbids keep_current at site ${show_path(path)}"
-			CurrentSubscription => crash "contract: keep_current cannot issue a subscription at site ${show_path(path)}; use watch_latest to stop an older subscription"
+			CurrentRepeated => crash "contract: keep_current cannot issue a request that is answered more than once at site ${show_path(path)}; use watch_latest to stop an older one"
 		}
 	}
 	planned
-}
-
-## Move the policy out before mutating its index. Keeping the old cfg beside
-## a Dict.remove would make every final result copy the current-id set.
-retire_current : EffectCfg(ctx, a, h), { id : U32, input : EffectInput } -> EffectCfg(ctx, a, h)
-retire_current = |{ v, plan, step, react, path, only }, { id, input }| {
-	only2 = match only {
-		Every => Every
-		Current({ ids, question }) => Current({ ids: if (keeps_owned(input)) ids else ids.remove(id), question })
-	}
-	{ v, plan, step, react, path, only: only2 }
 }
 
 ## The `step` of a site that issues `plan` of each new value.
@@ -8593,20 +11332,20 @@ with_fx : Tx, (Fx -> Fx) -> Tx
 with_fx = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| { cmds, next, free, routes, work, paths, site_free, observations, fx: f(fx), probe }
 
 ## Change the request lifecycle (see `FxCore`) and nothing else of the turn.
-with_life : Tx, (FxCore.Life(Result) -> FxCore.Life(Result)) -> Tx
+with_life : Tx, (FxCore.Life(HeldRequest, Result) -> FxCore.Life(HeldRequest, Result)) -> Tx
 with_life = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
-	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, probe }
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
+	{ cmds, next, free, routes, work, paths, site_free, observations, fx: { life: f(life), budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe }
 }
 
 ## Ask the request lifecycle a decision that changes it, and take the
 ## answer out. The turn and the effect record are taken apart and put back
 ## together so the lifecycle is handed over uniquely and updated in place.
-life_step : Tx, (FxCore.Life(Result) -> (a, FxCore.Life(Result))) -> (a, Tx)
+life_step : Tx, (FxCore.Life(HeldRequest, Result) -> (a, FxCore.Life(HeldRequest, Result))) -> (a, Tx)
 life_step = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, f| {
-	{ life, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch } = fx
+	{ life, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers } = fx
 	(answer, life2) = f(life)
-	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, budget, document_nodes, observed, refs, focus, ref_pos, cleanups, guard, startup, batch }, probe })
+	(answer, { cmds, next, free, routes, work, paths, site_free, observations, fx: { life: life2, budget, registered, refs, focus, ref_pos, cleanups, guard, startup, batch, answers }, probe })
 }
 
 fx_count : Tx, [Delivered, Stale] -> Tx
@@ -8618,23 +11357,27 @@ fx_count = |tx, k| with_life(
 	},
 )
 
-is_sub : Request -> Bool
-is_sub = |req| match req {
-	ServiceRequest(sent) => Services.request_data(sent).policy.delivery == Subscription
-	_ => False
+answered_as : Request -> FxCore.Answers
+answered_as = |req| match req {
+	ServiceRequest(sent) => match Services.request_data(sent).policy.delivery {
+		Subscription => Endless
+		Parts => Parts
+		OneShot | OneShotWithProgress => Once
+	}
+	_ => Once
 }
 
 ## A subscription is identified by its declared policy. A one-shot service
 ## and a same-turn follow-up may both be used from keep_current.
 expect {
-	is_sub((test_ask(Subscription)).sent()) and !is_sub((test_ask(OneShot)).sent()) and !is_sub(Self)
+	[test_ask(Subscription).sent(), test_ask(Parts).sent(), test_ask(OneShot).sent(), Self].map(answered_as) == [Endless, Parts, Once, Once]
 }
 
 expect {
 	ask = test_ask(OneShot)
 	page = Core.keep_current(Core.const({}), |_| [ask], Core.ignore({}))
 	(mounted, bytes) = Core.take_cmds(Core.mount(page), [])
-	answer = put_req([], 1, ask.sent(), 0)
+	answer = put_req([32], 1, ask.sent(), 0)
 	Core.fx_live(mounted) == [1] and bytes.drop_first(bytes.len() - answer.len()) == answer and Core.settled(mounted).is_ok()
 }
 
@@ -8648,12 +11391,13 @@ is_kept = |req| match req {
 	_ => False
 }
 
-## An admitted request's effect command (design.md, Appendix B).
-put_req : List(U8), U32, Request, U32 -> List(U8)
+## The operands of a request (design.md, Appendix B), sent or waiting. `id` is
+## its request id or its ticket's number.
+put_req : List(U8), U64, Request, U32 -> List(U8)
 put_req = |c, id, req, progress_ms| match req {
 	ServiceRequest(sent) => {
 		{ kind, payload, handles, policy, .. } = Services.request_data(sent)
-		header = put_u32(put_u16(put_u32(c.append(32), id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
+		header = put_u32(put_u16(put_u64(c, id), kind), if (policy.delivery == OneShotWithProgress) progress_ms else 0)
 		put_service_body(header, { payload, handles })
 	}
 	_ => crash "contract: an unawaited command cannot issue a request"
@@ -8671,12 +11415,13 @@ put_service_body = |head, { payload, handles }| {
 	if (payload.is_empty()) body else body.concat(payload)
 }
 
-## Admit an awaited request (or refuse it when the table is full).
-fx_admit : Tx, List(U32), Request -> (U32, Tx)
-fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, 0)
+## Admit an awaited request. When the table is full, one that a post asked for
+## waits and any other is refused.
+fx_admit : Tx, List(U32), Request -> (U64, Tx)
+fx_admit = |tx, path, req| fx_admit_progress(tx, path, req, { ticket: 0, progress_ms: 0, may_wait: False })
 
-fx_admit_progress : Tx, List(U32), Request, U32 -> (U32, Tx)
-fx_admit_progress = |tx, path, req, progress_ms| {
+fx_admit_progress : Tx, List(U32), Request, { ticket : U64, progress_ms : U32, may_wait : Bool } -> (U64, Tx)
+fx_admit_progress = |tx, path, req, { ticket: known, progress_ms, may_wait }| {
 	{ exclusive, local, busy } = match req {
 		ServiceRequest(sent) => {
 			{ kind, payload, policy, local_refusal, .. } = Services.request_data(sent)
@@ -8695,22 +11440,110 @@ fx_admit_progress = |tx, path, req, progress_ms| {
 		}
 		_ => { exclusive: 0, local: None, busy: Refused }
 	}
-	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { path, sub: is_sub(req), progress: progress_ms > 0 and supports_progress(req), exclusive, local, busy, full: Refused }))
+	check_request_ids(tx)
+	(admission, t1) = life_step(tx, |life| FxCore.admit(life, { ticket: known, path, answers: answered_as(req), progress: progress_ms > 0 and supports_progress(req), exclusive, wait: if (may_wait) Hold({ request: req, progress_ms }) else No, local, busy, full: Refused }))
 	# Only an admitted request contributes an effect record to the batch.
 	match admission {
 		Refused(id) => (id, turn_end_later(t1, path, req))
-		Admitted(id) => {
-			{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = turn_end_later(t1, path, req)
-			(id, { cmds: put_req(cmds, id, req, progress_ms), next, free, routes, work: add_work(work, 13, 1), paths, site_free, observations, fx, probe })
+		Waits(ticket) => (ticket, turn_end_later(t1, path, req))
+		# The limit is read from the turn that goes on. Reading it from `tx` would hold
+		# the tables of requests a second time through the step above, and copy them.
+		Crowded(id) => {
+			most = t1.fx.life.max.to_str()
+			(id, emit_op(turn_end_later(t1, path, req), 37, |c| put_str(c, "The app has ${most} subscriptions open, which is the most it may have. The next one, at site ${show_path(path)}, was refused, and so is any other until one ends.")))
 		}
+		TooMany => crash "resource_limit: ${FxCore.max_waiting.to_str()} requests wait for a slot at site ${show_path(path)}: the app posts without end, such as a handler that posts more than once for each answer"
+		Admitted(id) => {
+			(id, send_request(turn_end_later(t1, path, req), id, { request: req, progress_ms }))
+		}
+	}
+}
+
+send_request : Tx, U64, HeldRequest -> Tx
+send_request = |{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe }, id, { request, progress_ms }| {
+	cmds: put_req(cmds.append(32), id, request, progress_ms),
+	next,
+	free,
+	routes,
+	work: add_work(work, 13, 1),
+	paths,
+	site_free,
+	observations,
+	fx,
+	probe,
+}
+
+## Send what waits, as far as slots are free, and give the host the requests
+## that go on waiting. Each request is encoded once, by one or the other.
+##
+## Of a request that the host holds, the handles stay here until it is sent or
+## dropped. A host lets go of a file when the instance does, so without them a
+## post could name a file that the app no longer holds when its turn comes. The
+## turn that sends it lets go of them, as the turn of a post that never waited
+## does, and a host drains releases after it has performed the batch.
+serve_waiting : Tx -> Tx
+serve_waiting = |tx| {
+	var $tx = tx
+	var $serving = $tx.fx.life.waits.first != 0
+	while $serving {
+		check_request_ids($tx)
+		(served, t1) = life_step($tx, |life| FxCore.serve(life, kept_of))
+		$tx = match served {
+			Send({ id, held: Here(request), .. }) => send_request(t1, id, request)
+			Send({ id, ticket, held: WithHost(_) }) => {
+				sent = emit_op(t1, 35, |c| put_u64(put_u64(c, FxCore.ticket_number(ticket)), id))
+				{ ..sent, work: add_work(sent.work, 13, 1) }
+			}
+			Tell({ ticket, held }) => emit_op(t1, 34, |c| put_req(c, FxCore.ticket_number(ticket), held.request, held.progress_ms))
+			Served => {
+				$serving = False
+				t1
+			}
+		}
+	}
+	$tx
+}
+
+## What the engine keeps of a request that the host holds.
+kept_of : HeldRequest -> HeldRequest
+kept_of = |{ request, .. }| match request {
+	ServiceRequest(sent) => {
+		{ kind, payload: _, handles, policy, local_refusal } = Services.request_data(sent)
+		{ request: if (handles.is_empty()) Self else ServiceRequest(Services.request({ kind, payload: [], handles, policy, local_refusal })), progress_ms: 0 }
+	}
+	_ => { request: Self, progress_ms: 0 }
+}
+
+## Give up a request of a site and say so to the host, if it has it.
+fx_give_up : Tx, U64 -> Tx
+fx_give_up = |tx, owner| {
+	(gave, t1) = life_step(tx, |life| FxCore.give_up(life, owner))
+	match gave {
+		Cancelled(id) => emit_op(t1, 14, |c| put_u64(c, id))
+		Withdrawn({ with_host }) => if (with_host) emit_op(t1, 36, |c| put_u64(c, FxCore.ticket_number(owner))) else t1
+		Dropped | Gone => t1
 	}
 }
 
 ## Refuse a request without admitting it: it takes an id but no slot, sends
 ## nothing and is not in the in-flight table, and its result is queued for
 ## the next turn as the in-flight bound's `Refused` is, counted with it.
-fx_refuse : Tx, List(U32), Result -> (U32, Tx)
-fx_refuse = |tx, path, res| life_step(tx, |life| FxCore.refuse(life, path, res))
+fx_refuse : Tx, List(U32), Result -> (U64, Tx)
+fx_refuse = |tx, path, res| {
+	check_request_ids(tx)
+	life_step(tx, |life| FxCore.refuse(life, path, res))
+}
+
+## Ids are never given twice, so an instance ends with its last one.
+check_request_ids : Tx -> {}
+check_request_ids = |tx| {
+	if !FxCore.has_request(tx.fx.life.next) {
+		crash "resource_limit: the instance issued ${FxCore.last_request.to_str()} requests, and an id is never used twice"
+	}
+	if !FxCore.has_ticket(tx.fx.life.inner) {
+		crash "resource_limit: the instance issued ${FxCore.last_request.to_str()} internal ids, and a ticket is never used twice"
+	}
+}
 
 ## Queue reference resolution or a check against the platform's declarations.
 turn_end_later : Tx, List(U32), Request -> Tx
@@ -8736,67 +11569,103 @@ turn_end_later = |tx, path, req| {
 }
 
 ## Queue a follow-up turn for `path` with result `res`.
-fx_follow : Tx, List(U32), Result -> (U32, Tx)
-fx_follow = |tx, path, res| life_step(tx, |life| FxCore.follow(life, path, res))
+fx_follow : Tx, U64, List(U32), Result -> (U64, Tx)
+fx_follow = |tx, ticket, path, res| life_step(tx, |life| FxCore.follow(life, ticket, path, res))
 
 ## Issue a site's requests for value `a`.
-issue : Tx, List(U32), List(Planned(h)), List(Owned(h)) -> (Tx, List(Owned(h)))
+issue : Tx, List(U32), List(Planned(h)), Waits(h) -> (Tx, Waits(h))
 issue = |tx, path, reqs, owned| issue_progress(tx, path, reqs, owned, 0)
 
-issue_progress : Tx, List(U32), List(Planned(h)), List(Owned(h)), U32 -> (Tx, List(Owned(h)))
-issue_progress = |tx, path, reqs, owned, progress_ms| {
+issue_progress : Tx, List(U32), List(Planned(h)), Waits(h), U32 -> (Tx, Waits(h))
+issue_progress = |tx, path, reqs, owned, progress_ms| issue_step(tx, path, reqs, owned, { progress_ms, step: 0 })
+
+issue_step : Tx, List(U32), List(Planned(h)), Waits(h), { progress_ms : U32, step : U64 } -> (Tx, Waits(h))
+issue_step = |tx, path, reqs, owned, { progress_ms, step }| {
 	var $tx = tx
-	var $owned = owned
+	var $issued = []
 	var $at = 0
 	for planned in reqs {
 		req = planned.request
 		a = planned.held
 		at = $at
 		$at = $at + 1
-		match req {
-			ViewTransition(types) => {
-				$tx = with_fx($tx, |fx| collect_transition(fx, types))
-			}
-			Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) => {
-				# Settled at the end of the turn (see [TurnEnd]).
-				$tx = turn_end_later($tx, path, req)
-			}
-			Self => {
-				(id, t1) = fx_follow($tx, path, Now)
-				$tx = t1
-				$owned = $owned.append({ id, sub: False, keep: False, a, at })
-			}
-			ServiceCommand(sent) => {
-				{ kind, payload, handles } = Services.command_data(sent)
-				{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = $tx
-				$tx = {
-					cmds: put_service_body(put_u16(cmds.append(33), kind), { payload, handles }),
-					next,
-					free,
-					routes,
-					work: add_work(work, w_service_commands, 1),
-					paths,
-					site_free,
-					observations,
-					probe,
-					fx: { ..fx, focus: fx.focus.append(CheckService(kind, payload, path)) },
+		$tx = match issue_one($tx, path, req, { ticket: 0, progress_ms, may_wait: False }) {
+			(id, t1) => {
+				if is_owned(req) {
+					$issued = $issued.append(by_id({ id, keep: is_kept(req), a, at, step }))
 				}
-			}
-			_ => {
-				(id, t1) = fx_admit_progress($tx, path, req, progress_ms)
-				$tx = t1
-				$owned = $owned.append({ id, sub: is_sub(req), keep: is_kept(req), a, at })
+				t1
 			}
 		}
 	}
-	($tx, $owned)
+	($tx, owned.add_all($issued))
+}
+
+## Whether a site waits for an answer to a request.
+is_owned : Request -> Bool
+is_owned = |req| match req {
+	ViewTransition(_) | Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) | ServiceCommand(_) => False
+	_ => True
+}
+
+## Issue one request, and answer the id by which its site knows it: its `ticket`
+## when it was held. The id says nothing where the site waits for no answer.
+issue_one : Tx, List(U32), Request, { ticket : U64, progress_ms : U32, may_wait : Bool } -> (U64, Tx)
+issue_one = |tx, path, req, { ticket, progress_ms, may_wait }| match req {
+	ViewTransition(types) => (0, with_fx(tx, |fx| collect_transition(fx, types)))
+	# Settled at the end of the turn (see [TurnEnd]).
+	Focus(_) | Blur(_) | SelectText(_) | ApplyValue(_) | FocusInPlace(_) | ScrollIntoView(_, _) | ScrollTo(_, _) => (0, turn_end_later(tx, path, req))
+	Self => fx_follow(tx, ticket, path, Now)
+	ServiceCommand(sent) => {
+		{ kind, payload, handles } = Services.command_data(sent)
+		{ cmds, next, free, routes, work, paths, site_free, observations, fx, probe } = tx
+		(
+			0,
+			{
+				cmds: put_service_body(put_u16(cmds.append(33), kind), { payload, handles }),
+				next,
+				free,
+				routes,
+				work: add_work(work, w_service_commands, 1),
+				paths,
+				site_free,
+				observations,
+				probe,
+				fx: { ..fx, focus: fx.focus.append(CheckService(kind, payload, path)) },
+			},
+		)
+	}
+	_ => fx_admit_progress(tx, path, req, { ticket, progress_ms, may_wait })
+}
+
+## Note the order of a turn's posts before the pass that takes them, when they went
+## to more than one outbox. Those of one are taken in their order as it is.
+order_posts : Tx, Sig.Wrote -> Tx
+order_posts = |tx, { posts, .. }| if (Sig.is_mixed(posts)) with_life(tx, |life| FxCore.order_posts(life, posts)) else tx
+
+## Issue the requests of the turn's posts, when it ends.
+send_held : Tx -> Tx
+send_held = |tx| if !FxCore.has_posts(tx.fx.life.used.posts) {
+	tx
+} else {
+	(held, t1) = life_step(tx, FxCore.take_held)
+	var $tx = t1
+	var $at = 0
+	while $at < held.len() {
+		$tx = match held.get($at) {
+			Ok({ ticket, path, req: Asked({ request, progress_ms }) }) => issue_one($tx, path, request, { ticket, progress_ms, may_wait: True }).1
+			_ => $tx
+		}
+		$at = $at + 1
+	}
+	$tx
 }
 
 ## A disposed site's requests (design.md, "Disposal and reparenting"):
-## admitted requests with a keep policy reparent to a surviving ancestor;
+## requests with a keep policy, sent or waiting, reparent to a surviving ancestor;
 ## subscriptions and scoped requests are stopped (CANCEL) and forgotten;
 ## queued follow-ups it would have received are dropped and counted stale.
-fx_dispose : Tx, Reaction(ctx, a, Result), List(Owned(a)), List(U32) -> (List(Orphan(ctx)), Tx)
+fx_dispose : Tx, Reaction(ctx, a, Result), Waits(a), List(U32) -> (List(Orphan(ctx)), Tx)
 fx_dispose = |tx, react, owned, site| {
 	run = |env, a, input, path| run_reaction(react, env, a, input, path)
 	fx_dispose_by(
@@ -8807,10 +11676,7 @@ fx_dispose = |tx, react, owned, site| {
 				a = entry.a
 				{
 					id: entry.id,
-					run: |current, input| {
-						(next, wrote) = run(current, a, input, site)
-						(next, wrote, 0)
-					},
+					run: plain_answer(|current, input| run(current, a, input, site)),
 				}
 			},
 		},
@@ -8819,17 +11685,17 @@ fx_dispose = |tx, react, owned, site| {
 
 ## Only orphan construction varies by delivery policy; cancellation, queued
 ## refusal cleanup and reparenting remain the one per-kind disposal law.
-fx_dispose_by : Tx, { owned : List(Owned(a)), orphan : (Owned(a) -> Orphan(ctx)) } -> (List(Orphan(ctx)), Tx)
+fx_dispose_by : Tx, { owned : Waits(a), orphan : (Owned(a) -> Orphan(ctx)) } -> (List(Orphan(ctx)), Tx)
 fx_dispose_by = |tx, { owned, orphan }| {
 	var $tx = tx
 	var $orph = []
-	for o in owned {
+	for boxed in owned.values() {
+		o = Box.unbox(boxed)
 		id = o.id
-		if o.keep and FxCore.in_flight($tx.fx.life, id) {
+		if o.keep and FxCore.outstanding($tx.fx.life, id) {
 			$orph = $orph.append(orphan(o))
 		} else {
-			(gave, t1) = life_step($tx, |life| FxCore.give_up(life, id))
-			$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u32(c, id)) else t1
+			$tx = fx_give_up($tx, id)
 		}
 	}
 	($orph, $tx)
@@ -8837,26 +11703,23 @@ fx_dispose_by = |tx, { owned, orphan }| {
 
 ## Current orphans retain only their reader, issued-for value and declared
 ## question code. Older orphans need neither snapshot nor reader.
-effect_dispose : EffectCfg(ctx, a, h), { tx : Tx, owned : List(Owned(h)) } -> (List(Orphan(ctx)), Tx)
+effect_dispose : EffectCfg(ctx, a, h), { tx : Tx, owned : Waits(h) } -> (List(Orphan(ctx)), Tx)
 effect_dispose = |cfg, { tx, owned }| match cfg.only {
 	Every => fx_dispose(tx, cfg.react, owned, cfg.path)
-	Current({ ids, question }) => {
+	Current({ step, question }) => {
 		react = cfg.react
 		path = cfg.path
 		fx_dispose_by(
 			tx,
 			{
 				owned,
-				orphan: |entry| if ids.contains(entry.id) {
+				orphan: |entry| if entry.step == step {
 					asked = entry.a
 					{
 						id: entry.id,
-						run: |current, input| if question(current, asked) {
-							(next, wrote) = run_reaction(react, current, asked, input, path)
-							(next, wrote, 0)
-						} else (current, Sig.none, 0),
+						run: plain_answer(|current, input| if (question(current, asked)) run_reaction(react, current, asked, input, path) else (current, Sig.none)),
 					}
-				} else { id: entry.id, run: |current, _input| (current, Sig.none, 0) },
+				} else { id: entry.id, run: plain_answer(|current, _input| (current, Sig.none)) },
 			},
 		)
 	}
@@ -8874,11 +11737,11 @@ fx_adopt = |tx, path, orphans| {
 }
 
 ## An effect result arriving at the site path itself (not below it).
-leaf_fx : List(U32), U64, Payload -> Try(EffectInput, [NotFx])
+leaf_fx : List(U32), U64, Payload -> Try(Arrived, [NotFx])
 leaf_fx = |path, pos, payload| {
 	if pos >= path.len() {
 		match payload {
-			Fx(r) => Ok(r)
+			Fx(arrived) => Ok(arrived)
 			_ => Err(NotFx)
 		}
 	} else {
@@ -8889,74 +11752,126 @@ leaf_fx = |path, pos, payload| {
 ## Deliver a result to an adopted orphan: its reaction runs in this
 ## site's current environment; writes to retired states are counted as
 ## skipped. An id this site does not hold is dropped and counted stale.
-adopt_deliver : List(Orphan(ctx)), ctx, U32, EffectInput, Tx -> (List(Orphan(ctx)), Out(ctx), Tx)
-adopt_deliver = |adopted, env, id, res, tx| {
-	match adopted.find_first_index(|o| o.id == id) {
-		Ok(i) => {
-			o = adopted.get(i) ?? crash "internal: Core.adopt_deliver: adopted"
-			run = o.run
-			kept = if (keeps_owned(res)) adopted else adopted.drop_at(i)
-			(e2, m, sk) = run(env, res)
-			(kept, Pending(e2, m), with_life(count_delivery(tx, res), |life| FxCore.count(life, Skipped(sk))))
+adopt_deliver : Adopted(ctx), ctx, Arrived, List(U32), Tx -> (Adopted(ctx), Out(ctx), Tx)
+adopt_deliver = |adopted, env, { id, input: res }, path, tx| {
+	match adopted.get(id) {
+		Ok(boxed) => {
+			run = Box.unbox(boxed).run
+			kept = if (keeps_owned(res)) adopted else adopted.remove(id)
+			{ env: after, wrote, skipped, late } = answer_run(run, env, res)
+			(all, t1) = hold_late(kept, late, path, with_life(count_delivery(tx, res), |life| FxCore.count(life, Skipped(skipped))))
+			(all, Pending(after, wrote), t1)
 		}
 		Err(_) => (adopted, Pending(env, Sig.none), fx_count(tx, Stale))
 	}
 }
 
-## Lower orphans through a state or derived layer at `depth` being
-## disposed with final value `v`: the layer is a discarded snapshot.
-lower_in : List(Orphan(In(ctx, s))), s, U64 -> List(Orphan(ctx))
-lower_in = |os, v, depth| {
-	os.map(
-		|o| {
-			run = o.run
-			{
-				id: o.id,
-				run: |e, r| {
-					(inner, m, sk) = run(In.{ outer: e, value: v }, r)
-					{ outer, value: _ } = inner
-					(outer, Sig.below(m, depth), if (Sig.is_empty(Sig.from(m, depth))) sk else sk + 1)
-				},
+## Take the posts that a reaction made to an outbox that has gone. They are sent at the
+## end of the turn, in the order of all posts, and this site gets their answers.
+## Only what goes on after its site has gone is asked for: the rest would be
+## cancelled with the site, and counts as skipped.
+hold_late : Adopted(ctx), List(Late(ctx)), List(U32), Tx -> (Adopted(ctx), Tx)
+hold_late = |adopted, late, path, tx| {
+	var $adopted = adopted
+	var $tx = tx
+	for { outbox, requests } in late {
+		first = $tx.fx.life.inner
+		var $reqs = List.with_capacity(requests.len())
+		var $orphans = List.with_capacity(requests.len())
+		var $skipped = 0
+		for { held, run } in requests {
+			is_answered = is_owned(held.request)
+			if !is_answered or is_kept(held.request) {
+				if is_answered {
+					$orphans = $orphans.append({ id: first + $reqs.len(), run })
+				}
+				$reqs = $reqs.append(held)
+			} else {
+				$skipped = $skipped + 1
 			}
+		}
+		reqs = $reqs
+		skipped = $skipped
+		$adopted = adopts($adopted, $orphans)
+		$tx = with_life($tx, |life| FxCore.count(FxCore.hold(life, { outbox, path, reqs, counts: [reqs.len()], sent: False }), Skipped(skipped)))
+	}
+	($adopted, $tx)
+}
+
+## Lower orphans through a derived layer at `depth` being disposed with final value
+## `v`: the layer is a discarded snapshot.
+lower_in : List(Orphan(In(ctx, s))), s, U64 -> List(Orphan(ctx))
+lower_in = |orphans, v, depth| lower_by(orphans, { enter: |outer| In.{ outer, value: v }, leave: |{ outer, .. }| outer, depth, posted: |_| NoOutbox })
+
+## The same for a layer of a state or an outbox. What a reaction posts to an outbox that
+## has gone is sent all the same, with the last value of each layer that has gone.
+lower_layer : List(Orphan(In(ctx, s))), s, Layer(ctx, s) -> List(Orphan(ctx))
+lower_layer = |orphans, v, layer| if orphans.is_empty() {
+	[]
+} else {
+	held = emptied_layer(layer, v, True)
+	lower_by(
+		orphans,
+		{
+			enter: |outer| In.{ outer, value: held },
+			leave: |{ outer, .. }| outer,
+			depth: depth_of(layer),
+			posted: |env| match layer {
+				State(_) | StateWaits(_) => NoOutbox
+				Outbox(end) | OutboxWaits(end) => match ask_end(end, Late(env)) {
+					Posted(late) => Late(late)
+					_ => crash "internal: Core.lower_layer: an outbox without what it would send"
+				}
+			},
 		},
 	)
 }
 
 ## Lower orphans through a removed row (key and item are snapshots).
 lower_row : List(Orphan(Row(ctx, item))), Str, item, U64 -> List(Orphan(ctx))
-lower_row = |os, key, item, depth| {
-	os.map(
-		|o| {
-			run = o.run
-			{
-				id: o.id,
-				run: |e, r| {
-					(row, m, sk) = run(Row.{ outer: e, key, item }, r)
-					{ outer, key: _, item: _ } = row
-					(outer, Sig.below(m, depth), if (Sig.is_empty(Sig.from(m, depth))) sk else sk + 1)
-				},
-			}
-		},
-	)
-}
+lower_row = |orphans, key, item, depth| lower_by(orphans, { enter: |outer| Row.{ outer, key, item }, leave: |{ outer, .. }| outer, depth, posted: |_| NoOutbox })
 
 ## Lower orphans through a removed view row (its key is a snapshot).
 lower_view_row : List(Orphan(ViewRow(ctx, k))), k, U64 -> List(Orphan(ctx))
-lower_view_row = |os, key, depth| {
-	os.map(
-		|o| {
-			run = o.run
-			{
-				id: o.id,
-				run: |e, r| {
-					(row, m, sk) = run(ViewRow.{ outer: e, key }, r)
-					{ outer, key: _ } = row
-					(outer, Sig.below(m, depth), if (Sig.is_empty(Sig.from(m, depth))) sk else sk + 1)
-				},
-			}
-		},
-	)
-}
+lower_view_row = |orphans, key, depth| lower_by(orphans, { enter: |outer| ViewRow.{ outer, key }, leave: |{ outer, .. }| outer, depth, posted: |_| NoOutbox })
+
+## How to run an answer of a scope that has gone from the scope around it: `enter`
+## makes its environment, `leave` takes the surviving one back out, `depth` is the
+## layer between them, and `posted` answers what its outbox would send.
+Lowering(outer, inner) : { enter : (outer -> inner), leave : (inner -> outer), depth : U64, posted : (inner -> [NoOutbox, Late(List(Late(inner)))]) }
+
+lower_by : List(Orphan(inner)), Lowering(outer, inner) -> List(Orphan(outer))
+lower_by = |orphans, how| orphans.map(|{ id, run }| { id, run: lower_run(run, how) })
+
+lower_run : Answering(inner), Lowering(outer, inner) -> Answering(outer)
+lower_run = |run, how| Answering(
+	|outer, input| {
+		{ env, wrote, skipped, late } = answer_run(run, (how.enter)(outer), input)
+		here = !Sig.is_empty(Sig.from(wrote, how.depth))
+		(all, lost) = if !here {
+			(late, 0)
+		} else match (how.posted)(env) {
+			NoOutbox => (late, 1)
+			Late(more) => (late.concat(more), 0)
+		}
+		{
+			env: (how.leave)(env),
+			wrote: Sig.below(wrote, how.depth),
+			skipped: skipped + lost,
+			late: all.map(|{ outbox, requests }| { outbox, requests: requests.map(|asked| { held: asked.held, run: lower_run(asked.run, how) }) }),
+		}
+	},
+)
+
+## An answer that runs only while `lets` says so of the environment, and counts as
+## skipped otherwise, and so for all that comes of it.
+answer_while : Answering(ctx), (ctx -> Bool) -> Answering(ctx)
+answer_while = |run, lets| Answering(
+	|env, input| if lets(env) {
+		answered = answer_run(run, env, input)
+		{ ..answered, late: answered.late.map(|{ outbox, requests }| { outbox, requests: requests.map(|asked| { held: asked.held, run: answer_while(asked.run, lets) }) }) }
+	} else { env, wrote: Sig.none, skipped: 1, late: [] },
+)
 
 ## The selectors of a template's holes, as its site's columns start them.
 plan_selectors : Plan(r) -> List(Selector(r))
@@ -8968,12 +11883,12 @@ take_dropped = |cols, depth| {
 	if cols.dropped.is_empty() {
 		(cols, [])
 	} else {
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 		var $o = []
 		for d in dropped {
 			$o = $o.concat(lower_row(d.orphans, d.key, d.item, depth))
 		}
-		({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
+		({ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
 	}
 }
 
@@ -8994,23 +11909,25 @@ take_dropped_view = |cols, depth, now_env, orphan_stamp, live_stamp| {
 	if cols.dropped.is_empty() {
 		(cols, [])
 	} else {
-		{ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
+		{ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped, shown, pending_echo, rnodes } = cols
 		var $o = []
 		for d in dropped {
 			row_key = d.item
 			captured = orphan_stamp(now_env, row_key)
 			for lowered in lower_view_row(d.orphans, row_key, depth) {
-				run = lowered.run
 				$o = $o.append({
 					id: lowered.id,
-					run: |e, r| match captured {
-						Ok(expected) => if (live_stamp(e, row_key) == Ok(expected)) run(e, r) else (e, Sig.none, 1)
-						Err(Missing) => (e, Sig.none, 1)
-					},
+					run: answer_while(
+						lowered.run,
+						|env| match captured {
+							Ok(expected) => live_stamp(env, row_key) == Ok(expected)
+							Err(Missing) => False
+						},
+					),
 				})
 			}
 		}
-		({ items, keys, order, free, index, lasts, kids, binds, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
+		({ items, keys, order, free, index, lasts, kids, binds, made, pend, dirty, sels, known, kid_mask, dropped: [], shown, pending_echo, rnodes }, $o)
 	}
 }
 
@@ -9036,20 +11953,179 @@ effect_reading = |v, initial, plan, step, react, delivery| Site(
 				path: args.path,
 				only: match delivery {
 					Every => Every
-					Current => Current({ ids: Dict.empty(), question: |current, held| question(current) == held.value })
+					Current => Current({ step: 0, question: |current, held| question(current) == held.value })
 				},
 			}
-			t1 = count_evals(tx, 1)
+			t1 = acts_on(count_evals(tx, 1), Sig.mask_or(args.over, eff_mask(v)))
 			if initial {
-				(cfg2, t2, owned) = issue_effect(cfg, { tx: t1, planned: (cfg.plan)(env, a), owned: [] })
+				(cfg2, t2, owned) = issue_effect(cfg, { tx: t1, planned: (cfg.plan)(env, a), owned: no_waits() })
 				(effect_inst(cfg2, a, owned), eff_mask(v), t2)
 			} else {
-				(effect_inst(cfg, a, []), eff_mask(v), t1)
+				(effect_inst(cfg, a, no_waits()), eff_mask(v), t1)
 			}
 		},
 	),
 	|_| eff_mask(v),
 )
+
+## Fixed for an `on_post` site: the outbox, what it holds, and what to do
+## with each post. Only these requests may wait for a slot, because each stands for
+## something that was done once. The other sites follow a value and ask again.
+PostCfg(ctx, a, h) : { id : U64, mask : Sig.Mask, posts : (ctx -> Core.Posts(a)), plan : (ctx, a -> List(Planned(h))), react : Reaction(ctx, h, Result), path : List(U32) }
+
+post_site : Core.Outbox(ctx, item), (ctx, item -> List(Core.Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Elem(ctx)
+post_site = |{ posts: { mask, get, .. }, id }, plan, react| Site(
+	Mount(
+		|env, args, tx| {
+			cfg = { id, mask, posts: get, plan: |e, item| hold_asks(item, plan(e, item)), react: held_reaction(react), path: args.path }
+			(t1, owned) = send_posts(cfg, env, no_waits(), acts_on(count_evals(tx, 1), Sig.mask_or(args.over, mask)))
+			(post_inst(cfg, owned), mask, t1)
+		},
+	),
+	|_| mask,
+)
+
+sender_of : (ctx, item -> List(Core.Ask(output, error))), Reaction(ctx, item, Try(output, error)) -> Core.Sender(ctx, item)
+sender_of = |plan, react| {
+	here: |box| post_site(box, plan, react),
+	inside: |box| post_site(box, |{ outer, .. }, item| plan(outer, item), lifted_reaction(react)),
+	late: |{ outer, value }, outbox, path| value.lists.joined().map(|item| late_post(outbox, hold_asks(item, plan(outer, item)), held_reaction(lifted_reaction(react)), path)),
+}
+
+## What a sender would do for a post, had its layer not gone.
+late_post : U64, List(Planned(h)), Reaction(ctx, h, Result), List(U32) -> Late(ctx)
+late_post = |outbox, planned, react, path| {
+	outbox,
+	requests: planned.map(
+		|{ request, held }| {
+			held: { request, progress_ms: progress_interval(react) },
+			run: Answering(
+				|env, input| {
+					(next, wrote) = run_reaction(react, env, held, input, path)
+					{ env: next, wrote, skipped: 0, late: [] }
+				},
+			),
+		},
+	),
+}
+
+## A reaction of the enclosing context inside a layer nested in it.
+lifted_reaction : Core.Reaction(ctx, a, result) -> Core.Reaction(In(ctx, s), a, result)
+lifted_reaction = |reaction| {
+	run = reaction.run
+	{
+		run: |env, a, res| {
+			{ outer, value } = env
+			(after, wrote) = run(outer, a, res)
+			(In.{ outer: after, value }, wrote)
+		},
+		progress: match reaction.progress {
+			NoUpdates => NoUpdates
+			Reporting(report) => Reporting({
+				every_ms: report.every_ms,
+				run: |env, a, frame| {
+					{ outer, value } = env
+					(after, wrote) = (report.run)(outer, a, frame)
+					(In.{ outer: after, value }, wrote)
+				},
+			})
+		},
+	}
+}
+
+## The content of an outbox's layer: what `body` shows, then the sender.
+with_sender : Core.Sender(ctx, a), (Core.Outbox(In(ctx, Core.Posts(a)), a) -> Elem(In(ctx, Core.Posts(a)))), { depth : U64, id : U64 } -> Elem(In(ctx, Core.Posts(a)))
+with_sender = |sender, body, { depth, id }| {
+	box = outbox_of(state_handle(depth), id)
+	Fragment([body(box), (sender.inside)(box)])
+}
+
+## Plan what the outbox holds, unless its site has already in this turn: a sender
+## that starts afresh sends what was posted before it goes. The requests are held
+## until the turn ends (`send_held`): the order of all posts is known there. A
+## site also reads the turn while the calls around it hold it too, so taking a slot here
+## would copy every request that waits. The root or the layer that holds the outbox
+## empties it when the pass is over (`empty_sent`, `emptied_layer`).
+send_posts : PostCfg(ctx, a, h), ctx, Waits(h), Tx -> (Tx, Waits(h))
+send_posts = |cfg, env, owned, tx| {
+	lists = (cfg.posts)(env).lists
+	if lists.is_empty() or FxCore.is_sent(tx.fx.life.used.posts, cfg.id) {
+		(tx, owned)
+	} else {
+		items = lists.joined()
+		plan = cfg.plan
+		progress_ms = progress_interval(cfg.react)
+		first = tx.fx.life.inner
+		var $reqs = List.with_capacity(items.len())
+		var $counts = List.with_capacity(items.len())
+		var $issued = List.with_capacity(items.len())
+		var $at = 0
+		while $at < items.len() {
+			planned = plan(env, items.get($at) ?? crash "internal: Core.send_posts: post")
+			var $nth = 0
+			while $nth < planned.len() {
+				{ request, held: a } = planned.get($nth) ?? crash "internal: Core.send_posts: request"
+				if is_owned(request) {
+					$issued = $issued.append(by_id({ id: first + $reqs.len(), keep: is_kept(request), a, at: $nth, step: 0 }))
+				}
+				$reqs = $reqs.append({ request, progress_ms })
+				$nth = $nth + 1
+			}
+			$counts = $counts.append(planned.len())
+			$at = $at + 1
+		}
+		reqs = $reqs
+		counts = $counts
+		(with_life(tx, |life| FxCore.hold(life, { outbox: cfg.id, path: cfg.path, reqs, counts, sent: True })), owned.add_all($issued))
+	}
+}
+
+post_inst : PostCfg(ctx, a, h), Waits(h) -> Inst(ctx)
+post_inst = |cfg0, owned0| {
+	held = { cfg: cfg0, owned: owned0 }
+	Inst(
+		|env, msg, tx| {
+			{ cfg, owned } = held
+			match msg {
+				Changed(pass) => {
+					if !Sig.meets(pass, cfg.mask) {
+						(post_inst(cfg, owned), Done, tx)
+					} else {
+						(t1, owned2) = send_posts(cfg, env, owned, count_evals(tx, 1))
+						(post_inst(cfg, owned2), Done, t1)
+					}
+				}
+				Fire(path, pos, _, payload) => match leaf_fx(path, pos, payload) {
+					Ok({ id, input }) => match take_answered(owned, id, input) {
+						Ok((entry, kept)) => {
+							react = cfg.react
+							site = cfg.path
+							next = post_inst(cfg, kept)
+							(env2, wrote) = run_reaction(react, env, entry.a, input, site)
+							(next, Pending(env2, wrote), count_delivery(tx, input))
+						}
+						Err(_) => (post_inst(cfg, owned), Pending(env, Sig.none), fx_count(tx, Stale))
+					}
+					Err(_) => (post_inst(cfg, owned), Pending(env, Sig.none), tx)
+				}
+				Asks(hit) => {
+					reads = Sig.intersects(hit, cfg.mask)
+					asked = count_asked(tx, reads)
+					acts = reads and !(cfg.posts)(env).lists.is_empty()
+					(post_inst(cfg, owned), Done, if (acts) answers_due(asked) else asked)
+				}
+				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: cfg.mask, cap: Sig.empty })), Owns(wait_ids(owned))))
+				Dispose(_) => {
+					# The post was made while the site was there, so it goes out, and
+					# what becomes of the request is the rule for any disposed site.
+					(t1, owned2) = send_posts(cfg, env, owned, tx)
+					(orph, t2) = fx_dispose(t1, cfg.react, owned2, cfg.path)
+					(noop({}), Orphaned(orph), t2)
+				}
+			}
+		},
+	)
+}
 
 ## An `on_cleanup` site: it holds nothing while it is live, and on disposal
 ## issues its plan's commands with no owner, since none awaits a result.
@@ -9059,10 +12135,11 @@ cleanup_inst = |name, v, plan| Inst(
 		match msg {
 			Changed(_) => (cleanup_inst(name, v, plan), Done, tx)
 			Fire(_, _, _, _) => (cleanup_inst(name, v, plan), Pending(env, Sig.none), tx)
+			Asks(_) => (cleanup_inst(name, v, plan), Done, tx)
 			Describe => (noop({}), Done, probe_note(tx, AtSite({ kind: Cleanup, depth: 0, waiting: False, own: eff_mask(v), cap: Sig.empty })))
 			Dispose(_) => {
 				commands = plan((v.read)(env))
-				(t1, _) = issue(bump(count_evals(tx, 1), w_cleanups, 1), [], commands.map(|command| { request: command_request(command), held: {} }), [])
+				(t1, _) = issue(bump(count_evals(tx, 1), w_cleanups, 1), [], commands.map(|command| { request: command_request(command), held: {} }), no_waits())
 				(noop({}), Orphaned([]), with_fx(t1, |fx| { ..fx, cleanups: count_name(fx.cleanups, name) }))
 			}
 		}
@@ -9093,7 +12170,7 @@ count_name = |runs, name| match runs.find_first_index(|(n, _)| n == name) {
 	Err(_) => runs.append((name, 1))
 }
 
-effect_inst : EffectCfg(ctx, a, h), a, List(Owned(h)) -> Inst(ctx)
+effect_inst : EffectCfg(ctx, a, h), a, Waits(h) -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
 effect_inst = |cfg0, last0, owned0| {
 	held = { cfg: cfg0, last: last0, owned: owned0 }
@@ -9115,17 +12192,23 @@ effect_inst = |cfg0, last0, owned0| {
 						}
 					}
 				}
-				Fire(path, pos, h, payload) => {
+				Fire(path, pos, _, payload) => {
 					if pos < path.len() {
 						(effect_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 					} else {
 						match payload {
-							Fx(res) => effect_deliver(cfg, last, owned, env, h, res, tx)
+							Fx(res) => effect_deliver(cfg, last, owned, env, res, tx)
 							_ => (effect_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 						}
 					}
 				}
-				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(owned.map(|o| o.id))))
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(cfg.v))
+					asked = count_asked(tx, reads)
+					acts = reads and (cfg.v.read)(env) != last
+					(effect_inst(cfg, last, owned), Done, if (acts) answers_due(asked) else asked)
+				}
+				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Effect, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(wait_ids(owned))))
 				Dispose(_) => {
 					(orph, t2) = effect_dispose(cfg, { tx, owned })
 					(noop({}), Orphaned(orph), t2)
@@ -9135,17 +12218,15 @@ effect_inst = |cfg0, last0, owned0| {
 	)
 }
 
-effect_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+effect_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, Arrived, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
-effect_deliver = |cfg, last, owned, env, id, res, tx| {
-	match owned.find_first_index(|o| o.id == id) {
-		Ok(i) => {
-			entry = owned.get(i) ?? crash "internal: Core.effect_deliver: owned"
-			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
-			accepted = accepts_result(cfg.only, id)
+effect_deliver = |cfg, last, owned, env, { id, input: res }, tx| {
+	match take_answered(owned, id, res) {
+		Ok((entry, kept)) => {
+			accepted = accepts_result(cfg.only, entry)
 			react = cfg.react
 			path = cfg.path
-			next = effect_inst(retire_current(cfg, { id, input: res }), last, kept)
+			next = effect_inst(cfg, last, kept)
 			(env2, wrote) = if (accepted) run_reaction(react, env, entry.a, res, path) else (env, Sig.none)
 			(next, Pending(env2, wrote), count_delivery(tx, res))
 		}
@@ -9161,34 +12242,32 @@ effect_deliver = |cfg, last, owned, env, id, res, tx| {
 # any kind, is stopped (CANCEL id), leaves the in-flight table and counts
 # `cancelled`, so its late result is stale like any other; a follow-up still
 # queued for it (a `Self` or a refusal) is dropped and counts `stale`
-# (`FxCore.give_up` decides which). Owned entries already answered are not
-# in either table and cost nothing. Supersession never reaches past the
+# (`FxCore.give_up` decides which). Supersession never reaches past the
 # site's own lifetime: disposal applies the per-kind rules instead, so a
 # kept request of a disposed site is an orphan of the nearest surviving
 # ancestor, and a site mounted again in its place is a new scope that
 # neither owns nor gives it up, though its answer may arrive after the new
 # site has issued for a newer value. The effect-channel target's nested
 # model holds both rules (`supersededNeverRuns`, `latestOwnsOnlyCurrent`)
-# against the owned lists the probe reads (`Owns`). The work is
-# O(owned x in-flight) in the in-flight table, bounded by the in-flight
-# cap, and an expected O(1) lookup per owned id in the follow-ups waiting
-# (`FollowUps`), whose number follows the app's data instead.
+# against the owned ids the probe reads (`Owns`). The work is
+# an expected O(1) lookup per owned id in the in-flight table, bounded by
+# its caps, and in the follow-ups waiting
+# (`FollowUps`) and those without a slot (`FxCore.Waits`), whose numbers
+# follow the app's data instead.
 
-## Give up every request a superseding site owns (the list is then empty).
-fx_supersede : Tx, List(Owned(a)) -> Tx
+## Give up every request a superseding site owns (it then owns none).
+fx_supersede : Tx, Waits(a) -> Tx
 fx_supersede = |tx, owned| {
 	var $tx = tx
-	for o in owned {
-		id = o.id
-		(gave, t1) = life_step($tx, |life| FxCore.give_up(life, id))
-		$tx = if (gave == Cancelled) emit_op(t1, 14, |c| put_u32(c, id)) else t1
+	for boxed in owned.values() {
+		$tx = fx_give_up($tx, Box.unbox(boxed).id)
 	}
 	$tx
 }
 
 ## A `watch_latest` site: an effect site that supersedes its requests whenever
 ## its watched value changes. Results and disposal are an effect site's.
-latest_inst : EffectCfg(ctx, a, h), a, List(Owned(h)) -> Inst(ctx)
+latest_inst : EffectCfg(ctx, a, h), a, Waits(h) -> Inst(ctx)
 	where [a.is_eq : a, a -> Bool]
 latest_inst = |cfg0, last0, owned0| {
 	held = { cfg: cfg0, last: last0, owned: owned0 }
@@ -9206,18 +12285,24 @@ latest_inst = |cfg0, last0, owned0| {
 							(latest_inst(cfg, last, owned), Done, t1)
 						} else {
 							next_plan = check_site_plan((cfg.plan)(env, a), { site: Latest, path: cfg.path })
-							(t2, owned2) = issue_progress(fx_supersede(t1, owned), cfg.path, next_plan, [], progress_interval(cfg.react))
+							(t2, owned2) = issue_progress(fx_supersede(t1, owned), cfg.path, next_plan, no_waits(), progress_interval(cfg.react))
 							(latest_inst(cfg, a, owned2), Done, t2)
 						}
 					}
 				}
-				Fire(path, pos, h, payload) => {
+				Fire(path, pos, _, payload) => {
 					match leaf_fx(path, pos, payload) {
-						Ok(res) => latest_deliver(cfg, last, owned, env, h, res, tx)
+						Ok(res) => latest_deliver(cfg, last, owned, env, res, tx)
 						Err(_) => (latest_inst(cfg, last, owned), Pending(env, Sig.none), tx)
 					}
 				}
-				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Latest, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(owned.map(|o| o.id))))
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(cfg.v))
+					asked = count_asked(tx, reads)
+					acts = reads and (cfg.v.read)(env) != last
+					(latest_inst(cfg, last, owned), Done, if (acts) answers_due(asked) else asked)
+				}
+				Describe => (noop({}), Done, probe_note(probe_note(tx, AtSite({ kind: Latest, depth: 0, waiting: False, own: eff_mask(cfg.v), cap: Sig.empty })), Owns(wait_ids(owned))))
 				Dispose(_) => {
 					(orph, t2) = fx_dispose(tx, cfg.react, owned, cfg.path)
 					(noop({}), Orphaned(orph), t2)
@@ -9227,13 +12312,11 @@ latest_inst = |cfg0, last0, owned0| {
 	)
 }
 
-latest_deliver : EffectCfg(ctx, a, h), a, List(Owned(h)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
+latest_deliver : EffectCfg(ctx, a, h), a, Waits(h), ctx, Arrived, Tx -> (Inst(ctx), Out(ctx), Tx)
 	where [a.is_eq : a, a -> Bool]
-latest_deliver = |cfg, last, owned, env, id, res, tx| {
-	match owned.find_first_index(|o| o.id == id) {
-		Ok(i) => {
-			entry = owned.get(i) ?? crash "internal: Core.latest_deliver: owned"
-			kept = if (keeps_owned(res)) owned else owned.drop_at(i)
+latest_deliver = |cfg, last, owned, env, { id, input: res }, tx| {
+	match take_answered(owned, id, res) {
+		Ok((entry, kept)) => {
 			react = cfg.react
 			next = latest_inst(cfg, last, kept)
 			(env2, wrote) = run_reaction(react, env, entry.a, res, cfg.path)
@@ -9243,72 +12326,105 @@ latest_deliver = |cfg, last, owned, env, id, res, tx| {
 	}
 }
 
-## The whole answer of a gathered question once no job is working: every
-## output in input order, or the first failure in input order. While any
-## job works, `all` stays as it is (`Pending`, with the previous answer).
-gathered_all : Core.Remote(List(output), error), List(Core.JobState(output, error)) -> Core.Remote(List(output), error)
-gathered_all = |all, jobs| gathered_all_by(all, jobs, |job| job)
+## What a `gather` site holds. The page sees it as a [Core.GatheredOf].
+## TODO compiler: `all` is in a box, or a Boxy build copies `jobs` on each
+## write, because the type of `all` is open here (design.md, compiler
+## limitations).
+Gathering(job, output, error) : { all : Box(Core.Remote(List(output), error)), jobs : List(job), working : U64 }
 
-gathered_all_by : Core.Remote(List(output), error), List(job), (job -> Core.JobState(output, error)) -> Core.Remote(List(output), error)
-gathered_all_by = |all, jobs, settled| {
-	var $outputs = []
-	var $failed = []
+gathered_value : Gathering(job, output, error) -> Core.GatheredOf(job, output, error)
+gathered_value = |{ all, jobs, working }| { all: Box.unbox(all), jobs, working }
+
+## The layer before its first question.
+ungathered : {} -> Gathering(job, output, error)
+ungathered = |_| { all: Box.box({ request: Idle, answer: Unanswered }), jobs: [], working: 0 }
+
+## The layer for a new question. It keeps the last whole answer until this one
+## has its own, and an empty question has it at once.
+gathering : Gathering(job, output, error), List(job), (job -> Core.JobState(output, error)) -> Written(Gathering(job, output, error))
+	where [job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+gathering = |gathered, jobs, job_state| {
+	before = Box.unbox(gathered.all)
+	all = if (jobs.is_empty()) { request: Idle, answer: Answered([]) } else { ..before, request: Pending }
+	working = jobs.count_if(|job| works(job_state(job)))
+	changed = working != gathered.working or all != before or jobs != gathered.jobs
+	{ layer: { all: Box.box(all), jobs, working }, changed }
+}
+
+works : Core.JobState(output, error) -> Bool
+works = |state| match state {
+	Working => True
+	_ => False
+}
+
+gathered_job : Gathering(job, output, error), U64 -> job
+gathered_job = |{ jobs, .. }, at| jobs.get(at) ?? crash "internal: a gathered answer for job ${at.to_str()} of ${jobs.len().to_str()}"
+
+gathered_input : List(input), U64 -> input
+gathered_input = |inputs, at| inputs.get(at) ?? crash "internal: a gathered answer for input ${at.to_str()} of ${inputs.len().to_str()}"
+
+## Change job `at` from `was` to `job`, in place, and count whether it still
+## works. The count follows `job_state` alone, whatever a platform's `is_eq`
+## says of the two.
+gathered_write : Gathering(job, output, error), U64, job, job, (job -> Core.JobState(output, error)) -> Written(Gathering(job, output, error))
+	where [job.is_eq : job, job -> Bool]
+gathered_write = |gathered, at, was, job, job_state| {
+	{ all, jobs, working } = gathered
+	same = job == was
+	before = if (works(job_state(was))) working - 1 else working
+	after = if (works(job_state(job))) before + 1 else before
+	written = jobs.set(at, job) ?? crash "internal: a gathered answer for job ${at.to_str()}"
+	{ layer: { all, jobs: written, working: after }, changed: !same or after != working }
+}
+
+## Settle job `at`. The answer after which none works settles the whole
+## question, and no other looks at the jobs beside its own.
+gathered_answer : Gathering(job, output, error), U64, job, job, (job -> Core.JobState(output, error)) -> Written(Gathering(job, output, error))
+	where [job.is_eq : job, job -> Bool, output.is_eq : output, output -> Bool, error.is_eq : error, error -> Bool]
+gathered_answer = |gathered, at, was, job, job_state| {
+	{ layer, changed } = gathered_write(gathered, at, was, job, job_state)
+	if layer.working > 0 {
+		return { layer, changed }
+	}
+	{ all: before, jobs, working } = layer
+	all = collected(jobs, job_state)
+	{ layer: { all: Box.box(all), jobs, working }, changed: changed or all != Box.unbox(before) }
+}
+
+## Two states of a job that a platform calls equal, whether they work or not.
+TestBlindJob := { done : Bool }.{
+	is_eq : TestBlindJob, TestBlindJob -> Bool
+	is_eq = |_, _| True
+}
+
+# A question ends also when the platform calls a job's last state equal to the
+# one before it.
+expect {
+	job_state = |{ done }| if (done) Answered(7.U64) else Working
+	works_on = TestBlindJob.{ done: False }
+	asked : Gathering(TestBlindJob, U64, Str)
+	asked = gathering(ungathered({}), [works_on], job_state).layer
+	{ layer, changed } = gathered_answer(asked, 0, works_on, TestBlindJob.{ done: True }, job_state)
+	changed and layer.working == 0 and Box.unbox(layer.all) == { request: Idle, answer: Answered([7]) }
+}
+
+## The answer of a question whose jobs have all settled: every output in input
+## order, or the first failure in input order.
+collected : List(job), (job -> Core.JobState(output, error)) -> Core.Remote(List(output), error)
+collected = |jobs, job_state| {
+	var $outputs = List.with_capacity(jobs.len())
 	for job in jobs {
-		match settled(job) {
-			Working => {
-				return all
-			}
+		match job_state(job) {
 			Answered(output) => {
 				$outputs = $outputs.append(output)
 			}
 			Failed(error) => {
-				$failed = $failed.append(error)
+				return { request: Idle, answer: Failed(error) }
 			}
+			Working => crash "internal: a gathered question ended while a job works"
 		}
 	}
-	match $failed {
-		[error, ..] => { request: Idle, answer: Failed(error) }
-		[] => { request: Idle, answer: Answered($outputs) }
-	}
-}
-
-## What `on_post` issues when its outbox changes from `last` to `box`: the
-## requests for the new post. The serial moves by one for each post, so a
-## jump of more than one means a handler posted again before the site saw
-## the first post, which would never be sent: a contract error.
-posted_step : (item -> List(request)) -> (Core.Outbox(item), Core.Outbox(item), List(U32) -> List(request))
-posted_step = |plan| |last, box, path| {
-	{ serial: was, posted: _ } = last
-	{ serial, posted } = box
-	if serial > was + 1 {
-		crash "contract: on_post's outbox was posted ${(serial - was).to_str()} times in one turn, so only the last post would be sent; post a list to send several things at once (site ${show_path(path)})"
-	}
-	match posted {
-		Posted(item) => plan(item)
-		Unposted => []
-	}
-}
-
-## A reaction to a post's results, given the item posted.
-posted_reaction : Core.Reaction(ctx, item, result) -> Core.Reaction(ctx, Core.Outbox(item), result)
-posted_reaction = |react| {
-	run = react.run
-	{
-		progress: match react.progress {
-			NoUpdates => NoUpdates
-			Reporting(report) => Reporting({
-				every_ms: report.every_ms,
-				run: |env, box, frame, site| match box.last() {
-					Posted(item) => (report.run)(env, item, frame, site)
-					Unposted => (env, Sig.none)
-				},
-			})
-		},
-		run: |env, box, res, site| match box.last() {
-			Posted(item) => run(env, item, res, site)
-			Unposted => (env, Sig.none)
-		},
-	}
+	{ request: Idle, answer: Answered($outputs) }
 }
 
 ## A `follow` layer settled by one result.
@@ -9318,8 +12434,17 @@ settled_remote = |outcome| match outcome {
 	Err(error) => { request: Idle, answer: Failed(error) }
 }
 
+## What an answer or a frame made of a resource's layer, and whether that
+## differs from what the layer was. The site never compares two layers itself,
+## because one may hold the answers of thousands of jobs.
+Written(s) : { layer : s, changed : Bool }
+
+compared : s, s -> Written(s)
+	where [s.is_eq : s, s -> Bool]
+compared = |was, layer| { layer, changed: layer != was }
+
 ## How a resource site folds non-final service frames, if it opted in.
-ResourceUpdate(s, h) : [NoResourceUpdate, FoldUpdate({ every_ms : U32, fold : (s, h, U64, Services.Update -> s) })]
+ResourceUpdate(s, h) : [NoResourceUpdate, FoldUpdate({ every_ms : U32, fold : (s, h, U64, Services.Update -> Written(s)) })]
 
 resource_update_ms : ResourceUpdate(s, h) -> U32
 resource_update_ms = |update| match update {
@@ -9327,9 +12452,10 @@ resource_update_ms = |update| match update {
 	FoldUpdate({ every_ms, .. }) => every_ms
 }
 
-## Shared implementation for `resource_at` and `resource_at_with_updates`.
-resource_site : Core.Signal(ctx, a), { init : s, pending : (s, a -> s), plan : (a -> List(Core.Ask(output, error))), resolve : (s, a, U64, Try(output, error) -> s), update : ResourceUpdate(s, a) }, (Core.Signal(Core.In(ctx, s), s) -> Core.Elem(Core.In(ctx, s))) -> Core.Elem(ctx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
+## Shared implementation for the resources and for `gather`. The site holds a
+## layer `l`, and `value` is what the page sees of it.
+resource_site : Core.Signal(ctx, a), { init : l, pending : (l, a -> Written(l)), plan : (a -> List(Core.Ask(output, error))), resolve : (l, a, U64, Try(output, error) -> Written(l)), update : ResourceUpdate(l, a), value : (l -> s) }, (Core.Signal(Core.In(ctx, s), s) -> Core.Elem(Core.In(ctx, s))) -> Core.Elem(ctx)
+	where [a.is_eq : a, a -> Bool]
 resource_site = |input, cfg, body| {
 	plan = cfg.plan
 	resolve = cfg.resolve
@@ -9344,13 +12470,26 @@ resource_site = |input, cfg, body| {
 			|env, args, tx| {
 				depth = Sig.layer(args.depth)
 				a = (input.read)(env)
-				s = (cfg.pending)(cfg.init, a)
-				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), [], every_ms)
+				l = (cfg.pending)(cfg.init, a).layer
+				(t1, owned) = issue_progress(count_evals(tx, 1), args.path, check_site_plan(planned(a), { site: Latest, path: args.path }), no_waits(), every_ms)
 				elem = body({ mask: Sig.bit(depth), read: |e| e.value, sel: NoSel })
-				(block, t2) = mount_block(In.{ outer: env, value: s }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, enclosing: args.enclosing }, t1)
+				(block, t2) = mount_block(In.{ outer: env, value: (cfg.value)(l) }, elem, depth, args.path, args.parent, args.before, { cap: args.cap, over: args.over, enclosing: args.enclosing }, t1)
 				reads = Sig.mask_or(Sig.without(block.reads, Sig.own_bit(depth)), eff_mask(input))
-				rc = { input, pending: cfg.pending, plan: planned, resolve: |value, held, at, raw_result| resolve(value, held.value, at, (held.read)(raw_result)), update: held_update, path: args.path, depth }
-				(resource_inst(rc, a, s, owned, block), reads, t2)
+				rc = {
+					input,
+					pending: cfg.pending,
+					plan: planned,
+					resolve: |value, held, at, raw_result| {
+						answer = (held.read)(raw_result)
+						holder = [answer]
+						kept_until(holder, resolve(value, held.value, at, answer))
+					},
+					update: held_update,
+					value: cfg.value,
+					path: args.path,
+					depth,
+				}
+				(resource_inst(rc, Box.box(a), Box.box(l), owned, block, Settled), reads, acts_on(t2, Sig.mask_or(args.over, eff_mask(input))))
 			},
 		),
 		|d| {
@@ -9361,105 +12500,125 @@ resource_site = |input, cfg, body| {
 }
 
 ## Fixed per `resource` site.
-ResourceCfg(ctx, a, s, h) : {
+ResourceCfg(ctx, a, s, l, h) : {
 	input : Signal(ctx, a),
-	pending : (s, a -> s),
+	pending : (l, a -> Written(l)),
 	plan : (a -> List(Planned(h))),
-	resolve : (s, h, U64, Result -> s),
-	update : ResourceUpdate(s, h),
+	resolve : (l, h, U64, Result -> Written(l)),
+	update : ResourceUpdate(l, h),
+	value : (l -> s),
 	path : List(U32),
 	depth : U64,
 }
 
-## A `resource` site: `last` is the input its requests were issued for, `s`
-## the layer's value at absolute depth `rc.depth`. The layer keeps its
-## previous value only while its replacement is compared with it, so
-## `pending`, `update` and `resolve` receive it shared: they should build a
-## fresh value rather than update a large one in place.
-resource_inst : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)) -> Inst(ctx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_inst = |rc0, last0, s0, owned0, block0| {
-	held = { rc: rc0, last: last0, s: s0, owned: owned0, block: block0 }
+## A `resource` site: `last` is the input its requests were issued for, `l`
+## the layer. `update` and `resolve` receive the layer as its only holder, so
+## `gather` writes its list in place. An app's own `resolve` doesn't: `compared`
+## keeps the layer that it was given to compare it with the new one, so a write
+## of a list in it is a copy.
+## TODO compiler: a Boxy build copies a list of the layer on each write
+## unless both are in boxes, because their types are open here (design.md,
+## compiler limitations).
+resource_inst : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting] -> Inst(ctx)
+	where [a.is_eq : a, a -> Bool]
+resource_inst = |rc0, last0, l0, owned0, block0, waits0| {
+	held = { rc: rc0, last: last0, l: l0, owned: owned0, block: block0, waits: waits0 }
 	Inst(
 		|env, msg, tx| {
-			{ rc, last, s, owned, block } = held
+			{ rc, last, l, owned, block, waits } = held
+			inner = |layer| In.{ outer: env, value: (rc.value)(Box.unbox(layer)) }
 			match msg {
-				Changed(pass) => {
+				Changed(incoming) => {
+					# An answer of this turn changed the layer: it joins the pass
+					# at its own site, as a written state does.
+					pass = if (is_waiting(waits)) Sig.joined(incoming, Sig.bit(rc.depth)) else incoming
 					if !Sig.meets(pass, eff_mask(rc.input)) {
-						match pass {
-							Turn(mask) if !Sig.intersects(mask, block.reads) => (resource_inst(rc, last, s, owned, block), Done, tx)
-							_ => {
-								(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, tx)
-								(resource_inst(rc, last, s, owned, b2), Done, t2)
-							}
+						if is_waiting(waits) or Sig.enters(pass, block.reads) {
+							(b2, t2) = refresh(block, inner(l), pass, tx)
+							(resource_inst(rc, last, l, owned, b2, Settled), Done, t2)
+						} else {
+							(resource_inst(rc, last, l, owned, block, Settled), Done, tx)
 						}
 					} else {
 						a = (rc.input.read)(env)
 						t1 = count_evals(tx, 1)
-						if a == last {
-							(b2, t2) = refresh(block, In.{ outer: env, value: s }, pass, t1)
-							(resource_inst(rc, last, s, owned, b2), Done, t2)
+						if a == Box.unbox(last) {
+							(b2, t2) = refresh(block, inner(l), pass, t1)
+							(resource_inst(rc, last, l, owned, b2, Settled), Done, t2)
 						} else {
 							# Supersede, start the layer for the new input and issue,
 							# all before the block below reads the layer.
-							s2 = (rc.pending)(s, a)
+							{ layer, changed } = (rc.pending)(Box.unbox(l), a)
+							l2 = Box.box(layer)
 							next_plan = check_site_plan((rc.plan)(a), { site: Latest, path: rc.path })
-							(t2, owned2) = issue_progress(fx_supersede(t1, owned), rc.path, next_plan, [], resource_update_ms(rc.update))
-							if s2 == s {
-								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, pass, t2)
-								(resource_inst(rc, a, s2, owned2, b3), Done, t3)
-							} else {
-								(b3, t3) = refresh(block, In.{ outer: env, value: s2 }, Sig.joined(pass, Sig.bit(rc.depth)), t2)
-								(resource_inst(rc, a, s2, owned2, b3), Done, t3)
-							}
+							(t2, owned2) = issue_progress(fx_supersede(t1, owned), rc.path, next_plan, no_waits(), resource_update_ms(rc.update))
+							seen = if (changed) Sig.joined(pass, Sig.bit(rc.depth)) else pass
+							(b3, t3) = refresh(block, inner(l2), seen, t2)
+							(resource_inst(rc, Box.box(a), l2, owned2, b3, Settled), Done, t3)
 						}
 					}
 				}
 				Fire(path, pos, h, payload) => {
+					if is_waiting(waits) and !fires(payload) {
+						# The pass before this walk did not reach the layer.
+						(b2, t2) = refresh(block, inner(l), Turn(Sig.bit(rc.depth)), probe_note(bump(tx, w_dirty_roots, 1), Walked(rc.depth)))
+						return call(resource_inst(rc, last, l, owned, b2, Settled), env, Fire(path, pos, h, payload), t2)
+					}
 					match leaf_fx(path, pos, payload) {
-						Ok(fx_input) => resource_deliver(rc, last, s, owned, block, env, h, fx_input, tx)
+						Ok(fx_input) => resource_deliver(rc, last, l, owned, block, waits, env, fx_input, tx)
 						Err(_) => {
 							match fire_target(block, path, pos) {
 								Leaf => {
-									(b2, out, t2) = fire_leaf(block, In.{ outer: env, value: s }, h, payload, path, tx)
-									resource_settle(rc, last, owned, b2, out, t2)
+									(b2, out, t2) = fire_leaf(block, inner(l), h, payload, path, tx)
+									resource_settle(rc, last, l, owned, b2, waits, out, t2)
 								}
 								Kid => {
-									(b2, out, t2) = fire_kid(block, In.{ outer: env, value: s }, path, pos, h, payload, tx)
-									resource_settle(rc, last, owned, b2, out, t2)
+									(b2, out, t2) = fire_kid(block, inner(l), path, pos, h, payload, tx)
+									resource_settle(rc, last, l, owned, b2, waits, out, t2)
 								}
-								Miss => (resource_inst(rc, last, s, owned, block), Pending(env, Sig.none), tx)
+								Miss => (resource_inst(rc, last, l, owned, block, waits), Pending(env, Sig.none), tx)
 							}
 						}
 					}
 				}
-				Describe => (noop({}), Done, describe_block(block, In.{ outer: env, value: s }, probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: False, own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect(s))), Owns(owned.map(|o| o.id)))))
+				Asks(hit) => {
+					reads = Sig.intersects(hit, eff_mask(rc.input))
+					asked = count_asked(tx, reads)
+					if reads and (rc.input.read)(env) != Box.unbox(last) {
+						(resource_inst(rc, last, l, owned, block, waits), Done, answers_due(asked))
+					} else {
+						(b2, t2) = ask_kids(block, inner(l), hit, asked)
+						(resource_inst(rc, last, l, owned, b2, waits), Done, t2)
+					}
+				}
+				Describe => (noop({}), Done, describe_block(block, inner(l), probe_note(probe_note(probe_note(tx, AtSite({ kind: Resource, depth: rc.depth, waiting: is_waiting(waits), own: eff_mask(rc.input), cap: Sig.empty })), ValueHeld(Str.inspect((rc.value)(Box.unbox(l))))), Owns(wait_ids(owned)))))
 				Dispose(remove) => {
 					# The site's own requests follow the per-kind rules; an admitted
-					# one becomes an orphan whose resolve or update writes the
-					# retired layer, a snapshot whose write `lower_in` skips and counts.
-					resolve = rc.resolve
+					# one becomes an orphan. What it would write is the retired
+					# layer, so it only says so, and `lower_in` skips and counts it.
 					depth = rc.depth
+					retired = |e| (e, Sig.one_layer(depth))
 					progress = match rc.update {
 						NoResourceUpdate => NoUpdates
-						FoldUpdate({ every_ms, fold }) => Reporting({
-							every_ms,
-							run: |e, (a, at), frame, _| {
-								{ outer, value } = e
-								(In.{ outer, value: fold(value, a, at, frame) }, Sig.one_layer(depth))
+						FoldUpdate({ every_ms, .. }) => Reporting({ every_ms, run: |e, _, _| retired(e) })
+					}
+					react = { run: |e, _, _| retired(e), progress }
+					path = rc.path
+					(mine, t1) = fx_dispose_by(
+						tx,
+						{
+							owned,
+							orphan: |entry| {
+								asked = (entry.a, entry.at)
+								{
+									id: entry.id,
+									run: plain_answer(|current, input| run_reaction(react, current, asked, input, path)),
+								}
 							},
-						})
-					}
-					react = {
-						run: |e, (a, at), r, _| {
-							{ outer, value } = e
-							(In.{ outer, value: resolve(value, a, at, r) }, Sig.one_layer(depth))
 						},
-						progress,
-					}
-					(mine, t1) = fx_dispose(tx, react, owned.map(|o| { id: o.id, sub: o.sub, keep: o.keep, a: (o.a, o.at), at: o.at }), rc.path)
-					(orph, t2) = dispose_block(block, In.{ outer: env, value: s }, remove, t1)
-					(noop({}), Orphaned(lower_in(mine.concat(orph), s, rc.depth)), t2)
+					)
+					(orph, t2) = dispose_block(block, inner(l), remove, t1)
+					(noop({}), Orphaned(lower_in(mine.concat(orph), (rc.value)(Box.unbox(l)), depth)), t2)
 				}
 			}
 		},
@@ -9470,43 +12629,45 @@ resource_inst = |rc0, last0, s0, owned0, block0| {
 ## An equal value changes nothing. Otherwise the site refreshes its own subtree
 ## now: the answer writes nothing else, so nothing above has a pass to
 ## run first.
-resource_deliver : ResourceCfg(ctx, a, s, h), a, s, List(Owned(h)), Block(In(ctx, s)), ctx, U32, EffectInput, Tx -> (Inst(ctx), Out(ctx), Tx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_deliver = |rc, last, s, owned, block, env, id, fx_input, tx| {
-	match owned.find_first_index(|o| o.id == id) {
-		Ok(i) => {
-			entry = owned.get(i) ?? crash "internal: Core.resource_deliver: owned"
-			kept = if (keeps_owned(fx_input)) owned else owned.drop_at(i)
-			s2 = match fx_input {
-				Final(res, _) => (rc.resolve)(s, entry.a, entry.at, res)
+resource_deliver : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting], ctx, Arrived, Tx -> (Inst(ctx), Out(ctx), Tx)
+	where [a.is_eq : a, a -> Bool]
+resource_deliver = |rc, last, l, owned, block, waits, env, { id, input: fx_input }, tx| {
+	match take_answered(owned, id, fx_input) {
+		Ok((entry, kept)) => {
+			{ layer, changed } = match fx_input {
+				Final(res, _) => (rc.resolve)(Box.unbox(l), entry.a, entry.at, res)
 				ServiceUpdate(frame) => match rc.update {
-					FoldUpdate({ fold, .. }) => fold(s, entry.a, entry.at, frame)
+					FoldUpdate({ fold, .. }) => fold(Box.unbox(l), entry.a, entry.at, frame)
 					NoResourceUpdate => crash "contract: service update delivered to a resource without an update handler at site ${show_path(rc.path)}"
 				}
 			}
+			l2 = Box.box(layer)
 			t1 = count_delivery(tx, fx_input)
-			if s2 == s {
-				(resource_inst(rc, last, s2, kept, block), Pending(env, Sig.none), t1)
+			if !changed {
+				(resource_inst(rc, last, l2, kept, block, waits), Pending(env, Sig.none), t1)
+			} else if answers_of(t1).open {
+				# The answers of this turn refresh what they changed together.
+				(resource_inst(rc, last, l2, kept, block, Waiting), Pending(env, Sig.one_layer(rc.depth)), t1)
 			} else {
-				(b2, t2) = refresh(block, In.{ outer: env, value: s2 }, Turn(Sig.bit(rc.depth)), probe_note(bump(t1, w_dirty_roots, 1), PassFrom(rc.depth)))
-				(resource_inst(rc, last, s2, kept, b2), Pending(env, Sig.none), t2)
+				(b2, t2) = refresh(block, In.{ outer: env, value: (rc.value)(Box.unbox(l2)) }, Turn(Sig.bit(rc.depth)), probe_note(bump(t1, w_dirty_roots, 1), PassFrom(rc.depth)))
+				(resource_inst(rc, last, l2, kept, b2, Settled), Pending(env, Sig.none), t2)
 			}
 		}
-		Err(_) => (resource_inst(rc, last, s, owned, block), Pending(env, Sig.none), fx_count(tx, Stale))
+		Err(_) => (resource_inst(rc, last, l, owned, block, waits), Pending(env, Sig.none), fx_count(tx, Stale))
 	}
 }
 
 ## An asynchronous layer has no write handle, so an event below it can only
 ## have changed an outer layer (which will refresh this site) or nothing.
-resource_settle : ResourceCfg(ctx, a, s, h), a, List(Owned(h)), Block(In(ctx, s)), Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
-	where [a.is_eq : a, a -> Bool, s.is_eq : s, s -> Bool]
-resource_settle = |rc, last, owned, block, out, tx| {
+resource_settle : ResourceCfg(ctx, a, s, l, h), Box(a), Box(l), Waits(h), Block(In(ctx, s)), [Settled, Waiting], Out(In(ctx, s)), Tx -> (Inst(ctx), Out(ctx), Tx)
+	where [a.is_eq : a, a -> Bool]
+resource_settle = |rc, last, l, owned, block, waits, out, tx| {
 	match out {
 		Done => crash "internal: fire must hand the environment back"
 		Orphaned(_) => crash "internal: fire must hand the environment back"
 		Pending(next_inner, mask) => {
-			{ outer, value } = next_inner
-			(resource_inst(rc, last, value, owned, block), Pending(outer, mask), tx)
+			{ outer, value: _ } = next_inner
+			(resource_inst(rc, last, l, owned, block, waits), Pending(outer, mask), tx)
 		}
 	}
 }
@@ -9598,7 +12759,7 @@ start_batch = |{ cmds, next, free, routes, work, paths, site_free, observations,
 }
 
 new_tx : List(U8) -> Tx
-new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: work_zero, paths: [[]], site_free: [], observations: { echo: False, shown: [], shown_nodes: Dict.empty() }, fx: fx_empty, probe: Quiet }
+new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: work_zero, paths: [[]], site_free: [], observations: { echo: NoEcho, shown: [], shown_nodes: Dict.empty() }, fx: fx_empty, probe: Quiet }
 
 ## One turn: fire down `path`; then the root's Changed pass for the cells
 ## the event wrote, which the layers it wrote with them join where the
@@ -9607,7 +12768,7 @@ new_tx = |cmds| { cmds: cmds.append(0), next: 1, free: [], routes: [], work: wor
 ## commands (resolved now, so a reference mounted later in the same turn
 ## is found; a missing one is counted stale).
 turn : App(st), List(U32), U32, Payload -> App(st)
-turn = |Core.App.(AppBody.({ store, root, tx, programs })), path, h, payload| match call(root, Root.{ store: Box.box(store) }, Fire(path, 0, h, payload), probe_note(bump(tx, w_turns, 1), TurnBegan)) {
+turn = |Core.App.(AppBody.({ store, root, tx, programs })), path, h, payload| match call(root, store, Fire(path, 0, h, payload), probe_note(bump(tx, w_turns, 1), TurnBegan)) {
 	(root2, out, tx2) => fired_turn(root2, out, tx2, path, h, programs)
 }
 
@@ -9621,8 +12782,9 @@ turn = |Core.App.(AppBody.({ store, root, tx, programs })), path, h, payload| ma
 fired_turn : Inst(Root(st)), Out(Root(st)), Tx, List(U32), U32, Catalogue -> App(st)
 fired_turn = |root2, out, tx2, path, h, programs| {
 	(env2, writes) = root_env_answer(out)
-	force = tx2.observations.echo
+	force = tx2.observations.echo != NoEcho
 	{ pass, walk } = Sig.at_root(writes)
+	tx3 = order_posts(tx2, writes)
 	match pass {
 		# The root's pass is for cells (design.md, "One turn"). A turn that
 		# wrote local state alone, or nothing, has nothing for it to carry:
@@ -9631,11 +12793,11 @@ fired_turn = |root2, out, tx2, path, h, programs| {
 		# at their own sites, and the walk reaches any left waiting. Each
 		# branch returns the instance itself, so the store never meets a
 		# rebuilt one in a value (roc-lang/roc#12846).
-		NoPass => end_written_turn(root2, env2, tx2, { path, h, waiting: walk, force }, programs)
+		NoPass => end_written_turn(root2, env2, tx3, { path, h, waiting: walk, force }, programs)
 		Cells(mask) => {
-			(root3, answer3, tx3) = call(root2, env2, Changed(Turn(mask)), probe_note(bump(tx2, w_dirty_roots, Sig.count(Sig.cells_of(writes))), RootPass(mask)))
+			(root3, answer3, tx4) = call(root2, env2, Changed(Turn(mask)), probe_note(bump(tx3, w_dirty_roots, Sig.count(Sig.cells_of(writes))), RootPass(mask)))
 			(env3, _) = root_env_answer(answer3)
-			end_written_turn(root3, env3, tx3, { path, h, waiting: walk, force }, programs)
+			end_written_turn(root3, env3, tx4, { path, h, waiting: walk, force }, programs)
 		}
 	}
 }
@@ -9645,22 +12807,29 @@ fired_turn = |root2, out, tx2, path, h, programs| {
 end_written_turn : Inst(Root(st)), Root(st), Tx, { path : List(U32), h : U32, waiting : Sig.Wrote, force : Bool }, Catalogue -> App(st)
 end_written_turn = |root, env, tx, { path, h, waiting, force }, programs| {
 	if Sig.is_empty(waiting) and !force {
-		Core.App.(AppBody.{ store: unbox_root(env), root, tx: flush_turn(tx, programs), programs })
+		Core.App.(AppBody.{ store: env, root, tx: flush_turn(tx, programs), programs })
 	} else {
 		(root2, answer, tx2) = call(root, env, Fire(path, 0, h, Settle(waiting, force)), tx)
-		Core.App.(AppBody.{ store: unbox_root(root_env_answer(answer).0), root: root2, tx: flush_turn(tx2, programs), programs })
+		Core.App.(AppBody.{ store: root_env_answer(answer).0, root: root2, tx: flush_turn(tx2, programs), programs })
 	}
 }
 
 ## The end of a turn (see [TurnEnd]): command 18 REF for each focus or
 ## scroll request and checks against the instance's declarations, in issue order.
+##
+## The posts that were held are sent first, because each may ask for such a command.
+## The requests that wait are served last, once for the turn, when every
+## request that it gave up has left its slot.
 flush_turn : Tx, Catalogue -> Tx
-flush_turn = |incoming, programs| {
+flush_turn = |incoming, programs| serve_waiting(flush_checks(send_held(incoming), programs))
+
+flush_checks : Tx, Catalogue -> Tx
+flush_checks = |incoming, programs| {
 	guard = incoming.fx.guard
 	on = guard.live > 0
 	tx = if (on == guard.emitted) incoming else emit_op(with_fx(incoming, |fx| { ..fx, guard: { live: guard.live, emitted: on } }), 25, |bytes| bytes.append(if (on) 1 else 0))
 	if tx.fx.focus.is_empty() {
-		{ ..tx, observations: { echo: False, shown: if (tx.observations.shown.is_empty()) tx.observations.shown else [], shown_nodes: tx.observations.shown_nodes } }
+		{ ..tx, observations: { echo: NoEcho, shown: if (tx.observations.shown.is_empty()) tx.observations.shown else [], shown_nodes: tx.observations.shown_nodes } }
 	} else {
 		reqs = tx.fx.focus
 		for check in reqs {
@@ -9710,7 +12879,7 @@ flush_turn = |incoming, programs| {
 				Drift(_) | CheckRef(_) => {}
 			}
 		}
-		{ ..$tx, observations: { echo: False, shown: if ($tx.observations.shown.is_empty()) $tx.observations.shown else [], shown_nodes: $tx.observations.shown_nodes } }
+		{ ..$tx, observations: { echo: NoEcho, shown: if ($tx.observations.shown.is_empty()) $tx.observations.shown else [], shown_nodes: $tx.observations.shown_nodes } }
 	}
 }
 
@@ -9773,7 +12942,7 @@ drain = |Core.App.(AppBody.({ store: store0, root: root0, tx: tx0, programs }))|
 			}
 			Run(q, d) => {
 				$drain = d
-				Core.App.(AppBody.({ store, root, tx: tx2, programs: _ })) = turn(Core.App.(AppBody.{ store: $store, root: $root, tx: $tx, programs }), q.path, q.id, Fx(Final(q.res, False)))
+				Core.App.(AppBody.({ store, root, tx: tx2, programs: _ })) = turn(Core.App.(AppBody.{ store: $store, root: $root, tx: $tx, programs }), q.path, 0, Fx({ id: q.id, input: Final(q.res, False) }))
 				$store = store
 				$root = root
 				$tx = tx2
@@ -9799,8 +12968,16 @@ unbox_root = |env| match env {
 	Root.({ store }) => Box.unbox(store)
 }
 
-## Hand over the command batch (taking `buf` in its place) and write the
-## work record into `wbuf`.
+## The last call's command buffer, cleared for the next batch. The mount's is
+## let go, whatever its size, and every later one is kept (engine/design.md,
+## "Platform boundary").
+emptied : LentBuffer, List(U8) -> List(U8)
+emptied = |lent, buf| if (lent == Mounted) [] else buf.clear()
+
+## Hand over the command batch and write the work record into `wbuf`. `buf`
+## takes the batch's place. It is empty, and an entry that wrote its batch into the
+## host's buffer gives the page's own: answers collected before the next settle
+## have no other to write to.
 finish : App(st), List(U8), List(U8) -> (App(st), List(U8), List(U8))
 finish = |inst, buf, wbuf| {
 	(a2, cmds) = Core.take_cmds(inst, buf)
@@ -9822,19 +12999,20 @@ work_bytes = |Core.App.(AppBody.({ tx, .. })), buf| {
 		$i = $i + 1
 	}
 	fx = tx.fx
-	{ counts, live, .. } = fx.life
+	{ counts, live, waits, .. } = fx.life
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.issued), counts.delivered), counts.stale), counts.refused)
 	$b = put_u64(put_u64(put_u64(put_u64($b, counts.cancelled), counts.reparented), counts.skipped), live.len())
 	$b = put_u64(put_u64(put_u64($b, work_get(counters, w_service_commands)), work_get(counters, 41)), work_get(counters, 42))
-	$b = put_u64(put_u64(put_u64($b, work_get(counters, 43)), fx.observed.live), work_get(counters, 45))
+	$b = put_u64(put_u64(put_u64($b, work_get(counters, 43)), fx.registered.live), work_get(counters, 45))
 	$b = put_u64($b, work_get(counters, 46))
 	$b = put_u64($b, work_get(counters, 47))
 	$b = put_u64($b, work_get(counters, 48))
 	var $startup_counter = 49.U64
-	while $startup_counter <= 56 {
+	while $startup_counter <= w_branches_filled {
 		$b = put_u64($b, work_get(counters, $startup_counter))
 		$startup_counter = $startup_counter + 1
 	}
+	$b = put_u64(put_u64(put_u64($b, counts.waited), counts.dropped), waits.entries.len())
 	runs = tx.fx.cleanups
 	$b = put_u32($b, runs.len().to_u32_wrap())
 	for (name, k) in runs {
@@ -9864,6 +13042,7 @@ settle_note = |a, b| {
 		("stale", a.life.counts.stale, b.life.counts.stale),
 		("cancelled", a.life.counts.cancelled, b.life.counts.cancelled),
 		("in flight", FxCore.live_count(a.life), FxCore.live_count(b.life)),
+		("waiting", a.life.waits.entries.len(), b.life.waits.entries.len()),
 		("queued follow-ups", a.life.queue.waiting.len(), b.life.queue.waiting.len()),
 		("end-of-turn focus requests and platform checks", a.focus.len(), b.focus.len() - drifts.len()),
 	]
@@ -9937,9 +13116,12 @@ expect {
 	edited = TableCore.begin_changes(Table.from_list([{ key: 1.U64, row: "a" }])?).update(1, |row| "${row}!")
 	tables = {
 		cells: Dict.empty()
-			.insert(6, { cell: 6, clear: |(a, b)| (TableCore.clear_changes(a), b), stamp: |st| st, live: |st| st, finish: |(a, b)| (TableCore.finish_changes(a), b), ready: |_| True })
-			.insert(262, { cell: 262, clear: |(a, b)| (a, TableCore.clear_changes(b)), stamp: |st| st, live: |st| st, finish: |(a, b)| (a, TableCore.finish_changes(b)), ready: |_| True }),
+			.insert(6, { cell: 6, clear: |(a, b)| (TableCore.clear_changes(a), b), stamp: |st| st, live: |st| st, finish: |(a, b)| (TableCore.finish_changes(a), b), ready: |_| True, follow: Alone })
+			.insert(262, { cell: 262, clear: |(a, b)| (a, TableCore.clear_changes(b)), stamp: |st| st, live: |st| st, finish: |(a, b)| (a, TableCore.finish_changes(b)), ready: |_| True, follow: Alone }),
 		written: Sig.cell_bit(6),
+		following: Sig.empty,
+		followers: [],
+		outboxes: [],
 	}
 	(first, second) = end_tables((edited, edited), tables, Sig.one_cell(262))
 	(untouched, _) = end_tables((edited, edited), tables, Sig.one_layer(6))
@@ -9951,10 +13133,10 @@ expect {
 ## cells 64 and 256 apart, and never invokes an unwritten or merely aliased cell.
 expect {
 	index = Dict.empty()
-		.insert(6.U64, { cell: 6, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a + 1, b), ready: |_| True })
-		.insert(70, { cell: 70, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a, b + 1), ready: |_| True })
-		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "internal: Core.expect: an unwritten table finalizer was invoked", ready: |_| True })
-	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)) }
+		.insert(6.U64, { cell: 6, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a + 1, b), ready: |_| True, follow: Alone })
+		.insert(70, { cell: 70, clear: |st| st, stamp: |st| st, live: |st| st, finish: |(a, b)| (a, b + 1), ready: |_| True, follow: Alone })
+		.insert(262, { cell: 262, clear: |st| st, stamp: |st| st, live: |st| st, finish: |_| crash "internal: Core.expect: an unwritten table finalizer was invoked", ready: |_| True, follow: Alone })
+	tables = { cells: index, written: Sig.mask_or(Sig.cell_bit(6), Sig.cell_bit(70)), following: Sig.empty, followers: [], outboxes: [] }
 	wrote = Sig.union(Sig.one_cell(6), Sig.one_cell(70))
 	{
 		selected: end_tables((0.U64, 0.U64), tables, Sig.union(wrote, wrote)),
@@ -10054,6 +13236,47 @@ expect {
 	}
 }
 
+## Each write of a list starts from what the ones before it left, whether they
+## set the cell, change it or start its group again. A table that was replaced
+## on the way is a whole rewrite, whose next writing turn has its own record.
+expect {
+	rows = |numbers| Table.from_list(numbers.map(|n| { key: n, row: n * 10 })) ?? Table.empty({})
+	placed = |numbers| OrderedTable.from_list(numbers.map(|n| { key: n, row: n * 10 })) ?? OrderedTable.empty({})
+	description = { items: Core.table(rows([1.U64, 2])), steps: Core.ordered_table_of(placed([1.U64, 2]), |table| table, |table| table), count: Core.cell(1.U64) }.Core.Cells.with_reset(|cells, reset| { cells, reset })
+	store = Core.store_of({}, description)
+	{ cells, reset } = store.cells()
+	set = |numbers, n| [cells.items.set(rows(numbers)), cells.steps.set(placed(numbers)), cells.count.set(n)]
+	add = |key| [cells.items.update(|table| table.put(key, 0)), cells.steps.update(|table| table.insert_at(key, 0, First)), cells.count.update(|n| n * 10 + key)]
+	sorted = |table| table.to_list().sort_with(|a, b| if (a.key < b.key) Before else if (a.key > b.key) After else Same).map(|{ key, .. }| key)
+	left = |writes| {
+		after = store.after(writes.join())
+		next = after.after([cells.items.update(|table| table.remove(1)), cells.steps.update(|table| table.remove(1))])
+		{
+			items: sorted(after.read(cells.items)),
+			steps: after.read(cells.steps).to_list().map(|{ key, .. }| key),
+			count: after.read(cells.count),
+			whole: after.read(cells.items).changes() == Rewritten and after.read(cells.steps).changes() == Rewritten,
+			next: next.read(cells.items).changes() == Keyed(Dict.empty().insert(1, Was(10))),
+		}
+	}
+	actual = [
+		[set([1, 5], 5), set([1, 6], 6)],
+		[add(3), set([1, 7], 7)],
+		[add(3), set([1, 7], 7), add(8)],
+		[add(3), [reset]],
+		[set([1, 5], 5), [reset], add(4)],
+		[[reset], set([1, 9], 9), [reset]],
+	].map(left)
+	actual == [
+		{ items: [1, 6], steps: [1, 6], count: 6, whole: True, next: True },
+		{ items: [1, 7], steps: [1, 7], count: 7, whole: True, next: True },
+		{ items: [1, 7, 8], steps: [8, 1, 7], count: 78, whole: True, next: True },
+		{ items: [1, 2], steps: [1, 2], count: 1, whole: True, next: True },
+		{ items: [1, 2, 4], steps: [4, 1, 2], count: 14, whole: True, next: True },
+		{ items: [1, 2], steps: [1, 2], count: 1, whole: True, next: True },
+	]
+}
+
 ## A pure turn writing one table leaves another table's last writing record
 ## intact. Boot initialization still clears both records without a write.
 expect {
@@ -10084,7 +13307,7 @@ expect {
 	cell = store.cells()
 	snapshot = store.after([cell.update(|table| table.put(1, 11))]).after([cell.update(|table| table.put(2, 21))]).read(cell)
 	live = (cell.modify)(store.initial().st, |table| table.put(1, 111))
-	ended = store.tables.fold(live, |st, _, descriptor| (descriptor.finish)(st))
+	ended = store.tables.cells.fold(live, |st, _, descriptor| (descriptor.finish)(st))
 	before = TableCore.mark((cell.get)(ended))
 	loaded = (cell.get)((cell.modify)(ended, |_| snapshot))
 	{
@@ -10130,9 +13353,9 @@ expect {
 ## for an event is what mounting refuses, whatever lies between them.
 expect {
 	h : Handler({})
-	h = { run: |e, _, _| (e, Sig.none) }
+	h = { run: |e, _| (e, Sig.none) }
 	distinct : List(Attr({}))
-	distinct = [Core.on("click", h), Core.attr("class", "x"), Core.on("input", h), Ref(Core.const("r"))]
+	distinct = [Core.on("click", h), Core.attr("class", "x"), Core.on("input", h), Ref(Box.box(Core.const("r")))]
 	twice : List(Attr({}))
 	twice = [Core.on("click", h), Core.on("input", h), Core.attr_presence("title", Core.const(Present("t"))), Core.on("click", h)]
 	(twice_handled(distinct), twice_handled(twice)) == (Err(Distinct), Ok("click"))
@@ -10218,7 +13441,7 @@ expect {
 ## leaving the existing evaluation counters untouched.
 expect {
 	handler : Handler(Root({}))
-	handler = { run: |env, _payload, _site| (env, Sig.none) }
+	handler = { run: |env, _payload| (env, Sig.none) }
 	mounted = Core.mount(
 		Core.element(
 			"input",
@@ -10491,10 +13714,10 @@ expect {
 		_ => crash "internal: Core.expect: the clicked element has a route"
 	}
 	every_turn = |Core.App.(AppBody.({ store: start, root, tx, programs }))| {
-		(root2, out, tx2) = call(root, Root.{ store: Box.box(start) }, Fire(path, 0, 0, Ev([])), bump(start_batch(tx), w_turns, 1))
+		(root2, out, tx2) = call(root, start, Fire(path, 0, 0, Ev([])), bump(start_batch(tx), w_turns, 1))
 		(env2, _) = root_env_answer(out)
 		(root3, answer3, tx3) = call(root2, env2, Changed(Turn(Sig.every)), tx2)
-		Core.App.(AppBody.{ store: unbox_root(root_env_answer(answer3).0), root: root3, tx: flush_turn(tx3, programs), programs })
+		Core.App.(AppBody.{ store: root_env_answer(answer3).0, root: root3, tx: flush_turn(tx3, programs), programs })
 	}
 	after = every_turn(before)
 	(_, commands) = Core.take_cmds(after, [])
@@ -10617,8 +13840,29 @@ expect encode_keymap(Core.Keymap.prevent([Core.Chord.plain("")]).concat(Core.Key
 ## can have matched it to a valid browser key.
 expect read_key(put_str(put_str(put_str([0], "Escape"), "").append(0), "")).is_err()
 
+## A program has no limit on document key handlers. Each node that has some is
+## released once with all of them, also one that hears both a key's press and
+## its release and is observed as well, and the others stay as they are.
+expect {
+	keys = Core.const(Core.Keymap.keep([Core.Chord.plain("a")]))
+	mounted = Core.mount(
+		Core.state(
+			0.U64,
+			|n| {
+				both = |_| Core.element("span", [Core.on_document_key({ keymap: keys }, n.update(|v| v + 1)), Core.on_document_key({ keymap: keys, on: Up }, n.update(|v| v + 1)), Core.on_size(n.update(|v| v))], [])
+				part = |parity| Core.when(n.signal().map(|v| v % 2 == parity), || Core.element("div", [], (0.U64).until(40).map(both).collect()), || Core.text(""))
+				Core.element("main", [], [Core.element("button", [Core.on("click", n.update(|v| v + 1))], []), part(0), part(1), both({})])
+			},
+		),
+	)
+	counted = |eng| (eng, Core.work_counters(eng).get(43) ?? 0, Core.work_counters(eng).get(44) ?? 0)
+	(first, none, live) = counted(Core.event(mounted, 2, 0, ""))
+	(_, released, left) = counted(Core.event(first, 2, 0, ""))
+	(none, live, released, left) == (40, 41, 80, 41)
+}
+
 ## Serialized work retains RELEASE at counter 43 and starts the cleanup table
-## after all 57 counters, including a multibyte cleanup name and its run count.
+## after all 62 counters, including a multibyte cleanup name and its run count.
 expect {
 	mounted = Core.mount(
 		Core.state(
@@ -10648,7 +13892,7 @@ expect {
 	(name, after_name) = get_str(bytes, cleanup_at + 4, "cleanup name")
 	runs = get_u64(bytes, after_name, "cleanup runs")
 	{ count, counters_match: $decoded == counters, released: $decoded.get(43), names, name, runs, consumed: after_name + 8 == bytes.len() } == {
-		count: 57,
+		count: 62,
 		counters_match: True,
 		released: Ok(1),
 		names: 1,
@@ -10694,7 +13938,7 @@ expect {
 ## An ignored browser close revisits a constant shown hole through the
 ## ordinary path settlement, without manufacturing a state write.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	mounted = Core.mount(Core.controlled_dialog({ label: "Settings", open: Core.const(True), on_close: handler, modal: Modal, attrs: [], children: [] }))
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
@@ -10706,7 +13950,7 @@ expect {
 ## Row-constant shown properties own a cache column and use the same echo
 ## settlement even though their declared read signature is empty.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	mounted = Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), |_| Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] }))]))
 	before = Core.evals(mounted)
 	(clean, _) = Core.take_cmds(mounted, [])
@@ -11030,7 +14274,7 @@ expect {
 ## Moving a row reasserts the shown template descendants of that row at
 ## their HPROP addresses, immediately after each MOVE in stream order.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	view = Core.state(["a", "b", "c"], |rows| Core.element("main", [Core.on("click", rows.update(|_| ["c", "b", "a"]))], [Core.each(rows.signal().map(|items| Core.Rows.distinct(items, |key| key)), |_| Core.element("article", [Core.attr_presence("title", Core.const(Absent))], [Core.controlled_popover({ label: "Help", open: Core.const(True), on_toggle: handler, dismiss: Manual, attrs: [], children: [] })]))]))
 	mounted = Core.mount(view)
 	(clean, _) = Core.take_cmds(mounted, [])
@@ -11066,7 +14310,7 @@ expect {
 ## Disposing a nested shown node removes its address from the owning row.
 ## Recycled ids used by the closed branch must not receive a later re-show.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	view = Core.state(
 		{ phase: 0.U64, rows: ["a", "b"] },
 		|st| Core.element(
@@ -11111,7 +14355,7 @@ expect {
 ## Reopened template addresses and nested plain owners share one row order.
 ## Grouping by owner would move the last popover ahead of the nested one.
 expect {
-	handler = { run: |env, _, _| (env, Sig.none) }
+	handler = { run: |env, _| (env, Sig.none) }
 	view = Core.state(
 		{ phase: 0.U64, rows: ["a", "b"] },
 		|st| Core.element(
@@ -11241,6 +14485,7 @@ guard_inst = |value, last| Inst(
 			}
 		}
 		Fire(_, _, _, _) => (guard_inst(value, last), Pending(env, Sig.none), tx)
+		Asks(_) => (guard_inst(value, last), Done, tx)
 		Describe => (noop({}), Done, probe_note(tx, AtSite({ kind: Guard, depth: 0, waiting: False, own: eff_mask(value), cap: Sig.empty })))
 		Dispose(_) => (noop({}), Orphaned([]), if (last) with_fx(tx, |fx| { ..fx, guard: { ..fx.guard, live: fx.guard.live - 1 } }) else tx)
 	},
@@ -11281,40 +14526,24 @@ expect {
 	{ guards: tx_of(changed).fx.guard.live, emitted: tx_of(changed).fx.guard.emitted, commands: Core.work_counters(changed).get(46), pending: Core.fx_live(changed), settled: Core.settled(changed).is_ok() } == { guards: 0, emitted: False, commands: Ok(2), pending: [], settled: True }
 }
 
-## A selected-row reading contributes its selection dependency even though
-## its ordinary mask is zero, without being sampled while the site is built.
-expect {
-	selection : Signal(Root({}), Str)
-	selection = { mask: Sig.bit(3), read: |_| "chosen", sel: NoSel }
-	row : RowRef(Root({}), Str)
-	row = { depth: 1 }
-	reading = row.select(Core.keyed(selection, 11.U64, 22.U64))
-	box : Signal(Row(Root({}), Str), Outbox(U64))
-	box = { mask: Sig.bit(1), read: |_| Core.outbox({}), sel: NoSel }
-	elem_reads(Core.on_post_by(box, reading, |_, _| [], Core.ignore({})), 1) == Sig.mask_or(Sig.bit(1), Sig.bit(3))
-}
-
 ## A normal reading is not evaluated at mount or for a reading-only write;
 ## posting samples its settled value and retains the small marker alone.
 expect {
-	initial = Core.mount(
-		Core.state(
-			{ out: Core.outbox({}), value: 0.U64 },
-			|state| Core.element(
-				"main",
-				[],
-				[
-					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 1 }))], []),
-					Core.element("button", [Core.on("click", state.update(|value| { ..value, value: 2, out: value.out.post(7.U64) }))], []),
-					Core.on_post_by(state.signal().map(|value| value.out), state.signal().map(|value| if (value.value == 2) value.value else crash "internal: Core.expect: reading sampled without a post"), |value, item| [Core.command(ServiceCommand(Services.command({ kind: 100, payload: "${value.to_str()}:${item.to_str()}".to_utf8(), handles: [] })))], Core.ignore({})),
-				],
-			),
-		),
+	store = Core.store_of({}, { out: Core.outbox_cell({}), value: Core.cell(0.U64) }.Core.Cells)
+	cells = store.cells()
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.value.set(1)]))], []),
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.out.post(7.U64), cells.value.set(2)]))], []),
+		],
 	)
-	(ready, _) = Core.take_cmds(initial, [])
+	sends = [cells.out.sent_by(Core.on_post_by(cells.value.signal().map(|value| if (value == 2) value else crash "internal: Core.expect: reading sampled without a post"), |value, item| [Core.command(ServiceCommand(Services.command({ kind: 100, payload: "${value.to_str()}:${item.to_str()}".to_utf8(), handles: [] })))], Core.ignore({})))]
+	(ready, _) = Core.take_cmds(Core.mount_store(32, store.sending(sends).initial(), view), [])
 	(changed, empty) = Core.take_cmds(Core.event(ready, 2, 0, ""), [])
-	(posted, commands) = Core.take_cmds(Core.event(changed, 3, 1, ""), [])
-	{ empty, commands, settled: Core.settled(posted).is_ok() } == { empty: [], commands: put_service_body(put_u16([0, 33], 100), { payload: [50, 58, 55], handles: [] }), settled: True }
+	(sent, commands) = Core.take_cmds(Core.event(changed, 3, 1, ""), [])
+	{ empty, commands, settled: Core.settled(sent).is_ok() } == { empty: [], commands: put_service_body(put_u16([0, 33], 100), { payload: [50, 58, 55], handles: [] }), settled: True }
 }
 
 ## Progress keeps an admitted id live after disposal, while both progress and
@@ -11361,22 +14590,20 @@ expect {
 }
 
 ## A posted transfer reports against its original item, without passing a
-## progress payload to the final-result reaction or retaining the outbox wrapper.
+## progress payload to the final-result reaction.
 expect {
-	mounted = Core.mount(
-		Core.state(
-			{ box: Core.outbox({}), count: 0.U64 },
-			|state| Core.element(
-				"main",
-				[],
-				[
-					Core.element("button", [Core.on("click", state.update(|value| { ..value, box: value.box.post(9.U64) }))], []),
-					Core.text_s(state.signal().map(|value| value.count.to_str())),
-					Core.on_post(state.signal().map(|value| value.box), |_| [test_ask(OneShotWithProgress)], Core.ignore({}).with_progress({}, state.on_progress(|value, item, transfer| { ..value, count: item + transfer.done }))),
-				],
-			),
-		),
+	store = Core.store_of({}, { box: Core.outbox_cell({}), count: Core.cell(0.U64) }.Core.Cells)
+	cells = store.cells()
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.box.post(9.U64)]))], []),
+			Core.text_s(cells.count.signal().map(U64.to_str)),
+		],
 	)
+	sends = [cells.box.sent_by(Core.on_post(|_| [test_ask(OneShotWithProgress)], Core.ignore({}).with_progress({}, Core.store_progress(|item, transfer| [cells.count.set(item + transfer.done)]))))]
+	mounted = Core.mount_store(32, store.sending(sends).initial(), view)
 	(clean, _) = Core.take_cmds(mounted, [])
 	posted = Core.event(clean, 2, 0, "")
 	(before, _) = Core.take_cmds(posted, [])
@@ -11388,6 +14615,409 @@ expect {
 		reports: Ok(1),
 		final: 0,
 	}
+}
+
+## What the tests below post: a request that is stopped with its site, or kept.
+post_ask : [Keep, Cancel] -> Core.Ask({}, [Refused])
+post_ask = |dispose| Core.make_ask(
+	ServiceRequest(Services.request({ kind: 9, payload: [], handles: [], policy: { dispose, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }, local_refusal: None })),
+	|result| match result {
+		ServiceResult(_) => Ok({})
+		_ => Err(Refused)
+	},
+)
+
+## Run steps on a page whose buttons post the next number, once or twice, start
+## the sender afresh, or do both in one turn. A step gives its commands. `log` has
+## the numbers whose answers came.
+Posting : [Post, Twice, Restart, PostRestart, Answer(U64)]
+
+posting : [Keep, Cancel], U64, List(Posting) -> { steps : List(List(U8)), log : List(U64), stats : { issued : U64, refused : U64, cancelled : U64, live : U64, waited : U64, dropped : U64, waiting : U64 }, settled : Bool, kept : List(U64) }
+posting = |dispose, max, steps| {
+	store = Core.store_of({}, { log: Core.cell([]), round: Core.cell(0.U64), upcoming: Core.cell(1.U64), box: Core.outbox_cell({}) }.Core.Cells)
+	cells = store.cells()
+	restart = cells.round.update(|round| round + 1)
+	post = |number| [cells.upcoming.set(number + 1), cells.box.post(number)]
+	posts = |writes| Core.on("click", Core.store_handler_by(cells.upcoming.signal(), |number, _| writes(number)))
+	sender = Core.on_post(|_| [post_ask(dispose)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])).restarted_by(cells.round.signal())
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [posts(post)], []),
+			Core.element("button", [posts(|number| [cells.box.post(number), cells.box.post(number + 1), cells.upcoming.set(number + 2)])], []),
+			Core.element("button", [Core.on("click", Core.store_handler(|_| [restart]))], []),
+			Core.element("button", [posts(|number| post(number).append(restart))], []),
+		],
+	)
+	(clean, _) = Core.take_cmds(Core.mount_store(max, store.sending([cells.box.sent_by(sender)]).initial(), view), [])
+	var $page = clean
+	var $commands = []
+	for step in steps {
+		after = match step {
+			Post => Core.event($page, 2, 0, "")
+			Twice => Core.event($page, 3, 1, "")
+			Restart => Core.event($page, 4, 2, "")
+			PostRestart => Core.event($page, 5, 3, "")
+			Answer(id) => Core.result($page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+		}
+		(taken, bytes) = Core.take_cmds(after, [])
+		$page = taken
+		$commands = $commands.append(bytes)
+	}
+	(st, _) = Core.split($page)
+	{ issued, refused, cancelled, live, waited, dropped, waiting, .. } = Core.fx_stats($page)
+	{ steps: $commands, log: (cells.log.get)(st), stats: { issued, refused, cancelled, live, waited, dropped, waiting }, settled: Core.settled($page).is_ok(), kept: (cells.box.get)(st).lists.joined() }
+}
+
+## Every post of a turn is sent in it, in order and once, and the outbox is empty
+## afterwards.
+expect {
+	seen = posting(Keep, 8, [Twice, Restart, Post, Answer(2), Answer(1), Answer(3)])
+	request = |id| put_req([32], id, post_ask(Keep).sent(), 0)
+	seen.steps.get(0) == Ok([0].concat(request(1)).concat(request(2))) and seen.steps.get(2) == Ok([0].concat(request(3))) and seen.log == [2, 1, 3] and seen.stats.issued == 3 and seen.kept == [] and seen.settled
+}
+
+## A sender that starts afresh in the turn of a post sends it once when it is kept.
+## One that is stopped with its site isn't sent, and stops what runs.
+expect {
+	kept = posting(Keep, 8, [PostRestart, Answer(1)])
+	stopped = posting(Cancel, 8, [Post, PostRestart, Post])
+	(kept.log, kept.stats.issued, kept.kept, kept.settled) == ([1], 1, [], True) and (stopped.stats.issued, stopped.stats.cancelled, stopped.stats.live, stopped.kept, stopped.settled) == (2, 1, 1, [], True)
+}
+
+## A store doesn't start while an outbox has no sender, or has two.
+expect {
+	store = Core.store_of({}, { first: Core.outbox_cell({}), count: Core.cell(0.U64), second: Core.outbox_cell({}) }.Core.Cells)
+	cells = store.cells()
+	numbers = cells.first.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.count.set(item)])))
+	words = cells.second.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.count.set(Str.count_utf8_bytes(item))])))
+	problem = |senders| match sender_problem(store.tables.outboxes, senders) {
+		None => "none"
+		Some(text) => text
+	}
+	problem([words, numbers]) == "none" and problem([numbers]).contains("the outbox in cell 2 of the store has no sender") and problem([numbers, words, numbers]).contains("the outbox in cell 0 of the store has more than one")
+}
+
+## An answer can come when the part of the page that asked has gone, and what it
+## posts still goes out: the store's senders live as long as the program.
+expect {
+	store = Core.store_of({}, { shown: Core.cell(True), log: Core.cell([]), late: Core.outbox_cell({}) }.Core.Cells)
+	cells = store.cells()
+	part = || Core.outbox(
+		Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.late.post(item + 1), cells.late.post(item + 2)])),
+		|asking| Core.element("button", [Core.on("click", asking.post(10.U64))], []),
+	)
+	view = Core.element("main", [], [Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.shown.set(False)]))], []), Core.when(cells.shown.signal(), part, || Core.text(""))])
+	sends = [cells.late.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])))]
+	answered = |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+	(clean, _) = Core.take_cmds(Core.mount_store(8, store.sending(sends).initial(), view), [])
+	asked = Core.event(clean, 4, 0, "")
+	gone = Core.event(asked, 2, 0, "")
+	late = answered(gone, 1)
+	last = answered(answered(late, 2), 3)
+	(st, _) = Core.split(last)
+	([asked, gone, late].map(|page| Core.fx_stats(page).issued), (cells.log.get)(st), Core.settled(last).is_ok()) == ([1, 1, 3], [11, 12], True)
+}
+
+## A local outbox follows the same rules. Of two mounts each sends only its own
+## posts, and joined to a state's handler it reads what that wrote. A post from a
+## layer or a row below it goes out, and so does one of the turn in which the part
+## goes away.
+expect {
+	store = Core.store_of({}, { log: Core.cell([]), page: Core.cell(True) }.Core.Cells)
+	cells = store.cells()
+	button = |handler| Core.element("button", [Core.on("click", handler)], [])
+	leave = Core.store_handler(|_| [cells.page.set(False)])
+	part = |name| Core.state(
+		1.U64,
+		|own| Core.outbox(
+			Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append((name, item)))])),
+			|box| {
+				state = own.lift()
+				Core.element(
+					"main",
+					[],
+					[
+						button(state.update(|n| n + 1).also(box.post_by(state.signal(), |n, _| [n, n * 10]))),
+						button(box.post(7).also(leave)),
+						Core.state({}, |_| button(box.lift().post(8))),
+						Core.each(Core.const(Core.Rows.by_position([9.U64])), |_| button(box.lift_row().post(9))),
+					],
+				)
+			},
+		),
+	)
+	view = Core.when(cells.page.signal(), || Core.element("div", [], [part("a"), part("b")]), || Core.text(""))
+	(clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	press = |page, node, handler| Core.event(page, node, handler, "")
+	walk = |events| {
+		var $page = clean
+		for step in events {
+			$page = step($page)
+		}
+		issued = Core.fx_stats($page).issued
+		for id in (1.U64).to(issued) {
+			$page = Core.result($page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+		}
+		(st, _) = Core.split($page)
+		((cells.log.get)(st), Core.settled($page).is_ok())
+	}
+	# The nodes of part a and part b, and the handler of each in its block.
+	both = walk([|page| press(page, 4, 0), |page| press(page, 10, 0), |page| press(page, 4, 0)])
+	below = walk([|page| press(page, 6, 0), |page| press(page, 14, 0)])
+	leaving = walk([|page| press(page, 11, 1)])
+	(both, below, leaving) == (([("a", 2), ("a", 20), ("b", 2), ("b", 20), ("a", 3), ("a", 30)], True), ([("a", 8), ("b", 9)], True), ([("b", 7)], True))
+}
+
+## Every post of a turn is sent in the order in which they were made, whichever outbox
+## it went to and wherever that is on the page.
+expect {
+	store = Core.store_of({}, { log: Core.cell([]), out: Core.outbox_cell({}) }.Core.Cells)
+	cells = store.cells()
+	noted = |name| Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append((name, item)))]))
+	outside = cells.out.as_outbox().lift().lift()
+	view = Core.outbox(
+		noted("outer"),
+		|outer| Core.outbox(
+			noted("inner"),
+			|inner| {
+				above = outer.lift()
+				all = inner.post(1.U64).also(outside.post(2)).also(above.post(3)).also(inner.post(4)).also(above.post(5)).also(outside.post(6))
+				two = above.post(7).also(inner.post(8))
+				Core.element("main", [], [Core.element("button", [Core.on("click", all)], []), Core.element("button", [Core.on("click", two)], [])])
+			},
+		),
+	)
+	(clean, _) = Core.take_cmds(Core.mount_store(4, store.sending([cells.out.sent_by(noted("store"))]).initial(), view), [])
+	asked = Core.event(Core.event(clean, 2, 0, ""), 3, 1, "")
+	answered = (1.U64).to(8).fold(asked, |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))))
+	(st, _) = Core.split(answered)
+	{ issued, waited, live, .. } = Core.fx_stats(answered)
+	((cells.log.get)(st), issued, waited, live, Core.settled(answered).is_ok()) == ([("inner", 1), ("store", 2), ("outer", 3), ("inner", 4), ("outer", 5), ("store", 6), ("outer", 7), ("inner", 8)], 8, 4, 0, True)
+}
+
+## A part of the page that has gone still sends what its answers post, in the order of
+## all posts and with the last values that it had. A request that is stopped with its
+## part has no answer, and a late post that asks for such a request sends nothing.
+expect {
+	closing = |first_ask, late_ask| {
+		store = Core.store_of({}, { shown: Core.cell(True), word: Core.cell("old"), log: Core.cell([]), out: Core.outbox_cell({}) }.Core.Cells)
+		cells = store.cells()
+		noted = |name| Core.store_reaction(|item, _| [cells.log.update(|log| log.append((name, item)))])
+		words = |own| own.signal().map2(cells.word.signal(), |mine, shared| "${mine} ${shared}")
+		part = || Core.state(
+			"first",
+			|own| Core.outbox(
+				Core.on_post_by(words(own), |read, _| if (read == "last new") [post_ask(late_ask)] else [], noted("late")),
+				|outer| Core.outbox(
+					Core.on_post(
+						|_| [post_ask(first_ask)],
+						outer.on_result(|item, _| [item + 1]).also(cells.out.as_outbox().on_result(|item, _| [item + 2])).also(outer.on_result(|item, _| [item + 3, item + 4])),
+					),
+					|inner| Core.element("button", [Core.on("click", inner.post(10.U64).also(own.lift().lift().update(|_| "last")))], []),
+				),
+			),
+		)
+		leave = Core.store_handler(|_| [cells.shown.set(False), cells.word.set("new")])
+		view = Core.element("main", [], [Core.element("button", [Core.on("click", leave)], []), Core.when(cells.shown.signal(), part, || Core.text(""))])
+		(clean, _) = Core.take_cmds(Core.mount_store(2, store.sending([cells.out.sent_by(Core.on_post(|_| [post_ask(Keep)], noted("store")))]).initial(), view), [])
+		gone = Core.event(Core.event(clean, 4, 0, ""), 2, 0, "")
+		answered = (1.U64).to(5).fold(gone, |page, id| if (Core.fx_stats(page).issued < id) page else Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] })))))
+		(st, _) = Core.split(answered)
+		{ issued, skipped, live, waiting, .. } = Core.fx_stats(answered)
+		{ log: (cells.log.get)(st), counts: (issued, skipped, live, waiting), settled: Core.settled(answered).is_ok() }
+	}
+	(closing(Keep, Keep), closing(Keep, Cancel), closing(Cancel, Keep)) == (
+		{ log: [("late", 11), ("store", 12), ("late", 13), ("late", 14)], counts: (5, 0, 0, 0), settled: True },
+		{ log: [("store", 12)], counts: (2, 3, 0, 0), settled: True },
+		{ log: [], counts: (1, 0, 0, 0), settled: True },
+	)
+}
+
+## Answers that share a turn send their posts in the order in which they arrived, not
+## in that of the page. So do those whose part of the page has gone, and those that
+## wait for a slot.
+expect {
+	run_case = |leave, shared, max| {
+		store = Core.store_of({}, { shown: Core.cell(True), log: Core.cell([]), first: Core.outbox_cell({}), second: Core.outbox_cell({}) }.Core.Cells)
+		cells = store.cells()
+		noted = || Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))]))
+		first = || cells.first.as_outbox()
+		second = || cells.second.as_outbox()
+		asks = |react| Core.watch(Core.const(1.U64), |_| [post_ask(Keep)], react)
+		part = || Core.outbox(
+			noted(),
+			|own| Core.element(
+				"p",
+				[],
+				[
+					asks(first().on_result(|_, _| [1.U64]).also(second().on_result(|_, _| [2])).also(own.on_result(|_, _| [3]))),
+					asks(second().on_result(|_, _| [4]).also(first().on_result(|_, _| [5]))),
+					asks(own.on_result(|_, _| [6]).also(first().on_result(|_, _| [7])).also(own.on_result(|_, _| [8]))),
+				],
+			),
+		)
+		view = Core.element("main", [], [Core.element("button", [Core.on("click", Core.store_handler(|_| [cells.shown.set(False)]))], []), Core.when(cells.shown.signal(), part, || Core.text(""))])
+		(clean, _) = Core.take_cmds(Core.mount_store(max, store.sending([cells.second.sent_by(noted()), cells.first.sent_by(noted())]).initial(), view), [])
+		begun = if (leave) Core.event(clean, 2, 0, "") else clean
+		done = |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+		record = [32, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+		asked = if (shared) Core.settle_collected([1.U64, 2, 3].fold(begun, |page, id| Core.collect(page, id, record, [])), [], []).0 else [1.U64, 2, 3].fold(begun, done)
+		last = (4.U64).to(11).fold(asked, done)
+		(st, _) = Core.split(last)
+		{ log: (cells.log.get)(st), issued: Core.fx_stats(asked).issued, waited: Core.fx_stats(asked).waited, settled: Core.settled(last).is_ok() }
+	}
+	sent = { log: [1.U64, 2, 3, 4, 5, 6, 7, 8], issued: 11, waited: 0, settled: True }
+	cases = [run_case(False, False, 32), run_case(False, True, 32), run_case(True, False, 32), run_case(True, True, 32), run_case(True, True, 3)]
+	cases == [sent, sent, sent, sent, { ..sent, issued: 6, waited: 7 }]
+}
+
+## A late answer of a row sends its posts, when the row left the window of a table view or
+## left a list. When the key has left the table, or another row has it, the
+## answer is skipped, and so is the answer of a post that was sent before.
+expect {
+	run_case = |shows, steps| {
+		start = Table.from_list([{ key: 1.U64, row: 1.U64 }, { key: 2, row: 2 }]) ?? crash "internal: Core.expect: table"
+		store = Core.store_of({}, { items: Core.table(start), window: Core.cell({ start: 0, count: 4 }), list: Core.cell(["a", "b"]), log: Core.cell([]) }.Core.Cells)
+		cells = store.cells()
+		row = || Core.element(
+			"p",
+			[],
+			[
+				Core.outbox(
+					Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [cells.log.update(|log| log.append(item))])),
+					|box| Core.watch(Core.const(1.U64), |_| [post_ask(Keep)], box.on_result(|_, _| [10.U64, 20])),
+				),
+			],
+		)
+		button = |writes| Core.element("button", [Core.on("click", Core.store_handler(|_| writes))], [])
+		view = Core.element(
+			"main",
+			[],
+			[
+				button([cells.window.set({ start: 0, count: 1 }), cells.list.set(["a"])]),
+				button([cells.items.update(|t| t.remove(2))]),
+				button([cells.items.update(|t| t.remove(2).insert(2, 3))]),
+				match shows {
+					View => Core.table_view(cells.items, { query: Core.const({}), plan: |_| { keep: |_, _| Bool.True, sort: |key, _| key }, window: cells.window.signal() }, |_, _| row())
+					Each => Core.each(cells.list.signal().map(|list| Core.Rows.by_position(list)), |_| row())
+				},
+			],
+		)
+		(clean, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+		last = steps.fold(
+			clean,
+			|page, step| match step {
+				Leave => Core.event(page, 2, 0, "")
+				Remove => Core.event(page, 3, 1, "")
+				Replace => Core.event(page, 4, 2, "")
+				Answer(id) => Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+			},
+		)
+		(st, _) = Core.split(last)
+		{ log: (cells.log.get)(st), skipped: Core.fx_stats(last).skipped, settled: Core.settled(last).is_ok() }
+	}
+	all = [Answer(2), Answer(3), Answer(4)]
+	sent = { log: [10, 20], skipped: 0, settled: True }
+	none = { log: [], skipped: 1, settled: True }
+	[run_case(View, all), run_case(View, [Leave].concat(all)), run_case(Each, all), run_case(Each, [Leave].concat(all))] == [sent, sent, sent, sent]
+		and [run_case(View, [Remove, Answer(2)]), run_case(View, [Leave, Replace, Answer(2)])] == [none, none]
+		and run_case(View, [Leave, Answer(2), Answer(3), Remove, Answer(4)]) == { log: [10], skipped: 1, settled: True }
+}
+
+## The posts of two outboxes of the store are sent in the order of all of them.
+## A post that a reaction makes goes out at the end of the turn of its answer. A reset takes nothing back, before or after the post.
+expect {
+	store = Core.store_of({}, { boxes: { early: Core.outbox_cell({}), late: Core.outbox_cell({}), count: Core.cell(0.U64) }.Core.Cells.with_reset(|boxes, reset| { boxes, reset }), log: Core.cell([]) }.Core.Cells)
+	cells = store.cells()
+	{ boxes, reset } = cells.boxes
+	writes = [boxes.late.post(1.U64), boxes.early.post(2.U64), reset, boxes.late.post(3), boxes.count.update(|n| n + 1)]
+	log = |item| cells.log.update(|all| all.append(item))
+	view = Core.element(
+		"main",
+		[],
+		[
+			Core.element("button", [Core.on("click", Core.store_handler(|_| writes))], []),
+		],
+	)
+	sends = [
+		boxes.early.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| if (item == 2) [log(item), boxes.early.post(4), boxes.early.post(5)] else [log(item)]))),
+		boxes.late.sent_by(Core.on_post(|_| [post_ask(Keep)], Core.store_reaction(|item, _| [log(item)]))),
+	]
+	answered = |page, id| Core.result(page, id, ServiceResult(Services.result(Answered({ tag: 1, payload: [], handles: [] }))))
+	(clean, _) = Core.take_cmds(Core.mount_store(8, store.sending(sends).initial(), view), [])
+	first = Core.event(clean, 2, 0, "")
+	second = answered(first, 2)
+	issued = [Core.fx_stats(first).issued, Core.fx_stats(second).issued]
+	last = [1, 3, 4, 5].fold(second, answered)
+	(st, _) = Core.split(last)
+	pure = store.after(writes)
+	later = pure.after([boxes.early.post(6)])
+	issued == [3, 5] and (cells.log.get)(st) == [2, 1, 3, 4, 5] and Core.settled(last).is_ok() and (pure.posted(boxes.early), pure.posted(boxes.late), later.posted(boxes.early), later.posted(boxes.late)) == ([2], [1, 3], [6], [])
+}
+
+## A post that waits keeps the handles that it names, and not its payload, until
+## the turn that sends it. The app may let go of the file meanwhile.
+expect {
+	ask = |handles| Core.make_ask(ServiceRequest(Services.request({ kind: 9, payload: [1, 2, 3], handles, policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }, local_refusal: None })), |_| Ok({}))
+	served = |tx| serve_waiting(tx)
+	held = |tx| tx.fx.life.waits.entries.values().map(
+		|entry| match entry.held {
+			WithHost({ request: ServiceRequest(sent), .. }) => {
+				{ payload, handles, .. } = Services.request_data(sent)
+				{ payload, tokens: handles.map(|handle| handle.token()) }
+			}
+			_ => { payload: [], tokens: [] }
+		},
+	)
+	fresh = with_life(new_tx([]), |life| { ..life, max: 1 })
+	(first, t1) = fx_admit_progress(fresh, [0], ask([]).sent(), { ticket: 0, progress_ms: 0, may_wait: True })
+	(_, t2) = fx_admit_progress(t1, [0], ask([Services.from_box(Box.box(7.U64))]).sent(), { ticket: 0, progress_ms: 0, may_wait: True })
+	(_, t3) = fx_admit_progress(t2, [0], ask([]).sent(), { ticket: 0, progress_ms: 0, may_wait: True })
+	waiting = served(t3)
+	(_, t4) = life_step(waiting, |life| FxCore.arrive(life, first, Final({ ends: True })))
+	(held(waiting), held(served(t4))) == ([{ payload: [], tokens: [7] }, { payload: [], tokens: [] }], [{ payload: [], tokens: [] }])
+}
+
+## A post that finds no slot goes to the host once, waits, and is sent by its
+## ticket when an answer frees a slot. Every post is answered, in order.
+expect {
+	seen = posting(Keep, 1, [Post, Post, Post, Answer(1), Answer(2), Answer(3)])
+	request = |op, id| put_req([0, op], id, post_ask(Keep).sent(), 0)
+	send = |ticket, id| put_u64(put_u64([0, 35], ticket), id)
+	seen == {
+		steps: [request(32, 1), request(34, 2), request(34, 3), send(2, 2), send(3, 3), []],
+		log: [1, 2, 3],
+		stats: { issued: 3, refused: 0, cancelled: 0, live: 0, waited: 2, dropped: 0, waiting: 0 },
+		settled: True,
+		kept: [],
+	}
+}
+
+## When the part of the page that posted goes away, a kept request goes on
+## waiting and is answered where a part remains.
+expect {
+	seen = posting(Keep, 1, [Post, Post, Restart, Answer(1), Answer(2)])
+	seen.log == [1, 2] and seen.stats == { issued: 2, refused: 0, cancelled: 0, live: 0, waited: 1, dropped: 0, waiting: 0 } and seen.settled
+}
+
+## A request that isn't kept is dropped, and the host hears of it. The slot
+## that the same turn frees goes to nobody.
+expect {
+	seen = posting(Cancel, 1, [Post, Post, Restart])
+	bytes = seen.steps.last() ?? []
+	seen.log == [] and seen.stats == { issued: 1, refused: 0, cancelled: 1, live: 0, waited: 1, dropped: 1, waiting: 0 } and seen.settled and Str.inspect(bytes).contains("14, 1, 0, 0, 0, 0, 0, 0, 0, 36, 2, 0, 0, 0, 0, 0, 0, 0")
+}
+
+## The first subscription over the limit is refused with a sentence that names
+## its site, and later ones without.
+expect {
+	page = Core.element("main", [], (0.U64).until(4).map(|_| Core.watch(Core.const({}), |_| [test_ask(Subscription)], Core.ignore({}))).fold([], |all, one| all.append(one)))
+	(taken, bytes) = Core.take_cmds(Core.mount_with(2, page), [])
+	text = Str.from_utf8_lossy(bytes)
+	stats = Core.fx_stats(taken)
+	(stats.live, stats.refused) == (2, 2) and text.split_on("subscriptions open").len() == 2 and text.contains("The app has 2 subscriptions open")
 }
 
 ## Composed progress handlers write the same local state in operand order and
@@ -11434,7 +15064,7 @@ expect {
 	{ same: request == ask.sent(), answers: [read(ok), read(Refused)] } == { same: True, answers: [Ok(4), Err("Refused")] }
 }
 
-test_ask : [OneShot, Subscription, OneShotWithProgress] -> Core.Ask({}, [Refused])
+test_ask : [OneShot, Parts, Subscription, OneShotWithProgress] -> Core.Ask({}, [Refused])
 test_ask = |delivery| Core.make_ask(
 	ServiceRequest(Services.request({ kind: 1, payload: [], handles: [], policy: { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery, exclusive: 0 }, local_refusal: None })),
 	|result| match result {
@@ -11457,11 +15087,11 @@ expect {
 ## writes it, and preserves that handler's exact write set.
 expect {
 	handler : Core.HandlerOf({ count : U64 }, U64)
-	handler = { run: |env, amount, _| ({ count: env.count + amount }, { lo: 2, hi: [], cells: 4, more: [] }) }
+	handler = { run: |env, amount| ({ count: env.count + amount }, { ..Sig.one_layer(1), cells: 4 }) }
 	reading : Core.Signal({ count : U64 }, U64)
 	reading = { mask: Sig.bit(0), read: |env| env.count, sel: NoSel }
 	mapped = handler.from_payload_by(reading, |before, text| before + (U64.from_str(text) ?? 0))
-	(after, wrote) = (mapped.run)({ count: 10 }, "2", Site([]))
+	(after, wrote) = (mapped.run)({ count: 10 }, "2")
 	after.count == 22 and wrote.lo == 2 and wrote.cells == 4
 }
 
@@ -11502,8 +15132,7 @@ resolve_element = |name, enclosing| match name.namespace() {
 	Inherit => {
 		namespace = if (name.local() == "svg") Svg else enclosing.raw_namespace
 		if namespace == Html {
-			local = ascii_name_lower(name.local())
-			(Web.Tag.from_str(local) ?? crash "internal: folded HTML name").in_namespace({ namespace: Html }) ?? crash "internal: unprefixed HTML name"
+			name.lowered().in_namespace({ namespace: Html }) ?? crash "internal: unprefixed HTML name"
 		} else {
 			# A colon in a raw name is local text, never a prefix (reference.md,
 			# "Browser names and methods"). A name the foreign empty-node factory
@@ -11516,14 +15145,14 @@ resolve_element = |name, enclosing| match name.namespace() {
 
 ## Descendants inherit the raw API's SVG/foreignObject rule. Actual parent
 ## identity stays available separately for literal placement checks.
-child_enclosing : Enclosing, { name : Web.Tag, site : List(U32), placement : Str, describe : () -> Str } -> Enclosing
-child_enclosing = |parent, { name, site, placement, describe }| {
+child_enclosing : Enclosing, Web.Tag -> Try(Enclosing, Refusal)
+child_enclosing = |parent, name| {
 	if name.namespace() == Inherit {
 		refusal = match name.in_namespace({ namespace: parent.raw_namespace }) {
 			Err(NotATag(note)) => note
 			Ok(_) => crash "internal: construction requires a resolved name"
 		}
-		crash "contract: raw <${name.text()}> cannot be created under <${parent.local}>: ${refusal}; write the name in lowercase starting with a letter, or qualify it with Web.Tag.in_namespace${placement} at site ${show_path(site)}${describe()}"
+		return Err({ fault: Contract, what: "raw <${name.text()}> cannot be created under <${parent.local}>: ${refusal}; write the name in lowercase starting with a letter, or qualify it with Web.Tag.in_namespace", then: "" })
 	}
 	construction = match ParsedHtml.RepairContext.child(
 		parent.construction,
@@ -11537,13 +15166,13 @@ child_enclosing = |parent, { name, site, placement, describe }| {
 		}),
 	) {
 		Ok(context) => context
-		Err(InvalidConstruction(error)) => crash "contract: ${construction_problem(error.problem)}${placement} at site ${show_path(site)}${describe()}"
+		Err(InvalidConstruction(error)) => return Err({ fault: Contract, what: "${construction_problem(error.problem)}", then: "" })
 	}
 	namespace = match name.namespace() {
 		Explicit(value) => value
 		Inherit => crash "internal: child context requires a resolved element"
 	}
-	{ namespace, prefix: name.prefix(), local: name.local(), raw_namespace: if (namespace == Svg and name.local() != "foreignObject") Svg else Html, construction }
+	Ok({ namespace, prefix: name.prefix(), local: name.local(), raw_namespace: if (namespace == Svg and name.local() != "foreignObject") Svg else Html, construction })
 }
 
 ## Raw attributes follow HTML's ASCII name folding. Explicit qualification
@@ -11553,17 +15182,13 @@ resolve_attribute = |name, element| {
 	if name.is_qualified() {
 		return name
 	}
-	local = if (element.namespace() == Explicit(Html)) ascii_name_lower(name.local()) else name.local()
-	(Web.AttrName.from_str(local) ?? crash "internal: folded attribute name").in_namespace({ namespace: None }) ?? crash "internal: ordinary raw attribute name"
+	read = if (element.namespace() == Explicit(Html)) name.lowered() else name
+	read.in_namespace({ namespace: None }) ?? crash "internal: ordinary raw attribute name"
 }
 
 ## Only ordinary unnamespaced attributes can claim a control's HTML names.
 ordinary_attribute_is : Web.AttrName, Str -> Bool
 ordinary_attribute_is = |name, expected| name.namespace() == None and name.prefix() == Unprefixed and name.local() == expected
-
-## ASCII folding is construction work only; attribute values remain verbatim.
-ascii_name_lower : Str -> Str
-ascii_name_lower = |text| Str.from_utf8(text.to_utf8().map(|byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte)) ?? crash "internal: ASCII folding preserves UTF-8"
 
 ## A compact namespace tag followed by an exact URI for extensions. URI
 ## identity, not a catalogue entry or prefix, identifies the namespace.
@@ -11580,11 +15205,12 @@ put_namespace = |bytes, namespace| match namespace {
 ## Empty prefix means no prefix; a local colon remains local data.
 put_expanded_name : List(U8), Web.Namespace, Web.Prefix, Str -> List(U8)
 put_expanded_name = |bytes, namespace, prefix, local| {
-	written_prefix = match prefix {
-		Unprefixed => ""
-		Prefix(value) => value
+	placed = put_namespace(bytes, namespace)
+	prefixed = match prefix {
+		Unprefixed => put_u32(placed, 0)
+		Prefix(value) => put_str(placed, value)
 	}
-	put_str(put_str(put_namespace(bytes, namespace), written_prefix), local)
+	put_str(prefixed, local)
 }
 
 ## The emitted element name is resolved before this boundary; no receiver
@@ -11764,7 +15390,7 @@ expect {
 ## says. A name SVG's empty-node factory cannot keep stays unresolved, which
 ## child_enclosing refuses with the construction site.
 expect {
-	svg = child_enclosing(root_enclosing, { name: resolve_element(Web.Tag.from_str("svg")?, root_enclosing), site: [], placement: "", describe: || "" })
+	svg = child_enclosing(root_enclosing, resolve_element(Web.Tag.from_str("svg")?, root_enclosing))?
 	locals = ["xlink:x", "xml:foo", "xmlns:foo"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "internal: Core.expect: test: raw name", svg))
 	refused = [":foo", "Xlink:x", "_a:b"].map(|text| resolve_element(Web.Tag.from_str(text) ?? crash "internal: Core.expect: test: raw name", svg))
 	locals.all(|name| name.namespace() == Explicit(Svg) and name.prefix() == Unprefixed and name.local().contains(":")) and refused.all(|name| name.namespace() == Inherit)
@@ -11786,7 +15412,7 @@ expect {
 	open = Web.AttrName.from_str("OPEN")?.in_namespace({ namespace: None })?
 	popover = Web.AttrName.from_str("PoPoVeR")?.in_namespace({ namespace: None })?
 	close : HandlerOf(Root({}), Bool)
-	close = { run: |env, _, _| (env, Sig.none) }
+	close = { run: |env, _| (env, Sig.none) }
 	program = Core.driver(Core.program(|| Core.controlled_dialog({ label: "Exact attributes", open: Core.const(False), on_close: close, modal: Modal, attrs: [Core.attr_named(open, ""), Core.attr_named_s(popover, Core.const("manual"))], children: [] })))
 	(state, _, _) = (program.init)([])
 	Core.settled(state).is_ok()
@@ -12406,7 +16032,7 @@ expect {
 	view = Core.resource_with_updates(Core.const("job-1"), cfg, |layer| Core.text_s(layer.map(show_layer)))
 	(m0, mount_cmds) = Core.take_cmds(Core.mount(view), [])
 	# Sampling interval below 16 ms is clamped to 16 ms on the emitted FX command.
-	fx_header = put_u32(put_u16(put_u32([32], 1), 400), 16)
+	fx_header = put_u32(put_u16(put_u64([32], 1), 400), 16)
 	(s1, c1) = Core.take_cmds(Core.receive_service(m0, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [2], handles: 0 })), [])
 	(s2, c2) = Core.take_cmds(Core.receive_service(s1, 1, test_envelope({ kind: NonFinal, tag: 11, payload: [], handles: 0 })), [])
 	(s3, c3) = Core.take_cmds(Core.receive_service(s2, 1, test_envelope({ kind: Final, tag: 1, payload: "done".to_utf8(), handles: 0 })), [])
@@ -12546,8 +16172,7 @@ expect {
 		}
 		"${req}|${ans}|${jobs}"
 	}
-	cfg = Core.gather_with(
-		TestFrameAsker.Live,
+	cfg = Core.GatherWith.(
 		{
 			pending: |_| Waiting(0.U8),
 			update: |job, _, frame| match frame {
@@ -12573,7 +16198,7 @@ expect {
 			[],
 			[
 				Core.element("button", [Core.on("click", inputs.update(|_| ["x", "y"]))], []),
-				Core.resource_at_with_updates(inputs.signal(), cfg, |g| Core.text_s(g.map(show_gathered))),
+				Core.gather_with(TestFrameAsker.Live, cfg, inputs.signal(), |g| Core.text_s(g.map(show_gathered))),
 			],
 		),
 	)
@@ -12643,11 +16268,11 @@ expect {
 	drv = Core.driver(program)
 	(m0, _, _) = (drv.init)([])
 	# Non-final frame carrying a minted handle arrives via handle_ingress.
-	(m1, cmds1, _) = (drv.handles)(m0, [], [], fx_node, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 1 }), [Box.box(42.U64)])
+	(m1, cmds1, _) = (drv.answer)(m0, [], [], 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 1 }), [Box.box(42.U64)])
 	# Dispose the `when` branch while request 1 is still live; it reparents.
 	(hidden, _, _) = (drv.event)(m1, [], [], 2, 0, [])
-	(orphan_u, _, _) = (drv.handles)(hidden, [], [], fx_node, 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 0 }), [])
-	(orphan_f, _, _) = (drv.event)(orphan_u, [], [], fx_node, 1, test_envelope({ kind: Final, tag: 1, payload: "ok".to_utf8(), handles: 0 }))
+	(orphan_u, _, _) = (drv.answer)(hidden, [], [], 1, test_envelope({ kind: NonFinal, tag: 10, payload: [], handles: 0 }), [])
+	(orphan_f, _, _) = (drv.answer)(orphan_u, [], [], 1, test_envelope({ kind: Final, tag: 1, payload: "ok".to_utf8(), handles: 0 }), [])
 	stats = Core.fx_stats(orphan_f)
 	{
 		handle_text: cmds1 == put_str(put_u32([0, 12], 4), "42"),
@@ -12833,6 +16458,75 @@ expect {
 	}
 }
 
+## A part of keyed rows holds the items at its positions with the keys they
+## had, and is as long as the rows allow for any start and count.
+expect {
+	page = Core.Rows.from_list(["one", "two", "three", "four"], |word| "key-${word}")?
+	part = |words| Core.Rows.distinct(words, |word| "key-${word}")
+	most = 18446744073709551615.U64
+	[
+		page.slice({ start: 0, count: 4 }) == page,
+		page.slice({ start: 0, count: most }) == page,
+		page.slice({ start: 1, count: 2 }) == part(["two", "three"]),
+		page.slice({ start: 3, count: 2 }) == part(["four"]),
+		page.slice({ start: 3, count: most }) == part(["four"]),
+		page.slice({ start: 1, count: 3 }).slice({ start: 1, count: 1 }) == part(["three"]),
+		page.slice({ start: 1, count: 0 }) == part([]),
+		page.slice({ start: 4, count: 1 }) == part([]),
+		page.slice({ start: most, count: most }) == part([]),
+		part([]).slice({ start: 0, count: 1 }) == part([]),
+		Core.Rows.by_position(["x", "x"]).slice({ start: 1, count: 1 }) == Core.Rows.from_list(["x"], |_| "1")?,
+	].all(|held| held)
+}
+
+## A union has the rows of the first, then those of the second whose keys the
+## first lacks, in their order. Its keys are in the order of its rows.
+expect {
+	item = |id, text| { id, text }
+	rows = |items| Core.Rows.distinct(items, |x| x.id)
+	new = rows([item("b", "new"), item("c", "new")])
+	old = rows([item("a", "old"), item("b", "old"), item("d", "old")])
+	{
+		both: new.union(old),
+		keys: new.union(old).keys(),
+		between: new.slice({ start: 0, count: 1 }).union(old.slice({ start: 2, count: 1 })).union(new.slice({ start: 1, count: 1 })).keys(),
+		none: rows([]).union(old) == old and old.union(rows([])) == old,
+		same: new.union(new) == new,
+	} == {
+		both: rows([item("b", "new"), item("c", "new"), item("a", "old"), item("d", "old")]),
+		keys: ["b", "c", "a", "d"],
+		between: ["b", "d", "c"],
+		none: True,
+		same: True,
+	}
+}
+
+## A list that grows from a part of a page to the whole page keeps the rows
+## it drew and creates only the others, on both sides of them.
+expect {
+	page = Core.Rows.distinct(["a", "b", "c", "d", "e"], |key| key)
+	view = Core.state(
+		{ start: 1.U64, count: 2.U64 },
+		|drawn| Core.element(
+			"ul",
+			[Core.on("click", drawn.update(|_| { start: 0, count: 5 }))],
+			[Core.each(drawn.signal().map(|part| page.slice(part)), |row| Core.element("li", [], [Core.text_s(row.key())]))],
+		),
+	)
+	mounted = Core.mount(view)
+	grown = Core.event(mounted, 1, 0, "")
+	count = |instance, index| Core.work_counters(instance).get(index) ?? 0
+	turned = |index| count(grown, index) - count(mounted, index)
+	{
+		mounted: count(mounted, 1),
+		created: turned(1),
+		moved: turned(4),
+		removed: turned(w_rows_removed),
+		reused: turned(w_rows_reused),
+		settled: Core.settled(grown).is_ok(),
+	} == { mounted: 2, created: 3, moved: 0, removed: 0, reused: 2, settled: True }
+}
+
 ## Core.each reconciles keyed Rows by key, including equal items whose keys change.
 expect {
 	first = Core.Rows.from_list(["same"], |_| "a")?
@@ -12861,4 +16555,68 @@ expect {
 		cmds_nonempty: True,
 		settled: True,
 	}
+}
+
+## ------------------------------------------------------------------
+## An attribute paired with the event that edits it.
+
+## What one edit from `held` to `typed` is answered with, when the handler
+## stores `f(held, typed)`: in a block, inside a `when`, and in a row.
+edited_turns : (Str, Str -> Str), Str, Str -> List({ value : List(U8), evals : U64, settled : Bool })
+edited_turns = |f, held, typed| {
+	name = Web.AttrName.from_str("value") ?? crash "internal: Core.edited_turns: name"
+	pair = |value, on_edit| Core.element("ui-field", [Core.attr_edited({ name, value, event: "input", shown: |sent| sent, on_edit })], [])
+	field = |text| pair(text.signal(), text.set_value(f))
+	pages = [
+		{ view: Core.state(held, |text| Core.element("main", [], [field(text)])), node: 2 },
+		{ view: Core.state(held, |text| Core.element("main", [], [Core.when(Core.const(True), || field(text), || Core.text(""))])), node: 3 },
+		{ view: Core.state(held, |text| Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), |_| pair(text.signal().lift_row(), text.set_value(f).lift_row()))])), node: 2 },
+	]
+	pages.map(
+		|{ view, node }| {
+			(clean, _) = Core.take_cmds(Core.mount(view), [])
+			after = Core.event(clean, node, 0, typed)
+			(_, commands) = Core.take_cmds(after, [])
+			{ value: commands.drop_first(1), evals: Core.evals(after) - Core.evals(clean), settled: Core.settled(after).is_ok() }
+		},
+	)
+}
+
+## An edit the app stores as typed is answered with nothing, however long.
+expect {
+	long = Str.repeat("x", 64000)
+	[("a", "ab"), ("", Str.repeat("x", 1000)), ("", long), (long, "")].all(|(held, typed)| edited_turns(|_, sent| sent, held, typed).all(|answer| answer == { value: [], evals: 1, settled: True }))
+}
+
+## An edit the app changes, and one it refuses, are answered with one
+## command that holds the app's text, also when that text did not change.
+expect {
+	sent = |answers, text| answers.all(|{ value, evals, settled }| !value.is_empty() and value.take_last(text.count_utf8_bytes()) == text.to_utf8() and evals == 1 and settled)
+	sent(edited_turns(|_, typed| typed.trim(), "a", "a "), "a")
+		and sent(edited_turns(|held, _| held, "old", "old!"), "old")
+		and sent(edited_turns(|_, typed| "${typed}?", "a", "ab"), "ab?")
+}
+
+## An event that carries more than the text its control shows. The app counts
+## the edits beside the text: a count alone sends nothing, and a text it
+## changes is sent, whatever else the value holds.
+expect {
+	name = Web.AttrName.from_str("value")?
+	after_line = |sent| sent.split_first("\n").map_ok(|{ after, .. }| after) ?? ""
+	answer = |change| {
+		view = Core.state({ text: "first", count: 0.U64 }, |held| Core.element("main", [], [Core.element("ui-field", [Core.attr_edited({ name, value: held.signal().map(|{ text, .. }| text), event: "edit", shown: after_line, on_edit: held.set_value(|{ count, .. }, sent| { text: change(after_line(sent)), count: count + 1 }) })], [])]))
+		(clean, _) = Core.take_cmds(Core.mount(view), [])
+		(after, commands) = Core.take_cmds(Core.event(clean, 2, 0, "2,2\nab"), [])
+		(Str.from_utf8_lossy(commands.drop_first(1).take_last(2)), Core.settled(after).is_ok())
+	}
+	(answer(|text| text), answer(|_| "AB")) == (("", True), ("AB", True))
+}
+
+## A row's field whose value never changes still sends it back after an edit.
+expect {
+	name = Web.AttrName.from_str("value")?
+	row = |_| Core.element("ui-field", [Core.attr_edited({ name, value: Core.const("fixed"), event: "input", shown: |sent| sent, on_edit: { run: |env, _| (env, Sig.none) } })], [])
+	(clean, _) = Core.take_cmds(Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), row)])), [])
+	(after, commands) = Core.take_cmds(Core.event(clean, 2, 0, "typed"), [])
+	commands.take_last(5) == "fixed".to_utf8() and Core.settled(after).is_ok()
 }

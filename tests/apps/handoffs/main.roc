@@ -13,7 +13,7 @@ store = Engine.store(
 		files: Engine.cell([]),
 		refused: Engine.cell("0 capacity, 0 unreadable"),
 		modal: Engine.cell(False),
-		saves: Engine.cell(Engine.outbox({})),
+		saves: Engine.outbox_cell({}),
 	}.Engine.Cells,
 )
 
@@ -41,7 +41,7 @@ view = |route| Html.div(
 		Html.p_s(cells.launch_phase.signal(), [Engine.test_id("launch-phase")]),
 		Html.button("Tap", [], Engine.does([cells.taps.update(|n| n + 1)])),
 		Html.button("Close file", [], Engine.does([cells.files.set([])])),
-		Html.button("Save file", [], Engine.does([cells.saves.update(|box| box.post({}))])),
+		Html.button("Save file", [], Engine.does([cells.saves.post({})])),
 		Html.button("Open dialog", [], Engine.does([cells.modal.set(True)])),
 		Html.dialog(
 			"Launch notice",
@@ -55,7 +55,6 @@ view = |route| Html.div(
 			"<p data-testid=\"opportunity\">Deferred</p>",
 			|| Engine.element("p", [Engine.test_id("opportunity")], [Engine.text("Opportunity ran")]),
 		),
-		Engine.on_post_by(cells.saves.signal(), cells.files.signal(), plan_save, Engine.react(save_answered)),
 	],
 )
 
@@ -94,7 +93,7 @@ save_answered = |_, answer| match answer {
 }
 
 main : Engine.Program
-main = Engine.program_startup_store({}, entries, |_| store, view).with_handoffs(launches, Engine.handle(accept))
+main = Engine.program_startup_store({}, entries, |_| store.sending([cells.saves.sent_by(Engine.on_post_by(cells.files.signal(), plan_save, Engine.react(save_answered)))]), view).with_handoffs(launches, Engine.handle(accept))
 
 mounted : U64
 mounted = Engine.mounts(main)

@@ -22,7 +22,7 @@ const declarations = Uint8Array.from([
 const serviceBatch = (id, kind, ms) => Uint8Array.from([
   0, // batch flags
   32, // FX_SERVICE
-  ...word(id),
+  ...word(id), ...word(0),
   kind & 255, (kind >>> 8) & 255,
   ...word(0), // progress_ms
   ...word(0), // handles count

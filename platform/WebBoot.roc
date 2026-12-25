@@ -268,13 +268,7 @@ put_u64 : List(U8), U64 -> List(U8)
 put_u64 = |buf, v| put_u32(put_u32(buf, v.to_u32_wrap()), v.shr_zf_wrap(32).to_u32_wrap())
 
 put_str : List(U8), Str -> List(U8)
-put_str = |buf, s| {
-	var $b = put_u32(buf, s.count_utf8_bytes().to_u32_wrap())
-	for byte in s.iter_utf8() {
-		$b = $b.append(byte)
-	}
-	$b
-}
+put_str = |buf, s| put_u32(buf, s.count_utf8_bytes().to_u32_wrap()).concat(s.to_utf8())
 
 ## The boot section decoders consume bounded bodies, so a malformed field
 ## cannot shift the following section. This table is the extension point for

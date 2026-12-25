@@ -1,6 +1,6 @@
 #!/usr/bin/env roc-stable
 app [main!] {
-	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
 	roc: "0.1.0",
 }
 
@@ -47,6 +47,14 @@ main! = |_args| {
 	one = Proc.parallel!(jobs.sublist({ start: 1, len: 1 }), 0)?
 	if one.map(|result| result.code) != [0] {
 		return Err(ZeroLimitFailed)
+	}
+	# A program that a signal ends says what it printed until then.
+	killed = { program: "node", args: ["-e", "require('fs').writeSync(1, 'so far'); process.kill(process.pid, 'SIGKILL'); setInterval(() => {}, 1000)"], cwd: root }
+	for ran in [Proc.merged!(killed), Proc.output!(killed)] {
+		match ran {
+			Err(CommandFailed(problem)) if problem.ends_with(" ended by signal 9. It had printed:\nso far") => {}
+			other => return Err(SignalContractFailed(Str.inspect(other)))
+		}
 	}
 	Proc.note!("Parallel queue contract passed; compiler capacity ${capacity.to_str()}")
 	Ok({})

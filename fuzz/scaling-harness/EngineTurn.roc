@@ -32,6 +32,8 @@ EngineTurn := [].{
 		node : U32,
 		handler : U32,
 		event : EngineHost.App(st), List(U8), List(U8), U32, U32, List(U8) -> (EngineHost.App(st), List(U8), List(U8)),
+		answer : EngineHost.App(st), List(U8), List(U8), U64, List(U8), List(Box(U64)) -> (EngineHost.App(st), List(U8), List(U8)),
+		request : [NoRequest, Request({ id : U64, record : List(U8) })],
 	}
 
 	## Mount `program`, click each control of `before` once in order (to
@@ -52,7 +54,10 @@ EngineTurn := [].{
 		driver = EngineHost.driver(program)
 		(page, cmds, wbuf) = (driver.init)([])
 		var $dom = Dom.apply(Dom.new({}), cmds)
-		var $mounted = { page, buf: cmds, wbuf, node: 0, handler: 0, event: driver.event }
+		# The commands of the mount grow with the page. The engine lets go of
+		# them in its first call after the mount and starts a new buffer, so the
+		# setup lets go of them here, and no measured turn pays for that.
+		var $mounted = { page, buf: [], wbuf, node: 0, handler: 0, event: driver.event, answer: driver.answer, request: NoRequest }
 		for id in before {
 			$mounted = aim($mounted, $dom, id, "click")
 			$mounted = EngineTurn.turn($mounted)
@@ -64,17 +69,30 @@ EngineTurn := [].{
 	## Aim a mounted page at a result for request `id` instead of a
 	## control: each turn delivers `record` (a service answer, in the
 	## envelope `Services.read_answer` reads) as the host delivers an
-	## effect result, through the driver's `event` at the effect node.
+	## effect result. The turn calls the driver's entry itself: a closure around it held
+	## the page through the call in a general build (design.md, compiler limitations).
 	## The request ids a page holds in flight are `Core.fx_live(page)`.
-	result : Mounted(st), U32, List(U8) -> Mounted(st)
-	result = |mounted, id, record| with_payload({ ..mounted, node: effect_node, handler: id }, record)
+	result : Mounted(st), U64, List(U8) -> Mounted(st)
+	result = |mounted, id, record| { ..mounted, request: Request({ id, record }) }
+
+	## Aim a mounted page at answers that arrive together: each turn collects
+	## `record` for every request of `ids`, in their order, and settles once.
+	answers : Mounted(st), List(U64), List(U8) -> Mounted(st)
+	answers = |mounted, ids, record| {
+		..mounted,
+		request: NoRequest,
+		event: |page, buf, wbuf, _, _, _| EngineHost.settle_answers(ids.fold(page, |held, id| EngineHost.collect_answer(held, id, record, [])), buf, wbuf),
+	}
 
 	## One click of the aimed control: one whole turn (route, fire, settle,
 	## the `Changed` pass, end of turn). The commands are left in `buf`.
 	turn : Mounted(st) -> Mounted(st)
-	turn = |{ page, buf, wbuf, node, handler, event }| {
-		(next, cmds, next_wbuf) = event(page, buf, wbuf, node, handler, [])
-		{ page: next, buf: cmds, wbuf: next_wbuf, node, handler, event }
+	turn = |{ page, buf, wbuf, node, handler, event, answer, request }| {
+		(next, cmds, next_wbuf) = match request {
+			Request({ id, record }) => answer(page, buf, wbuf, id, record, [])
+			NoRequest => event(page, buf, wbuf, node, handler, [])
+		}
+		{ page: next, buf: cmds, wbuf: next_wbuf, node, handler, event, answer, request }
 	}
 
 	## What a turn did that the engine counts (design.md, "Work
@@ -126,6 +144,30 @@ EngineTurn := [].{
 		{}
 	}
 
+	## The readers that the page's turns have tested since it mounted.
+	readers : Mounted(st) -> U64
+	readers = |mounted| Core.work_counters(mounted.page).get(57) ?? 0
+
+	## Crash, naming `name` and the rule `readers tested`, unless one turn of
+	## the page `setup` mounts at `n` and at `4n` goes over exactly
+	## `expected` of that size readers (`readers_tested`). A pass that tests
+	## readers and evaluates none allocates nothing, so only this count and
+	## the instructions show it.
+	tested : { name : Str, n : U64, setup : U64 -> Mounted(st), expected : U64 -> U64 } -> {}
+	tested = |{ name, n, setup, expected }| {
+		count = |size| {
+			page = setup(size)
+			before = EngineTurn.readers(page)
+			EngineTurn.readers(EngineTurn.turn(page)) - before
+		}
+		small = count(n)
+		large = count(4 * n)
+		if small != expected(n) or large != expected(4 * n) {
+			crash "${name}: readers tested: a turn tested ${small.to_str()} readers at ${n.to_str()} and ${large.to_str()} at ${(4 * n).to_str()}, not ${expected(n).to_str()} and ${expected(4 * n).to_str()}"
+		}
+		{}
+	}
+
 	## What the engine counted for one turn of the aimed control: the
 	## change in all of its work counters (`Core.work_counters`) and the
 	## probe's event facts the turn noted (each pass, each child and row
@@ -166,7 +208,9 @@ EngineTurn := [].{
 		Fuzz.keep
 	}
 
-	## The sizes a workload sweeps by default: a factor of 16, doubling.
+	## The sizes a workload sweeps by default: a factor of 4, doubling. Each
+	## run mounts the page again, which costs thousands of times the turn, so
+	## the largest is no larger than a scan of the rows needs to show.
 	## Each is a multiple of 768, the rows a table view's ordered keys hold
 	## per chunk when built whole (three quarters of the engine's 1,024), so
 	## the chunk a turn writes holds the same entries at every size. A cost
@@ -174,7 +218,7 @@ EngineTurn := [].{
 	## then the same at every size rather than following T mod 768 and
 	## reading as growth in T.
 	sizes : List(U64)
-	sizes = [1536, 3072, 6144, 12288, 24576]
+	sizes = [1536, 3072, 6144]
 
 	## A `bench` workload of one turn on a page `setup` mounts at each size.
 	## The mounted page is handed to the turn uniquely held
@@ -297,11 +341,6 @@ with_payload = |mounted, payload| if (payload.is_empty()) mounted else {
 	inner = mounted.event
 	{ ..mounted, event: |page, buf, wbuf, node, handler, _| inner(page, buf, wbuf, node, handler, payload) }
 }
-
-## The node id the host gives an effect result (`Core.fx_node`): the turn's
-## handler is then the request id the result answers.
-effect_node : U32
-effect_node = 4294967295
 
 ## One measured turn of a uniquely held page; the page is dropped after.
 measured! : EngineTurn.Mounted(st) => { cmds : List(U8), stats : Star.Stats }

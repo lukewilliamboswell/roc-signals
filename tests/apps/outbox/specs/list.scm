@@ -1,4 +1,4 @@
-(test "Outbox — several things sent in one turn are one post of a list, each answer arriving with the whole list"
+(test "Outbox — one post of a list asks for each thing in it, and each answer arrives with the whole list"
   (steps
     (fill (label "Note") "x")
     (click (role button :name "Send both"))

@@ -10,23 +10,30 @@ Shop := [CornerShop].{
 	# region store
 	## The shop's store: its name, and its cells with their starting
 	## values. `basket` is the cart's own description of its cells, nested
-	## here as it is, and `sending` holds each order asked for until an
-	## effect site sends it.
+	## here as it is, and `sending` is the outbox of the orders to send.
 	store = Engine.store(
 		Shop.CornerShop,
 		{
 			basket: Cart.cells({}),
 			notice: Engine.cell("Welcome."),
 			orders: Engine.cell(0.U64),
-			sending: Engine.cell(Engine.outbox({})),
+			sending: Engine.outbox_cell({}),
 		}.Engine.Cells,
 	)
 
 	## The store's cells.
+	cells : {
+		basket : Cart.Basket(_),
+		notice : Engine.Cell(_, Str),
+		orders : Engine.Cell(_, U64),
+		sending : Engine.OutboxCell(_, U64),
+	}
 	cells = Shop.store.cells()
 
+	# region senders
 	program : Engine.Program
-	program = Engine.program_store({ storage_keys: [], max_inflight: 32 }, |_boot| Shop.store, |_boot| Shop.view({}))
+	program = Engine.program_store({ storage_keys: [], max_inflight: 32 }, |_boot| Shop.store.sending([Shop.ordering({})]), |_boot| Shop.view({}))
+	# endregion senders
 	# endregion store
 
 	## What the shop sells.
@@ -51,7 +58,7 @@ Shop := [CornerShop].{
 			[]
 		} else {
 			[
-				Shop.cells.sending.update(|orders| orders.post(cart.total())),
+				Shop.cells.sending.post(cart.total()),
 				Shop.cells.notice.set("Sending your order."),
 			]
 		}
@@ -72,16 +79,9 @@ Shop := [CornerShop].{
 			Err(_) => [Shop.cells.notice.set("The order was not placed. Your cart is as it was.")]
 		}
 
-	## The site that sends each order posted, and decides what its answer
-	## writes.
-	ordering : {} -> Elem(ctx)
-		where [ctx.store : () -> Engine.Reach(ctx, _)]
-	ordering = |{}|
-		Engine.on_post(
-			Shop.cells.sending.signal(),
-			|total| [Engine.http_body({ method: "POST", url: "/api/orders", body: total.to_str(), timeout: Ms(5000) })],
-			Engine.react(Shop.ordered),
-		)
+	## What sends each order posted, and decides what its answer writes.
+	ordering : {} -> Engine.StoreSender(_)
+	ordering = |{}| Shop.cells.sending.sent_by(Engine.on_post(|total| [Engine.http_body({ method: "POST", url: "/api/orders", body: total.to_str(), timeout: Ms(5000) })], Engine.react(Shop.ordered)))
 	# endregion answer
 
 	# region depth
@@ -120,7 +120,6 @@ Shop := [CornerShop].{
 				Html.ul([], [Engine.each(Engine.const(Engine.Rows.distinct(Shop.shelf, |item| item.name)), |row| Shop.product_row(row))]),
 				Cart.view(basket),
 				check_out,
-				Shop.ordering({}),
 			],
 		)
 	}

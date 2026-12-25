@@ -58,10 +58,9 @@ template)` is its site:
 
 {{ sample(file="scores/Scores.roc", region="board") }}
 
-This board uses `Engine.table_view_counted`, a table view that also counts
-the rows its query keeps into an attribute of the list ([Counting the rows
-kept](#counting-the-rows-kept)); `Engine.table_view` takes the same
-arguments without the name.
+This board also sets `count`, which can be left out: the view counts the
+rows its query keeps into an attribute of the list ([Counting the rows
+kept](#counting-the-rows-kept)).
 
 The table view keeps the place of every row the query keeps. When a row is
 written, it works out that row's place again and touches only that row on
@@ -138,9 +137,8 @@ describes size/seen observations and their lifetimes.
 
 A window draws a few rows, and the page sometimes needs to know how many
 the query keeps in all: to size a scroller for every row, or to say "3 of
-1,200". `Engine.table_view_counted(table, props, name, template)` is a
-table view that sets the attribute `name` of its parent element to that
-number, in decimal. The board above sets `data-count` on its list: `6` at
+1,200". With `count: Counted(name)` beside its `window`, a view sets the
+attribute `name` of its parent element to that number, in decimal. The board above sets `data-count` on its list: `6` at
 first, `3` once only the red team is shown, `4` when a red player joins.
 The attribute is written when the view mounts and again in each turn that
 changes the number; the view already holds the number, so counting costs
@@ -153,6 +151,41 @@ to. Placed anywhere else, it stops the app when it mounts, with an error
 naming the site. The attribute is the view's: do not set it on the element
 as well, or the two overwrite each other. A spec reads it with
 `expect-attr`.
+
+### Which rows are at these positions? {#ranges}
+
+A list that draws a small window can offer to copy or print a range of rows
+far outside it. The control then knows the first and last positions, and only
+the view knows whose rows those are. To let the user select rows, use
+[`row_gestures`](#row-gestures). Do not
+filter and sort the table again to find out. With `ranges:
+Ranged(Engine.view_ranges({ event, order, read, on_keys }))` beside its
+`window`, the view answers with their keys:
+
+- `event` is the event of the parent element that asks. Its text is the
+  element's `value`, as for `Engine.on`, so a custom element can say what it
+  likes there.
+- `order` is an attribute that the view sets on the parent to a number that
+  names its present order. The control sends it back with the positions.
+- `read` turns the event's text into that number and the windows to read. Each
+  window has a `tag` of your own, such as whether to copy its rows or print
+  them.
+- `on_keys` is the handler. It gets `Ok` with the keys at each window, or
+  `Err(OrderChanged)`.
+
+The keys are those of the rows the view would draw there, with ties in the
+same places. If a row has entered, left or moved since the control read the
+number, or the query has changed, the positions mean other rows. The handler
+then gets `OrderChanged` and no keys, so it never acts on the wrong rows;
+let the user choose again. Edits that
+leave every row in its place keep the number, and so does scrolling.
+
+A read costs the keys it returns and a pass over the blocks of about a
+thousand keys the view keeps its order in, as a scroll does. It evaluates
+and draws no row. The view needs a parent element as for `count`, and that
+element can have no other handler of the same event and nothing else that sets
+the `order` attribute, so two views in one element need two of each. The
+[API reference](@/docs/reference.md) has the types.
 
 ## A drawn row is handed its row
 
@@ -195,6 +228,14 @@ The toolbar attaches them, with the two kinds of whole rewrite:
 Write a table with `update`, never with a `set` of a table built from a
 reading of the cell: that copies the table.
 
+A fold may start from its own table, as `table.fold(table, |kept, key, row| …)`
+does to remove rows. It sees the rows that the table had.
+Don't do that with a plain list or dictionary. A defect of Roc 0.1.0 in builds
+that are not specialized lets `list.fold(list, …)` read what it has just written.
+It happens with a value that nothing else holds. One is the new list that `f` gets
+from `g` in `signal.map(g).map(f)`. Use a loop there: start with `var $next = list`,
+and write `for value in list { $next = step($next, value) }`.
+
 ### Rows from outside
 
 Rows that arrive at run time (a server's answer, storage, a file) enter
@@ -206,8 +247,8 @@ with two books under one id this way, and names the id.
 
 ### Whole rewrites
 
-`update_all`, a `set` of a new table (`Table.from_list(rows)`) and a
-generated reset replace every row. They do not record each key: every table view
+`update_all`, a `set` of a new table (`Table.from_list(rows)`),
+`replace_all` inside an `update` and a generated reset replace every row. They do not record each key: every table view
 of the table builds itself again, with a pass over the table and a sort.
 Rows that are in the window before and after are kept, not created again.
 
@@ -259,6 +300,152 @@ A selection read in a `state` nested in the row, or joined with another
 signal by `map2` or an interpolation, is an ordinary reading there: it is
 evaluated on every write of what the selection reads, and pruned. Read it
 directly in the row, and pass what it gives to the parts that need it.
+
+### Rows the user selects {#selected-rows}
+
+A set of keys suits a few picks. For a list in which the user selects rows
+and then acts on them, describe the table with its selection:
+
+{{ sample(file="selection/main.roc", region="store") }}
+
+`cells.contacts` is then a record of two cells. `contacts.rows` is an
+ordinary table cell, for writes and for a table view. `contacts.selection`
+is the selection:
+
+- `select(keys)`, `add(keys)`, `remove(keys)` and `clear()` are writes. They
+  are done when the event's other writes are in place, so a handler can
+  insert a row and select it in either order.
+- `show(key)` is a write that has the list scroll to a row, if the list takes
+  [gestures](#row-gestures). It selects nothing. If you mount a view again, mount its
+  parent element with it, because the numbers of the gestures start again.
+- `rows()` is what each drawn row sees, a `Bool`: read it with `select()`, as
+  above.
+- `len_with_hidden()` is the number of selected rows. A label that stands
+  before the list has the new number in the same turn.
+
+`len_with_hidden()` also counts rows that a search hides. For the number the
+user sees, name the view: give `Engine.selected_in` the `query` and `plan`
+that you give the table view.
+
+{{ sample(file="selection/main.roc", region="count") }}
+
+The body also gets `only`, which is `One(key)` while exactly one selected row
+is shown and `NotOne` otherwise. Use it for a pane that shows the details of
+the selected row.
+
+Like `derive`, it mounts its body once and gives it signals. The label may
+stand anywhere, also with no list on the page. The number is corrected from
+the rows a click changed, so it costs the same in a long table. A new query
+passes over the table once while more than a few rows are selected.
+
+A command such as Delete must act on the same rows. `Engine.handle_shown`
+makes its handler and gives it their keys, in the view's order:
+
+{{ sample(file="selection/main.roc", region="delete") }}
+
+The keys are found when the handler runs, in one pass over the table at
+most. Don't keep a list of them in a cell for this. For an ordered table,
+use `selected_in_ordered` and `handle_shown_ordered`, which take the `keep`
+of its `ordered_view_where`.
+
+#### Clicks and keys {#row-gestures}
+
+Let the view turn clicks and keys into a selection. It knows the order and
+every row, drawn or not, so a range can end far outside the window. Give it
+`ranges: Selecting(…)`:
+
+{{ sample(file="selection/main.roc", region="gestures") }}
+
+`row` is the template of a row, and `at_most_nine` is explained below.
+
+- `event` is an event of the parent element, sent once for each click and key
+  press. `read` turns its text into the number of the event, the order that
+  the page saw, and the gesture, as `asked` does below. Don't join several
+  key presses into one.
+- `order` is the attribute that names the view's order, as for
+  [`view_ranges`](#ranges).
+- `answer` is an attribute that the view sets after each gesture: the
+  gesture's number, and after a space the place of the row it went to. The
+  page scrolls there. When the gesture went to no row, or to one that `on_change` refused,
+  there is only the number. A sort or a search writes nothing there, so it never scrolls
+  the list. To have the page scroll to a row that the app moved or added because the user
+  asked, return `selection.show(key)` with the write.
+
+{{ sample(file="selection/main.roc", region="read") }}
+
+| Gesture | Usual key | What it does |
+| --- | --- | --- |
+| `Only(place)` | Click | Selects the row and no other |
+| `Toggle(place)` | Command-click | Adds the row, or takes it out |
+| `ToggleAlone(place)` | Command-click in a list that selects one row | Selects the row and no other, or takes it out |
+| `ToggleFocus` | Shift-Space | Takes out the row that the user went to last, or adds it again |
+| `Extend(place)` | Shift-click | Moves the end of the range to the row; other selected rows stay. If no row is selected, the range starts at the first |
+| `Drag({ from, to })` | A press on one row and a release on another | Selects the rows between the two and no others. The range starts at the first row from `from` that can be selected. If none of the rows can be, nothing changes |
+| `Step({ by, extend })` | Down, Up, Page Down, with Shift for `extend` | Goes that many rows on, over those that can't be selected, and stops at the ends of the list. With `extend` it moves one edge of a block of selected rows, and a block that it meets joins the range. A row that `ToggleFocus` took out stays out, and another range starts at the next row |
+| `Everything`, `Nothing` | Command-A, Escape | Selects all rows that the query shows and no others, or none |
+| `Activate(At(place))` | Double-click | Selects the row and opens it |
+| `Activate(Focus)` | Return | Opens the row that the user went to last |
+| `Show` | A key on a row that the page has not drawn | Answers the place of the row that `Activate(Focus)` opens, and changes nothing. The page can then draw the row before it handles the key |
+| `Menu(place)` | Secondary click | Asks for the menu of the row and changes nothing |
+| `Lift(place)` | A press that begins to move | Begins to drag the row, or every selected row that the query shows if it is one of them |
+| `Drop(At(place))`, `Drop(End)` | The release | Lets the rows go above the row at the place, or at the end of the list |
+
+A place counts from 0 in the view's order. Places mean other rows once the
+order has changed, so the page must send a gesture before it takes the
+next turn; a gesture that names a place in another order stops the app. `Step`,
+`ToggleFocus`, `Activate(Focus)`, `Show` and `Drop(End)` name no place. All but the
+last go on from the row itself wherever it is now. A row is known by its key: if the app sets the whole table again,
+Down still goes on from the row with the same key. If that row is gone, it
+goes on from where the row was.
+
+The gestures must be those of the table that the view shows. With another
+table's, the page stops when it is built.
+
+`on_change` runs when a gesture has changed the selection. It gets the
+number of selected rows, and their keys if it asks, and its writes are part of
+the same turn. So an app that allows at most nine rows can select nine of
+them, and the page never shows ten:
+
+{{ sample(file="selection/main.roc", region="nine") }}
+
+`on_menu` runs for `Menu(place)`, with the keys of the rows that the menu is
+for. If the row is selected, those are the selected rows that the query shows, in
+their order, and otherwise that row alone. Nothing runs for a row that can't be
+selected. Keep the keys in a cell or a state while the menu is open, because the
+selection can change behind it.
+
+`on_move` runs for `Drop`, with the keys of the dragged rows in their order and the
+place where they go. That is `Before` the next row that the query shows, or `Last`,
+the end of the table, also behind rows that the query hides. The app moves them, as in
+`table.apply(keys.map(|key| Move(key, place)))`. `Move` is a write of an ordered table. A
+list sorted by a value can take rows from another list, and then `place` means nothing
+to it.
+
+The page sends nothing while the pointer moves, and nothing if the user gives the
+drag up. `on_move` doesn't run if the rows left the table, or if they are there
+already in the list that they come from.
+
+If two lists show one table, such as the columns of a board, send `Lift` to the list
+that the rows come from and `Drop` to the other. `Engine.table_number(table)` tells
+whether they do. The handler of the other list always runs. It must also write what its
+query reads, or the rows go back.
+
+A click or key press costs the same in a long list as in a short one. A range
+costs the rows it adds or takes out. The first Shift key press after the order
+changed, or after the app selected rows itself, also reads the selected rows
+around it once. `keys_with_hidden()` passes over the table, and so does a menu for
+more than a few selected rows.
+
+A selected row stays selected when the list is sorted or a search hides it.
+It leaves the selection when it leaves the table, or when `selectable` no
+longer allows it. What counts is the end of an event: a handler that removes a
+row and puts it back has only edited it, and one that adds the key again in a
+later event has made another row, which isn't selected.
+
+Hide rows with the view's query, and not by setting a smaller table. A `set`
+keeps selected only the keys that the new table has. Use
+`Table.replace_all` for the same inside an `update`, because an `update` that
+returns another table stops the app when the table has a selection.
 
 ## A drawn row's own state {#row-state}
 
@@ -338,8 +525,8 @@ an insert creates one row; a write of a row's value re-evaluates that row
 and moves nothing; a move after the window draws nothing. An
 `ordered_view` keeps no order of its own, so mounting it, scrolling and
 setting a new table cost the rows drawn, however long the table.
-`ordered_view_counted` and `ordered_view_where_counted` set their parent's
-attribute to the number of rows, as `table_view_counted` does.
+Both take `count` and `ranges` as a table view does, for the [number of
+rows](#counting-the-rows-kept) and the [keys at positions](#ranges).
 
 ### Undo
 

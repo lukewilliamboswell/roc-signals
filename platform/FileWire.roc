@@ -18,14 +18,14 @@ FileWire := [].{
 		]
 
 	## Return the typed Web attachments used by the existing worker envelope.
-	encode_with_files : Str, a -> Try({ bytes : List(U8), files : List(FileInternal.File) }, [TooDeep, NanKeys])
+	encode_with_files : Str, a, WireCodec.KeyOrder -> Try({ bytes : List(U8), files : List(FileInternal.File) }, [TooDeep, NanKeys])
 		where [a.Sendable]
-	encode_with_files = |name, value| WireCodec.encode_with_handles(name, value).map_ok(|{ bytes, handles }| { bytes, files: handles.map(FileInternal.attachment_file) })
+	encode_with_files = |name, value, order| WireCodec.encode_with_handles(name, value, order, FileInternal.no_scope).map_ok(|{ bytes, handles }| { bytes, files: handles.map(FileInternal.attachment_file) })
 
 	## Decode the files of a worker job using the receiving instance's scopes.
 	decode_with_held : List(U8), List(FileInternal.File) -> Try(a, WireCodec.Error)
 		where [a.Sendable]
-	decode_with_held = |bytes, files| WireCodec.decode_with_handles(bytes, files.map(FileInternal.wire_attachment))
+	decode_with_held = |bytes, files| WireCodec.decode_with_handles(bytes, files.map(FileInternal.wire_attachment), FileInternal.no_scope)
 }
 
 ## A writable file crosses with its Blob only. Decoding it keeps the
@@ -36,7 +36,7 @@ expect {
 	header = [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
 	payload = header.concat([1, 0, 0, 0, 'a', 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0])
 	file = (FileInternal.decode_snapshots(payload, [blob, target])?).first()?
-	sent = FileWire.encode_with_files("wire file", { file: file })?
+	sent = FileWire.encode_with_files("wire file", { file: file }, AsGiven)?
 	back : { file : FileInternal.File }
 	back = FileWire.decode_with_held(sent.bytes, sent.files)?
 	[sent.files.len() == 1, file != back.file, back.file == file.read_only(), back.file.save_target().is_err()] == List.repeat(True, 4)
@@ -44,7 +44,7 @@ expect {
 
 ## A payload and the files beside it, for a value within the bound.
 held : a -> { bytes : List(U8), files : List(FileInternal.File) } where [a.FileWire.Sendable]
-held = |value| match FileWire.encode_with_files("wire unit", value) {
+held = |value| match FileWire.encode_with_files("wire unit", value, AsGiven) {
 	Ok(encoded) => encoded
 	Err(TooDeep) => crash "internal: a platform test's value is nested past the bound"
 	Err(NanKeys) => crash "internal: a platform test's value holds two NaN keys in one dictionary"
@@ -150,8 +150,8 @@ expect {
 	paired_back : Try(Paired, WireCodec.Error)
 	paired_back = FileWire.decode_with_held(paired_at.bytes, paired_at.files)
 	actual =
-		\\filed: ${Str.inspect([filed_back == Ok(filed(126, file)), filed_at.files.len() == 1, FileWire.encode_with_files("wire unit", filed(127, file)) == Err(TooDeep)])}
-		\\paired: ${Str.inspect([paired_back == Ok(paired(127, file)), paired_at.files.len() == 127, FileWire.encode_with_files("wire unit", paired(128, file)) == Err(TooDeep)])}
+		\\filed: ${Str.inspect([filed_back == Ok(filed(126, file)), filed_at.files.len() == 1, FileWire.encode_with_files("wire unit", filed(127, file), AsGiven) == Err(TooDeep)])}
+		\\paired: ${Str.inspect([paired_back == Ok(paired(127, file)), paired_at.files.len() == 127, FileWire.encode_with_files("wire unit", paired(128, file), AsGiven) == Err(TooDeep)])}
 	expected =
 		\\filed: [True, True, True]
 		\\paired: [True, True, True]

@@ -680,7 +680,7 @@ list_of = |name, counted, table, listing, window| Engine.element(
 	[name],
 	[
 		match counted {
-			Counted => Engine.table_view_counted(table, { query: listing, plan: query_plan, window }, "data-kept", |key, row| row_view(table, key, row))
+			Counted => Engine.table_view(table, { query: listing, plan: query_plan, window, count: Counted("data-kept") }, |key, row| row_view(table, key, row))
 			Uncounted => Engine.table_view(table, { query: listing, plan: query_plan, window }, |key, row| row_view(table, key, row))
 		},
 	],
@@ -1062,7 +1062,7 @@ longest_run = |values| {
 		$runs = $runs.append($run)
 		$i = $i + 1
 	}
-	$runs.fold(0, |best, run| if (run > best) run else best)
+	$runs.fold(0, |best, length| if (length > best) length else best)
 }
 
 ## What a turn asks of the rows drawn: how many are created and how many
@@ -1372,7 +1372,7 @@ problem = |s, ops, created, moved| {
 }
 
 ## Run a session, checking after the mount and after every step.
-run : List(Step) -> {}
+run : List(Step) -> Tally
 run = |steps| {
 	var $s = mount({})
 	match problem($s, [], 0, Unchecked) {
@@ -1380,8 +1380,14 @@ run = |steps| {
 		Err(why) => crash "mount: ${why}"
 	}
 	var $n = 0.U64
+	var $tally = no_tally
 	for step in steps {
 		next = advance($s, step)
+		moved = match next.moved {
+			Exactly(count) => count
+			Unchecked => 0
+		}
+		$tally = { steps: $tally.steps + 1, created: $tally.created + next.created, moved: $tally.moved + moved }
 		match problem(next.s, next.ops, next.created, next.moved) {
 			Ok(_) => {}
 			Err(why) => crash "step ${$n.to_str()} (${Str.inspect(step)}): ${why}"
@@ -1389,7 +1395,7 @@ run = |steps| {
 		$s = next.s
 		$n = $n + 1
 	}
-	{}
+	$tally
 }
 
 ## `len` bytes from `seed`, by a linear congruential generator.
@@ -1404,28 +1410,41 @@ seeded = |seed, len| {
 	$out
 }
 
-## Mode 1: a seeded series of generated sessions.
-series : U64, U64 -> {}
-series = |seed, count| {
-	var $k = 0.U64
-	while $k < count {
-		run(steps_of(seeded(seed + $k * 7919, 600)))
-		$k = $k + 1
+## A session's bytes, and then as many more as `length` steps take, which
+## `seed` stands for. A fuzzer makes short inputs, and a seed stands for a
+## long one.
+Input : { events : List(U8), seed : U64, length : U8 }
+
+session_of : Input -> List(Step)
+session_of = |{ events, seed, length }| steps_of(events.concat(seeded(seed, length.to_u64() * 16)))
+
+## What a session did.
+Tally : { steps : U64, created : U64, moved : U64 }
+
+no_tally : Tally
+no_tally = { steps: 0, created: 0, moved: 0 }
+
+## What some walks must do, by name. A run whose sessions never do one of
+## these fails, so a search that tries nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "50 steps applied", reached: tally.steps >= 50 },
+	{ name: "50 rows created", reached: tally.created >= 50 },
+	{ name: "a row moved", reached: tally.moved > 0 },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
 	}
-	{}
 }
 
-## `events` are a session's bytes. Mode 0 runs the session, as every
-## generated input does; mode 1 runs a seeded series of sessions instead.
-Input : { mode : U8, events : List(U8) }
-
 test! : Input => Fuzz.Outcome
-test! = |{ mode, events }| {
-	if mode == 1 {
-		Star.expect_no_leaks!(|| series(17 + events.len().to_u64(), 160))
-	} else {
-		Star.expect_no_leaks!(|| run(steps_of(events)))
-	}
+test! = |input| {
+	Star.expect_no_leaks!(|| mark!(run(session_of(input))))
 	Fuzz.keep
 }
 
@@ -1792,7 +1811,7 @@ ex = |name, steps| Fuzz.example({
 		if steps_of(events) != steps {
 			crash "table-view: the example ${name} does not decode to the steps it is written as"
 		} else {
-			{ mode: 0, events }
+			{ events, seed: 0, length: 0 }
 		}
 	},
 })
@@ -1852,11 +1871,15 @@ expect drawn(first_rows, first_listing, first_window) == [0, 8, 15, 14] and draw
 
 fuzz_target = Fuzz.target_with!({
 	name: "table-view",
-	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })),
-	generator: { mode: Fuzz.constant(0), events: Fuzz.list(Fuzz.u8, 640) }.Fuzz,
+	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 6, length: 100 } })),
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		events: Fuzz.list(Fuzz.u8, 640),
+	}.Fuzz,
 	test!,
-	show: |{ mode, events }| if (mode == 1) "a seeded series" else Str.inspect(steps_of(events)),
-})
+	show: |input| Str.inspect({ input, steps: session_of(input) }),
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzTableViewProperty := [].{

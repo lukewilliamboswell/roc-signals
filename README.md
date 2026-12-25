@@ -37,8 +37,9 @@ package also renders the same views to a string on a server, towards its
 goal of full-stack apps written in Roc. The two have much in common: the UI
 is pure Roc compiled to WebAssembly, effects are described as data, a small
 JavaScript runtime applies the changes to the DOM and performs those
-effects, and both build with Roc's nightly compiler and expect their APIs
-to keep changing.
+effects, and expecting their APIs to keep changing. Roc Signals builds with
+Roc 0.1.0 (`--specialize=no` for shipping and fuzz builds while upstream
+specialized-build defects remain open).
 
 Choose Joy when you want that model: all of an app's state in one value, one
 function that changes it and a view that is a function of it. It is small,
@@ -52,7 +53,7 @@ specs that run natively against the same engine and replay in Chrome.
 
 ## Try it
 
-Install the current Roc nightly as `roc` and
+Install Roc 0.1.0 as `roc` and
 [Blueprint](https://github.com/lukewilliamboswell/roc-blueprint), which
 provides the pinned tooling (Zig, Node and the scripts' `roc-stable`), then:
 

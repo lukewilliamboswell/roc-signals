@@ -525,7 +525,7 @@ check_identity = |name, table, held| {
 check_orphan_writing : Table(U64, U64), List({ value : _, model : Expected }), List(Write), Held -> Try({}, Str)
 check_orphan_writing = |base_rows, kept, writes, model_rows| {
 	wrote_rows = writes.any(
-		|w| match w {
+		|write| match write {
 			Rows(_, _) => Bool.True
 			Spare(_) => Bool.False
 		},
@@ -700,20 +700,30 @@ advance = |kept, step| {
 first_kept = [{ value: store, model: model_start }]
 
 ## Run one session; the first broken rule crashes with the step it broke at.
-run : List(Step) -> {}
-run = |steps| {
+run_steps : List(Step) -> Tally
+run_steps = |steps| {
 	var $kept = first_kept
 	var $n = 0
+	var $tally = no_tally
 	for step in steps {
 		match advance($kept, step) {
 			Ok(next) => {
+				wrote = match next.get(if (next.len() > $kept.len()) next.len() - 1 else step.base % $kept.len()) {
+					Ok({ value, .. }) => value.read(cells.rows).changes()
+					Err(_) => crash "table-changes: the turn left no value"
+				}
+				(rewritten, keyed) = match wrote {
+					Rewritten => (1, 0)
+					Keyed(record) => (0, if (record.len() > 0) 1 else 0)
+				}
+				$tally = { turns: $tally.turns + 1, rewritten: $tally.rewritten + rewritten, keyed: $tally.keyed + keyed, held: next.len() }
 				$kept = next
 			}
 			Err(problem) => crash "table-changes: at step ${$n.to_str()} (${Str.inspect(step)}): ${problem}"
 		}
 		$n = $n + 1
 	}
-	{}
+	$tally
 }
 
 # ------------------------------------------------------- the small world
@@ -893,8 +903,7 @@ expect {
 		}
 }
 
-## A seeded series of sessions, for fixed replays: varied, and long enough
-## to branch, copy and rewrite.
+## `n` bytes, the same for a seed in every run.
 seeded : U64, U64 -> List(U8)
 seeded = |seed, n| {
 	var $x = seed
@@ -906,42 +915,59 @@ seeded = |seed, n| {
 	$out
 }
 
-series : U64 -> {}
-series = |count| {
-	var $k = 0
-	while $k < count {
-		run(steps_of(seeded($k + 1, 400)))
-		$k = $k + 1
+## A session's bytes, and then as many more as `length` steps take, which
+## `seed` stands for. A fuzzer makes short inputs, and a seed stands for a
+## long one.
+Input : { events : List(U8), seed : U64, length : U8 }
+
+session_of : Input -> List(Step)
+session_of = |{ events, seed, length }| steps_of(events.concat(seeded(seed, length.to_u64() * 12)))
+
+## What a session did.
+Tally : { turns : U64, rewritten : U64, keyed : U64, held : U64 }
+
+no_tally : Tally
+no_tally = { turns: 0, rewritten: 0, keyed: 0, held: 0 }
+
+## What some walks must do, by name. A run whose sessions never do one of
+## these fails, so a search that tries nothing can't pass.
+goals : Tally -> List({ name : Str, reached : Bool })
+goals = |tally| [
+	{ name: "50 turns run", reached: tally.turns >= 50 },
+	{ name: "a table rewritten whole", reached: tally.rewritten > 0 },
+	{ name: "five turns that wrote by key", reached: tally.keyed >= 5 },
+	{ name: "four values kept", reached: tally.held == held_limit },
+]
+
+mark! : Tally => {}
+mark! = |tally| {
+	for { name, reached } in goals(tally) {
+		if reached {
+			Star.mark!(name)
+		}
 	}
-	{}
 }
 
-## `events` are a session's bytes. Mode 0 runs the session, as every
-## generated input does; mode 1 with no events runs a seeded series of
-## sessions instead. Any other input, whatever its mode byte, runs the
-## session, so exploration never repeats one fixed series.
-Input : { mode : U8, events : List(U8) }
-
 test! : Input => Fuzz.Outcome
-test! = |{ mode, events }| {
-	if mode == 1 and events.is_empty() {
-		Star.expect_no_leaks!(|| series(200))
-	} else {
-		Star.expect_no_leaks!(|| run(steps_of(events)))
-	}
+test! = |input| {
+	Star.expect_no_leaks!(|| mark!(run_steps(session_of(input))))
 	Fuzz.keep
 }
 
 ex : Str, List(Step) -> Fuzz.Example(Input)
-ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { mode: 0, events: bytes_of(steps) } })
+ex = |name, steps| Fuzz.example({ name, revision: "1", make: || { events: bytes_of(steps), seed: 0, length: 0 } })
 
 fuzz_target = Fuzz.target_with!({
 	name: "table-changes",
-	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "series", revision: "1", make: || { mode: 1, events: [] } })),
-	generator: { mode: Fuzz.constant(0), events: Fuzz.list(Fuzz.u8, 400) }.Fuzz,
+	examples: written_cases.map(|written| ex(written.name, written.steps)).append(Fuzz.example({ name: "a-walk", revision: "1", make: || { events: [], seed: 6, length: 100 } })),
+	generator: {
+		seed: Fuzz.u64_in(0, 2_147_483_647),
+		length: Fuzz.u8,
+		events: Fuzz.list(Fuzz.u8, 400),
+	}.Fuzz,
 	test!,
-	show: |{ mode, events }| if (mode == 1) "a seeded series" else Str.inspect(steps_of(events)),
-})
+	show: |input| Str.inspect({ input, steps: session_of(input) }),
+}).with_goals(goals(no_tally).map(|{ name, .. }| name))
 
 ## The same property, model and saved inputs used by the standalone app and suite.
 FuzzTableChangesProperty := [].{

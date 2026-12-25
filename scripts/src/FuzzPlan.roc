@@ -105,8 +105,8 @@ FuzzPlan := [].{
 		Elsewhere(why) => why
 	}
 
-	## Account for a run: its `SKIP` lines and accounting line, and the
-	## problems that fail it. Every registered target is run or skipped
+	## Account for a run: its `SKIP` lines and accounting line, the costs that
+	## a gate it ran holds to no limit, and the problems that fail it. Every registered target is run or skipped
 	## exactly once, every target run has exactly one outcome, and the
 	## problems are the outcomes' own followed by any the account found.
 	account : List(Targets.Fuzz), Plan, List(Outcome) -> { lines : List(Str), problems : List(Str) }
@@ -161,14 +161,14 @@ FuzzPlan := [].{
 registry_of : List(Str) -> List(Targets.Fuzz)
 registry_of = |names| names.map(|name| { name, main: "fuzz/${name}/main.roc", property: "fuzz/${name}/Property.roc", suite: "fuzz/${name}/main.roc" })
 
-passed : List(Str) -> List(FuzzPlan.Outcome)
-passed = |names| names.map(|name| { name, problems: [] })
+all_passed : List(Str) -> List(FuzzPlan.Outcome)
+all_passed = |names| names.map(|name| { name, problems: [] })
 
 ## Every target runs by default, and the account says so.
 expect {
 	registry = registry_of(["a", "b", "c"])
 	match FuzzPlan.plan(registry, Every) {
-		Ok(p) => FuzzPlan.account(registry, p, passed(["a", "b", "c"])) == { lines: ["fuzz: 3 targets: 3 ran (3 passed, 0 failed), 0 skipped"], problems: [] }
+		Ok(p) => FuzzPlan.account(registry, p, all_passed(["a", "b", "c"])) == { lines: ["fuzz: 3 targets: 3 ran (3 passed, 0 failed), 0 skipped"], problems: [] }
 		Err(_) => Bool.False
 	}
 }
@@ -177,7 +177,7 @@ expect {
 expect {
 	registry = registry_of(["a", "b", "c"])
 	match FuzzPlan.plan(registry, Named(["c", "a", "c"])) {
-		Ok(p) => p.run.map(|t| t.name) == ["a", "c"] and FuzzPlan.account(registry, p, passed(["a", "c"])).lines == ["SKIP b: not named on the command line", "fuzz: 3 targets: 2 ran (2 passed, 0 failed), 1 skipped"]
+		Ok(p) => p.run.map(|t| t.name) == ["a", "c"] and FuzzPlan.account(registry, p, all_passed(["a", "c"])).lines == ["SKIP b: not named on the command line", "fuzz: 3 targets: 2 ran (2 passed, 0 failed), 1 skipped"]
 		Err(_) => Bool.False
 	}
 }
@@ -216,7 +216,7 @@ expect {
 expect {
 	registry = registry_of(["a", "b", "c"])
 	match FuzzPlan.plan(registry, InShard({ index: 2, total: 2 })) {
-		Ok(p) => FuzzPlan.account(registry, p, passed(["b"])).lines == ["SKIP a: shard 1/2 runs it", "SKIP c: shard 1/2 runs it", "fuzz: 3 targets: 1 ran (1 passed, 0 failed), 2 skipped"]
+		Ok(p) => FuzzPlan.account(registry, p, all_passed(["b"])).lines == ["SKIP a: shard 1/2 runs it", "SKIP c: shard 1/2 runs it", "fuzz: 3 targets: 1 ran (1 passed, 0 failed), 2 skipped"]
 		Err(_) => Bool.False
 	}
 }
@@ -251,20 +251,20 @@ expect {
 ## shown to have run.
 expect {
 	registry = registry_of(["a", "b"])
-	FuzzPlan.account(registry, { run: registry, skip: [] }, passed(["a", "a"])).problems == ["fuzz a: selected to run, but the run recorded 2 results for it", "fuzz b: selected to run, but the run recorded 0 results for it"]
+	FuzzPlan.account(registry, { run: registry, skip: [] }, all_passed(["a", "a"])).problems == ["fuzz a: selected to run, but the run recorded 2 results for it", "fuzz b: selected to run, but the run recorded 0 results for it"]
 }
 
 ## A result for a target the run did not select fails the run.
 expect {
 	registry = registry_of(["a", "b"])
-	FuzzPlan.account(registry, { run: registry_of(["a"]), skip: [{ name: "b", reason: NotNamed }] }, passed(["a", "b"])).problems == ["fuzz b: a result for a target this run did not select"]
+	FuzzPlan.account(registry, { run: registry_of(["a"]), skip: [{ name: "b", reason: NotNamed }] }, all_passed(["a", "b"])).problems == ["fuzz b: a result for a target this run did not select"]
 }
 
 ## A plan that leaves a registered target neither run nor skipped fails the
 ## run, as does one that both runs and skips a target.
 expect {
 	registry = registry_of(["a", "b", "c"])
-	FuzzPlan.account(registry, { run: registry_of(["a"]), skip: [{ name: "a", reason: NotNamed }] }, passed(["a"])).problems
+	FuzzPlan.account(registry, { run: registry_of(["a"]), skip: [{ name: "a", reason: NotNamed }] }, all_passed(["a"])).problems
 		== [
 			"fuzz a: registered, but the run placed it 2 times among the targets it runs and skips",
 			"fuzz b: registered, but the run placed it 0 times among the targets it runs and skips",

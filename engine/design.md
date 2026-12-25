@@ -128,6 +128,12 @@ its Dyn route; controlled shown properties and other signal-consuming sites
 retain their required machinery. Constant recognition invents no reference or
 absence representation and changes no wire counter's meaning.
 
+A platform's own builder asks the same question with
+`EngineHost.constant_value`, which gives a constant's value or `Varies`.
+`EngineHost.attrs_s` makes fixed attributes of a constant. `constant_value`
+looks only at the representation and reads nothing, so a signal that has not
+changed yet, and one with a zero mask, is never taken for a constant.
+
 **Write sets.** What an event wrote is kept exactly wherever exactness
 decides something. A write set names both the layers written by index and the
 store cells written by position, without wrapping. Which site settles a
@@ -221,7 +227,7 @@ The static content of a site that draws no rows is flattened at mount into a
 *block*:
 
 - *holes* — dynamic text, attributes and element properties, each with its read signature, reader
-  and last observed value (emitted, or echoed by a controlled browser property);
+  and last observed value (emitted, or echoed by a controlled browser property or an edited attribute);
 - *reference holes* — named element addresses, whose signal updates the
   reference map without emitting a DOM command;
 - *handlers* — in mount order, so a handler number is a dense index;
@@ -241,6 +247,13 @@ no pass from above carries that layer's bit; below depth 64 a local-only state
 reports an empty signature upward, and layer sites skip reconstructing `In` on
 turn passes that do not intersect their block's reads.
 
+A platform's builder that takes its props as one signal declares its
+attributes with `EngineHost.attrs_s(signal, names, values)`. They are ordinary holes,
+next to each other and with one signature, and each keeps the value it last
+sent. A pass, a mount and the settle check work the reading out at the first of
+them, and the rest take their value from its list. A write then costs one
+evaluation however many attributes the builder has, and one comparison for each.
+
 An element takes one handler per event type, whatever its policies or payload
 kind. Two handlers for one event type on one
 element are a `contract` error at mount, naming the event, the element and
@@ -249,10 +262,80 @@ second would be dropped without a word. Two things that must both happen are
 one handler made with `also` (see
 [Values, Handlers, and Coordinated State](#values-handlers-and-coordinated-state)).
 
+### Edited attributes
+
+A host's own control, such as a native text field, shows an edit before the
+app hears of it. `attr_edited({ name, value, event, shown, on_edit })`
+declares the attribute and the event as one pair, by the mechanism of a
+dialog's open state. When the event fires, the attribute's hole takes the
+text the control now shows, `shown` of the event's text, as its last value
+and is marked for one evaluation, before the handler runs. The ordinary pass
+then compares the app's text with it, whole: an equal text emits nothing, and
+a changed or refused one emits one `ATTR`, also when the app's text did not
+change. In a row the pair has a cache column even when its text never
+changes.
+
+The engine compares the text itself, and takes no key or hash in its place
+from the app. Two texts with one key would leave the control showing one
+while the app holds the other, and the comparison is small beside the decoding
+of the event.
+
+The host holds the other half of the contract. The listener's policies carry
+`edited` (64).
+
+- When the host sends the event, it takes the text it sent as the attribute's
+  value. No command back means that the edit stands.
+- Before it reads the control for an edit, it has applied the commands of
+  every turn that ran before, whatever began the turn: an earlier edit, a
+  timer or an answer. A host that can't leaves the attribute out of the
+  commands of each turn that ran before that control's latest edit, because
+  they are about a text the control no longer shows.
+- An event whose listener lacks the policy keeps the other meaning, and
+  silence restores the attribute. `attr_s` and `on` used apart send every
+  accepted edit back in full.
+
+The engine can't tell which attribute a control shows and which event reports
+it. A platform that pairs the wrong two gets a control that is not corrected.
+
+The Web platform does not export `attr_edited`. A browser input's text is the
+`value` property, whose writes the runtime defers while the control has focus
+and which `ApplyValue` re-applies, so its runtime must see each rendered value.
+
+### The index of a block's readers
+
+A block names its readers by position: its holes first, then its children. A
+row template does the same with its holes, for all of its rows. What a reader
+reads never changes once it is mounted, so `engine/Readers.roc` builds an
+index then and no turn writes it. For each bit that some reader has, it holds
+the positions of its readers in ascending order. A pass visits only those,
+in the order in which a scan of every mask would find them.
+
+| Work | Cost, for W readers that read R bits in all |
+|---|---|
+| Build the index, once at mount | O(W + R), and four bytes for each bit a reader reads |
+| Find the readers of one bit | O(1), then each reader once |
+| Find the P readers of B bits | O(P log B): their positions are merged, two runs at a time, then each reader once |
+| A write whose merge would cost W or more | O(W): every mask is tested, as without an index |
+
+**A block of 32 readers or fewer has no index.** A pass over the index costs
+about as much as testing six readers, and building one costs about as much as
+twenty passes save. Most blocks are small, mounted often and written seldom,
+so a small block pays for an empty tag and tests each reader.
+
+The settle check evaluates every hole and enters every child, whatever the
+masks and the index say, so a reader that a pass missed is found there.
+`fuzz/block-readers` compares a page that is scanned with the same page
+indexed. `fuzz/cell-turn-scaling` holds the readers a turn goes over, with the
+steps of a merge among them, and `fuzz/row-mount-scaling` holds what a mount
+of readers requests at three widths.
+
+The nested sites of a row are all entered when a write meets what any of them
+reads. Their number is bounded by the template and does not follow the rows.
+
 ### Keyed lists: templates and typed columns
 
-`each(rows, key, template)` draws a list that is a plain value, and it has
-its own representation:
+`each(rows, template)` draws a list that is a plain value, held as `Rows` (its
+items with their keys), and it has its own representation:
 
 - The row template runs **once per site**, against a `RowRef` accessor rather
   than a row value. It compiles to a DOM template (sent once as `TEMPLATE`)
@@ -263,7 +346,8 @@ its own representation:
   key bytes to a slot.
 - Creating a row costs one `INST` command and column appends. A row whose
   template contains nested sites (`state`, `when`, `each`) is *dynamic* and also
-  owns a small list of child instances.
+  owns a small list of child instances. A branch of a `when` or `switch` in
+  it has a template too (see [A branch in a row](#a-branch-in-a-row)).
 - Handlers in a row template receive the row's key and item through the
   context when they fire; they never capture a row.
 - Keyed selection (see [Keyed selection](#keyed-selection)) lets a row depend
@@ -318,8 +402,66 @@ insertion and a table view.
 That comparison is linear in the list and needs the list from before, which
 is right for a list that is small or computed: the options of a select, the
 items of an answer, a list a `derive` produced, a few rows in local state.
+A site compares only the rows it is given. To draw a part of a page that is
+in memory, give it `Rows.slice` of the page: the part shares the page's items
+and its checked keys, so the turn costs the rows of the part.
 Rows the user edits by key, and anything sorted, filtered or long, are a
 table drawn through a view.
+
+### A branch in a row
+
+The function that describes a branch is fixed when the template of its row is
+made, so it gives every row the same description. The branch is therefore
+compiled once for each list, as the row is, and a row fills it in with one
+`INST` before the placeholder that its own template has for it. The branch
+needs no anchor of its own, and its element takes the events of its handlers.
+
+- **Its template is made when a row first shows it.** A branch that no row
+  has shown is never described, compiled or sent. A wrong element in it is
+  refused then, in the words and at the place that a page would give. A list
+  inside a row is a list of its own, so each outer row makes the templates of
+  its inner rows and their branches again.
+- **The list keeps it.** The rows' columns hold one entry for each branch
+  (`Made`), also for the branches inside a branch. They are shared by the rows
+  and go with the list, not with a row.
+- **A row keeps what differs.** That is the branch's node, the ids its template
+  binds, the last value of each hole and its own nested sites (`FilledBranch`).
+- **A change of the choice swaps the branch.** The old one is disposed with
+  what it owns and the new one filled in from its template. What becomes of its
+  requests is as on a page.
+
+A keyed selection read in a branch wakes the branch in every row, as it did
+before, because only a hole of the row itself has a selector.
+
+What a branch allocates doesn't depend on the number of rows:
+
+- a list for what its holes last showed, when one of them can change;
+- in a row whose template has a nested site of any kind, one list for the anchors
+  and one for the sites, however many there are.
+
+`fuzz/row-mount-scaling` holds this at three numbers of rows, for one, two and
+four branches and for a change of the choice in every row.
+`fuzz/branch-templates` holds that a filled branch does what a mounted one does.
+
+The metric `branches_filled` counts the branches filled in, and `rows_created`
+counts only rows. The spec runner checks that the two add up to the `INST`
+commands.
+
+Some branches have no template, and each row mounts them as a page does
+(`template_holes`):
+
+- several nodes side by side, a comment, or nothing but another site;
+- a control that reports what a person did to it, whose answer must know what
+  the control already shows;
+- a dialog or popover that is shown, because a row keeps the order in which its
+  own were shown;
+- an observer of size or sight, and a document key handler;
+- a view that reports to its parent element;
+- more than 255 attributes, children or holes. A template counts in single
+  bytes, and a page has no such limit.
+
+A branch in a `state`, a `derive` or another layer inside the row isn't in the
+row's context, so it is mounted as on a page too.
 
 ### Keyed selection
 
@@ -366,6 +508,153 @@ change concerns comes from the write, not from a comparison of two sets:
 - **Settled.** The settle check asks every selector that has learnt from a
   row whether it is up to date: one key equal to what its selection reads,
   a table selector at its table's version with the table rearmed.
+
+### Selected rows of a table
+
+`Engine.selectable_table({ rows, selectable })` describes two cells: the
+table's, and one that holds which of its rows the user selected. They are
+two cells so that a click wakes the readers of the selection and none of the
+table. `selectable_ordered_table` is the same for an ordered table.
+
+- **A set of rows, not of keys or positions.** The selection holds entry
+  serials, in chunks of 4,096 bits (`SerialSet`). A sort or a query changes
+  nothing in it, a key that is removed and added in a later turn is another
+  row, and a hidden row is an ordinary member. `SelectionCore` has the rules
+  as pure functions.
+- **Settled when the writes of an event are in place.** `store_settle` lets
+  the cells that take part follow, before any reader refreshes: first the
+  table's descriptor takes the selection through what happened to the rows,
+  then the selection's own does what the decision asked of it (`select`,
+  `add`, `remove`, `clear`), by keys. A selection that changed is added to
+  the write set, so a label that stands before the list shows the new count
+  in the same pass. Each answer of a shared turn settles by itself, as it
+  would in a turn of its own, and looks only at what it wrote.
+- **The last word on a key decides.** The writes of a decision wait in the
+  selection's cell. When they are answered, each key is looked up once, so a
+  thousand `add([key])` cost what one `add` of a thousand keys does, beside
+  what every write of a cell costs.
+- **The table records what happened to its rows.** Its changes can't serve: `update_all`
+  drops them, an ordered table drops them after many moves, and they name
+  everything since the turn began. While a row is selected, the table keeps a
+  list of the rows taken out or edited and of the tables that were replaced,
+  until the selection has followed (`TableCore.Step`). With nothing selected
+  the list is `[Unselected]`, no write adds to it, and the root runs no step,
+  so a write costs what the extra cell of the store costs and no more. The
+  record starts with the first selected row, in one of two places. A gesture
+  works out its rows before the app's writes of the same event, so the record
+  starts when its selection is put in the store, or those writes would be
+  missed. What a decision asks for is done on the table that all the writes
+  leave, so there the record starts with the answer. The settle check fails if
+  a row is selected and the table doesn't record. A table without a selection
+  keeps an empty list. That widens every table value by one list, which
+  a build that isn't specialized copies with it.
+- **Replacing the rows.** `set`, a reset and `Table.replace_all` hand the old
+  rows to that record, so nothing is copied, and the selected keys that the
+  new rows have too stay selected. An `update` that returns another table
+  has already lost the old rows, so for a table with a selection it is a
+  `contract` error.
+- **Which rows changed.** The selection names the keys that a turn selected
+  or took out, while they are few (`Picks`), and the drawn rows of those keys
+  are re-evaluated. A selected row that left is named too. When a `select` or
+  `clear` takes out more than that, or a rewrite takes out any, every drawn
+  row is, and its holes prune.
+- **The number in a view.** `selected_in` is a derived site that keeps its
+  count, the key if it counted one row, the selection it counted and the
+  versions of both cells (`SelectionCore.Tally`). It corrects the count from the keys that the turn
+  selected or wrote, with the row and the bit each had before. It counts
+  again, in one pass over the table that tests the bit before the query, for
+  a new query, a rewritten table, a selection whose changes aren't named, and
+  when the keys are more than a quarter of the rows. While only a few keys can
+  be selected, it looks those up. When the others leave and one row is left,
+  one more pass finds its key. When no row is selected and none was, it
+  keeps what it has without looking at the table or the query. The rows that
+  are selected next are then all that can count, so they alone are looked up,
+  however many turns wrote the table since.
+- **A command's rows.** `handle_shown` does the same pass when its handler
+  runs, and sorts only what it found. A signal of keys would repeat that work
+  at every change.
+
+- **Gestures.** With `ranges: Selecting(row_gestures(…))` a view's site
+  listens for one event of its parent element and applies what it reads to
+  the selection (`Gestures.apply`), then writes both. The rules need the
+  order of the view, the rows with `selectable`, and the selection, and only
+  the site has all three, so no page or host keeps a copy of any.
+  - *Two ends.* The selection remembers the row a range starts from (the
+    anchor), and the one the user went to last (the focus). Both are known by
+    key, with the place each had and the order it was in. A row that an app
+    sets again with the same key is the same row to the user, though it has a
+    new serial. When the order is the same the place serves; otherwise the row
+    is looked up in the view. Rows that arrive, leave or become headings
+    therefore move neither end to another block. If one of the two rows is
+    gone, the range ends at the edge of the block that the other is in, and
+    only when no row of the block is left does a step go to another. They are kept in the selection's cell, also when a gesture
+    changes no row, and no reader sees them.
+  - *One event, one turn.* Events aren't joined, so each starts from what
+    the one before left. A key held down therefore depends on the cost of
+    a step: two lookups and the rows it adds, never the range or the table.
+    Only the first step after the order changed, or after the app selected
+    rows, reads the selected rows around it, to find where they end.
+  - *What lies beside a range.* A block of selected rows goes on past headings,
+    so finding where one ends can mean reading many of them. The selection
+    keeps how far around the range nothing else is selected (`clear`), until
+    the selection, the order or the table changes, so a run of headings is read
+    once and not at every step.
+  - *What AppKit does.* The rules are those of an `NSTableView`, whose answers to
+    the same clicks and keys are the fixed cases of `selection-gestures`
+    (`appkit-selection.tsv`, written by `AppKitSelection.swift`). A step that
+    extends moves one edge of a block of selected rows and drops no other row: a
+    block that it meets joins the range. A range that gets smaller goes past a
+    row that arrived in it. A range from the anchor to a clicked row
+    takes the place of the blocks at its two ends. After `Toggle` took a row out,
+    or after `Everything`, a step goes on from the last block, or from the first
+    if the range had gone up. In four edge cases listed in `ours` in
+    `fuzz/selection-gestures/FuzzSelectionGesturesProperty.roc`, extending moves
+    the range edge instead of doing nothing (diverging deliberately from
+    `appkit-selection.tsv`).
+  - *Rows that are apart.* AppKit has no key that takes a row out. After
+    `ToggleFocus` did, a step that extends leaves the row out and starts another
+    range at the next row, so the keyboard can select rows that are apart.
+  - *Everything* replaces the selection with the rows that the query shows. A
+    row that a search hides leaves it, so what a person sees selected after it is
+    all that is selected.
+  - *No change.* A gesture that leaves the same rows selected, such as
+    `Everything` for the second time, keeps the selection's version: it wakes
+    no reader, and `on_change` doesn't run.
+  - *An old order is a contract error.* A gesture names a place in the order
+    that its page shows. The page takes a turn's commands before it sends
+    another event, so the two orders are always the same, and a page that
+    breaks this would select other rows than the user clicked. `apply` gives
+    no selection for such a gesture, so the site can't miss it. `Step`,
+    `ToggleFocus`, `Activate(Focus)`, `Show` and `Drop(End)` name no place.
+  - *One table.* The site compares the cell of its rows with the one that the
+    gestures select in when it is built. The types can't: two tables can hold
+    the same types.
+  - *The answer.* The site sets the attribute `answer` to the gesture's
+    number and the place of its row. It is the order for the page to scroll
+    there. An order, a query or another write by the app can't move the list
+    under the user. Only `RowSelection.show` writes it besides, for a row that
+    the app moved or added because the user asked. The view looks its place up
+    when it has followed the table, and sends it with the number of the last
+    gesture, so a page that has sent another gesture since leaves it. For this
+    the site reads the selection's cell, whether or not its rows do. The row
+    to show is in the selection's cell until the turn ends, and no reader sees
+    it.
+  - *A menu.* `Menu` answers the keys that a context menu is for, because only
+    the site knows which row is at a place and which selected rows the query
+    shows. It changes neither the selection nor the two ends.
+  - *Dragged rows.* `Lift` puts the keys that a menu would get in the
+    selection's cell, where no reader sees them, with the site of the list. The
+    page can drop the view of the row that was pressed while the user scrolls to a
+    far place, so it can't name the rows at the end. `Drop` names a gap in the order
+    that its own list shows. The site turns it into `Before` the next row that isn't
+    dragged, or `Last`, because a dragged row moves away from its place. Two sites
+    that show one table share its selection, so `Drop` finds what `Lift` left at the
+    other. `on_move` doesn't run if every row has left, or if the rows stand there
+    already in the list that they came from. In another list they always go: its app
+    has to write what its query reads. A drag that is given up sends nothing, and its
+    keys stay until the next one.
+  - *The app's part.* `on_change`, `on_activate`, `on_menu` and `on_move` run after the
+    selection is written and before readers refresh, in the same event.
 
 ### Tables and views
 
@@ -500,9 +789,8 @@ keeps, in the query's order, and of those only the rows inside a window.
   a mount creates them, and then the marked rows' holes are refreshed. For
   rows that own requests that is the order the requests are issued in, and
   so which are refused at the in-flight bound.
-- **The count of rows kept.** `Engine.table_view_counted(table, props,
-  name, template)` is a table view whose site also sets the attribute
-  `name` of its parent element to the number of rows the query keeps, in
+- **The count of rows kept.** With `count: Counted(name)` in its props a
+  view's site also sets the attribute `name` of its parent element to the number of rows the query keeps, in
   decimal: one `ATTR` at mount, after the rows the mount creates, and one
   in each pass that changes that number, after the change of the rows
   drawn and before the marked rows' holes are refreshed. The number is the
@@ -517,8 +805,45 @@ keeps, in the query's order, and of those only the rows inside a window.
   (whose template places its sites by anchor), names no parent, and a
   counted view there is a contract error at mount, naming the site. The
   attribute is the view's; an app that also writes it on the element gets
-  whichever was written last. `Engine.table_view` is the same site with no
-  count, and emits nothing more.
+  whichever was written last. A view whose `count` is left out emits nothing
+  more.
+- **Keys at positions of the order.** With `ranges: Ranged(view_ranges({
+  event, order, read, on_keys }))` in its props a view turns positions in its
+  order into keys, for a page that lets the user name rows it has not drawn.
+  The site listens for `event` on its parent element. A turn of that event
+  parses the text with `read` into the order it speaks of and any number of
+  tagged windows, reads the keys at each window from the site's ordered keys,
+  and runs `on_keys` with them before anything is written. The site's keys
+  are then exactly those of the last pass, so the answer is about the view
+  the page shows, its ties included.
+  - *The order has a name.* The site sets the attribute `order` of its
+    parent to a revision: the number of the turn that last changed its
+    order. It emits one `ATTR` at mount, for an empty view too, and one in
+    each pass that changed the order: a key entered, left or changed places
+    anywhere in it, or the query changed. It is emitted
+    with the count, in the batch that holds the pass's row commands. Edits
+    that leave every row in place, few or a rewrite of the whole table, and
+    a change of the window emit none. A view that is built again compares
+    its old keys with its new ones up to the first that differs.
+    Turn numbers only rise, so a revision never names two orders, also when a
+    site is disposed and mounted again.
+  - *Another order is an answer.* When the event names a revision other than
+    the site's, `on_keys` is given `Err(OrderChanged)` and no key. The site
+    keeps one order and cannot answer for an earlier one.
+  - *The cost.* The keys returned, and one pass over the chunks of the order
+    to find the positions, the pass a scroll makes: linear in the number of
+    chunks, not logarithmic, and shared by windows in ascending order. No
+    row is evaluated and the table is not read. The report is one box in
+    the site that only a ranged view has.
+  - *One handler and one writer.* The parent is under the rules of the
+    count. The element's own handlers and the site's live in different
+    blocks, so the parent checks both at mount: a second handler of `event`,
+    the element's or another view's, is a contract error. So is anything else
+    that sets the attribute `order`: the element, another view's order, or a
+    count, this view's own included. The page would otherwise send back a
+    number that is not this order's, and never get a key. The site's `LISTEN` carries a handler number of
+    2³¹ plus the site's index in its block, which routes the event to the
+    site instead of to one of the block's handlers.
 - **Rows are found by the typed key.** The site indexes its rows by the
   table's key, through the key's own equality and hash. It never makes a
   text of a key to find a row: an inspected value is a debugging
@@ -702,7 +1027,8 @@ rows drawn, its count and its settle check are the same.
   turn removes the keys it placed, so the keys left keep the table's order
   among themselves; a key whose row it wrote but did not place stays,
   leaves or enters as `keep` now answers; then each placed key `keep` lets
-  through is inserted by a binary search against the table's order. A
+  through is inserted beside the table's key before or after it, or by a
+  binary search against the table's order if the view holds neither. A
   change at or before the window's last position reaches the window. A
   change of query to an unequal value, a rewrite, missed writes and changes
   large next to the table build the kept keys again with a pass over the
@@ -715,9 +1041,19 @@ rows drawn, its count and its settle check are the same.
   written are marked. A move within the window is one `MOVE`, an insert
   one `INST`, a write of a row's value no structural command and an
   evaluation of that row's holes that read it.
-- **Counted.** `ordered_view_counted` and `ordered_view_where_counted` set
-  their parent element's attribute to the number of rows the view keeps,
-  under the rules of `table_view_counted`.
+- **Counted and ranged.** `count` and `ranges` in their props mean what they
+  mean for a table view: the number of rows the view keeps, and the keys at
+  positions of its order. An `ordered_view` reads those keys from the table's
+  order, and its revision changes when a turn leaves the keys in another
+  order. The view keeps no order of its own and asks the table, which undoes
+  the turn's changes of the order on the neighbours of the keys they name
+  (`OrderedTableCore.reordered`). It asks only if the view has ranges,
+  because that costs every change of the order. After so many changes that
+  the table stopped naming them, or after another table was set, it compares
+  the keys with the order the turn began with. An `update` that returns
+  another table has lost that order, so it always gives a new revision. An
+  `ordered_view_where`'s changes only for keys it keeps or kept, and for a
+  change of query.
 
 **Known limits.**
 
@@ -744,7 +1080,7 @@ rows drawn, its count and its settle check are the same.
   input (see [Supersession and asynchronous layers](../design.md#supersession-and-asynchronous-layers)).
 - `when(cond, yes, no)` and `switch(sel, cases, body)` build only the selected
   branch, as a block anchored by an empty text node, and rebuild it when the
-  selected value changes. `switch` lists every case so its static reads are the
+  selected value changes. Both are one kind of site (`Branches`). `switch` lists every case so its static reads are the
   union over them; a value outside `cases` is a contract error. Because an
   unselected branch is never built, recursive UI is expressed directly.
 - `remount_on(key, body)` builds `body()` and, when `key` changes to an
@@ -773,10 +1109,19 @@ ownership law that makes this hold is:
   Consuming and rebuilding each holder leaves the updated storage uniquely
   owned. The native runner also moves its instance out before an engine call,
   so its bookkeeping cannot retain a second store reference during a write.
+- **A write doesn't fall back to the list that it writes.** `list.set(at, x) ?? list`
+  holds the list while it is written, so it is copied. A write crashes where the
+  index can't be out of bounds, or tests it first. The check's stage "shared
+  writes" refuses the other form, also as the `Err` branch of a `match`.
 - **The environment is moved, not shared.** A handler receives the context by
   value and returns it. A state's value moves into the environment for the
   reducer and comes back out, and the store moves into the root context and
   comes back out, so a reducer or an `update` sees its value uniquely owned.
+- **The engine holds what it decodes or takes over itself, and then hands to an
+  app's function,** until that function is done: an answer, a list that comes with
+  an event, a message from outside. It doesn't hold what an app's function made.
+  Nothing else holds such a new value, and Roc 0.1.0 gives a wrong result when a
+  function uses it twice ([Compiler Limitations](../design.md#compiler-limitations)).
 - **No earlier copy is kept to find a change.** States and cells do not keep
   the previous value for equality pruning, because that copy would be a
   second holder and every write would copy what it changes. What changed
@@ -791,6 +1136,13 @@ ownership law that makes this hold is:
   while recording the first earlier value for that key in one writing turn. The
   next writing turn pays for releasing the previous record, O(J_previous);
   retaining changes delays that cleanup rather than making it constant.
+- **A keyed write allocates only for what it stores.** An app folds
+  `insert`, `put`, `replace`, `update` and `remove` over many keys, so an
+  allocation of the write's own would be paid for each key. The function an
+  app passes to `update` is the app's: when it captures a value, a build that
+  is not specialized can still allocate for it at each write. How the shared
+  write is written to hold this is a workaround (see
+  [Compiler Limitations](../design.md#compiler-limitations)).
 
 Patterns that hold this law against current compiler behaviour (returning a
 rebuilt site from each branch directly, holding the instance and its sites
@@ -889,21 +1241,22 @@ State lives in three places, and each is written in its own way:
   writes nothing, wakes no one and runs no pass.
 - **Order inside a list.** Writes to different cells are each computed from
   the one reading, so their order cannot matter. Two writes to one cell are
-  applied in order: an `update` after another write of its cell sees that
-  write's result, and a write of one cell after the reset of its group
-  refines the reset ("start again, but with this"). Any other `set` or reset
-  over a cell the same list already wrote is a `contract` error: every value
-  in the list comes from one reading, so it could only throw the earlier
-  write away. The rule is per cell. Inside a table, the row operations of
-  one list apply in order, and the engine does not see a row replaced twice.
+  applied in order, and each starts from what the ones before it left: an
+  `update` computes from it, a `set` or a reset replaces it, and a write of one
+  cell after the reset of its group refines the reset ("start again, but with
+  this"). A `set` after another write of its cell therefore loses that write
+  without a word. The engine doesn't refuse it: whether a list holds two such
+  writes depends on the data, and stopping the app would lose more than the
+  write. An author avoids the loss with `update`, the write for every value
+  that comes from the cell. The row operations of one list on a table apply in
+  order too.
 - **`also` makes two handlers one event.** `first.also(second)` runs `first`
   and then `second` for the same event as one transition: `second` receives
   the environment `first` returned, and the event reports the union of what
   both wrote. `Reaction.also` is the same for one result. It is how a local
   write and a decision are one event: a menu that closes itself and records
-  the choice in a cell. The same-cell rule above covers one decision's list,
-  not a composition: a `set` composed after another handler's write of that
-  cell replaces it. A decision composed second takes its reading from the
+  the choice in a cell. The order is that of one list: a `set` composed after
+  another handler's write of that cell replaces it. A decision composed second takes its reading from the
   environment `first` returned:
   `draft.update(|_| "").also(Engine.handle_by(draft.signal(), ..))` reads the
   emptied draft. Writes compose: whatever `first` wrote, a local state or a
@@ -923,8 +1276,8 @@ State lives in three places, and each is written in its own way:
   of the transition that leaves the page. The engine cannot know that a
   transition should have included it; a pure test of the transition can.
 - **A decision is tested as a function.** `store.after(writes)` applies a
-  list to the store's starting storage as a turn applies it, the same-cell
-  rule included, and `read(cell)` reads a cell of the result. A transition
+  list to the store's starting storage in order, as a turn
+  does, and `read(cell)` reads a cell of the result. A transition
   is checked by a top-level `expect` with no engine and no browser. Each
   `after` is one pure turn: a written table starts its record before its first
   modifier and retains the first earlier row per key for the list. The turn
@@ -936,12 +1289,9 @@ State lives in three places, and each is written in its own way:
   imply that no observation can distinguish the two values. A conservative
   comparison that reports a difference only costs extra work.
 
-**Target:** issuing a request is an occurrence, not a value. Today an effect
-site issues requests when its watched value changes, so a repeated submission
-with an equal payload must carry an app-level serial to issue again. That is a
-workaround encoding under Goals 1 and 10; the target is a handler-level
-request primitive whose occurrences are distinct by construction, entering the
-same effect table and lifetime rules.
+Handler-level posts go through outboxes (`outbox(sender, body)` and
+`outbox_cell` in `design.md`): each post of a turn is an occurrence queued in
+issue order, so equal posts are sent without an app-level serial.
 
 ## Identity: Construction Site Within Explicit Scopes
 
@@ -1094,7 +1444,9 @@ name in the engine's work record (Appendix B) so specs assert them
 
 ### One turn
 
-Every external input — a DOM event or an effect result — is one *turn*:
+Every external input — a DOM event or an effect result — is one *turn*, and
+no app can tell otherwise. A platform may give the engine several effect
+results together ([Answers that share a turn](#answers-that-share-a-turn)):
 
 1. **Route.** A static node's route gives the site path and the handler number
    comes from the event record; a row node gives its site's path and the
@@ -1120,7 +1472,7 @@ Every external input — a DOM event or an effect result — is one *turn*:
 4. **Changed pass.** If the turn wrote cells, the instance moves the store into one root `Changed`
    pass with their signature. Each site refreshes the holes that read
    something in it and descends only into children that read something in
-   it. When the pass reaches the site of a layer that waits, the layer
+   it ([The index of a block's readers](#the-index-of-a-blocks-readers)). When the pass reaches the site of a layer that waits, the layer
    joins it: the site adds its own layer to what the pass carries, for its
    own subtree. A table view site reads its table's changes here, with its query
    and its window, and changes the rows it draws once. A waiting layer the
@@ -1144,6 +1496,72 @@ Every external input — a DOM event or an effect result — is one *turn*:
    and before focus is resolved. Then focus requests made during the turn are resolved to
    node ids and emitted, and follow-up turns queued by the turn run next, in
    order.
+
+### Answers that share a turn
+
+Answers often arrive in groups: a pool of workers finishes many jobs while the
+page draws once. With a turn each, a page that shows a count evaluates and
+sends it once an answer, although only the last value is ever seen. So a
+platform can `collect` answers and `settle` once. `collect` runs an answer's
+handler. It writes cells and layers, and every written layer waits at its site.
+`settle` refreshes the readers of everything written: one root pass for the
+cells, a walk down the path of each answer that wrote layers, then one end of
+turn. Each answer keeps its own path and set of waiting layers, because two of
+them can write layers at the same depth of different scopes.
+
+**The rule.** The final view, the requests and commands, and the order in which
+they are asked for are what a turn for each answer gives. One thing differs when
+all slots for requests are taken: a post that waits may be sent after what the
+later answers of the group ask for. With a turn each, it takes the slot that the
+first answer frees before the second answer's readers ask. The values that only a turn in between
+would have shown are not evaluated, and are not sent. That is safe only while
+no site could have noticed such a value. The sites that could are these, and
+each records what it notices when it mounts:
+
+| Site | Notices | Without a refresh |
+|---|---|---|
+| `watch`, `watch_latest`, `watch_changes` | what it watches | a value it would have asked for is skipped |
+| `resource` | its input | a request is not made, or not superseded |
+| `when`, `switch`, `remount_on`, `placeholder` | what decides the scope | a scope that goes and returns keeps its state and never repeats its requests |
+| `each`, table views, when a row has sites | the source of the rows | the same, for a row |
+| any of these under a `derive` | also what the `derive` reads | a reaction reads a derived value that is out of date |
+
+These sets are joined into one mask as blocks mount, so a mount does no pass
+for it and a site adds one word operation. The mask never shrinks: a bit of a
+site that is gone costs a question, not an error. A branch counts even if no
+request is in it now, because the branch that is not built is not known.
+
+When an answer writes something in the mask, the instance asks before the next
+answer fires. No question follows the last answer of a group, so an answer that
+comes alone evaluates what it does in a turn of its own, and requests less than
+1 KB more, whatever the size of the page. An `Asks` message goes to the sites
+that read what was written, and each compares its value with the one it last saw.
+Each value read for that counts as an evaluation, whatever the comparison finds.
+Many answers write a value that is equal, and those need no refresh. If a site finds a difference, the engine settles what it has
+collected, and the next answer starts on a view that is up to date. A layer
+in the mask is refreshed without the question, since its value is on the
+answer's path and not in the root.
+
+How much this saves depends on the app. Two examples of roc-native-macos, driven
+on this engine with stand-ins for their requests, took these turns and hole
+evaluations, with those that the questions made:
+
+| App | One by one | In small groups | All that arrive together |
+|---|---|---|---|
+| Checksum, 64 digests | 64 turns, 704 | groups of 8: 9 turns, 486 | 2 turns, 458 |
+| Mandelbrot, 2 passes of 20 bands | 40 turns, 291 | groups of 5: 8 turns, 99 | 2 turns, 33 |
+
+Checksum's extra turn is its first answer. An outbox was a value of the store then,
+and that answer emptied the one that its request sites read. Before each later
+answer of a group they were asked about it again, which took two evaluations. An app that starts its next request
+from each answer gains nothing, because each such answer needs a refresh.
+
+An answer is dropped as stale by the same test as in a turn of its own. No
+other input can come between `collect` and `settle`: a page event, an ingress
+or a result that arrives alone is then a contract error, so a platform settles
+first. `fuzz/shared-answers` gives the same answers to two copies of a page,
+one by one and in groups of random sizes, and compares sites, layers, rows,
+shown values, requests and their order after each group.
 
 ### Glitch freedom and ordering
 
@@ -1220,7 +1638,7 @@ Pruning happens at observation points:
 - `each` compares a kept row's new item to its old item;
 - `derive` compares its recomputation to its last value;
 - `resource` compares its layer after each `pending`, `update` and `resolve` to its
-  previous value;
+  previous value, and `gather` the job that was written;
 - `when`/`switch` compare the selected branch, and `remount_on` its key;
 - a table view site and an ordered view site compare their query and their
   window with the ones they hold;
@@ -1364,6 +1782,80 @@ spec while holding or leaving the document while holding is a step error.
 `manualWork` and `manualIntervals` alone leave reports on the browser's
 frame schedule.
 
+### Cost of a mounted view
+
+A page is mounted from descriptions that are thrown away in the same turn, so
+what one view allocates is what a page of them allocates. The complexity
+budget below does not see it: a page grows in proportion to its views, however
+much each one asks for. These rules keep the cost of one view small.
+
+- **A name is one text and one word.** A name keeps whether it holds an ASCII
+  capital, which decides if an HTML element reads it in another case. An
+  ordinary name is therefore resolved without building it again. A namespace
+  or a prefix is boxed, because few names have one.
+- **An attribute is no wider than a fixed one, a name and a text.** Every
+  form takes the room of the widest, and authors copy lists of attributes as
+  they build them. A signal, a value paired with its handler and an edited
+  value are boxed. A handler is not, but what the few handlers of a shown
+  control hold more than the others is, so a handler is no wider than a
+  fixed attribute.
+- **An element keeps the list its author gave it.** Only an element with a
+  paired attribute or with `EngineHost.attrs_s` gets a new list, where the pair
+  is its value and its handler, and `attrs_s` is its attributes.
+- **A check says what is wrong, and not where.** Only a refused element is
+  given a place, by whoever mounts it. A function that describes the place
+  would hold the whole description of every element that passes.
+- **A site is described by two functions**, one that mounts it and one that
+  answers for it without mounting: what it reads, and for a site of branches also
+  which one it shows and the template of one. A build of general functions
+  allocates every function of every site, so a third answer is another case of
+  the second one.
+- **An element's own lists are walked by position.** A `for` loop allocates
+  its iterator in a build of general functions, three for each element. The
+  holes and the nested sites of a row and of a branch in it are walked in the same way,
+  because a `for` allocates for an empty list too.
+- **A list has room for its rows before they are placed.** The number of rows
+  that a site mounts with is known, and a list that grows a row at a time copies
+  what it holds at each step.
+- **A check walks a list only when it has to.** The handlers of an element
+  are compared when it has two or more, and the reports of its children are
+  collected when one of them has a range.
+- **A text goes into the commands as a whole.** A loop over its bytes
+  allocates an iterator in a build of general functions, so `Text.append` has none.
+  It doesn't copy a short text into a list first, which `Str.to_utf8` does.
+- **The commands of an element, an attribute, a text and a listener are
+  written directly.** The other commands go through `emit_op`, whose `write` is a
+  value that a build of general functions allocates.
+
+The same holds for a turn that changes many rows, which passes the sites
+between a row and its view:
+
+- **The place of a child that is being called holds no function**, because a
+  function allocates (`Core.vacant`).
+- **A site lets go of its block before it hands it on.** While a site still needs
+  the value of its layer, it holds everything it kept, its block too, and the
+  write of a hole then copies the list of all its holes. The value is therefore
+  moved into the context of the block, and taken from there for the next instance.
+
+`fuzz/mount-cost` mounts a page with fewer and with more of one part, and
+holds the allocations and requested bytes of each part added to a limit, in
+`Scaling.mount_limits`. The limits are for a build of general functions
+(`--specialize=no`, the default of `dev` and `size`). A specialized one passes
+values directly that this one boxes, and is not measured. The same gate holds one turn that
+writes a plain cell, in a store without a table or a selection, so that no
+turn pays for a feature that its app does not use. `fuzz/row-cost` holds a row of
+a list, the same row with a branch, and that branch outside a row in the same way. `fuzz/turn-cost` holds what
+a state on the way to the changed text adds to a turn, and what another text beside
+it adds, which is nothing. It holds the same of another drawn row, beside a turn in
+one row of a list or of a view, and of another state in the body of a
+`remount_on` or in a branch of a row that has up to 64 of them. A post in one row costs nothing for the other rows that have an outbox of
+their own, and each post of a turn whose request finds a free slot has a limit.
+A write of one row of a table tests no reader of another row, whose
+branches read their own row; the 24 bytes that it asks for each are the entries of
+the table, which Roc 0.1.0 copies (design.md, compiler limitations). A limit is not a known defect: a
+change that lands below one lowers it. The gate prints each cost beside its
+limit.
+
 ### Complexity budget
 
 The scaling claim must hold in the data structures. N is the total mounted
@@ -1376,16 +1868,23 @@ keys a turn wrote in a table.
 |---|---|---|
 | Apply a marked view-transition batch | Two reads of the command bytes; browser capture follows the document and each named element | claiming browser capture costs only the changed set |
 | Route an event to its handler | O(path depth) | scanning nodes or sites |
-| Dispatch a document key | O(live document-key handlers), at most 32; matching is linear in the keymap inspected | scanning nodes or scopes |
+| Mount or release a document key handler | One lookup by its node | visiting another handler; a limit on how many are live |
+| Dispatch a document key | The host looks its chord up and asks the handlers that declare it or hear every key. The engine then routes the event | visiting a handler of other chords; scanning nodes or scopes |
 | Build a pointer's zone payload | One browser hit test, then O(ancestor depth) to the nearest zone | scanning every zone or keeping a registry of zone values |
-| Write a local state | O(R) evaluations, plus the static structure on the path to them, all inside that state's subtree | visiting the readers of a sibling state |
-| Write a store cell | O(R) evaluations, plus the static structure on the path to them, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
+| Write a local state | O(R) evaluations, plus the blocks and rows on the path to them, all inside that state's subtree. A block or a row template of more than 32 readers visits only the readers of the write; a smaller one tests each | visiting the readers of a sibling state; work that follows the width of a block or a row; writing an index in a turn |
+| Write a store cell | O(R) evaluations, plus the blocks and rows on the path to them, visited as for a local state, whatever the depth of the writer | carrying the cell through the scopes between; comparing the cell's value |
+| Collect an answer that shares a turn | Its handler, plus a question to the sites that notice what the answer before it wrote: one evaluation of each site that reads it, until one finds a difference. A refresh only where one does | evaluating a hole; visiting a site that notices nothing; a question that no answer follows; a copy of what the earlier answers of the turn recorded |
+| Settle collected answers | One evaluation of each reader of any of their writes, plus a walk of the path of each answer that wrote layers | work for each answer at the readers of a cell |
 | Write several things in one event (`also`) | One evaluation of each reader of any of them, O(R) over them all, plus a walk of the event's path, O(path depth), for a written layer the pass did not reach | evaluating a reader of two of them twice; visiting the readers of a sibling layer at a written layer's depth |
 | Apply a decision's list | O(writes), plus a check of each replacing write against the writes before it | declaring the write set apart from the list |
 | Keyed selection change (`keyed`, `keyed_maybe`) | 2 rows re-evaluated, found by two lookups in the site's index | O(L) or O(W) row re-evaluation |
 | A turn that writes J keys of a table read by `keyed_table` | J lookups in the site's index and at most J row evaluations when J is less than the rows drawn; otherwise O(W) evaluations that prune | a copy of the table or of an earlier set; a comparison of two sets; a pass over the table |
+| Select, add or take out J keys of a table's selection | J lookups in the table, a copy of the chunks of the set they are in and of the list of chunks; at most J row evaluations when J is less than the rows drawn and few enough to be named; otherwise O(W) evaluations that prune | a pass over the table or the selection |
+| A turn that writes J rows of a table with a selection | O(J), for the rows that left and those that `selectable` must judge | a pass over the table |
+| Rewrite or replace a table with a selection | O(T) while a row is selected, and nothing more than without a selection otherwise | a copy of the old rows |
 | `when`/`switch` flip, `remount_on` key change | O(disposed + mounted subtree) | rebuilding siblings |
 | `each` list change | O(L) key and item comparisons, O(K) row evaluations and DOM commands | O(L) row re-evaluation or rebuild; O(L²) planning |
+| Accept an edit of an `attr_edited` text of n bytes | Decode and compare the text, O(n); one evaluation; no command | sending the text back |
 | Refresh an echoed shown property | One paired hole, in the ordinary pass or its path walk | refreshing siblings or discovering changes from DOM state |
 | Re-show controls after a row move | O(shown addresses in that row), in recorded show-intent order | scanning all descendant nodes or all rows |
 | Row event | O(1) to find the row (slot from the node id) | key or list scan |
@@ -1393,15 +1892,17 @@ keys a turn wrote in a table.
 | A move of a row within a view | O(W) | O(T) |
 | A write of an ordered table (`insert_at`, `move`, `remove`) | O(chunk + T/chunk) to place the key, and one log step | moving or renaming other chunks' keys; a rewrite of ranks |
 | A keyed turn of an ordered table, per `ordered_view` | One lookup of the place of each key placed, O(J (chunk + T/chunk)); O(W) more when a change reaches the window; O(J) row evaluations otherwise | a pass over the table or its order; a copy of the order |
-| A keyed turn of an ordered table, per `ordered_view_where` | Per key written or placed: a call of `keep` and, if placed, a removal and a binary search of the table's order, O((chunk + T/chunk) log T); O(W) more when a change reaches the window | a pass over the table; a sort |
+| A keyed turn of an ordered table, per `ordered_view_where` | Per key written or placed: a call of `keep` and, if placed, a removal and an insertion beside a neighbour in the table's order, or a binary search of that order if the view holds neither neighbour, O((chunk + T/chunk) log T); O(W) more when a change reaches the window | a pass over the table; a sort |
 | Mount, scroll, rewrite or miss writes of an `ordered_view` | O(W + T/chunk) | O(T) |
 | Change an `ordered_view_where`'s query, rewrite its table, mount it | O(T) with `keep`, in order, no sort | — |
 | Change a table view's window | O(old window + new window), plus the chunk count to find the position | touching the ordered keys or the table |
+| Read the keys at windows of a view's order (`view_ranges`) | O(keys returned), plus one pass over the chunks of the order for windows in ascending order; one evaluation, of the page's handler | reading the table; evaluating, creating or moving a row; an array of the whole order |
+| A gesture on a view that selects rows (`row_gestures`) | O(keys selected or taken out), plus a lookup of each end of the range, O(log T), when the order changed, and one pass over the chunk ids of the order for each row that is found by its place, O(T/chunk); looking for the next row that can be selected reads the keys it passes over; `Everything` is O(T); `Activate(Focus)`, `Show`, `ToggleFocus` and a step from the last block read the keys up to the last selected row that the view shows, O(T) if it is far away or the query hides them all, when more than 16 keys are selected and the focus row is not selected or not shown; `Menu` on a selected row is a lookup of each selected key, or O(T) when more than 16 are; `Lift` is the same, and `Drop` reads the keys that were lifted and those that stand below the gap | reading the range or the table, except the selected rows and the headings around the range at the first extending step after the order, the table or the selection was changed otherwise, or at a new end; evaluating a row that did not change |
 | Change a table view's query, rewrite a table whole, write more than a fixed fraction of a table's rows in one turn, mount a view | O(T) to filter, and a sort of the rows kept | — |
 | End of turn | O(exact write-set words + written cell IDs), with expected constant lookup in the construction-time table-cell index; only written tables rearm | visiting every table cell, a view, or the rows of a table |
 | Dispose a scope | O(scope size) | work outside the scope |
-| Admit, deliver, cancel or refuse one request; a stale result | An expected O(1) lookup in the in-flight table, keyed by request id; an exclusive key's check passes over the table, bounded by the cap | a pass over the in-flight table per request; unbounded tables |
-| Dispose a scope that owns requests | O(requests it owns) to cancel or reparent them | O(owned × in-flight) |
+| Admit, deliver, cancel or refuse one request; let one wait, send it or drop it; a stale result | An expected O(1) lookup in the in-flight table, keyed by request id, and O(log owned) forks of the index of the requests one owner waits for, of which taking one out rebuilds the same path; what the request held is released in that turn; an exclusive key is one lookup among those in use | a pass over the in-flight table or the requests that wait; unbounded tables |
+| Issue the requests of a step; dispose a scope that owns requests | O(requests issued) and O(log owned) to join them to the index; O(requests it owns) to cancel or reparent them | O(owned × in-flight) |
 | Mount, rename, dispose or resolve a reference | One map lookup per affected name; duplicate checks visit only names touched by the turn | scanning all references |
 
 `each` is honest about its cost: comparing a new list value with the site's
@@ -1479,6 +1980,17 @@ buffers into Roc. A normal return gives those values and the complete batch
 back to the host. A trap abandons the instance and publishes no commands. The
 host may report diagnostics and bounded debug text separately.
 
+The first call after the mount lets the mount's command buffer go and allocates
+a new one, so a page doesn't keep the memory of its mount. Every later buffer is
+kept and used again, whatever its size, so a turn never allocates more because
+the batch before it was long. The host holds one buffer and the page another, for
+collected answers, which write commands before the host gives a buffer again. They
+change places when the answers settle. The cost is that a page that writes one very large
+batch after its mount keeps that buffer until it closes. That is also so when it
+mounts a loading screen first and then draws its data, and when a cold start
+runs its first reactions in the acknowledgement. The `long-batch` case of
+`cell-turn-scaling` holds this, and `effects-scaling` between answers.
+
 A platform names a resource with an opaque refcounted `HostHandle`. The host
 mints its box in the platform’s bounded typed heap. Roc drops the box when its
 last reference goes away. The host then retires the slot and the platform
@@ -1495,7 +2007,10 @@ issued-for value with the owning scope. A kept request reparents with both.
 ### Admission and result delivery
 
 A service declares disposal, supersession, eligibility for `keep_current`,
-delivery and an optional exclusive key. A one-shot with `OneShotWithProgress`
+delivery and an optional exclusive key. A request with `Parts` delivery has any
+number of answers, of which the last ends it. It has a slot like a one-shot and
+waits for one when it is posted, where a `Subscription`, which can go on for
+good, has a slot of its own kind and never waits. A one-shot with `OneShotWithProgress`
 delivery may produce non-final service frames (`Services.Update`, carrying the
 platform's tag, payload bytes and owned handles, beside `Answered` in
 `Services.Outcome`) until its terminal result. A non-final frame keeps its
@@ -1509,18 +2024,35 @@ host bounds reporting rate. `EngineHost.resource_with_updates`,
 per-job state type while leaving `Engine.Remote`, `Engine.JobState`,
 `Engine.resource` and `Engine.gather` unchanged for callers that do not opt in;
 `EngineHost.with_updates` attaches a frame reaction to `watch`, `watch_latest`,
-`keep_current` or `on_post`. A kept request on an updating resource reparents
-both its update fold and its final resolve on disposal, skipping writes to the
-retired layer. A subscription retains its route through nonterminal results.
+`keep_current` or `on_post`. A kept request on an updating resource is
+reparented on disposal with its updates. What they would write is the retired
+layer, so each is only counted as skipped. A subscription retains its route through nonterminal results.
 Cancelling a route releases the engine’s ownership immediately.
 
 The engine checks site restrictions before admission, including the ban on
-subscriptions in `keep_current`. It then checks local and deployment refusal,
+subscriptions and requests answered in parts in `keep_current`. It then checks local and deployment refusal,
 exclusive-key collisions and the in-flight bound, in that order. Each refusal
 takes a request id and queues its answer as an ordinary follow-up without
-publishing the request. Exclusivity checks the bounded in-flight table.
+publishing the request. At the bound a posted request waits for a slot instead
+(design.md, "Bounds"). The exclusive keys of requests in flight and of those
+that wait are an index, so a check never passes over either.
 Admission, retained result readers, pruning and disposal use the ordinary
 effect machinery for every platform.
+
+### A gathered question
+
+`gather` and `gather_with` ask one request per input at one `resource` site.
+Their layer counts the jobs that have yet to settle. An answer finds its job by
+its position, writes that job in place and lowers the count. The answer that
+brings the count to zero collects the outputs, or the first failure in input
+order. So an answer costs the same for any number of jobs, and a question costs
+in proportion to them. A `resource` site asks its layer whether it changed, and
+never compares two layers of a `gather`, because one can hold the answers of
+thousands of jobs. A new question compares, since it writes every job anyway.
+
+`fuzz/effects-scaling` holds the cost of one answer, also when all but two jobs
+are done, of the last one, and of all of them in one turn. `fuzz/gathered-answers` measures no cost. It
+compares the layer with a plain model that looks at every job each time.
 
 ### Boot, declarations and untargeted input
 

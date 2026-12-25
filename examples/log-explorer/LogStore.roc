@@ -81,7 +81,7 @@ LogStore := [Explorer].{
 				geometry: Engine.cell(LogStore.awaiting_geometry),
 			}.Engine.Cells.with_reset(|place_cells, reset| { page: place_cells.page, first: place_cells.first, asked: place_cells.asked, geometry: place_cells.geometry, reset }),
 			viewport: Engine.cell(Log.Viewport.waiting),
-			scrolling: Engine.cell(Engine.outbox({})),
+			scrolling: Engine.outbox_cell({}),
 			# Construct the full union: an open Light initializer crashes monotype
 			# across store tests (https://github.com/roc-lang/roc/issues/13011).
 			theme: Engine.cell(TimelineChart.preferred_theme(Bool.False)),
@@ -92,6 +92,24 @@ LogStore := [Explorer].{
 	)
 
 	## The store's cells.
+	cells : {
+		log : Engine.Cell(_, OpenLog),
+		tab : Engine.Cell(_, Tab),
+		query : Engine.Cell(_, Query),
+		place : {
+			page : Engine.Cell(_, U64),
+			first : Engine.Cell(_, U64),
+			asked : Engine.Cell(_, U32),
+			geometry : Engine.Cell(_, Geometry),
+			reset : Engine.Write(_),
+		},
+		viewport : Engine.Cell(_, Log.Viewport),
+		scrolling : Engine.OutboxCell(_, U32),
+		theme : Engine.Cell(_, TimelineChart.Theme),
+		theme_ready : Engine.Cell(_, Bool),
+		generating : Engine.Cell(_, SampleState),
+		note : Engine.Cell(_, Note),
+	}
 	cells = LogStore.store.cells()
 
 	## The query the timeline follows, declared before boot reads it.
@@ -190,7 +208,7 @@ LogStore := [Explorer].{
 	geometry_ready = |{ total, height, first, previous, asked }| {
 		map = { total, viewport_height: height, line_height: Log.line_height }
 		offset = if (previous == Ready(map)) asked else Log.offset_of(map, first)
-		[LogStore.cells.place.geometry.set(Ready(map)), LogStore.cells.place.asked.set(offset), LogStore.cells.scrolling.update(|box| box.post(offset))]
+		[LogStore.cells.place.geometry.set(Ready(map)), LogStore.cells.place.asked.set(offset), LogStore.cells.scrolling.post(offset)]
 	}
 
 	## A scroll echo can be rounded one pixel from the requested offset. It
@@ -241,7 +259,7 @@ LogStore := [Explorer].{
 			}
 			[LogStore.cells.place.first.set(first), LogStore.cells.place.asked.set(asked)].concat(
 				match geometry {
-					Ready(_) => [LogStore.cells.scrolling.update(|box| box.post(asked))]
+					Ready(_) => [LogStore.cells.scrolling.post(asked)]
 					Awaiting => []
 				},
 			)

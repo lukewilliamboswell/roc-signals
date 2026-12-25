@@ -90,19 +90,19 @@ different services need different result types.
 ### Sending when the user acts
 
 A handler only writes state; requests leave from effect sites. To send
-when the user clicks, the click posts what to send to an `Engine.Outbox`
-in the state, and an `Engine.on_post` site sends it (see
+when the user clicks, the click posts what to send to an `Engine.Outbox`,
+and the `Engine.on_post` that the outbox was made with sends it (see
 [Effects and the Browser](@/docs/effects-and-browser.md#sending-when-the-user-acts)).
-The Reading List keeps two: `adding`, the books the user asks to add, sent
-as calls, and `writes`, each change's writes, sent as commands
-(`ReadingList.roc`'s `send`):
+The Reading List keeps two in its store: `adding`, the books the user asks to
+add, sent as calls, and `writes`, each change, sent as a command
+(`ReadingApp.roc`'s `senders`):
 
 - Every post is sent, so moving a book back to the shelf it was on is a
   write the store gets, even though it equals the write before.
 - `on_post` never stops an earlier call for a later post, so each add's
   answer arrives, and its reaction is given the book it was posted with.
-- A change that writes several things posts them as one list: an outbox
-  takes one post per turn.
+- A change that writes several things posts each of them, and they are sent
+  in that order.
 - A write the app relies on, one whose failure the user must hear of, is
   a call that answers `{}`, not a command: a command's failure never
   reaches the app.

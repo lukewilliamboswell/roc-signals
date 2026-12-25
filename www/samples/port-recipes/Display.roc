@@ -27,13 +27,12 @@ Display := [].{
 
 	view : {} -> Engine.Elem(ctx)
 	view = |_| Engine.state(
-		{ fullscreen: False, awake: False, wake: Engine.outbox({}) },
+		{ fullscreen: False, awake: False },
 		|state| Html.div(
 			"recipe",
 			[
 				CommandView.view({ label: "Enter fullscreen", port: Display.ports.fullscreen, argument: Engine.const({}) }),
-				Html.button("Toggle wake lock", [], state.update(|s| { ..s, wake: s.wake.post(!s.awake) })),
-				Engine.on_post(state.signal().map(|s| s.wake), |wanted| [Engine.command(Display.ports.wake.send(wanted))], Engine.ignore({})),
+				CommandView.view({ label: "Toggle wake lock", port: Display.ports.wake, argument: state.signal().map(|s| !s.awake) }),
 				Engine.watch(
 					Engine.const({}),
 					|_| [Display.ports.fullscreen_state.ask({})],

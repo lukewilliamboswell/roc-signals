@@ -59,7 +59,7 @@ V : { n : U64, plan : U64 }
 
 R : { va : V, vb : V, vs : V, shown_a : Bool, shown_b : Bool, shown_s : Bool, log : U64 }
 
-Req : { id : U32, scope : U64, mount : U64, v : V, step : U64, kind : Kind, holder : Holder, eligible : Bool }
+Req : { id : U64, scope : U64, mount : U64, v : V, step : U64, kind : Kind, holder : Holder, eligible : Bool }
 
 M : {
 	cap : U64,
@@ -71,7 +71,7 @@ M : {
 	values : List(V),
 	states : List(U64),
 	log : U64,
-	next : U32,
+	next : U64,
 	live : List(Req),
 	fx : List(Dom.FxCmd),
 	issued : U64,
@@ -127,7 +127,7 @@ plan_of = |policy, scope| |v| {
 
 result_code : Core.Result -> U64
 result_code = |result| match EngineHost.service_outcome(result) {
-	Ok(Answered({ payload: [code], .. })) => code.to_u64()
+	Ok(Answered({ payload: [byte], .. })) => byte.to_u64()
 	Ok(Refused) => 4
 	_ => 5
 }
@@ -142,10 +142,10 @@ answer = |r| match r {
 }
 
 site : Policy, Core.Signal(ctx, V), (V -> List(Core.Ask(U64, []))), Core.Reaction(ctx, V, Try(U64, [])) -> Core.Elem(ctx)
-site = |policy, v, plan, react| match policy {
-	Watch => Core.watch(v, plan, react)
-	Latest => Core.watch_latest(v, plan, react)
-	Current => Core.keep_current(v, plan, react)
+site = |policy, v, plan, reaction| match policy {
+	Watch => Core.watch(v, plan, reaction)
+	Latest => Core.watch_latest(v, plan, reaction)
+	Current => Core.keep_current(v, plan, reaction)
 }
 
 button : Str, Core.HandlerOf(ctx, Str) -> Core.Elem(ctx)
@@ -240,8 +240,8 @@ page = |policies, writes_to| {
 get_or : List(a), U64, a -> a
 get_or = |list, i, fallback| list.get(i) ?? fallback
 
-policy : M, U64 -> Policy
-policy = |m, scope| get_or(m.policies, scope, Watch)
+policy_of : M, U64 -> Policy
+policy_of = |m, scope| get_or(m.policies, scope, Watch)
 
 ## Whether scope `scope`'s site is mounted: B only inside a shown A.
 alive : M, U64 -> Bool
@@ -278,7 +278,7 @@ react = |m, req, rc| {
 ## runs only its latest step's, and its orphan only one current when it was
 ## disposed whose question still has the value it was issued for.
 runs : M, Req -> Bool
-runs = |m, req| match policy(m, req.scope) {
+runs = |m, req| match policy_of(m, req.scope) {
 	Current =>
 		if req.holder == Own {
 			req.step == get_or(m.steps, req.scope, 0)
@@ -299,10 +299,10 @@ issue = |m0, scope| {
 	var $m = m
 	var $refusals = []
 	var $at = 0.U64
-	for kind in kinds_of(policy(m, scope), v.plan) {
+	for kind in kinds_of(policy_of(m, scope), v.plan) {
 		id = $m.next
 		req = { id, scope, mount, v, step, kind, holder: Own, eligible: True }
-		if $m.live.len().to_u64() >= $m.cap {
+		if $m.live.count_if(|r| (r.kind == Sub) == (kind == Sub)) >= $m.cap {
 			$m = { ..$m, next: id + 1, refused: $m.refused + 1 }
 			$refusals = $refusals.append(req)
 		} else {
@@ -338,7 +338,7 @@ bump = |m, scope, plan| {
 	m1 = { ..m, values: m.values.set(scope, { n: old.n + 1, plan }) ?? m.values }
 	if !alive(m1, scope) {
 		m1
-	} else if policy(m1, scope) == Latest {
+	} else if policy_of(m1, scope) == Latest {
 		issue(supersede(m1, scope), scope)
 	} else {
 		issue(m1, scope)
@@ -396,7 +396,7 @@ toggle = |m, scope| {
 	}
 }
 
-deliver : M, U32, U64 -> M
+deliver : M, U64, U64 -> M
 deliver = |m, id, res| match m.live.find_first(|r| r.id == id) {
 	Err(_) => { ..m, stale: m.stale + 1 }
 	Ok(req) => {
@@ -411,7 +411,7 @@ deliver = |m, id, res| match m.live.find_first(|r| r.id == id) {
 
 ## The ids the probe shows each effect site owning and each `when` having
 ## adopted, in document order, and what is queued and in flight.
-Held : { owns : List(List(U32)), adopted : List(List(U32)), waiting : List(U32), live : List(U32) }
+Held : { owns : List(List(U64)), adopted : List(List(U64)), waiting : List(U64), live : List(U64) }
 
 held_of : List(Core.Fact) -> Held
 held_of = |facts| {
@@ -439,7 +439,7 @@ held_of = |facts| {
 	$held
 }
 
-sorted : List(U32) -> List(U32)
+sorted : List(U64) -> List(U64)
 sorted = |ids| ids.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
 
 ## The table agrees with the sites (design.md, "Ids, results and
@@ -476,7 +476,7 @@ check_probe = |engine, m, what| {
 	}
 	# latestOwnsOnlyCurrent
 	for scope in [0, 1, 2] {
-		if alive(m, scope) and policy(m, scope) == Latest {
+		if alive(m, scope) and policy_of(m, scope) == Latest {
 			v = get_or(m.values, scope, { n: 0, plan: 0 })
 			mount = get_or(m.mounts, scope, 0)
 			for r in m.live.keep_if(|x| x.scope == scope and x.holder == Own) {
@@ -531,13 +531,13 @@ check = |{ engine, dom, effects }, m, what| {
 	check_probe(engine, m, what)
 }
 
-pick : M, U8 -> U32
+pick : M, U8 -> U64
 pick = |m, b| {
 	at = (b // 3).to_u64()
 	match b % 3 {
 		0 if !m.live.is_empty() => (m.live.get(at % m.live.len()) ?? { id: 0, scope: 0, mount: 0, v: { n: 0, plan: 0 }, step: 0, kind: Kept, holder: Own, eligible: False }).id
-		1 if m.next > 1 => 1 + (at % (m.next - 1).to_u64()).to_u32_wrap()
-		_ => m.next + (at % 2).to_u32_wrap()
+		1 if m.next > 1 => 1 + (at % (m.next - 1).to_u64()).to_u64()
+		_ => m.next + (at % 2).to_u64()
 	}
 }
 
@@ -619,7 +619,7 @@ expect {
 	r.skipped == 1 and r.reparented == 1
 }
 
-## At a cap of one, a plan's second request is refused, and its refusal
+## At a cap of one, the requests of a second step are refused, and each refusal
 ## reaches the reaction in the same call.
 expect NestedModel.run([0, 0, 0, 0, 12, 0, 12]).refused >= 1
 
@@ -629,7 +629,13 @@ apply_web_fx = |dom, bytes| {
 	(
 		drawn,
 		ops,
-		commands.map(
+		# A notice is for the log. fx-core counts them.
+		commands.keep_if(
+			|command| match command {
+				Notice(_) => False
+				_ => True
+			},
+		).map(
 			|command| match command {
 				ServiceAsk(request) => Dom.web_service_ask(request)
 				_ => command

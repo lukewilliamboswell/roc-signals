@@ -15,8 +15,8 @@ import pf.Scm
 ## amount for every part: every child applies to and renders as the same
 ## nodes, and every step parses to one step.
 ##
-## The repository builds this target in the development, shipping and both
-## speed lowerings (`Targets.lowered_suites`).
+## The repository builds this target in the development, size and speed
+## lowerings (`Targets.lowered_suites`).
 Work : [Apply, Diagnostic, Picture, Parse]
 
 Input : { work : Work, count : U64 }

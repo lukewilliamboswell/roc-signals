@@ -287,40 +287,34 @@ preview = |output| Engine.state(
 ## follows the file and the format: changing either stops the job for
 ## the old ones.
 ##
-## The file a click asks to save is posted to an outbox that only this
-## panel reads, so the outbox is the panel's own state, with the site
-## that saves what is posted beside it.
+## The file a click asks to save is posted to an outbox around the button,
+## which saves what is posted.
 result : {} -> Elem(ctx)
 	where [ctx.store : () -> Engine.Reach(ctx, _)]
 result = |{}| Worker.resource_when(
 	ConverterApp.convert,
 	AppStore.cells.source.signal().map2(AppStore.cells.format.signal(), ConverterApp.wanted),
-	|answer| Engine.state(
-		Engine.outbox({}),
-		|save| {
-			remote = answer.lift()
-			Engine.element(
-				"section",
-				[Engine.class("panel grid min-w-0 gap-4 p-4"), Html.aria_label("Result")],
-				[
-					Html.h2("Converted file", "card-title"),
-					Html.p_s(remote.map(ConverterApp.status), [Engine.class("notice notice-info break-words"), Engine.test_id("status")]),
-					Html.button(
-						"Save",
-						[Engine.class("button-primary justify-self-start")],
-						save.update_by(
-							remote,
-							|box, latest| match latest.answered() {
-								Ok(c) => box.post(c.output)
-								Err(NoAnswer) => box
-							},
-						),
+	|remote| Engine.element(
+		"section",
+		[Engine.class("panel grid min-w-0 gap-4 p-4"), Html.aria_label("Result")],
+		[
+			Html.h2("Converted file", "card-title"),
+			Html.p_s(remote.map(ConverterApp.status), [Engine.class("notice notice-info break-words"), Engine.test_id("status")]),
+			Engine.outbox(
+				Engine.on_post(|out| [Engine.command(File.download(out, {}))], Engine.ignore({})),
+				|save| Html.button(
+					"Save",
+					[Engine.class("button-primary justify-self-start")],
+					save.post_by(
+						remote.lift(),
+						|latest, _| match latest.answered() {
+							Ok(c) => [c.output]
+							Err(NoAnswer) => []
+						},
 					),
-					preview(remote.map(|latest| latest.answered().map_ok(|c| c.output))),
-					# Saving, in the turn of the click that asked for it.
-					Engine.on_post(save.signal(), |out| [Engine.command(File.download(out, {}))], Engine.ignore({})),
-				],
-			)
-		},
+				),
+			),
+			preview(remote.map(|latest| latest.answered().map_ok(|c| c.output))),
+		],
 	),
 )

@@ -30,12 +30,22 @@ LabStore := [Bench].{
 				jobs: Engine.table(Engine.Table.empty({})),
 				refused: Engine.cell(0.U64),
 				ticks: Engine.cell(0.U64),
-				save: Engine.cell(Engine.outbox({})),
+				save: Engine.outbox_cell({}),
 			}.Engine.Cells.with_reset(|work_cells, reset| { jobs: work_cells.jobs, refused: work_cells.refused, ticks: work_cells.ticks, save: work_cells.save, reset }),
 		}.Engine.Cells,
 	)
 
 	## The store's cells.
+	cells : {
+		run : Engine.Cell(_, U64),
+		work : {
+			jobs : Engine.Cell(_, Lab.Jobs),
+			refused : Engine.Cell(_, U64),
+			ticks : Engine.Cell(_, U64),
+			save : Engine.OutboxCell(_, File),
+			reset : Engine.Write(_),
+		},
+	}
 	cells = LabStore.store.cells()
 
 	## Start a run with the parameters as typed, after run `run`; one
@@ -106,7 +116,7 @@ LabStore := [Bench].{
 
 	## Keep `file`, the picture, for the save the user asked for.
 	saved : File -> List(Engine.Write(_))
-	saved = |file| [LabStore.cells.work.save.update(|box| box.post(file))]
+	saved = |file| [LabStore.cells.work.save.post(file)]
 }
 
 ## The parameters of a run of `jobs` jobs of the lightest weight.
@@ -121,7 +131,7 @@ jobs_in = |store| store.read(LabStore.cells.work.jobs)
 job_in : Engine.Store(_, _), U64 -> Lab.Job
 job_in = |store, index| jobs_in(store).get(index) ?? crash "LabStore's tests: no job ${index.to_str()}"
 
-## A run admits `window` jobs and keeps the rest waiting; a finished job
+## A run admits as many jobs as there are slots and keeps the rest waiting; a finished job
 ## admits the next.
 expect {
 	run = LabStore.store.after(LabStore.started(asked_for(Primes, "20"), 0))
@@ -185,9 +195,8 @@ expect {
 	actual == expected
 }
 
-## A drawing admits one strip fewer than the window, since the page's
-## clock holds a slot, and composes nothing until every strip is drawn. The
-## clock is counted only while strips are being drawn.
+## A drawing fills every slot with a strip, and composes nothing until every
+## strip is drawn. The clock is counted only while strips are being drawn.
 expect {
 	drawing = LabStore.store.after(LabStore.started(asked_for(Draw, "20"), 0))
 	ticked = drawing.after(LabStore.ticked(Lab.drawing(jobs_in(drawing)))).after(LabStore.ticked(Bool.False))
@@ -198,5 +207,5 @@ expect {
 		strips: Lab.count_jobs(jobs_in(drawing), Lab.is_strip),
 		ticks: ticked.read(LabStore.cells.work.ticks),
 	}
-	actual == { running: 14, drawing: Bool.True, composed: Bool.True, strips: 20, ticks: 1 }
+	actual == { running: 15, drawing: Bool.True, composed: Bool.True, strips: 20, ticks: 1 }
 }

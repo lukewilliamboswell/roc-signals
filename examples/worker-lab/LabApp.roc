@@ -85,7 +85,7 @@ LabApp := [].{
 	## The lab's program.
 	program : Engine.Program
 	program =
-		Engine.program_startup_store({ storage_keys: [], max_inflight: Lab.max_inflight }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| LabStore.store, |_| LabApp.page({}))
+		Engine.program_startup_store({ storage_keys: [], max_inflight: Lab.max_inflight }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| LabStore.store.sending(senders({})), |_| LabApp.page({}))
 			.with_workers([LabApp.primes(Unlimited).registration(), LabApp.tiles(Unlimited).registration(), LabApp.crasher(Unlimited).registration(), Picture.strip(Unlimited).registration(), Picture.compose.registration()])
 
 	heartbeat_ms : Engine.Milliseconds
@@ -232,7 +232,7 @@ LabApp := [].{
 						],
 					),
 					Html.p(
-						"Weight sets each job's size: ${Lab.numbers_per_weight.to_str()} numbers to test, or ${Lab.pixels_per_weight.to_str()} pixels along a tile's side. For a picture, Jobs is its number of strips (at most ${Lab.max_strips.to_str()}) and Weight its width, ${Lab.pixels_per_draw_weight.to_str()} pixels each (at most ${Lab.max_draw_weight.to_str()}). At most ${Lab.window.to_str()} jobs are in flight at once (the program's bound of ${Lab.max_inflight.to_str()} requests, less the heartbeat's); the rest wait their turn. Changing a parameter during a run restarts it, and the old run's jobs stop.",
+						"Weight sets each job's size: ${Lab.numbers_per_weight.to_str()} numbers to test, or ${Lab.pixels_per_weight.to_str()} pixels along a tile's side. For a picture, Jobs is its number of strips (at most ${Lab.max_strips.to_str()}) and Weight its width, ${Lab.pixels_per_draw_weight.to_str()} pixels each (at most ${Lab.max_draw_weight.to_str()}). At most ${Lab.max_inflight.to_str()} jobs are in flight at once, the program's bound; the rest wait their turn. Changing a parameter during a run restarts it, and the old run's jobs stop.",
 						"hint",
 					),
 				],
@@ -482,7 +482,6 @@ LabApp := [].{
 						Html.placeholder({}, "<div></div>", || Engine.element("worker-pool-panel", [Engine.class("block"), Engine.attr("role", "region"), Html.aria_label("Worker pool"), Engine.test_id("pool-panel")], [])),
 					],
 				),
-				Engine.on_post(cells.work.save.signal(), |file| [Engine.command(File.download(file, {}))], Engine.ignore({})),
 				Html.p_s(cells.work.refused.signal().map(|count| "Refused at the in-flight bound and retried: ${count.to_str()}"), [Engine.class("hint"), Engine.test_id("refused")]),
 				Html.ul(
 					[Engine.class("grid gap-2"), Html.aria_label("Jobs")],
@@ -492,3 +491,9 @@ LabApp := [].{
 		)
 	}
 }
+
+## What sends the store's outbox: each picture that the user asked to save.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	LabStore.cells.work.save.sent_by(Engine.on_post(|file| [Engine.command(File.download(file, {}))], Engine.ignore({}))),
+]

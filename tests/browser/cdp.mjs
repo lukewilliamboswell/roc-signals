@@ -478,15 +478,31 @@ class Page {
   // Poll until `fn` (a function with `args`, or an expression) is truthy.
   async waitForFunction(fn, { timeout = 20000 } = {}, ...args) {
     const t0 = Date.now();
+    let refused = null;
     for (;;) {
       try {
         if (await (typeof fn === "string" ? this.evaluate(`!!(${fn})`) : this.callOn(fn, args))) return;
-      } catch (_) {
+        refused = null;
+      } catch (error) {
         // A navigation in flight destroys the context; poll again.
+        refused = error.message;
       }
-      if (Date.now() - t0 > timeout) throw new Error(`timed out waiting for ${fn}`);
+      if (Date.now() - t0 > timeout) throw new Error(`timed out waiting for ${fn}; ${refused ? `the last try failed: ${refused}; ` : ""}${await this.loading()}`);
       await new Promise((r) => setTimeout(r, 20));
     }
+  }
+
+  // How far the document has loaded: a file it waits for is missing from the
+  // list, because the browser lists a file when it has all of it.
+  async loading() {
+    const page = await this.evaluate(() => ({
+      url: location.href,
+      state: document.readyState,
+      visible: document.visibilityState,
+      age: Math.round(performance.now()),
+      loaded: performance.getEntriesByType("resource").map((file) => `${file.name.split("/").at(-1)} at ${Math.round(file.responseEnd)}`),
+    })).catch((error) => ({ unread: error.message }));
+    return `the page: ${JSON.stringify({ ...page, errors: this.errors.slice(-3) })}`;
   }
 
   waitForSelector(selector, opts) {

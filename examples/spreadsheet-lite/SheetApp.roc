@@ -334,8 +334,6 @@ SheetApp := [].{
 					Html.p("A quarterly budget on an 8 by 12 sheet, where every formula is a dependency edge. Editing a cell recomputes only the cells that transitively depend on it.", "app-subtitle"),
 				],
 			),
-			Engine.on_post(SheetStore.cells.keyboard.signal().map(|keyboard| keyboard.commands), |commands| commands.map(Engine.command), Engine.ignore({})),
-			Engine.on_post_by(SheetStore.cells.copies.signal(), SheetStore.cells.sheet.signal(), SheetStore.copy_asks, Engine.react(|_, result| SheetStore.copy_answered(result))),
 			SheetApp.formula_bar({}),
 			SheetApp.controls({}),
 			SheetApp.grid({}),
@@ -355,7 +353,7 @@ SheetApp := [].{
 			} else if key.heard == Engine.Chord.plain("Delete") {
 				SheetStore.cleared({ range: { anchor: reading.keyboard.anchor, active: reading.index }, keyboard: reading.keyboard, focus: reading.editing })
 			} else if key.heard == Engine.Chord.plain("F2") or (key.heard == Engine.Chord.plain("Enter") and !formula) {
-				[SheetStore.cells.keyboard.set({ ..reading.keyboard, commands: reading.keyboard.commands.post([Focus("formula-bar")]) })]
+				[SheetStore.cells.commands.post(Focus("formula-bar"))]
 			} else {
 				direction = if (key.heard == Engine.Chord.plain("ArrowLeft") or key.heard == Engine.Chord.plain("ArrowLeft").with_shift()) Left
 				else if (key.heard == Engine.Chord.plain("ArrowRight") or key.heard == Engine.Chord.plain("ArrowRight").with_shift()) Right
@@ -376,8 +374,16 @@ SheetApp := [].{
 	## The program `main.roc` binds for the browser module and the native spec
 	## runner.
 	program : Engine.Program
-	program = Engine.program_startup_store({ storage_keys: [], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| SheetStore.store, |_| prepared_page)
+	program = Engine.program_startup_store({ storage_keys: [], max_inflight: 32 }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| SheetStore.store.sending(senders({})), |_| prepared_page)
 }
+
+## What sends the store's outboxes: a move of the focus or a restored text, and each
+## copy of the selection.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	SheetStore.cells.commands.sent_by(Engine.on_post(|command| [Engine.command(command)], Engine.ignore({}))),
+	SheetStore.cells.copies.sent_by(Engine.on_post_by(SheetStore.cells.sheet.signal(), SheetStore.copy_asks, Engine.react(|_, result| SheetStore.copy_answered(result)))),
+]
 
 ## The label of the mode button: the mode a click changes to.
 mode_button : Sheet.Mode -> Str

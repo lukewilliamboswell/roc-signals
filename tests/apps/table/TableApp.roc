@@ -181,8 +181,8 @@ TableApp := [Todos].{
 		scroll_window: Engine.cell({ start: 0.U64, count: 5.U64 }),
 		scroll_position: Engine.cell({ top: 0.U32, left: 0.U32, turns: 0.U64 }),
 		scroll_loaded: Engine.cell(100.U64),
-		scroll_request: Engine.cell(Engine.outbox({})),
-		scroll_focus: Engine.cell(Engine.outbox({})),
+		scroll_request: Engine.outbox_cell({}),
+		scroll_focus: Engine.outbox_cell({}),
 		observed_rows: Engine.cell([]),
 		saved: Engine.cell(""),
 		saves_window: Engine.cell({ start: 0.U64, count: 2.U64 }),
@@ -342,7 +342,7 @@ TableApp := [Todos].{
 	jump_scrolled : {} -> List(Engine.Write(_))
 	jump_scrolled = |_args| [
 		TableApp.cells.scroll_window.set({ start: 6, count: 5 }),
-		TableApp.cells.scroll_request.update(|box| box.post(120.U32)),
+		TableApp.cells.scroll_request.post(120.U32),
 	]
 
 	## Fixed-height virtualization: the spacer follows loaded row count,
@@ -357,7 +357,7 @@ TableApp := [Todos].{
 			Html.p_s(TableApp.cells.scroll_position.signal().map(|position| "${position.top.to_str()}:${position.left.to_str()}:${position.turns.to_str()}"), [Engine.test_id("scrolled-status")]),
 			Html.button("Jump scrolled list", [], Engine.does(TableApp.jump_scrolled({}))),
 			Html.button("Hide scrolled list", [], Engine.does([TableApp.cells.scrolled.set(Hidden)])),
-			Html.button("Focus distant scrolled control", [], Engine.does([TableApp.cells.scroll_focus.update(|box| box.post("scrolled-distant"))])),
+			Html.button("Focus distant scrolled control", [], Engine.does([TableApp.cells.scroll_focus.post("scrolled-distant")])),
 			Engine.element(
 				"div",
 				[
@@ -392,8 +392,6 @@ TableApp := [Todos].{
 					),
 				],
 			),
-			Engine.on_post(TableApp.cells.scroll_request.signal(), |top| [Engine.command(ScrollTo("scrolled-todos", { top: Px(top), left: Keep, behavior: Instant }))], Engine.ignore({})),
-			Engine.on_post(TableApp.cells.scroll_focus.signal(), |name| [Engine.command(Focus(name))], Engine.ignore({})),
 		],
 	)
 
@@ -606,7 +604,10 @@ TableApp := [Todos].{
 	program : Engine.Program
 	program = Engine.program_store(
 		{ storage_keys: [], max_inflight: 8 },
-		|boot| TableApp.start(TableApp.setup_of(boot.url)),
+		|boot| TableApp.start(TableApp.setup_of(boot.url)).sending([
+			TableApp.cells.scroll_request.sent_by(Engine.on_post(|top| [Engine.command(ScrollTo("scrolled-todos", { top: Px(top), left: Keep, behavior: Instant }))], Engine.ignore({}))),
+			TableApp.cells.scroll_focus.sent_by(Engine.on_post(|name| [Engine.command(Focus(name))], Engine.ignore({}))),
+		]),
 		|boot| TableApp.view(TableApp.setup_of(boot.url)),
 	)
 }

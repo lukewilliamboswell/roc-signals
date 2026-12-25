@@ -16,8 +16,7 @@ import Parts
 ## counts the readings kept; `dropped` is what the feed last said it
 ## dropped; `rejected` counts messages the page refused at the door
 ## (unreadable, too large, or out of order). `generation` changes to
-## subscribe afresh after the feed ended, and `outage` holds what the
-## reader asked the feed to do.
+## subscribe afresh after the feed ended.
 ##
 ## Only this panel reads any of it, so the view keeps it in a state of its
 ## own rather than in the app's store: a message of the feed is a turn that
@@ -37,7 +36,6 @@ Live :: {
 	after : U32,
 	mode : Mode,
 	generation : U64,
-	outage : Engine.Outbox({}),
 }.{
 
 	## A connection waits on one scoped timer between attempts. Opened
@@ -52,7 +50,7 @@ Live :: {
 
 	## The panel before the feed has said anything.
 	init : Live
-	init = { window: [], drawn: [], received: 0, dropped: 0, rejected: 0, retry: Connecting(0), stopped: Exhausted, rng: 0, visible: True, after: 0, mode: Following, generation: 0, outage: Engine.outbox({}) }
+	init = { window: [], drawn: [], received: 0, dropped: 0, rejected: 0, retry: Connecting(0), stopped: Exhausted, rng: 0, visible: True, after: 0, mode: Following, generation: 0 }
 
 	## Both halves of the document seed affect this app's random stream.
 	seeded : { seed : U128, visible : Bool } -> Live
@@ -122,10 +120,6 @@ Live :: {
 	## The chart catches up with the window.
 	draw : Live -> Live
 	draw = |live| { ..live, drawn: live.window }
-
-	## Ask the feed to end the connection; reconnect policy stays here.
-	drop_connection : Live -> Live
-	drop_connection = |live| { ..live, outage: live.outage.post({}) }
 
 	## The status line over the chart.
 	status_text : Live -> Str
@@ -210,7 +204,11 @@ panel = |live, { visible, seed }| {
 						|| Html.button("Pause the feed", [Engine.class("button-ghost")], live.update(Live.toggle_mode)),
 						|| Html.button("Resume the feed", [Engine.class("button-primary")], live.update(Live.toggle_mode)),
 					),
-					Html.button("Drop the connection", [Engine.class("button-ghost")], live.update(Live.drop_connection)),
+					# Ask the feed to end the connection; the reconnect policy stays here.
+					Engine.outbox(
+						Engine.on_post(|cut| [Engine.command(Latency.ports.drop.send(cut))], Engine.ignore({})),
+						|outage| Html.button("Drop the connection", [Engine.class("button-ghost")], outage.post({})),
+					),
 					Engine.when(
 						lv.map(Live.has_ended),
 						|| Html.button("Reconnect", [Engine.class("button-primary")], live.update(Live.reconnect)),
@@ -273,7 +271,6 @@ panel = |live, { visible, seed }| {
 				),
 				|| Html.div("hidden", []),
 			),
-			Engine.on_post(lv.map(|l| l.outage), |cut| [Engine.command(Latency.ports.drop.send(cut))], Engine.ignore({})),
 			Engine.watch_changes(seed, |_| [Engine.again({})], live.on_result(|l, value, _| { ..l, rng: value.to_u64_wrap().bitwise_xor(value.shr_zf_wrap(64).to_u64_wrap()) })),
 			Engine.watch_changes(visible, |_| [Engine.again({})], live.on_result(|l, showing, _| Live.shown(l, showing))),
 		],
@@ -318,8 +315,8 @@ seconds_text = |ms| {
 	}
 }
 
-reading : { seq : U32, api : U32 } -> Latency.Message
-reading = |{ seq, api }| Event({ seq, at_ms: 1_762_852_800_000 + seq.to_i64() * 250, p95_ms: { api, web: 140, database: 110, notifications: 180 }, dropped: 0 })
+reading_at : { seq : U32, api : U32 } -> Latency.Message
+reading_at = |{ seq, api }| Event({ seq, at_ms: 1_762_852_800_000 + seq.to_i64() * 250, p95_ms: { api, web: 140, database: 110, notifications: 180 }, dropped: 0 })
 
 ## Backoff doubles its base and never adds over one quarter in jitter.
 expect {
@@ -332,7 +329,7 @@ expect Live.seeded({ seed: 0x10000000000000007, visible: True }).rng == 6
 ## Opened is not data. The first accepted Event makes the feed live.
 expect {
 	connecting = Live.receive(Live.init, Ok(Opened))
-	taken = Live.receive(connecting, Ok(reading({ seq: 1, api: 120 })))
+	taken = Live.receive(connecting, Ok(reading_at({ seq: 1, api: 120 })))
 	(connecting.retry, taken.retry, taken.received, last_seq(taken.window)) == (Connecting(0), Live, 1, 1)
 }
 
@@ -354,7 +351,7 @@ expect {
 
 ## A reopen asks after the last kept reading, and pausing catches the chart up.
 expect {
-	taken = Live.receive(Live.init, Ok(reading({ seq: 9, api: 120 })))
+	taken = Live.receive(Live.init, Ok(reading_at({ seq: 9, api: 120 })))
 	(Live.reconnect(taken).after, Live.toggle_mode(taken).drawn.len()) == (9, 1)
 }
 

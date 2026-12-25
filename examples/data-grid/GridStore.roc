@@ -43,6 +43,12 @@ GridStore := [Grid].{
 	)
 
 	## The store's cells.
+	cells : {
+		rows : Engine.Cell(_, Table(U64, GridData.Row)),
+		filter : Engine.Cell(_, Str),
+		sort : Engine.Cell(_, GridData.Sort),
+		page : Engine.Cell(_, U64),
+	}
 	cells = GridStore.store.cells()
 
 	## The listing the rows are drawn in: the query of the grid's view.

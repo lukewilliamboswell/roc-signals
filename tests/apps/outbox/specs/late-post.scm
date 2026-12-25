@@ -1,0 +1,15 @@
+(test "Outbox — an answer that comes when its part of the page has gone still posts, and that post is sent"
+  (steps
+    (fill (label "Note") "late")
+    (click (role button :name "Answer once more"))
+    (expect-pending-effects 1)
+    (uncheck (label "Sending"))
+    (stub-http "late" :url "/notes/late" :status 200 :body "1")
+    (run-effect 1)
+    (expect-pending-effects 1)
+    (stub-http "again" :url "/notes/late-again" :status 200 :body "2")
+    (run-effect 2)
+    (expect-text (test-id "log") "late:1 | late-again:2")
+    (expect-pending-effects 0)
+  )
+)

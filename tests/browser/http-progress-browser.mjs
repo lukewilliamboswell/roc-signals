@@ -103,7 +103,7 @@ try {
     const bytes = (kind, cache = 1, credentials = 1, progress = 16) => {
       const body = [...str("GET"), ...str("/data"), ...u32(0), ...(kind === 1 ? str("") : kind === 12 ? Array(16).fill(0) : []), ...u32(0), cache, credentials, ...(kind === 1 || kind === 12 ? [...u32(8388608), ...u32(0)] : [])];
       const handles = kind === 12 ? [...u32(1), ...u32(Number(fileToken)), ...u32(0)] : u32(0);
-      return new Uint8Array([0, 32, ...u32(1), kind, 0, ...u32(progress), ...handles, ...u32(body.length), ...body]);
+      return new Uint8Array([0, 32, ...u32(1), ...u32(0), kind, 0, ...u32(progress), ...handles, ...u32(body.length), ...body]);
     };
     const decode = b => { const rt = make(); rt.files.set(fileToken, new File([], "empty")); rt.bytes = b; new Uint8Array(rt.x.memory.buffer).set(b); rt.applyBatch(); return rt.fxOut[0]; };
     const bad = [bytes(1, 0), bytes(1, 6), bytes(15, 1, 0), bytes(15, 1, 3), bytes(15, 1, 1, 15), bytes(15).slice(0, -1), new Uint8Array([...bytes(1), 255]), bytes(12, 2), bytes(12, 1, 3)];

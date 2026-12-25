@@ -12,16 +12,15 @@ import BookStorage
 ## a table, and the list is a view of it: the books the chosen shelf
 ## keeps, newest first, each row woken by a write of its own book alone.
 ##
-## Four effect sites connect the store to the database: one loads the
-## books at start, one listens for the database's copy after any tab
-## writes, one asks the database to add each book the reader posts, and one
-## sends each change's posted commands. Two change-only sites mark shelf
+## Two effect sites and two of the store's outboxes connect the store to the
+## database: one site loads the books at start, and one listens for the
+## database's copy after any tab writes. One outbox asks the database to add
+## each book the reader posts, and one sends each change. Two change-only sites mark shelf
 ## and book-count changes for browser view transitions; the app owns their CSS.
-## An additional site samples the clock before Roc mints a new book.
+## A third outbox samples the clock before Roc mints a new book.
 ReadingApp := [].{
 
-	## The page, and the four effect sites that connect the store to the
-	## database.
+	## The page, and the effect sites that connect the store to the database.
 	view : {} -> Elem(Engine.StoreRoot(_))
 	view = |{}| Html.div(
 		"app-shell app-shell-narrow",
@@ -62,22 +61,6 @@ ReadingApp := [].{
 				|ready| if (ready) [BookStorage.ports.stored.ask({})] else [],
 				Engine.react(|_, res| ReadingList.restocked(res)),
 			),
-			# Read the time a task after submission. Refusal uses the last
-			# sampled clock; each answer mints its own complete book in Roc.
-			Engine.on_post(
-				ReadingList.cells.stamping.signal(),
-				|_| [Engine.timer(0)],
-				Engine.react_by(
-					{ state: ReadingList.cells.id_state.signal(), clock: ReadingList.cells.clock.signal() }.Signal,
-					|at, form, result| ReadingList.stamped({ at, form, result }),
-				),
-			),
-			# A new book, ready to store. `on_post` never stops
-			# an earlier add for a later one: each answer arrives.
-			Engine.on_post(ReadingList.cells.adding.signal(), |asked| [BookStorage.ports.add.ask(asked)], Engine.react(ReadingList.added)),
-			# Every change's commands, sent in the turn of the click that
-			# made them.
-			Engine.on_post(ReadingList.cells.writes.signal(), ReadingList.requests, Engine.ignore({})),
 		],
 	)
 
@@ -86,9 +69,30 @@ ReadingApp := [].{
 	## it.
 	program : Engine.Program
 	program =
-		Engine.program_startup_store({}, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| ReadingList.store, |_| prepared_page)
+		Engine.program_startup_store({}, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| ReadingList.store.sending(senders({})), |_| prepared_page)
 			.with_ports(BookStorage.registrations)
 }
+
+## What sends the store's outboxes.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	# Read the time a task after submission. Refusal uses the last
+	# sampled clock; each answer mints its own complete book in Roc.
+	ReadingList.cells.stamping.sent_by(
+		Engine.on_post(
+			|_| [Engine.timer(0)],
+			Engine.react_by(
+				{ state: ReadingList.cells.id_state.signal(), clock: ReadingList.cells.clock.signal() }.Signal,
+				|at, form, result| ReadingList.stamped({ at, form, result }),
+			),
+		),
+	),
+	# A new book, ready to store. A later add never stops an earlier
+	# one: each answer arrives.
+	ReadingList.cells.adding.sent_by(Engine.on_post(|asked| [BookStorage.ports.add.ask(asked)], Engine.react(ReadingList.added))),
+	# Each change, sent in the turn of the click that made it.
+	ReadingList.cells.writes.sent_by(Engine.on_post(|command| [ReadingList.request(command)], Engine.ignore({}))),
+]
 
 ## An immutable description of the page, including its declared cell reads.
 ## Each mount owns its store and live scopes.

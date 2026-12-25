@@ -21,8 +21,10 @@ ModelState : {
 	ready : Bool,
 	built : Bool,
 	open : Bool,
-	next : U32,
-	pending : List(U32),
+	next : U64,
+	pending : List(U64),
+	waiting : U64,
+	tickets : U64,
 	answers : U64,
 	turns : U64,
 	dirty : U64,
@@ -107,8 +109,11 @@ advance = |{ driver, check, harness, event }| {
 		}
 		Answer => {
 			id = model.pending.first() ?? 0
-			(next_page, frame, _) = (driver.event)(page, [], [], effect_node, id, [32, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-			expected = if (id == 0) model else { ..model, pending: model.pending.drop_first(1), answers: model.answers + 1, turns: model.turns + 1, dirty: model.dirty + 1 }
+			(next_page, frame, _) = (driver.answer)(page, [], [], id, [32, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], [])
+			# The slot goes to the first post that waits, which takes its id only now.
+			sent = if (model.waiting > 0) 1 else 0
+			left = model.pending.drop_first(1)
+			expected = if (id == 0) model else { ..model, pending: if (sent == 1) left.append(model.next) else left, next: model.next + sent, waiting: model.waiting - sent, answers: model.answers + 1, turns: model.turns + 1, dirty: model.dirty + 1 }
 			{ next_page, frame, expected }
 		}
 		Incoming(value) => {
@@ -125,7 +130,7 @@ advance = |{ driver, check, harness, event }| {
 			if frame.first() != Ok(1) {
 				crash "root occurrence did not mark its view transition"
 			}
-			refused = if (model.pending.len() >= 4) 1 else 0
+			waits = if (model.pending.len() >= 4) 1 else 0
 			expected = {
 				..model,
 				initial_seen: True,
@@ -133,11 +138,12 @@ advance = |{ driver, check, harness, event }| {
 				row: value.to_u64(),
 				handles: $tokens,
 				ready: value % 2 == 0,
-				next: model.next + 1,
-				pending: if (refused == 0) model.pending.append(model.next) else model.pending,
-				answers: model.answers + refused,
-				turns: model.turns + 1 + refused,
-				dirty: model.dirty + 5 + refused,
+				next: model.next + 1 - waits,
+				pending: if (waits == 0) model.pending.append(model.next) else model.pending,
+				waiting: model.waiting + waits,
+				tickets: model.tickets + 3,
+				turns: model.turns + 1,
+				dirty: model.dirty + 5,
 			}
 			{ next_page, frame, expected }
 		}
@@ -151,16 +157,17 @@ advance = |{ driver, check, harness, event }| {
 					_ => False
 				},
 			)
-			wants = if (model.pending.len() < 4) [model.next] else []
 			issued = applied.fx.keep_if(
 				|cmd| match cmd {
-					ServiceAsk(_) => True
+					ServiceAsk(_) | ServiceWait(_) => True
 					_ => False
 				},
 			)
-			want = wants.map(|id| ServiceAsk({ id, kind: 900, progress_ms: 0, tokens: [], payload: [value] }))
-			if !focus or issued != want {
-				crash "root occurrence did not settle its named focus and outbox work"
+			request = |id| { id, kind: 900, progress_ms: 0, tokens: [], payload: [value] }
+			# Each of a post's three requests takes a ticket, whether or not it waits.
+			want = if (model.pending.len() < 4) ServiceAsk(request(model.next)) else ServiceWait(request(model.tickets + 3))
+			if !focus or issued != [want] {
+				crash "root occurrence did not settle its named focus and outbox work: focus ${Str.inspect(focus)}, ${Str.inspect(issued)}, expected ${Str.inspect(want)}"
 			}
 		}
 		_ => {}
@@ -181,18 +188,19 @@ run = |{ entry, events }| {
 			open: Core.cell(False),
 			held: Core.cell(empty_handles),
 			rows: Core.table(rows),
-			posts: Core.cell(Core.outbox({})),
+			posts: Core.outbox_cell({}),
 			answers: Core.cell(0.U64),
 		}.Core.Cells,
 	)
 	cells = store.cells()
+	sender = cells.posts.sent_by(
+		Core.on_post(
+			|delta| [Core.command(ViewTransition(["open"])), Core.command(Focus("open")), service(delta)],
+			Core.store_reaction(|_, _| [cells.answers.update(|value| value + 1)]),
+		),
+	)
 	element = |_| {
 		reply = Core.store_reaction(|_, _| [cells.answers.update(|value| value + 1)])
-		posts = Core.on_post(
-			cells.posts.signal(),
-			|delta| [Core.command(ViewTransition(["open"])), Core.command(Focus("open")), service(delta)],
-			reply,
-		)
 		initial_job = Core.watch(Core.const(0.U64), |value| [service(value)], reply)
 		Core.element(
 			"main",
@@ -208,7 +216,6 @@ run = |{ entry, events }| {
 					[Core.attr("data-test", "rows")],
 					[Core.table_view(cells.rows, { query: Core.const({}), window: Core.const({ start: 0, count: 5 }), plan: |_| { keep: |_, _| True, sort: |key, _| key } }, |_, row| Core.element("span", [], [Core.text_s(row.signal().map(U64.to_str))]))],
 				),
-				posts,
 				initial_job,
 			],
 		)
@@ -217,7 +224,7 @@ run = |{ entry, events }| {
 	program = Core.program_startup_raw(
 		{ max_inflight: 4 },
 		entries,
-		{ check: |_| {}, start: |route| store.with_initial(cells.count, route.to_u64()).initial(), view: element },
+		{ check: |_| {}, start: |route| store.with_initial(cells.count, route.to_u64()).sending([sender]).initial(), view: element },
 	)
 	driver = Core.driver(
 		Core.with_root_ingress(
@@ -231,7 +238,7 @@ run = |{ entry, events }| {
 						cells.ready.set(delta % 2 == 0),
 						cells.rows.update(|current| current.put(1, delta)),
 						cells.held.set(handles),
-						cells.posts.update(|box| box.post(delta)),
+						cells.posts.post(delta),
 					],
 				),
 			},
@@ -261,6 +268,8 @@ run = |{ entry, events }| {
 		open: False,
 		next: 2,
 		pending: [1],
+		waiting: 0,
+		tickets: 0,
 		answers: 0,
 		turns: 0,
 		dirty: 0,
@@ -275,8 +284,8 @@ run = |{ entry, events }| {
 				"pending requests, readiness and turn counters agree",
 				|{ page, model, .. }| {
 					work = Core.work_counters(page)
-					actual = { pending: Core.fx_live(page), turns: work.get(30), dirty: work.get(27), ready: Core.startup_opportunity(page) != None }
-					expected = { pending: model.pending, turns: Ok(model.turns), dirty: Ok(model.dirty), ready: model.ready and !model.built }
+					actual = { pending: Core.fx_live(page), waiting: work.get(61), turns: work.get(30), dirty: work.get(27), ready: Core.startup_opportunity(page) != None }
+					expected = { pending: model.pending, waiting: Ok(model.waiting), turns: Ok(model.turns), dirty: Ok(model.dirty), ready: model.ready and !model.built }
 					if actual != expected {
 						crash "root ingress work ${Str.inspect(actual)} expected ${Str.inspect(expected)}"
 					}
@@ -329,7 +338,7 @@ FuzzRootIngressProperty := [].{
 		examples: [
 			Fuzz.saved({ name: "acknowledge-then-ordinary-work-before-empty-initial", revision: "1", bytes: [0, 0, 2, 3, 4, 11, 1] }),
 			Fuzz.saved({ name: "fixed-entry-index", revision: "1", bytes: [1, 4, 3, 2] }),
-			Fuzz.saved({ name: "pathname-modal-handle-and-cap-refusal", revision: "1", bytes: [2, 0, 25, 18, 11, 18, 4, 3, 2, 1, 0] }),
+			Fuzz.saved({ name: "pathname-modal-handle-and-wait-at-the-cap", revision: "1", bytes: [2, 0, 25, 18, 11, 18, 4, 3, 2, 1, 0] }),
 		],
 		test!,
 		show: Str.inspect,

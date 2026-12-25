@@ -70,7 +70,7 @@ Convert := [].{
 
 	# region model
 	## What the page keeps: the chosen file, the converted one, the log, a
-	## downloaded file, what to save, and a line for each answer.
+	## downloaded file, and a line for each answer.
 	S : {
 		source : [Nothing, Chosen(File)],
 		log : List(File),
@@ -78,7 +78,6 @@ Convert := [].{
 		logging : [Idle, Append({ log : List(File), line : Str })],
 		download : [Idle, Get(Str)],
 		downloaded : List(File),
-		save : Engine.Outbox(File),
 		status : Str,
 	}
 	# endregion model
@@ -103,12 +102,15 @@ Convert := [].{
 		[] => "none"
 	}
 
-	## Save the first of `files`, in the turn of the click.
-	save_first : S, List(File) -> S
-	save_first = |s, files| match files {
-		[f, ..] => { ..s, save: s.save.post(f) }
-		[] => s
-	}
+	# region save
+	## A button that saves the first of `files`. The command is issued in the
+	## turn of the click, so the browser sees the user's gesture.
+	save_button : Str, Engine.Signal(ctx, List(File)) -> Elem(ctx)
+	save_button = |label, files| Engine.outbox(
+		Engine.on_post(|file| [Engine.command(File.download(file, {}))], Engine.ignore({})),
+		|saving| Html.button(label, [], saving.post_by(files.lift(), |held, _| held.take_first(1))),
+	)
+	# endregion save
 
 	view : State(Ctx, S) -> Elem(Ctx)
 	view = |st| {
@@ -139,19 +141,9 @@ Convert := [].{
 								),
 								[Engine.test_id("converted")],
 							),
-							# A save the user asks for: the click's handler
-							# reads the answer's file and keeps it to save.
-							Html.button(
-								"Save TSV",
-								[],
-								st.lift().update_by(
-									r,
-									|s, remote| match remote.answered() {
-										Ok(f) => Convert.save_first(s, [f])
-										Err(NoAnswer) => s
-									},
-								),
-							),
+							# A save the user asks for: the click reads the
+							# answer's file.
+							Convert.save_button("Save TSV", r.map(|remote| remote.answered().map_ok(|f| [f]) ?? [])),
 						],
 					),
 				),
@@ -176,7 +168,7 @@ Convert := [].{
 					),
 				),
 				Html.p_s(v.map(|s| "log: ${Convert.describe(s.log)}"), [Engine.test_id("log")]),
-				Html.button("Save log", [], st.update(|s| Convert.save_first(s, s.log))),
+				Convert.save_button("Save log", v.map(|s| s.log)),
 				# endregion log
 				# region fetch
 				# A download into a file: the body stays in the browser, and
@@ -210,11 +202,6 @@ Convert := [].{
 					),
 				),
 				# endregion fetch
-				# region save
-				# The save command, issued in the turn of the click that
-				# posted the file, so the browser sees the user's gesture.
-				Engine.on_post(v.map(|s| s.save), |f| [Engine.command(File.download(f, {}))], Engine.ignore({})),
-				# endregion save
 				Html.p_s(v.map(|s| s.status), [Engine.test_id("status")]),
 			],
 		)
@@ -223,7 +210,7 @@ Convert := [].{
 	# region register
 	program : Engine.Program
 	program =
-		Engine.program(|| Engine.state({ source: Nothing, log: [], entries: 0, logging: Idle, download: Idle, downloaded: [], save: Engine.outbox({}), status: "" }, Convert.view))
+		Engine.program(|| Engine.state({ source: Nothing, log: [], entries: 0, logging: Idle, download: Idle, downloaded: [], status: "" }, Convert.view))
 			.with_workers([Convert.to_tsv.registration(), Convert.log_line.registration(), Convert.count_lines.registration()])
 	# endregion register
 }

@@ -1,4 +1,5 @@
 import WireCodec
+import cbor.Cbor
 
 ## The derived payload types an app uses in worker task signatures.
 ## A task's types derive their codecs over the platform's payload format;
@@ -263,8 +264,20 @@ expect {
 	words and tags and numbers and round_trips(empty) and round_trips(Set.from_list(["x", "y"]))
 }
 
-## Equal dictionaries encode alike, however they were built.
-expect WireCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])) == WireCodec.encode(Dict.from_list([("a", 1.U8), ("b", 2)]))
+## The bytes a host looks a payload without files up by.
+key_of : a -> List(U8) where [a.encoder_for : WireCodec.Format -> (a, WireCodec.Enc({}) -> Try(WireCodec.Enc({}), []))]
+key_of = |value| WireCodec.encode_with_handles("key", value, ForLookup, {}).map_ok(|sent| sent.bytes) ?? []
+
+## Equal dictionaries give the same key, however they were built, and an
+## ordinary payload keeps the order each has.
+expect {
+	one = Dict.from_list([("b", 2.U8), ("a", 1)])
+	other = Dict.from_list([("a", 1.U8), ("b", 2)])
+	key_of(one) == key_of(other)
+		and key_of(one) == WireCodec.encode(other)
+		and WireCodec.encode(one) != WireCodec.encode(other)
+		and WireCodec.decode(WireCodec.encode(one)) == Ok(other)
+}
 
 ## Nominal types that opt in, recursive ones included.
 expect round_trips(Tree.Node(Tree.Leaf, 3, Tree.Node(Tree.Leaf, 4, Tree.Leaf))) and round_trips(Nested.{ children: [Nested.{ children: [] }, Nested.{ children: [Nested.{ children: [] }] }] })
@@ -315,8 +328,12 @@ expect {
 	actual == expected
 }
 
-## Exact CBOR bytes pin encoded-key ordering, optional-field maps, tags,
-## sorted dictionary entries and a multi-byte byte-string head.
+## A key has its fields in the deterministic order of RFC 8949, the shorter
+## name first.
+expect key_of({ b9: 1.U8, b10: 2.U8, a_b: 3.U8, a1: 4.U8, a: 5.U8 }) == [165, 97, 97, 5, 98, 97, 49, 4, 98, 98, 57, 1, 99, 97, 95, 98, 3, 99, 98, 49, 48, 2]
+
+## Exact CBOR bytes pin the order of fields, optional-field maps, tags, the
+## order of a dictionary's entries and a multi-byte byte-string head.
 expect {
 	some : Profile
 	some = { name: "n", age: 9 }
@@ -331,13 +348,61 @@ expect {
 		\\dict: ${Str.inspect(WireCodec.encode(Dict.from_list([("b", 2.U8), ("a", 1)])))}
 		\\count: ${Str.inspect(long)}
 	expected =
-		\\record: [165, 97, 97, 5, 98, 97, 49, 4, 98, 98, 57, 1, 99, 97, 95, 98, 3, 99, 98, 49, 48, 2]
+		\\record: [165, 97, 97, 5, 98, 97, 49, 4, 99, 97, 95, 98, 3, 99, 98, 49, 48, 2, 98, 98, 57, 1]
 		\\named: [162, 99, 97, 103, 101, 9, 100, 110, 97, 109, 101, 97, 110]
 		\\empty: [160]
 		\\tag: [161, 101, 76, 97, 114, 103, 101, 7]
-		\\dict: [162, 97, 97, 1, 97, 98, 2]
+		\\dict: [162, 97, 98, 2, 97, 97, 1]
 		\\count: [89, 1, 44]
 	actual == expected
+}
+
+## A text of `count` bytes.
+text_of : U64 -> Str
+text_of = |count| Str.repeat("x", count)
+
+## The bytes are the ones that roc-cbor writes, for items that end just before,
+## at and after the end of the buffer's first room (256 bytes) and for items
+## longer than several times that.
+expect [0.U64, 1, 2, 3, 4, 5, 6, 7, 8].all(
+	|shift| {
+		lengths = [shift, 243, 244, 245, 255, 256, 257, 511, 512, 513, 5000]
+		texts = lengths.map(text_of)
+		bytes = lengths.map(|count| List.repeat(7.U8, count))
+		rows = lengths.map(|count| { id: count, name: text_of(count), at: (count.to_f64() + 0.5, count.to_dec() - 0.25), big: U128.highest - count.to_u128(), low: I128.lowest, old: count % 2 == 0 })
+		WireCodec.encode(texts) == Cbor.encode(texts)
+			and WireCodec.encode(bytes) == Cbor.encode(bytes)
+			and WireCodec.encode(rows) == Cbor.encode(rows)
+			and round_trips(texts)
+			and round_trips(rows)
+	},
+)
+
+## `Bytes` is one item however long it is, between other items.
+expect [1.U64, 255, 256, 257, 70_000].all(
+	|count| {
+		value = [("before", Wire.Bytes.from_list(List.repeat(9, count))), ("after", Wire.Bytes.from_list([1]))]
+		round_trips(value) and WireCodec.encode(value) == Cbor.encode([("before", List.repeat(9.U8, count)), ("after", [1])])
+	},
+)
+
+## A key can be more than one CBOR item: a decimal is a tag and a list, and a
+## large number a tag and a byte string. They sort as roc-cbor sorts them.
+expect {
+	counts = [3.U64, 300, 1, 40, 2]
+	decimals = Dict.from_list(counts.map(|n| (n.to_dec() + 0.25, text_of(n))))
+	large = Dict.from_list(counts.map(|n| (U128.highest - n.to_u128(), { name: text_of(n), n })))
+	Ok(key_of(decimals)) == Cbor.encode_with(decimals, { key_order: Sorted }) and Ok(key_of(large)) == Cbor.encode_with(large, { key_order: Sorted })
+}
+
+## A record without its optional fields has a shorter head, also when its
+## head is in a piece before the one that its end is in.
+expect {
+	named : U64 -> Profile
+	named = |count| if (count % 3 == 0) { name: text_of(count) } else { name: text_of(count), age: 3 }
+	nested : List({ people : List(Profile), lead : Profile })
+	nested = (0.U64).until(9).map(|i| { people: [named(i), named(300 * i), named(3 * i)], lead: named(200 * i) }).collect()
+	round_trips(nested) and WireCodec.encode(nested) == Cbor.encode(nested)
 }
 
 ## Every strict prefix of a payload is refused, for every shape at once.
@@ -396,8 +461,8 @@ expect {
 	flag.is_err() and padded.is_err() and overflow.is_err()
 }
 
-## A record count above the type's field count, a named field out of order,
-## a named field the type lacks, and a missing required field are refused.
+## A record count above the type's field count, a named field the type lacks,
+## and a missing required field are refused. Named fields come in any order.
 expect {
 	wide : Try({ a : U8, b : U8 }, WireCodec.Error)
 	wide = WireCodec.decode([0xa3, 0x61, 97, 1, 0x61, 98, 2, 0x61, 99, 3])
@@ -407,16 +472,16 @@ expect {
 	unknown = WireCodec.decode([0xa1, 0x63, 122, 122, 122, 9])
 	missing : Try(Profile, WireCodec.Error)
 	missing = WireCodec.decode([0xa1, 0x63, 97, 103, 101, 9])
-	wide.is_err() and unordered.is_err() and unknown.is_err() and missing == Err(MissingRequiredField("name"))
+	wide.is_err() and unordered == Ok({ name: "n", age: 9 }) and unknown.is_err() and missing == Err(MissingRequiredField("name"))
 }
 
-## Dictionary keys out of order, or repeated, are refused.
+## Dictionary keys come in any order, and a repeated one is refused.
 expect {
 	unordered : Try(Dict(Str, U8), WireCodec.Error)
 	unordered = WireCodec.decode([0xa2, 0x61, 98, 2, 0x61, 97, 1])
 	repeated : Try(Dict(Str, U8), WireCodec.Error)
 	repeated = WireCodec.decode([0xa2, 0x61, 97, 1, 0x61, 97, 2])
-	unordered.is_err() and repeated.is_err()
+	unordered == Ok(Dict.from_list([("b", 2), ("a", 1)])) and repeated.is_err()
 }
 
 ## Nesting is counted in containers of the app's own data, at most 128 on

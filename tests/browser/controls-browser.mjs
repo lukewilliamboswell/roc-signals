@@ -218,7 +218,7 @@ for (const [button, where] of [
   const { page, ctx } = await open();
   await page.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Duplicate references").click());
   const got = await page.evaluate(() => window.__rt.poisoned);
-  check("duplicate reference names fail with both construction sites", [got?.class, got?.message], ["contract", 'contract: duplicate reference "duplicate" at sites /0/0/1/0 and /0/0/1/1']);
+  check("duplicate reference names fail with both construction sites", [got?.class, got?.message], ["contract", 'contract: duplicate reference "duplicate" at sites /0/0/0/1/0 and /0/0/0/1/1']);
   await ctx.close();
 }
 {

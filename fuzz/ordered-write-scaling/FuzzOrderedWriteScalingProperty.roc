@@ -20,13 +20,15 @@ import engine.PosSeq
 ## `insert_at` of new keys at the front, before the middle row and at the
 ## end; `move` of rows near the middle two places on (inside one chunk)
 ## and from the middle to the front (across chunks); and `remove` of rows
-## at the middle. Every write lands in the same chunk at every size: T is
-## a multiple of 768, twice the 384 keys a chunk holds when built whole,
-## so the middle row starts a chunk. 32 writes stay inside one chunk's
-## spare room (no split) and below the log's bound (64 steps).
+## at the middle. `apply` takes the same number in one list: inserts, new
+## rows for held keys, and moves with removes. Every write lands in the
+## same chunk at every size: T is a multiple of 768, twice the 384 keys a
+## chunk holds when built whole, so the middle row starts a chunk. 32
+## writes stay inside one chunk's spare room (no split) and below the
+## log's bound (64 steps).
 ##
-## The property runs the writes at T and 4T (1,536 and 6,144 rows): the
-## rows left must be the ones the writes describe, the table's invariants
+## The property runs the writes at T and 4T (1,536 and 6,144 rows), and a
+## list for `apply` at 16T too: the rows left must be the ones the writes describe, the table's invariants
 ## must hold (`OrderedTableCore.check`), the writes must leave no more
 ## live than they found beyond what they did at T, and they must request
 ## at most a fixed 64 more bytes, since a write copies nothing of the
@@ -43,7 +45,7 @@ import engine.PosSeq
 ## table or of the order exceeds. Where a compiler copies the rows on a
 ## keyed write (design.md's compiler limitations),
 ## `Scaling.known_defects` names the build.
-Op : [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, Remove]
+Op : [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, Remove, ApplyInserts, ApplyHeld, ApplyMovesAndRemoves]
 
 Input : { op : Op, rows : U64 }
 
@@ -71,18 +73,26 @@ table = |n| {
 written : Op, U64, OrderedTable(U64, U64) -> OrderedTable(U64, U64)
 written = |op, n, start| {
 	middle = n // 2
-	var $t = start
-	for i in 0.U64..<writes {
-		$t = match op {
-			InsertFront => $t.insert_at(fresh + i, i, First)
-			InsertMiddle => $t.insert_at(fresh + i, i, Before(middle))
-			InsertEnd => $t.insert_at(fresh + i, i, Last)
-			MoveNear => $t.move(middle + 4 * i, After(middle + 4 * i + 2))
-			MoveFar => $t.move(middle + i, First)
-			Remove => $t.remove(middle + i)
+	match op {
+		ApplyInserts => start.apply(upto(writes).map(|i| Put(fresh + i, i, Before(middle))))
+		ApplyHeld => start.apply(upto(writes).map(|i| Put(middle + i, i, Last)))
+		ApplyMovesAndRemoves => start.apply(upto(writes // 2).map(|i| [Move(middle + 4 * i, After(middle + 4 * i + 2)), Remove(middle + 4 * i + 1)]).join())
+		_ => {
+			var $t = start
+			for i in 0.U64..<writes {
+				$t = match op {
+					InsertFront => $t.insert_at(fresh + i, i, First)
+					InsertMiddle => $t.insert_at(fresh + i, i, Before(middle))
+					InsertEnd => $t.insert_at(fresh + i, i, Last)
+					MoveNear => $t.move(middle + 4 * i, After(middle + 4 * i + 2))
+					MoveFar => $t.move(middle + i, First)
+					Remove => $t.remove(middle + i)
+					_ => crash "ordered-write-scaling: a list for `apply` is one write"
+				}
+			}
+			$t
 		}
 	}
-	$t
 }
 
 ## What the writes leave, in a model of the order: the length, and the
@@ -94,16 +104,18 @@ expected = |op, n| {
 	rows = upto(n)
 	order = match op {
 		InsertFront => upto(writes).map(|i| fresh + writes - 1 - i).concat(rows)
-		InsertMiddle => rows.take_first(middle).concat(new_keys).concat(rows.drop_first(middle))
-		InsertEnd => rows
+		InsertMiddle | ApplyInserts => rows.take_first(middle).concat(new_keys).concat(rows.drop_first(middle))
+		InsertEnd | ApplyHeld => rows
 		MoveNear => rows.take_first(middle).concat(upto(writes).map(|i| [middle + 4 * i + 1, middle + 4 * i + 2, middle + 4 * i, middle + 4 * i + 3]).join()).concat(rows.drop_first(middle + 4 * writes))
 		MoveFar => upto(writes).map(|i| middle + writes - 1 - i).concat(rows.take_first(middle)).concat(rows.drop_first(middle + writes))
 		Remove => rows.take_first(middle).concat(rows.drop_first(middle + writes))
+		ApplyMovesAndRemoves => rows.take_first(middle).concat(upto(writes // 2).map(|i| [middle + 4 * i + 2, middle + 4 * i, middle + 4 * i + 3]).join()).concat(rows.drop_first(middle + 2 * writes))
 	}
 	len = match op {
-		InsertFront | InsertMiddle | InsertEnd => n + 1 + writes
-		MoveNear | MoveFar => n + 1
+		InsertFront | InsertMiddle | InsertEnd | ApplyInserts => n + 1 + writes
+		MoveNear | MoveFar | ApplyHeld => n + 1
 		Remove => n + 1 - writes
+		ApplyMovesAndRemoves => n + 1 - writes // 2
 	}
 	at = match op {
 		MoveFar => middle
@@ -153,6 +165,9 @@ name_of = |op| match op {
 	MoveNear => "move-near"
 	MoveFar => "move-far"
 	Remove => "remove"
+	ApplyInserts => "apply-inserts"
+	ApplyHeld => "apply-held"
+	ApplyMovesAndRemoves => "apply-moves-and-removes"
 }
 
 ## A failure crashes with a message that starts with the gate's name and
@@ -162,19 +177,25 @@ name_of = |op| match op {
 test! : Input => Fuzz.Outcome
 test! = |{ op, rows: n }| {
 	name = "ordered-write-scaling ${name_of(op)}"
-	small = measured!(op, n, name)
-	large = measured!(op, 4 * n, name)
-	if retained(large) > retained(small) + 64 {
-		crash "${name}: retained ${retained(large).to_str()} bytes after the writes at ${(4 * n).to_str()} rows against ${retained(small).to_str()} at ${n.to_str()}"
+	larger = match op {
+		ApplyInserts | ApplyHeld | ApplyMovesAndRemoves => [4 * n, 16 * n]
+		_ => [4 * n]
 	}
-	if large.requested_bytes > small.requested_bytes + 64 {
-		crash "${name}: bytes grew: the writes at ${(4 * n).to_str()} rows requested ${large.requested_bytes.to_str()} bytes against ${small.requested_bytes.to_str()} at ${n.to_str()}, beyond Flat(64)"
+	small = measured!(op, n, name)
+	for size in larger {
+		large = measured!(op, size, name)
+		if retained(large) > retained(small) + 64 {
+			crash "${name}: retained ${retained(large).to_str()} bytes after the writes at ${size.to_str()} rows against ${retained(small).to_str()} at ${n.to_str()}"
+		}
+		if large.requested_bytes > small.requested_bytes + 64 {
+			crash "${name}: bytes grew: the writes at ${size.to_str()} rows requested ${large.requested_bytes.to_str()} bytes against ${small.requested_bytes.to_str()} at ${n.to_str()}, beyond Flat(64)"
+		}
 	}
 	Fuzz.keep
 }
 
 ops : List(Op)
-ops = [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, Remove]
+ops = [InsertFront, InsertMiddle, InsertEnd, MoveNear, MoveFar, Remove, ApplyInserts, ApplyHeld, ApplyMovesAndRemoves]
 
 ## The sizes the workloads sweep: multiples of 768, a factor of 64,
 ## reaching 98,304 rows (the compiler limitations' 80,000 and beyond).
@@ -187,13 +208,16 @@ fuzz_target = Fuzz.target_with!({
 	generator: {
 		op: Fuzz.map(
 			Fuzz.u8,
-			|byte| match byte % 6 {
+			|byte| match byte % 9 {
 				0 => InsertFront
 				1 => InsertMiddle
 				2 => InsertEnd
 				3 => MoveNear
 				4 => MoveFar
-				_ => Remove
+				5 => Remove
+				6 => ApplyInserts
+				7 => ApplyHeld
+				_ => ApplyMovesAndRemoves
 			},
 		),
 		rows: Fuzz.map(Fuzz.u64_in(1, 8), |k| 768 * k),

@@ -1,8 +1,8 @@
 #!/usr/bin/env roc-stable
 app [main!] {
-	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
+	cli: platform "https://github.com/roc-lang/basic-cli/releases/download/0.29.0/9WyaGWRAjfxQYBS6Q1BkXR3F1mauDvLUzQDaQmLVAWWC.tar.zst",
 	http: "https://github.com/roc-lang/http/releases/download/1.0.0/6ZUwqYhCS8PU9Mo6MF7oV82ET2o7KYb57CLKDq4cq4sS.tar.zst",
-	parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/6.0.0-rc.5/822J9njyNR1vgyX1KG4ck496dBx3AnLfvn2zHXn15Ksw.tar.zst",
+	parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/8.0.0/QPjv6NUUjYwRwr35Xfj1pjfTLRMre7ZnWq2zyQpxs7M.tar.zst",
 	roc: "0.1.0",
 }
 
@@ -123,6 +123,8 @@ main! = |raw_args| {
 	$run = stage!(plan, $run, "platform JavaScript sizes", || Sizes.check_runtime!({ root: o.root, node: o.node }))?
 	$run = stage!(plan, $run, "platform packages", || platform_packages!(o.root))?
 	$run = stage!(plan, $run, "crash prefixes", || Checks.crash_prefixes!(o))?
+	$run = stage!(plan, $run, "hidden names", || Checks.hidden_names!(o.root))?
+	$run = stage!(plan, $run, "shared writes", || Checks.shared_writes!(o.root))?
 	$run = stage!(
 		plan,
 		$run,
@@ -390,7 +392,7 @@ file_names! = || {
 	for dir in source_dirs {
 		$files = $files.concat(SpecSuite.files_under!(dir, "")?)
 	}
-	Ok(case_collisions($files))
+	Ok(case_collisions($files).concat(Release.list_problems!({})?))
 }
 
 ## One problem for each pair of paths that are equal once letter case is
@@ -424,7 +426,7 @@ expect case_collisions(["a/B.roc", "a/c.roc", "A2/b.roc", "a/c.roc"]) == []
 ## Every script under `scripts/` names the tooling compiler Blueprint.roc pins,
 ## except the one root the package compiler builds, and nothing else pins a
 ## compiler: no `.roc-version`, and no `roc` header field in any Roc file
-## outside `scripts/` (roc-automation's model; the package compiler floats).
+## outside `scripts/`: an app and the platform build with the `roc` on PATH.
 script_pins! : () => Try(List(Str), _)
 script_pins! = || {
 	tag = match stable_release(Path.read_utf8!(Path.utf8("Blueprint.roc"))?) {
@@ -475,8 +477,8 @@ expect {
 }
 
 ## The scripts `roc-stable` runs pin its release. The root `roc` builds
-## (`Targets.unicode_symbols_root`) names no compiler, as an app does: `roc`
-## floats, and a header pin that differs from it is a warning that fails
+## (`Targets.unicode_symbols_root`) names no compiler, as an app does: a
+## contributor's `roc` can be another one, and a header pin that differs from it is a warning that fails
 ## the build.
 script_pin_problems : Str, List({ path : Str, text : Str }) -> List(Str)
 script_pin_problems = |tag, scripts|

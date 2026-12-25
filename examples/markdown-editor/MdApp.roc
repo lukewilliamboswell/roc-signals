@@ -61,8 +61,29 @@ MdApp := [].{
 	## The program `main.roc` binds for the browser module and the native spec
 	## runner.
 	program : Engine.Program
-	program = Engine.program_startup_store({ storage_keys: ["md.document"], session_keys: ["md.draft"] }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store, |_| MdApp.view({}))
+	program = Engine.program_startup_store({ storage_keys: ["md.document"], session_keys: ["md.draft"] }, Engine.entries({ fallback: Some("/") }, [{ path: "/", route: 0.U8 }]), |_| AppStore.store.sending(senders({})), |_| MdApp.view({}))
 }
+
+## What sends the store's outboxes. A sender reads the source when it sends, so no
+## post holds a text.
+senders : {} -> List(Engine.StoreSender(_))
+senders = |{}| [
+	AppStore.cells.drafts.sent_by(Engine.on_post_by(AppStore.cells.source.signal(), |text, _| [Engine.command(Engine.storage_set(Session, { key: "md.draft", value: text }))], Engine.ignore({}))),
+	AppStore.cells.saves.sent_by(Engine.on_post_by(AppStore.cells.source.signal(), |text, _| [Engine.command(Engine.storage_set(Local, { key: "md.document", value: text }))], Engine.ignore({}))),
+	AppStore.cells.apply_source.sent_by(Engine.on_post(|_| [Engine.command(ApplyValue("md.source"))], Engine.ignore({}))),
+	AppStore.cells.copies.sent_by(
+		Engine.on_post_by(
+			AppStore.cells.source.signal(),
+			|text, format| [
+				match format {
+					Markdown => Clipboard.text(text)
+					Html => Clipboard.html({ text, html: Markdown.to_html(text) })
+				},
+			],
+			Engine.react(|_, result| AppStore.copy_answered(result)),
+		),
+	),
+]
 
 ## A captioned row of buttons.
 button_group : Str, List(Elem(ctx)) -> Elem(ctx)
@@ -134,20 +155,6 @@ persistence_sites : {} -> List(Elem(ctx))
 	where [ctx.store : () -> Engine.Reach(ctx, _)]
 persistence_sites = |_| [
 	Engine.guard_leave(dirty({})),
-	Engine.on_post_by(AppStore.cells.drafts.signal(), AppStore.cells.source.signal(), |text, _| [Engine.command(Engine.storage_set(Session, { key: "md.draft", value: text }))], Engine.ignore({})),
-	Engine.on_post_by(AppStore.cells.saves.signal(), AppStore.cells.source.signal(), |text, _| [Engine.command(Engine.storage_set(Local, { key: "md.document", value: text }))], Engine.ignore({})),
-	Engine.on_post(AppStore.cells.apply_source.signal(), |_| [Engine.command(ApplyValue("md.source"))], Engine.ignore({})),
-	Engine.on_post_by(
-		AppStore.cells.copies.signal(),
-		AppStore.cells.source.signal(),
-		|text, format| [
-			match format {
-				Markdown => Clipboard.text(text)
-				Html => Clipboard.html({ text, html: Markdown.to_html(text) })
-			},
-		],
-		Engine.react(|_, result| AppStore.copy_answered(result)),
-	),
 	Engine.watch(
 		Engine.const({}),
 		|_| [Engine.storage_changes("md.document")],

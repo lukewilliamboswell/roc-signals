@@ -11,6 +11,38 @@ TableCore := [].{
 	## differs from the table's current stamp belongs to a row that has left.
 	Stamp : { epoch : U64, serial : U64 }
 
+	## What a table cell notes of its table before a write: see `mark`.
+	Mark : { id : U64, start : U64, version : U64, epoch : U64, watched : Bool }
+
+	## The serial of each row that a table's selection could hold and that was
+	## taken out since: a row that was there when the selection last followed
+	## the table, or when the table took another's place.
+	Left(k) : Dict(k, U64)
+
+	## The keys whose rows changed since the selection last followed the
+	## table, those that were taken out included, because a key can come back
+	## with another row. A key can be named twice, or its row be gone.
+	Edited(k) : [Rows(List(k)), Every]
+
+	## What happened to a table whose rows can be selected since the selection
+	## last followed it, oldest first. The table keeps this record for the
+	## selection, because its changes can't serve: `update_all` drops them, and
+	## an ordered table does after many moves. `Since` starts the rows of one
+	## table and gives the serial from which its rows came later than the
+	## selection, `Went` is a row that was taken out, `Wrote` a row whose value
+	## changed and `WroteAll` a change of every value, and `Replaced` is the
+	## table that another one took the place of. The record starts again each
+	## time the selection has followed, so each of several answers in one turn
+	## costs what it wrote, and not what the turn wrote before it.
+	##
+	## `Unselected` stands alone: no row is selected, so nothing has to follow
+	## the table and no write adds to the record.
+	##
+	## The record of any other table is empty and stays so. It is one list, so
+	## it adds little to the copies that a build which is not specialized makes
+	## of every table value.
+	Step(k, v) : [Unselected, Since(U64), Went(k, U64), Wrote(k), WroteAll, Replaced({ rows : Dict(k, { row : v, serial : U64 }), epoch : U64 })]
+
 	## Unordered rows (each with its entry serial) and one earlier entry per
 	## distinct key of the last writing turn. The private phase rearms clearing
 	## without changing an observation; `epoch` advances on whole replacement.
@@ -25,6 +57,7 @@ TableCore := [].{
 		next_serial : U64,
 		start_serial : U64,
 		epoch : U64,
+		gone : List(Step(k, v)),
 	}.{
 
 		## Build an unassigned, ready table with no recorded writes from keyed
@@ -45,12 +78,12 @@ TableCore := [].{
 				}
 				$serial = $serial + 1
 			}
-			Ok({ rows: $rows, record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: $serial, start_serial: $serial, epoch: 0 })
+			Ok({ rows: $rows, record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: $serial, start_serial: $serial, epoch: 0, gone: [] })
 		}
 
 		## An unassigned, ready table with no rows and no recorded writes.
 		empty : {} -> Table(k, v)
-		empty = |_| { rows: Dict.empty(), record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: 0, start_serial: 0, epoch: 0 }
+		empty = |_| { rows: Dict.empty(), record: Dict.empty(), whole: Keyed, version: 0, start: 0, id: 0, phase: Ready, next_serial: 0, start_serial: 0, epoch: 0, gone: [] }
 
 		## Read the dictionary count without walking rows or the change record.
 		len : Table(k, v) -> U64
@@ -76,69 +109,34 @@ TableCore := [].{
 		## `update` of a missing key does.
 		insert : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		insert = |table, key, row| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(_) => Keep
-				Err(_) => Write(Absent, Fresh(row))
-			},
-		)
+		insert = |table, key, row| keyed_write(table, key, Insert(row), same_row)
 
 		## Capture the current row or absence for the shared write path, which
 		## keeps the first earlier row even when this key is written again. An
 		## existing key keeps its entry serial; an absent key gets a fresh one.
 		put : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		put = |table, key, row| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Set({ row, serial: old.serial }))
-				Err(_) => Write(Absent, Fresh(row))
-			},
-		)
+		put = |table, key, row| keyed_write(table, key, Put(row), same_row)
 
 		## Record and replace an existing row, keeping its entry serial. A
 		## missing key is inert because an earlier operation in the same event
 		## may have removed it.
 		replace : Table(k, v), k, v -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		replace = |table, key, row| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Set({ row, serial: old.serial }))
-				Err(_) => Keep
-			},
-		)
+		replace = |table, key, row| keyed_write(table, key, Replace(row), same_row)
 
 		## Apply the modifier to the current row while preserving its entry
 		## serial and the first earlier row for this turn. A missing key invokes
 		## no modifier.
 		update : Table(k, v), k, (v -> v) -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		update = |table, key, change| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Set({ row: change(old.row), serial: old.serial }))
-				Err(_) => Keep
-			},
-		)
+		update = |table, key, change| keyed_write(table, key, Update, change)
 
 		## Record an existing row before deletion, retaining it in the change
 		## record until the next recording phase or holder disposal.
 		remove : Table(k, v), k -> Table(k, v)
 			where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-		remove = |table, key| keyed_write(
-			table,
-			key,
-			|held| match held {
-				Ok(old) => Write(Was(old), Remove)
-				Err(_) => Keep
-			},
-		)
+		remove = |table, key| keyed_write(table, key, Remove, same_row)
 
 		## Map every row, keeping each key's entry serial, and replace keyed
 		## history with a whole rewrite. Preserve cell identity, phase and epoch
@@ -146,15 +144,36 @@ TableCore := [].{
 		## the preceding change record.
 		update_all : Table(k, v), (k, v -> v) -> Table(k, v)
 		update_all = |table, change| {
-			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } = table
+			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } = table
 			next_whole = if (whole == Replaced) Replaced else UpdatedAll
-			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: next_whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
+			{ rows: rows.map(|key, { row, serial }| { row: change(key, row), serial }), record: if (record.is_empty()) record else Dict.empty(), whole: next_whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone: if (records(gone)) gone.append(WroteAll) else gone }
+		}
+
+		## Put the rows of `next` in place of all the table's rows. The keys of
+		## `next` are its own, so what depends on a key's lifetime starts again,
+		## except the selection of a table whose rows can be selected: it keeps
+		## the keys that both tables have. Costs no copy of either table.
+		replace_all : Table(k, v), Table(k, v) -> Table(k, v)
+		replace_all = |table, next| match table {
+			{ rows: old, version: now, start, id, phase, epoch, gone, .. } => {
+				{ rows, next_serial, .. } = next
+				replaced = if (records(gone)) gone.append(Replaced({ rows: old, epoch })).append(Since(next_serial)) else gone
+				{ rows, record: Dict.empty(), whole: Replaced, version: now + 1, start, id, phase, next_serial, start_serial: next_serial, epoch: epoch + 1, gone: replaced }
+			}
 		}
 
 		## Walk the dictionary once in unspecified order, threading the
-		## accumulator without constructing an intermediate row list.
+		## accumulator without constructing an intermediate row list. The record
+		## counts as a holder of the rows, so a walk that starts from `table`
+		## itself writes a copy, once.
+		## TODO compiler: fold `table.rows` when a call counts each of its
+		## arguments (`design.md`, compiler limitations: "a call that gets one
+		## value twice").
 		fold : Table(k, v), state, (state, k, v -> state) -> state
-		fold = |table, init, step| table.rows.fold(init, |acc, key, { row, .. }| step(acc, key, row))
+		fold = |table, init, step| {
+			held = { rows: table.rows }
+			held.rows.fold(init, |acc, key, { row, .. }| step(acc, key, row))
+		}
 
 		## Allocate one list entry per dictionary row. Its unspecified order
 		## is unsuitable as table-view identity or ordering.
@@ -289,6 +308,26 @@ TableCore := [].{
 		UpdatedAll | Replaced => Rewritten
 	}
 
+	## For the engine: the keys whose rows the last writing turn wrote, added
+	## or removed. This and `entry_before` hand out no part of the table, so a
+	## reader that goes on to use the table does not make it copy its rows in
+	## a build that is not specialized.
+	written_keys : Table(k, v) -> [Keys(List(k)), Rewritten]
+	written_keys = |table| match table.whole {
+		Keyed => Keys(table.record.keys())
+		UpdatedAll | Replaced => Rewritten
+	}
+
+	## For the engine: the row and serial of a key when the last writing turn
+	## began. Only while the table still names what that turn wrote.
+	entry_before : Table(k, v), k -> Try(Entry(v), [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	entry_before = |table, key| match table.record.get(key) {
+		Ok(Was(entry)) => Ok(entry)
+		Ok(Absent) => Err(Missing)
+		Err(_) => TableCore.entry_get(table, key)
+	}
+
 	## For the engine: how many writes the table has taken.
 	version : Table(k, v) -> U64
 	version = |table| table.version
@@ -306,8 +345,9 @@ TableCore := [].{
 	## size of the table.
 	clear_changes : Table(k, v) -> Table(k, v)
 	clear_changes = |table| {
-		{ rows, record, version: now, id, next_serial, epoch, .. } = table
-		{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: Keyed, version: now, start: now, id, phase: Ready, next_serial, start_serial: next_serial, epoch }
+		{ rows, record, version: now, id, next_serial, epoch, gone: held, .. } = table
+		gone = emptied(held, next_serial)
+		{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: Keyed, version: now, start: now, id, phase: Ready, next_serial, start_serial: next_serial, epoch, gone }
 	}
 
 	## Start recording a turn once, before its first modifier. Retained
@@ -322,6 +362,60 @@ TableCore := [].{
 	finish_changes : Table(k, v) -> Table(k, v)
 	finish_changes = |table| { ..table, phase: Ready }
 
+	## For the engine: the same table, from now on with a record of the rows
+	## that leave it, which its selection needs.
+	watch : Table(k, v) -> Table(k, v)
+	watch = |table| if (table.gone.is_empty()) { ..table, gone: [Since(table.next_serial)] } else table
+
+	## For the engine: whether the table keeps a record of rows that left.
+	is_watched : Table(k, v) -> Bool
+	is_watched = |table| !table.gone.is_empty()
+
+	## For the engine: the tables that a turn went through, for the selection.
+	## `past` are those it replaced, oldest first, and `left` the rows that
+	## left the table as it is now. `edited` names the rows that
+	## changed since: every one, if the table was replaced.
+	went_through : Table(k, v) -> { past : List({ table : Table(k, v), left : Left(k) }), left : Left(k), edited : Edited(k) }
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+	went_through = |table| {
+		id = table.id
+		var $past = []
+		var $left = Dict.empty()
+		var $floor = 0.U64
+		var $keys = []
+		var $every = False
+		for step in table.gone {
+			match step {
+				Unselected => {}
+				Since(floor) => {
+					$floor = floor
+				}
+				Went(key, serial) => {
+					if serial < $floor {
+						$left = $left.insert(key, serial)
+						# The key may be back, with a row that can't be selected.
+						$keys = $keys.append(key)
+					}
+				}
+				Wrote(key) => {
+					$keys = $keys.append(key)
+				}
+				WroteAll => {
+					$every = True
+				}
+				Replaced({ rows, epoch }) => {
+					$every = True
+					$past = $past.append({
+						table: { rows, record: Dict.empty(), whole: UpdatedAll, version: 0, start: 0, id, phase: Writing, next_serial: $floor, start_serial: $floor, epoch, gone: [] },
+						left: $left,
+					})
+					$left = Dict.empty()
+				}
+			}
+		}
+		{ past: $past, left: $left, edited: if ($every) Every else Rows($keys) }
+	}
+
 	## The settled invariant checks that the root closed the writing turn.
 	is_ready : Table(k, v) -> Bool
 	is_ready = |table| table.phase == Ready
@@ -329,8 +423,8 @@ TableCore := [].{
 	## For the engine: the table as cell `id` of its store holds it.
 	with_id : Table(k, v), U64 -> Table(k, v)
 	with_id = |table, id| {
-		{ rows, record, whole, version: now, start, phase, next_serial, start_serial, epoch, .. } = table
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
+		{ rows, record, whole, version: now, start, phase, next_serial, start_serial, epoch, gone, .. } = table
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone }
 	}
 
 	## For the engine: what a table cell notes of the table its modifier
@@ -338,8 +432,27 @@ TableCore := [].{
 	## what the write leaves (`kept`). Within a turn the count can go down:
 	## a write that leaves another table stores the count after the mark,
 	## not the other table's own.
-	mark : Table(k, v) -> { id : U64, start : U64, version : U64, epoch : U64 }
-	mark = |table| { id: table.id, start: table.start, version: table.version, epoch: table.epoch }
+	mark : Table(k, v) -> TableCore.Mark
+	mark = |table| { id: table.id, start: table.start, version: table.version, epoch: table.epoch, watched: TableCore.is_watched(table) }
+
+	## For the engine: the serial below which every row lies that the table
+	## held when its writing turn began, or when it was stored as a rewrite.
+	## For a table whose rows can be selected it is the serial below which
+	## the selection can hold a row. Linear in the record of rows that left.
+	serials_start : Table(k, v) -> U64
+	serials_start = |table| table.gone.fold(
+		table.start_serial,
+		|start, step| match step {
+			Since(floor) => floor
+			_ => start
+		},
+	)
+
+	## For the engine: whether the turn's changes start where the record of
+	## rows that left does. They don't once a selection has followed the table
+	## within the turn, as it does after each of several answers in one turn.
+	changes_match_left : Table(k, v) -> Bool
+	changes_match_left = |table| TableCore.serials_start(table) == table.start_serial
 
 	## For the engine: what a table cell stores after a write of it. Only the
 	## table the modifier received, changed by the operations above, keeps
@@ -364,27 +477,44 @@ TableCore := [].{
 	## changes' start holds the rows its writing turn began with, since every
 	## write adds one to the count and a whole rewrite stores the count after
 	## the mark.
-	kept : Table(k, v), { id : U64, start : U64, version : U64, epoch : U64 } -> Table(k, v)
+	kept : Table(k, v), TableCore.Mark -> Table(k, v)
 	kept = |table, before| TableCore.judge(table, before).table
+
+	## For the engine: the table once its selection has followed it: nothing
+	## left it since, and it replaced nothing. `selected` says whether the
+	## selection holds a row.
+	followed : Table(k, v), Bool -> Table(k, v)
+	followed = |table, selected| match table {
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => {
+			next = if (selected) (if (records(gone)) emptied(gone, next_serial) else [Since(next_serial)]) else [Unselected]
+			{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone: next }
+		}
+	}
+
+	## For the engine: whether the table records what its selection has to
+	## follow. It doesn't while no row is selected.
+	is_recorded : Table(k, v) -> Bool
+	is_recorded = |table| records(table.gone)
 
 	## For the engine: `kept`, and whether it kept the changes (`Own`) or
 	## stored the table as a whole rewrite (`Rewritten`). An ordered table
 	## keeps its order's changes beside the rows' and drops them with these.
-	judge : Table(k, v), { id : U64, start : U64, version : U64, epoch : U64 } -> { table : Table(k, v), how : [Own, Rewritten] }
-	judge = |table, before|
-		if table.id == before.id and table.start == before.start and table.phase == Writing {
-			{ table: { ..table, phase: Writing }, how: Own }
-		} else {
+	judge : Table(k, v), TableCore.Mark -> { table : Table(k, v), how : [Own, Rewritten] }
+	judge = |table, before| match judged(TableCore.mark(table), table.phase, before) {
+		Own => { table: { ..table, phase: Writing }, how: Own }
+		Rewritten => {
 			{ rows, next_serial, .. } = table
-			{ table: { rows, record: Dict.empty(), whole: Replaced, version: before.version + 1, start: before.start, id: before.id, phase: Writing, next_serial, start_serial: next_serial, epoch: before.epoch + 1 }, how: Rewritten }
+			{ table: { rows, record: Dict.empty(), whole: Replaced, version: before.version + 1, start: before.start, id: before.id, phase: Writing, next_serial, start_serial: next_serial, epoch: before.epoch + 1, gone: [] }, how: Rewritten }
 		}
+		Refused(why) => crash why
+	}
 
 	## For the engine: one more version, recording no row. An ordered table
 	## counts a move this way: the move changes no row, so the rows' changes
 	## do not name it, and the order's changes do.
 	touch : Table(k, v) -> Table(k, v)
 	touch = |table| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => { rows, record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => { rows, record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone }
 	}
 
 	## For the engine: `remove`, also answering the row it removed, which an
@@ -392,14 +522,10 @@ TableCore := [].{
 	pop : Table(k, v), k -> { table : Table(k, v), row : Try(v, [Missing]) }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 	pop = |table, key| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => match rows.get(key) {
-			Err(_) => { table: { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }, row: Err(Missing) }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => match rows.get(key) {
+			Err(_) => { table: { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone }, row: Err(Missing) }
 			Ok(entry) => {
-				next_record = match whole {
-					UpdatedAll | Replaced => record
-					Keyed => if (record.contains(key)) record else record.insert(key, Was(entry))
-				}
-				{ table: { rows: drop_key(rows, key), record: next_record, whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch }, row: Ok(entry.row) }
+				{ table: { rows: drop_key(rows, key), record: remember(record, whole, key, Was(entry)), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone: leaves(gone, key, Was(entry)) }, row: Ok(entry.row) }
 			}
 		}
 	}
@@ -409,57 +535,133 @@ TableCore := [].{
 	## table collapses a turn whose order changes outgrow their bound.
 	forget : Table(k, v) -> Table(k, v)
 	forget = |table| match table {
-		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } =>
-			{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: if (whole == Replaced) Replaced else UpdatedAll, version: now, start, id, phase, next_serial, start_serial, epoch }
+		{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } =>
+			{ rows, record: if (record.is_empty()) record else Dict.empty(), whole: if (whole == Replaced) Replaced else UpdatedAll, version: now, start, id, phase, next_serial, start_serial, epoch, gone }
 	}
 }
 
-## Look `key` up and let `decide` choose the write: `Keep` leaves the table
-## as it was, `Write(before, after)` remembers `before` as the key's state
-## when the turn began (its first write wins) and applies `after`:
-## `Set(entry)` stores the entry keeping its serial, `Fresh(row)` inserts
-## the row with a new monotonic entry serial, `Remove` deletes the key.
+## Every keyed write of a table: find the entry, let `write` say what the key
+## holds next, and record what it held when the turn began. A held key keeps
+## its entry serial and an absent one gets a new one. A write that does not
+## apply leaves the table as it was. Only `Update` calls `change`.
 ##
-## The table is taken apart by `match` before anything reads it, and the
-## lookup and the write use its parts. Under Boxy (`--specialize=no`), a
-## generic function outside the root module that read a field of the table
-## (`table.rows.get(key)`) and then passed the table on to be written lost
-## its unique hold on the rows, so each keyed write from an app copied every
-## row and a fold of writes was quadratic (roc-lang/roc#13624).
-## A destructuring statement left the dictionaries shared until the function
-## returned, so the parts come from `match` (destructure-sharing). The
-## changes take the key with `contains` and `insert`, not `Dict.update`,
-## which copied the changes it shared when they grew (dict-update-sharing).
-## A removal goes through `Dict.update` in a function of its own
-## (`drop_key`): `Dict.remove` copies the rows on every removal under Boxy
-## (roc-lang/roc#13087), and the same `Dict.update` written inline here
-## copied them under `--opt=speed`. A removal never grows the rows. All are
-## compiler behaviour (see design.md's compiler limitations); the meaning
-## is the same.
-keyed_write : Table(k, v), k, (Try(TableCore.Entry(v), [KeyNotFound]) -> [Keep, Write([Absent, Was(TableCore.Entry(v))], [Set(TableCore.Entry(v)), Fresh(v), Remove])]) -> Table(k, v)
+## Three compiler defects set its shape. Keep it until they are fixed (see
+## "Compiler Limitations" in design.md):
+##
+## TODO compiler(https://github.com/roc-lang/roc/issues/13624):
+## - The table is taken apart by `match`, and the lookup and the write use its
+##   parts. Reading a field first (`table.rows.get(key)`), or taking the table
+##   apart in a statement, keeps the rows shared, so each write copies every
+##   row and a fold of writes is quadratic (roc-lang/roc#13624).
+## - `remember` uses `contains` and `insert`, not `Dict.update`, which copies
+##   the changes when they grow.
+## - The write is a tag, with `change` beside it. A closure that decides, or a
+##   tag that holds `change`, is allocated on every write in a build that is
+##   not specialized.
+keyed_write : Table(k, v), k, [Insert(v), Put(v), Replace(v), Update, Remove], (v -> v) -> Table(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
-keyed_write = |table, key, decide| match table {
-	{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch } => match decide(rows.get(key)) {
-		Keep => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch }
-		Write(before, after) => {
-			next_record = match whole {
-				UpdatedAll | Replaced => record
-				Keyed => if (record.contains(key)) record else record.insert(key, before)
-			}
-			(next_rows, next_id) = match after {
-				Set(entry) => (rows.insert(key, entry), next_serial)
-				Fresh(row) => (rows.insert(key, { row, serial: next_serial }), next_serial + 1)
-				Remove => (drop_key(rows, key), next_serial)
-			}
-			{ rows: next_rows, record: next_record, whole, version: now + 1, start, id, phase, next_serial: next_id, start_serial, epoch }
+keyed_write = |table, key, write, change| match table {
+	{ rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone } => {
+		(before, after, next_id) = match rows.get(key) {
+			Ok(old) => (
+				Was(old),
+				match write {
+					Insert(_) => Keep
+					Put(row) | Replace(row) => Store({ row, serial: old.serial })
+					Update => Store({ row: change(old.row), serial: old.serial })
+					Remove => Drop
+				},
+				next_serial,
+			)
+			Err(_) => (
+				Absent,
+				match write {
+					Insert(row) | Put(row) => Store({ row, serial: next_serial })
+					Replace(_) | Update | Remove => Keep
+				},
+				next_serial + 1,
+			)
+		}
+		match after {
+			Keep => { rows, record, whole, version: now, start, id, phase, next_serial, start_serial, epoch, gone }
+			Store(entry) => { rows: rows.insert(key, entry), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial: next_id, start_serial, epoch, gone: edits(gone, key, before) }
+			Drop => { rows: drop_key(rows, key), record: remember(record, whole, key, before), whole, version: now + 1, start, id, phase, next_serial, start_serial, epoch, gone: leaves(gone, key, before) }
 		}
 	}
 }
 
-## Remove `key` from the rows, as `Dict.remove` would; see `keyed_write`
-## for why it is spelled through `Dict.update` (roc-lang/roc#13087) and kept
-## behind a self-recursive boundary so `--opt=speed` cannot inline it into
-## `keyed_write`, where inlining `Dict.update` after `rows.get` copied `rows`.
+## The record of rows that left, once `key` does.
+leaves : List(TableCore.Step(k, v)), k, [Absent, Was(TableCore.Entry(v))] -> List(TableCore.Step(k, v))
+leaves = |gone, key, before| if !records(gone) {
+	gone
+} else match before {
+	Was({ serial, .. }) => gone.append(Went(key, serial))
+	Absent => gone
+}
+
+## The record once the value of `key` changed. A row that is new since the
+## selection last followed isn't named: if its key was there before, `leaves`
+## named it, and otherwise nothing selected it yet.
+edits : List(TableCore.Step(k, v)), k, [Absent, Was(TableCore.Entry(v))] -> List(TableCore.Step(k, v))
+edits = |gone, key, before| if !records(gone) {
+	gone
+} else match before {
+	Was(_) => gone.append(Wrote(key))
+	Absent => gone
+}
+
+## Whether a write adds to the record.
+records : List(TableCore.Step(k, v)) -> Bool
+records = |gone| match gone {
+	[] | [Unselected] => False
+	_ => True
+}
+
+## The record with nothing in it, for a selection that can hold the rows with
+## serials below `floor`.
+emptied : List(TableCore.Step(k, v)), U64 -> List(TableCore.Step(k, v))
+emptied = |gone, floor| match gone {
+	[] | [Unselected] => gone
+	[Since(same)] if same == floor => gone
+	_ => [Since(floor)]
+}
+
+## What a write of the table `before` left: that table, or another one. The
+## selection of a table can't follow it to another, whose write has already
+## lost the old rows.
+judged : TableCore.Mark, [Ready, Writing], TableCore.Mark -> [Own, Rewritten, Refused(Str)]
+judged = |after, phase, before|
+	if after.id == before.id and after.start == before.start and phase == Writing {
+		Own
+	} else if before.watched {
+		Refused("contract: an update of ${named(before.id)} returned ${named(after.id)}. The rows of the first can be selected, so replace them with `set`, or with `replace_all` inside the update: the selection then keeps the keys that both have")
+	} else {
+		Rewritten
+	}
+
+## A table in a message, by the cell its identity names (`Core.live_ids`
+## apart for a mounted store).
+named : U64 -> Str
+named = |id| if (id == 0) "a table that no cell holds" else "the table of the store's cell ${(id % 0x1_0000_0000 - 1).to_str()}"
+
+## The `change` of a write that calls none.
+same_row : v -> v
+same_row = |row| row
+
+## The changes of a turn once `key`, which was `before`, is written. The
+## first write of a key wins, and a whole rewrite records no key.
+remember : Dict(k, [Absent, Was(TableCore.Entry(v))]), [Keyed, UpdatedAll, Replaced], k, [Absent, Was(TableCore.Entry(v))] -> Dict(k, [Absent, Was(TableCore.Entry(v))])
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+remember = |record, whole, key, before| match whole {
+	UpdatedAll | Replaced => record
+	Keyed => if (record.contains(key)) record else record.insert(key, before)
+}
+
+## Remove `key` from the rows, as `Dict.remove` would. It calls itself so
+## that it is not inlined into `remove`.
+## TODO compiler(https://github.com/roc-lang/roc/issues/13087): restore
+## `Dict.remove` once the upstream fix passes the scaling gates (see "Compiler
+## Limitations" in design.md).
 drop_key : Dict(k, v), k -> Dict(k, v)
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 drop_key = |rows, key| drop_key_once(rows, key, Bool.True)
@@ -642,4 +844,52 @@ expect {
 		stamp_replaced_then_all: Err(Missing),
 		epoch_bumped: True,
 	}
+}
+
+## A table whose rows can be selected refuses another in its place: a new
+## one, another cell's, and a copy kept from an earlier turn. The message
+## names the cells of a mounted store too, whose ids lie past the first range.
+expect {
+	new = Table.from_list([{ key: 1.U64, row: "a" }]) ?? Table.empty({})
+	cell = |id| TableCore.with_id(new, id)
+	watched = |id| TableCore.begin_changes(TableCore.watch(cell(id)))
+	verdict = |after, before| match judged(TableCore.mark(after), after.phase, TableCore.mark(before)) {
+		Own => "own"
+		Rewritten => "rewritten"
+		Refused(why) => why.split_on(". ").first() ?? why
+	}
+	mounted = 0x1_0000_0000.U64
+	refused = |table| "contract: an update of the table of the store's cell 2 returned ${table}"
+	[
+		verdict(watched(3).remove(1), watched(3)),
+		verdict(new, TableCore.begin_changes(cell(3))),
+		verdict(new, watched(3)),
+		verdict(watched(5), watched(mounted + 3)),
+		verdict(TableCore.finish_changes(watched(3)), watched(3)),
+	]
+		== ["own", "rewritten", refused("a table that no cell holds"), refused("the table of the store's cell 4"), refused("the table of the store's cell 2")]
+}
+
+## Once a selection has followed, the record holds only what came after.
+expect {
+	table = TableCore.begin_changes(TableCore.watch(Table.from_list([1.U64, 2, 3].map(|key| { key, row: "a" })) ?? Table.empty({})))
+	edited = |now| TableCore.went_through(now).edited
+	first = table.update(1, |_| "b").insert(4, "new").update_all(|_, row| row)
+	second = TableCore.followed(first, True).update(2, |_| "c").update(9, |_| "none")
+	[edited(table), edited(first), edited(second), edited(TableCore.followed(second, True)), edited(table.remove(1).insert(1, "heading"))] == [Rows([]), Every, Rows([2]), Rows([]), Rows([1])]
+}
+
+## While nothing is selected no write adds to the record, a replacement
+## included. It starts with the first selected row.
+expect {
+	rows = |text| Table.from_list([1.U64, 2].map(|key| { key, row: text })) ?? Table.empty({})
+	resting = TableCore.followed(TableCore.begin_changes(TableCore.watch(rows("a"))), False)
+	written = resting.update(1, |_| "b").remove(2).replace_all(rows("c")).update_all(|_, _| "d")
+	ended = TableCore.finish_changes(written)
+	record = |table| {
+		{ past, edited, .. } = TableCore.went_through(table)
+		(TableCore.is_recorded(table), past.len(), edited)
+	}
+	started = TableCore.followed(written, True).update(1, |_| "e")
+	[record(written), record(TableCore.begin_changes(ended)), record(started)] == [(False, 0, Rows([])), (False, 0, Rows([])), (True, 0, Rows([1]))]
 }

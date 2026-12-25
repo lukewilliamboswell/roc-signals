@@ -34,18 +34,19 @@ Notes := [].{
 	}
 	# endregion ports
 
-	S : { prefix : Str, draft : Str, revision : U64, saves : U64, clock : I64, stamping : Engine.Outbox(Note), save : Note, error : Str }
+	S : { prefix : Str, draft : Str, revision : U64, saves : U64, clock : I64, save : Note, error : Str }
 
 	## A new document starts with its supplied clock and no pending save.
 	initial : I64 -> S
-	initial = |clock| { prefix: "", draft: "", revision: 0, saves: 0, clock, stamping: Engine.outbox({}), save: { id: "", title: "", saved_ms: 0 }, error: "" }
+	initial = |clock| { prefix: "", draft: "", revision: 0, saves: 0, clock, save: { id: "", title: "", saved_ms: 0 }, error: "" }
 
-	## Post the next note for its save's time sample, clearing the draft.
+	## The next note, for the time sample of its save.
+	next : S -> Note
+	next = |s| { id: "n${(s.saves + 1).to_str()}", title: s.draft, saved_ms: s.clock }
+
+	## The next note was posted: count it and clear the draft.
 	saved : S -> S
-	saved = |s| {
-		saves = s.saves + 1
-		{ ..s, saves, stamping: s.stamping.post({ id: "n${saves.to_str()}", title: s.draft, saved_ms: s.clock }), draft: "" }
-	}
+	saved = |s| { ..s, saves: s.saves + 1, draft: "" }
 
 	## The timer supplies the action's time. Refusal uses the last sample,
 	## and the IndexedDB port receives the complete record without minting time.
@@ -85,8 +86,10 @@ Notes := [].{
 					),
 				),
 				Html.text_input(Engine.const("Note"), "text", v.map(|s| s.draft), [], st.set_value(|s, t| { ..s, draft: t })),
-				Html.button("Save", [], st.update(Notes.saved)),
-				Engine.on_post(v.map(|s| s.stamping), |_| [Engine.timer(0)], st.on_result(|s, note, result| Notes.stamped(s, { note, result }))),
+				Engine.outbox(
+					Engine.on_post(|_| [Engine.timer(0)], st.on_result(|s, note, result| Notes.stamped(s, { note, result }))),
+					|stamping| Html.button("Save", [], stamping.post_by(v.lift(), |s, _| [Notes.next(s)]).also(st.lift().update(Notes.saved))),
+				),
 				# Once stamped, hand the complete note to its storage call.
 				Engine.watch_changes(
 					v.map(|s| s.save),

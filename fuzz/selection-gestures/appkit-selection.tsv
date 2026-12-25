@@ -1,0 +1,105 @@
+control	12	click 1	1	shift-down	1 2	shift-down	1 2 3	shift-up	1 2	down	3
+out then shift-down	12	click 1	1	shift-down	1 2	command-click 2	1	shift-down	1 2	shift-down	1 2 3	shift-down	1 2 3 4
+out then shift-up	12	click 5	5	shift-down	5 6	command-click 5	6	shift-up	5 6	shift-up	4 5 6	shift-up	3 4 5 6
+out alone then shift-down	12	click 4	4	command-click 4		shift-down	0	shift-down	0 1
+out alone then down	12	click 4	4	command-click 4		down	0
+out alone then up	12	click 4	4	command-click 4		up	11
+out then down	12	click 1	1	shift-down	1 2	shift-down	1 2 3	command-click 2	1 3	down	4
+out then up	12	click 1	1	shift-down	1 2	shift-down	1 2 3	command-click 2	1 3	up	2
+out at the end	12	click 10	10	shift-down	10 11	command-click 11	10	shift-down	10 11	shift-down	10 11
+out at the top	12	click 0	0	shift-down	0 1	command-click 0	1	shift-up	0 1	shift-up	0 1
+out at the top, shift-down	12	click 0	0	shift-down	0 1	command-click 0	1	shift-down	1 2	shift-down	1 2 3
+out at the end, shift-up	12	click 10	10	shift-down	10 11	command-click 11	10	shift-up	9 10	shift-up	8 9 10
+out then shift-option-down	12	click 1	1	shift-down	1 2	command-click 2	1	shift-option-down	1 2 3 4 5 6 7 8 9 10 11
+out then shift-option-up	12	click 8	8	shift-down	8 9	command-click 8	9	shift-option-up	0 1 2 3 4 5 6 7 8 9
+1 to 9 without 5, shift-down	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-down	1 2 3 4 6 7 8 9 10	shift-down	1 2 3 4 6 7 8 9 10 11	shift-down	1 2 3 4 6 7 8 9 10 11
+1 to 9 without 5, shift-up	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-up	1 2 3 4 6 7 8	shift-up	1 2 3 4 6 7	shift-up	1 2 3 4 6
+1 to 5 without 5, shift-up	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 5	1 2 3 4	shift-up	1 2 3	shift-up	1 2	shift-up	1
+1 to 5 without 1, shift-down	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 1	2 3 4 5	shift-down	2 3 4 5 6	shift-down	2 3 4 5 6 7	shift-down	2 3 4 5 6 7 8
+out then shift-click below	12	click 4	4	command-click 5	4 5	command-click 5	4	shift-click 7	4 5 6 7
+out then shift-click above	12	click 4	4	command-click 5	4 5	command-click 5	4	shift-click 2	2 3 4
+1 to 9 without 5, shift-click 7	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 7	1 2 3 4 6 7
+1 to 9 without 5, shift-click 11	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 11	1 2 3 4 6 7 8 9 10 11
+1 to 9 without 5, shift-click 3	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 3	3 4 5 6
+added then shift-down	12	click 1	1	command-click 5	1 5	shift-down	1 5 6	shift-down	1 5 6 7
+added beside a block, shift-down	12	click 6	6	shift-click 8	6 7 8	command-click 4	4 6 7 8	shift-down	4 5 6 7 8	shift-down	4 5 6 7 8 9	shift-down	4 5 6 7 8 9 10
+select all, then shift-down	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	shift-down	0 1 2 3 4 5 6 7 8 9 10 11
+select all, then shift-up	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	shift-up	0 1 2 3 4 5 6 7 8 9 10
+select all, few rows	3	click 1	1	select-all	0 1 2	shift-up	0 1
+select all, no rows	0	select-all	
+block after, down	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	down	10
+block after, up	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	up	8
+block before, down	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 5	1 2 3 4	down	5
+block before, up	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 5	1 2 3 4	up	3
+block before, shift-down	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 5	1 2 3 4	shift-down	1 2 3 4 5	shift-down	1 2 3 4 5 6
+block before, shift-click 8	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 5	1 2 3 4	shift-click 8	4 5 6 7 8
+block before, shift-click 3	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 5	1 2 3 4	shift-click 3	3 4
+block before, shift-click 0	12	click 1	1	shift-click 5	1 2 3 4 5	command-click 5	1 2 3 4	shift-click 0	0 1 2 3 4
+block after, shift-click 0	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 0	0 1 2 3 4 5 6
+block after, shift-click 8 then 7	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 8	1 2 3 4 6 7 8	shift-click 7	1 2 3 4 6 7
+far after	12	click 1	1	command-click 5	1 5	command-click 8	1 5 8	command-click 5	1 8	shift-down	1 8 9
+far after, two blocks	12	click 1	1	command-click 3	1 3	command-click 7	1 3 7	command-click 10	1 3 7 10	command-click 5	1 3 5 7 10	command-click 5	1 3 7 10	shift-down	1 3 7 10 11	shift-down	1 3 7 10 11
+nearer before	12	click 4	4	command-click 5	4 5	command-click 10	4 5 10	command-click 5	4 10	shift-down	4 10 11
+both sides, shift-up	12	click 2	2	command-click 5	2 5	command-click 8	2 5 8	command-click 5	2 8	shift-up	2 7 8	shift-up	2 6 7 8
+far before	12	click 1	1	command-click 3	1 3	command-click 8	1 3 8	command-click 8	1 3	shift-down	1 3 4
+far before, shift-up	12	click 1	1	command-click 3	1 3	command-click 8	1 3 8	command-click 8	1 3	shift-up	1 2 3
+upward block, out in it	12	click 9	9	shift-click 1	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-down	2 3 4 6 7 8 9
+upward block, out in it, up	12	click 9	9	shift-click 1	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-up	0 1 2 3 4 6 7 8 9
+upward block, end out	12	click 5	5	shift-click 1	1 2 3 4 5	command-click 5	1 2 3 4	shift-down	2 3 4	shift-down	3 4
+upward block, top out	12	click 5	5	shift-click 1	1 2 3 4 5	command-click 1	2 3 4 5	shift-up	2 3 4	shift-up	2 3
+select all, down	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	down	11
+select all, up	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	up	10
+select all, shift-click 5	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	shift-click 5	3 4 5
+select all, command 5, shift-down	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	command-click 5	0 1 2 3 4 6 7 8 9 10 11	shift-down	0 1 2 3 4 6 7 8 9 10 11
+select all, command 5, shift-up	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	command-click 5	0 1 2 3 4 6 7 8 9 10 11	shift-up	0 1 2 3 4 6 7 8 9 10
+select all twice, shift-up	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	select-all	0 1 2 3 4 5 6 7 8 9 10 11	shift-up	0 1 2 3 4 5 6 7 8 9 10
+range, select all, shift-up	12	click 6	6	shift-up	5 6	shift-up	4 5 6	select-all	0 1 2 3 4 5 6 7 8 9 10 11	shift-up	0 1 2 3 4 5 6 7 8 9 10
+select all, shift-option-up	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	shift-option-up	0 1 2 3 4 5 6 7 8 9 10 11
+nothing, shift-down	12	shift-down	0	shift-down	0 1
+nothing, shift-up	12	shift-up	11	shift-up	10 11
+app picks blocks, shift-down	12	app 1 2 6 7	1 2 6 7	shift-down	1 2 6 7 8
+app picks blocks, shift-up	12	app 1 2 6 7	1 2 6 7	shift-up	1 2 6
+app picks blocks, down	12	app 1 2 6 7	1 2 6 7	down	8
+app picks blocks, up	12	app 1 2 6 7	1 2 6 7	up	6
+app picks blocks, shift-click 4	12	app 1 2 6 7	1 2 6 7	shift-click 4	1 2 4 5 6 7
+out alone, shift-click 7	12	click 4	4	command-click 4		shift-click 7	0 1 2 3 4 5 6 7
+nothing, shift-click 7	12	shift-click 7	0 1 2 3 4 5 6 7	shift-up	0 1 2 3 4 5 6
+upward out, shift-click 3	12	click 9	9	shift-click 1	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 3	3 4 5 6
+upward out, shift-click 11	12	click 9	9	shift-click 1	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 11	1 2 3 4 6 7 8 9 10 11
+two after, shift-click 6	12	click 1	1	command-click 3	1 3	command-click 5	1 3 5	command-click 7	1 3 5 7	command-click 10	1 3 5 7 10	command-click 5	1 3 7 10	shift-click 6	1 3 6 7 10
+added at the end of a block, up	12	click 3	3	shift-click 4	3 4	command-click 5	3 4 5	shift-up	3 4	shift-up	3
+added at the end of a block, down	12	click 3	3	shift-click 4	3 4	command-click 5	3 4 5	shift-down	3 4 5 6
+added at the start of a block, up	12	click 6	6	shift-click 8	6 7 8	command-click 5	5 6 7 8	shift-up	4 5 6 7 8	shift-up	3 4 5 6 7 8
+added at the start of a block, down	12	click 6	6	shift-click 8	6 7 8	command-click 5	5 6 7 8	shift-down	6 7 8	shift-down	7 8
+added above others, up	12	click 8	8	command-click 3	3 8	shift-up	2 3 8	shift-up	1 2 3 8
+added above others, down	12	click 8	8	command-click 3	3 8	shift-down	3 4 8	shift-down	3 4 5 8
+added above others, then plain	12	click 8	8	command-click 3	3 8	down	4
+added under a block above, up	12	click 1	1	shift-click 2	1 2	command-click 4	1 2 4	shift-up	1 2 3 4	shift-up	0 1 2 3 4	shift-up	0 1 2 3 4
+grows into a block and back	12	click 6	6	shift-click 7	6 7	command-click 4	4 6 7	shift-down	4 5 6 7	shift-down	4 5 6 7 8	shift-up	4 5 6 7	shift-up	4 5 6	shift-up	4 5
+shift-click into a block	12	click 6	6	shift-click 8	6 7 8	command-click 3	3 6 7 8	shift-click 6	3 4 5 6
+shift-click into a block then up	12	click 6	6	shift-click 8	6 7 8	command-click 3	3 6 7 8	shift-click 5	3 4 5 6 7 8	shift-up	3 4 5 6 7 8
+shift-click 5 beside block then down	12	click 6	6	shift-click 8	6 7 8	command-click 3	3 6 7 8	shift-click 5	3 4 5 6 7 8	shift-down	3 4 5 6 7 8
+up through the anchor	12	click 5	5	shift-down	5 6	shift-up	5	shift-up	4 5	shift-up	3 4 5	shift-down	4 5	shift-down	5
+option down then up	12	click 5	5	shift-option-down	5 6 7 8 9 10 11	shift-option-up	0 1 2 3 4 5 6 7 8 9 10 11
+add 5, option down over block	12	click 8	8	command-click 5	5 8	shift-option-down	5 6 7 8 9 10 11
+out after add up	12	click 8	8	shift-up	7 8	shift-up	6 7 8	command-click 3	3 6 7 8	command-click 3	6 7 8	shift-up	6 7
+app picks blocks, shift-click 9	12	app 1 2 5 6 7	1 2 5 6 7	shift-click 9	1 2 7 8 9
+app picks blocks, shift-click 6	12	app 1 2 5 6 7	1 2 5 6 7	shift-click 6	1 2 6 7
+app picks blocks, shift-click 0	12	app 1 2 5 6 7	1 2 5 6 7	shift-click 0	0 1 2 3 4 5 6 7
+click, app picks, shift-click 9	12	click 2	2	app 1 2 5 6 7	1 2 5 6 7	shift-click 9	2 3 4 5 6 7 8 9
+click, app picks, shift-down	12	click 2	2	app 1 2 5 6 7	1 2 5 6 7	shift-down	1 2 3 5 6 7
+click up, app picks, shift-up	12	click 6	6	shift-up	5 6	shift-up	4 5 6	app 1 2 5 6 7	1 2 5 6 7	shift-up	1 2 5 6
+fills a gap, up	12	click 3	3	command-click 5	3 5	command-click 4	3 4 5	shift-up	3 4 5
+fills a gap, down	12	click 3	3	command-click 5	3 5	command-click 4	3 4 5	shift-down	3 4 5
+upward out, down	12	click 9	9	shift-click 1	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	down	2
+upward out, up	12	click 9	9	shift-click 1	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	up	0
+upward out twice, shift-up	12	click 9	9	shift-click 1	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	command-click 7	1 2 3 4 6 8 9	shift-up	0 1 2 3 4 6 8 9
+upward, plain down	12	click 6	6	shift-up	5 6	shift-up	4 5 6	down	5
+upward, plain up	12	click 6	6	shift-up	5 6	shift-up	4 5 6	up	3
+option down then up then down	12	click 5	5	shift-option-down	5 6 7 8 9 10 11	shift-option-up	0 1 2 3 4 5 6 7 8 9 10 11	shift-down	1 2 3 4 5 6 7 8 9 10 11	shift-up	0 1 2 3 4 5 6 7 8 9 10 11
+option up from the end of a block	12	click 3	3	shift-click 4	3 4	command-click 5	3 4 5	shift-option-up	0 1 2 3 4 5
+option up after down	12	click 3	3	shift-down	3 4	shift-down	3 4 5	shift-option-up	0 1 2 3 4 5	shift-down	1 2 3 4 5
+option down after up	12	click 6	6	shift-up	5 6	shift-up	4 5 6	shift-option-down	4 5 6 7 8 9 10 11	shift-up	4 5 6 7 8 9 10
+select all, command 5, shift-click 8	12	click 3	3	select-all	0 1 2 3 4 5 6 7 8 9 10 11	command-click 5	0 1 2 3 4 6 7 8 9 10 11	shift-click 8	0 1 2 3 4 6 7 8
+out, shift-click then shift-down	12	click 1	1	shift-click 9	1 2 3 4 5 6 7 8 9	command-click 5	1 2 3 4 6 7 8 9	shift-click 8	1 2 3 4 6 7 8	shift-down	1 2 3 4 6 7 8 9
+out alone in the middle, shift-click	12	click 4	4	command-click 4		shift-click 2	0 1 2

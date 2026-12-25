@@ -8,10 +8,10 @@ import pf.Worker
 ## job is `Waiting` until the page admits it, `Running` while its request is in
 ## flight, and then `Done` with its answer, `TimedOut`, `Lost` (its worker
 ## crashed) or `Cancelled`. The page admits jobs in index order and keeps at
-## most `window` of them in flight: the program's in-flight bound
-## (`max_inflight`) less the one slot the heartbeat's interval holds. So a
+## most `max_inflight` of them in flight, the program's bound. The heartbeat
+## and the page's clock are subscriptions, which have slots of their own. So a
 ## run never meets the bound by its own scheduling, and a person sees the
-## jobs beyond the window waiting. A job that is refused at the bound anyway
+## jobs beyond the bound waiting. A job that is refused at the bound anyway
 ## (a restart can issue a new run's jobs before the old run's rows have
 ## given up theirs) goes back to `Waiting` with its attempt counted and is
 ## admitted again as soon as a slot is free; the totals count the refusals.
@@ -20,21 +20,16 @@ import pf.Worker
 ## job each. A strip's job answers a small BMP file; the page asks for a URL
 ## to show each strip as it arrives, and once every strip is drawn a last job
 ## composes them into one picture to show and save. A drawn strip waiting
-## for its URL still holds a slot of the bound, and while strips are drawn
-## the page's clock holds another, so admission counts both.
+## for its URL still holds a slot of the bound, so admission counts it.
 ##
 ## Nothing in here builds markup.
 Lab := [].{
 
 	## The awaited requests the program allows in flight at once.
 	max_inflight : U64
-	max_inflight = 16
+	max_inflight = 15
 
-	## Jobs in flight at once: the bound less the heartbeat's interval.
-	window : U64
-	window = Lab.max_inflight - 1
-
-	## The most jobs a run can have: enough rows to keep the window busy for
+	## The most jobs a run can have: enough rows to keep the bound busy for
 	## a long while, few enough that the job grid stays readable and each
 	## finished job's admission scan stays cheap.
 	max_jobs : U64
@@ -587,22 +582,19 @@ Lab := [].{
 			_ => False
 		}
 
-	## Admit waiting jobs, lowest index first, while fewer than the run's
-	## slots are held: the window, less one for the page's clock while a
-	## picture is drawn. Linear in the run's jobs.
+	## Admit waiting jobs, lowest index first, while a slot is free. Linear in
+	## the run's jobs.
 	admit : Jobs -> Jobs
 	admit = |jobs| {
 		seen = Lab.fold_jobs(
 			jobs,
-			{ held: 0.U64, strips: Bool.False, waiting: [] },
+			{ held: 0.U64, waiting: [] },
 			|acc, job| {
 				held: if (Lab.occupies(job)) acc.held + 1 else acc.held,
-				strips: acc.strips or Lab.is_strip(job),
 				waiting: if (Lab.is_waiting(job)) acc.waiting.append(job.index) else acc.waiting,
 			},
 		)
-		slots = if (seen.strips) Lab.window - 1 else Lab.window
-		free = if (slots > seen.held) slots - seen.held else 0
+		free = if (Lab.max_inflight > seen.held) Lab.max_inflight - seen.held else 0
 		# A fold over the keys to admit rather than a `while` loop over a
 		# `var` holding the table, which copies the table on every
 		# iteration in optimised builds (roc-lang/roc#12971).

@@ -49,8 +49,9 @@ values as a turn applies it, and `read(cell)` reads a cell of the result.
 
 - Put a `##` comment before each `expect`: `roc test` prints it with a
   failure.
-- `after` enforces the same rule a turn does: a list that replaces a cell an
-  earlier write of the same list wrote fails the `expect`.
+- `after` applies the writes in order, as a turn does. If a list can write a cell
+  twice, for example once for each file, test it with two: a `set` where an
+  `update` belongs keeps only the last.
 - Chain `after` to set a scene: `store.after(first).after(second)`. A start
   that depends on the boot data is `store.with_initial(cell, value)`.
 - A table is read like any cell, and its rows with `get`:
@@ -934,6 +935,7 @@ does not fail your spec.
 | `rows_reused` | Old rows an `each` reconciliation kept; a reconciliation whose list equals the old one counts nothing. A table view compares no list and counts nothing here |
 | `rows_updated` | Rows kept whose content was written: a row of an `each` whose item changed, and a drawn row a table view draws before and after the event whose row in the table was written. Pinned beside `rows_created`, `rows_removed` and `rows_moved`, it says exactly which drawn rows of a table view a write woke |
 | `rows_moved` | Rows moved |
+| `branches_filled` | Branches of a `when` or `switch` in a row that were filled in from the template the rows share. A branch no template can hold is mounted as on a page and does not count |
 | `view_transitions` | Host-call batches marked for animation, including result turns; never mount |
 | `startup` / `startup_ack` / `startup_complete` | Cold frame declarations, private acknowledgement requests and completed bootstrap records |
 | `opportunity_commands` | Arm/cancel records for the one browser-task opportunity |
@@ -948,6 +950,7 @@ does not fail your spec.
 | `registrations_released` | `RELEASE` commands emitted for nodes owning document-key registrations or layout observations |
 | `derived_calls_into_roc` | Signal reads the engine makes to propagate, one per call of a signal's reader however many signals it combines: varying holes, conditions, `switch` values, `remount_on` keys, placeholder readiness, `derive` and `resource` inputs, list reads, watched values, `guard_leave` values and cleanup values, at mount and again where a turn changed what they read; each varying hole of a created row, and each hole of a kept row that reads what changed. For a table view: each read of its query or its window, and each row it places with the query's `keep` and `sort` (one for each side of a written key on which the row exists, so two for an update; every row of the table for a mount, a rebuild or a changed query). Key functions, comparisons, handlers and decisions are not counted |
 | `scopes_created` / `scopes_disposed` | `when` and `switch` branches, `remount_on` bodies, and the rows of `each` and table view sites, mounted / disposed |
+| `readers_tested` | Changing texts, attributes and nested sites the engine went over to find the ones a write reaches. A wide page has an index for this, and when a turn writes several things the steps that put their readers in order count too, so one reader can count several times. It can be larger than `derived_calls_into_roc`, which counts the ones it then read |
 | `dirty_source_roots` | What a turn wrote: the local states and the cells. A decision that returns no write counts nothing |
 | `each_key_hashes` / `each_key_compares` | Keys hashed and full-key comparisons in keyed reconciliation |
 | `effects_issued` | Awaited requests issued (HTTP, timers, storage reads, subscriptions, worker jobs); a refused request is not issued |
@@ -958,6 +961,8 @@ does not fail your spec.
 | `effects_cancelled` | Requests stopped because their site was disposed or superseded |
 | `effects_reparented` | Admitted requests handed to a surviving ancestor when their site was disposed |
 | `effects_skipped` | Writes a reparented result or progress report made to state that no longer exists |
+| `effects_waited` | Posted requests that waited because the in-flight table was full |
+| `effects_dropped` | Posted requests given up while they waited, because their site was disposed |
 
 Any other metric name is a parse error. Two more steps measure work on one
 element or service:

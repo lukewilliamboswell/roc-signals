@@ -49,8 +49,17 @@ Proc := [].{
 		output = Proc.cmd(job).stderr(Inherit).output_limit(MaxBytes(256 * 1024 * 1024)).run!() ? |e| CommandFailed("${Proc.show(job)}: ${Str.inspect(e)}")
 		match output.status {
 			Exited(code) => Ok({ code, stdout: output.stdout_bytes })
-			Signaled(signal) => Err(CommandFailed("${Proc.show(job)} ended by signal ${signal.to_str()}"))
+			Signaled(signal) => Err(CommandFailed(Proc.signaled(job, signal, output.stdout_bytes)))
 		}
+	}
+
+	## What to say of a program that a signal ended: with the last 4 KB of what it
+	## printed until then, which shows how far it came.
+	signaled : Job, I32, List(U8) -> Str
+	signaled = |job, signal, printed| {
+		said = Str.from_utf8_lossy(printed.take_last(4096)).trim_end()
+		until = if (said.is_empty()) "It had printed nothing." else "It had printed:\n${said}"
+		"${Proc.show(job)} ended by signal ${signal.to_str()}. ${until}"
 	}
 
 	## Run and return the exit code and stdout and stderr together, in order.
@@ -59,7 +68,7 @@ Proc := [].{
 		output = Proc.cmd(job).stderr(MergeWithStdout).output_limit(MaxBytes(256 * 1024 * 1024)).run!() ? |e| CommandFailed("${Proc.show(job)}: ${Str.inspect(e)}")
 		match output.status {
 			Exited(code) => Ok({ code, stdout: output.stdout_bytes })
-			Signaled(signal) => Err(CommandFailed("${Proc.show(job)} ended by signal ${signal.to_str()}"))
+			Signaled(signal) => Err(CommandFailed(Proc.signaled(job, signal, output.stdout_bytes)))
 		}
 	}
 

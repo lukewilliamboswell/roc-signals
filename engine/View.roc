@@ -70,22 +70,29 @@ View(k, v, s) :: {
 	## window's last row. The site then draws. When it does not, `touched`
 	## are the rows drawn whose row was written in place, which it marks.
 	## `wrote` is what `draw` needs of the changes: which rows were written.
-	follow : View(k, v, s), Table(k, v) -> { view : View(k, v, s), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+	##
+	## `reordered` says whether the order of the view differs from the one
+	## before, wherever the window is: whether a key entered, left or
+	## changed places. A row that is written, placed again or part of a
+	## rebuild and comes out between the same rows is not a new order.
+	## Finding out costs an absorbed key placed again two lookups, and a
+	## rebuild a pass over the ordered keys to the first that differs.
+	follow : View(k, v, s), Table(k, v) -> { view : View(k, v, s), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
 		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 	follow = |view, table|
 		if view.version == TableCore.version(table) {
-			{ view, how: Unchanged, placed: 0, reached: False, touched: [], wrote: NoRow }
+			{ view, how: Unchanged, placed: 0, reached: False, touched: [], reordered: False, wrote: NoRow }
 		} else if view.version != TableCore.changes_start(table) {
-			{ view: resorted(view, table), how: Rebuilt(Behind), placed: table.len(), reached: True, touched: [], wrote: EveryRow }
+			again(view, table, Behind, EveryRow)
 		} else {
 			match TableCore.entry_changes(table) {
-				Rewritten => { view: resorted(view, table), how: Rebuilt(Rewritten), placed: table.len(), reached: True, touched: [], wrote: EveryRow }
+				Rewritten => again(view, table, Rewritten, EveryRow)
 				Keyed(record) =>
 					if record.len() * rebuild_ratio > table.len() + rebuild_floor {
-						{ view: resorted(view, table), how: Rebuilt(Many), placed: table.len(), reached: True, touched: [], wrote: Rows(record) }
+						again(view, table, Many, Rows(record))
 					} else {
 						absorbed = absorb(view, table, record)
-						{ view: absorbed.view, how: Absorbed, placed: absorbed.placed, reached: absorbed.reached, touched: absorbed.touched, wrote: Rows(record) }
+						{ view: absorbed.view, how: Absorbed, placed: absorbed.placed, reached: absorbed.reached, touched: absorbed.touched, reordered: absorbed.reordered, wrote: Rows(record) }
 					}
 			}
 		}
@@ -122,6 +129,18 @@ View(k, v, s) :: {
 			{ view: { site, query, seq, window, shown: next_shown, version: held_version }, changes }
 		}
 
+	## The position of `key` in the view, counting from 0, if the view keeps
+	## it. The view must be up to date with the table.
+	place_of : View(k, v, s), Table(k, v), k -> Try(U64, [Missing])
+		where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
+	place_of = |view, table, key| {
+		{ keep, sort } = view.query
+		match TableCore.entry_get(table, key) {
+			Ok({ row, serial }) if keep(key, row) => view.seq.index_of({ sort: sort(key, row), serial }, |a, b| a.order_relative_to(b))
+			_ => Err(Missing)
+		}
+	}
+
 	## The rows just before and just after `key` in the view, as their keys,
 	## sort values and serials: what giving a row a place between two others
 	## needs. The view must be up to date with the table, and `key` must be in
@@ -145,9 +164,18 @@ View(k, v, s) :: {
 	shown_keys : View(k, v, s) -> List(k)
 	shown_keys = |view| view.shown.map(|e| e.key)
 
+	## The keys at each of `windows` of the view's order, whatever window it
+	## draws (`Seq.keys_at`). The view must be up to date with the table.
+	keys_at : View(k, v, s), List({ start : U64, count : U64 }) -> { keys : List(List(k)), passed : U64 }
+	keys_at = |view, windows| view.seq.keys_at(windows)
+
 	## Every key in the view, in order: for tests.
 	keys : View(k, v, s) -> List(k)
 	keys = |view| view.seq.to_list().map(|e| e.key)
+
+	## Which rows of the table the view shows, in some window or other.
+	keep_of : View(k, v, s) -> (k, v -> Bool)
+	keep_of = |view| view.query.keep
 
 	## The window: the position of its first row and how many rows it holds.
 	window_of : View(k, v, s) -> { start : U64, count : U64 }
@@ -241,6 +269,16 @@ scratch = |table, { keep, sort }, limit| {
 	Seq.from_sorted(sorted, limit)
 }
 
+## What `follow` answers when it builds the ordered keys again, for the
+## reason `why`.
+again : View(k, v, s), Table(k, v), [Many, Rewritten, Behind], [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] -> { view : View(k, v, s), how : [Unchanged, Absorbed, Rebuilt([Many, Rewritten, Behind])], placed : U64, reached : Bool, touched : List(k), reordered : Bool, wrote : [NoRow, Rows(Dict(k, [Absent, Was(TableCore.Entry(v))])), EveryRow] }
+	where [k.is_eq : k, k -> Bool, s.order_relative_to : s, s -> [Before, Same, After]]
+again = |view, table, why, wrote| {
+	before = view.seq
+	next = resorted(view, table)
+	{ view: next, how: Rebuilt(why), placed: table.len(), reached: True, touched: [], reordered: !before.same_keys(next.seq), wrote }
+}
+
 ## The view with its ordered keys built again from the table, at the table's
 ## version. The rows drawn are left as they were.
 resorted : View(k, v, s), Table(k, v) -> View(k, v, s)
@@ -250,7 +288,7 @@ resorted = |view, table| {
 	{ site, query, seq: scratch(table, query, old_seq.limit_of()), window, shown, version: TableCore.version(table) }
 }
 
-absorb : View(k, v, s), Table(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]) -> { view : View(k, v, s), reached : Bool, touched : List(k), placed : U64 }
+absorb : View(k, v, s), Table(k, v), Dict(k, [Absent, Was(TableCore.Entry(v))]) -> { view : View(k, v, s), reached : Bool, touched : List(k), reordered : Bool, placed : U64 }
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher, s.order_relative_to : s, s -> [Before, Same, After]]
 absorb = |view, table, record| {
 	{ site, query, seq, window, shown, .. } = view
@@ -273,15 +311,19 @@ absorb = |view, table, record| {
 		_ => False
 	}
 	placed = |key, { row, serial }| if (keep(key, row)) Placed({ sort: sort(key, row), serial }) else Out
-	# A loop over the written keys, not a fold whose state was a record
+	# Loops over the written keys, not folds whose state was a record
 	# holding the ordered keys: under Boxy that state reached each step
 	# shared, so every placement copied the chunk it changed and the list
 	# of chunks, a cost in the table's size (roc-lang/roc#13624; the
 	# keyed-turn scaling gate holds it).
-	var $seq = seq
-	var $moved = False
+	#
+	# The first reads where each key stands before any of them moves. With
+	# no key entering or leaving, the order is the old one exactly when each
+	# key placed again still follows the key it followed.
+	var $reordered = False
 	var $touched = []
 	var $placed = 0
+	var $steps = []
 	for (key, before) in record.to_list() {
 		(old, was) = match before {
 			Was(entry) => (placed(key, entry), 1)
@@ -299,22 +341,51 @@ absorb = |view, table, record| {
 						$touched = $touched.append(key)
 					}
 				} else {
-					$seq = $seq.remove(a, compare, site).insert({ sort: b.sort, serial: b.serial, key }, compare, site)
-					$moved = $moved or reaches_window(a) or reaches_window(b)
+					$steps = $steps.append({ key, old, new, follows: if ($reordered) Err(First) else key_before(seq, a, compare) })
 				}
-			(Placed(a), Out) => {
+			(Out, Out) => {}
+			_ => {
+				$steps = $steps.append({ key, old, new, follows: Err(First) })
+				$reordered = True
+			}
+		}
+	}
+	var $seq = seq
+	var $moved = False
+	# Counted, because a loop over a list allocates once, also over none.
+	var $i = 0
+	while $i < $steps.len() {
+		{ key, old, new, .. } = $steps.get($i) ?? crash "internal: View.absorb: step index"
+		$i = $i + 1
+		match old {
+			Placed(a) => {
 				$seq = $seq.remove(a, compare, site)
 				$moved = $moved or reaches_window(a)
 			}
-			(Out, Placed(b)) => {
+			Out => {}
+		}
+		match new {
+			Placed(b) => {
 				$seq = $seq.insert({ sort: b.sort, serial: b.serial, key }, compare, site)
 				$moved = $moved or reaches_window(b)
 			}
-			(Out, Out) => {}
+			Out => {}
 		}
 	}
-	{ view: { site, query, seq: $seq, window, shown, version: TableCore.version(table) }, reached: $moved, touched: if ($moved) [] else $touched, placed: $placed }
+	var $j = 0
+	while !$reordered and $j < $steps.len() {
+		$reordered = match $steps.get($j) {
+			Ok({ new: Placed(at), follows, .. }) => key_before($seq, at, compare) != follows
+			_ => True
+		}
+		$j = $j + 1
+	}
+	{ view: { site, query, seq: $seq, window, shown, version: TableCore.version(table) }, reached: $moved, touched: if ($moved) [] else $touched, reordered: $reordered, placed: $placed }
 }
+
+## The key just before the one held at `at`.
+key_before : Seq(k, s), { sort : s, serial : U64 }, (s, s -> [Before, Same, After]) -> Try(k, [First])
+key_before = |seq, at, compare| seq.neighbours(at, compare).before.map_ok(|e| e.key)
 
 ## The changes that turn the window `old` into `new`: `Left` for rows that
 ## left, then `Entered` and `Moved` from the first row to the last, each placed
@@ -326,6 +397,47 @@ absorb = |view, table, record| {
 window_changes : List(k), List(k), (k -> Bool) -> List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)])
 	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
 window_changes = |old, new, is_changed| {
+	# The rows that both windows start with and end with stay put. A turn
+	# that changes rows where they are has no other row.
+	shorter = if (old.len() < new.len()) old.len() else new.len()
+	var $front = 0.U64
+	while $front < shorter and old.get($front) == new.get($front) {
+		$front = $front + 1
+	}
+	var $back = 0.U64
+	while $back < shorter - $front and old.get(old.len() - 1 - $back) == new.get(new.len() - 1 - $back) {
+		$back = $back + 1
+	}
+	front = $front
+	new_end = new.len() - $back
+	{ lefts, placed, stays } = if front == new_end and old.len() == new.len() {
+		{ lefts: [], placed: [], stays: |_| True }
+	} else {
+		moved_rows(
+			old.sublist({ start: front, len: old.len() - $back - front }),
+			new.sublist({ start: front, len: new_end - front }),
+			match new.get(new_end) {
+				Ok(key) => Row(key)
+				Err(_) => End
+			},
+		)
+	}
+	var $changed = []
+	var $at = 0.U64
+	for key in new {
+		if is_changed(key) and ($at < front or $at >= new_end or stays(key)) {
+			$changed = $changed.append(Changed(key))
+		}
+		$at = $at + 1
+	}
+	lefts.concat(placed).concat($changed)
+}
+
+## The rows that leave, enter and move where the windows differ, and whether a
+## key was there before. `end` is what the last of these rows is placed before.
+moved_rows : List(k), List(k), [Row(k), End] -> { lefts : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), placed : List([Left(k), Entered({ key : k, before : [Row(k), End] }), Moved({ key : k, before : [Row(k), End] }), Changed(k)]), stays : (k -> Bool) }
+	where [k.is_eq : k, k -> Bool, k.to_hash : k, Hasher -> Hasher]
+moved_rows = |old, new, end| {
 	# Each new row's position, by a loop over the dictionary itself: a fold
 	# whose state was a record of the dictionary and the position read the
 	# state's fields before inserting, which under Boxy copied the
@@ -359,7 +471,7 @@ window_changes = |old, new, is_changed| {
 	# stays put, or the end. Found from the last row to the first, so
 	# `anchors` is in reverse.
 	var $anchors = List.with_capacity(new.len())
-	var $anchor = End
+	var $anchor = end
 	var $i = new.len()
 	while $i > 0 {
 		$i = $i - 1
@@ -383,8 +495,7 @@ window_changes = |old, new, is_changed| {
 		}
 		$j = $j + 1
 	}
-	changed = new.keep_if(|key| old_set.contains(key) and is_changed(key)).map(|key| Changed(key))
-	lefts.concat($placed).concat(changed)
+	{ lefts, placed: $placed, stays: |key| old_set.contains(key) }
 }
 
 ## The keys `lo` up to `hi`, as rows of a table whose row is its key.
@@ -416,6 +527,39 @@ expect {
 		and View.apply_changes([1, 2, 3], entered) == [7, 1, 8, 9, 2, 3, 10]
 		and moved == [Moved({ key: 4, before: Row(1) }), Changed(2)]
 		and View.apply_changes([1, 2, 3, 4], moved) == [4, 1, 2, 3]
+}
+
+## A run of rows that is taken out or replaced at any place, the ends
+## included, gives the new window, and touches no row that stays put.
+expect {
+	old = [1.U64, 2, 3, 4, 5]
+	var $right = True
+	for from in [0.U64, 1, 2, 3, 4, 5] {
+		for to in [0.U64, 1, 2, 3, 4, 5] {
+			for put in [[], [6.U64], [6, 7, 8]] {
+				if from <= to {
+					new = old.take_first(from).concat(put).concat(old.drop_first(to))
+					changes = window_changes(old, new, |key| key == 1)
+					first_changed = if (from > 0 or to == 0) 1 else 0
+					$right = $right and View.apply_changes(old, changes) == new
+						and changes.len() == to - from + put.len() + first_changed
+				}
+			}
+		}
+	}
+	$right
+}
+
+## Rows that change at both ends and one that moves between them, a window that
+## opens or closes, and one that stays as it is.
+expect {
+	at_ends = window_changes([1.U64, 2, 3, 4, 5], [1, 4, 2, 3, 5], |key| key == 1 or key == 5)
+	at_ends == [Moved({ key: 4, before: Row(2) }), Changed(1), Changed(5)]
+		and View.apply_changes([1, 2, 3, 4, 5], at_ends) == [1, 4, 2, 3, 5]
+		and window_changes([], [1.U64, 2], |_| True) == [Entered({ key: 1, before: End }), Entered({ key: 2, before: End })]
+		and window_changes([1.U64, 2], [], |_| True) == [Left(1), Left(2)]
+		and window_changes(List.repeat(1.U64, 0), [], |_| True) == []
+		and window_changes([1.U64, 2], [1, 2], |_| False) == []
 }
 
 ## One event that inserts a row above the window and moves the window down
@@ -514,4 +658,51 @@ expect {
 		reinsert_shown: ["b", "d"],
 	}
 	actual == expected
+}
+
+## `reordered` says that a key entered, left or changed places, however the
+## view takes the changes and wherever its window is. Rows that are written,
+## placed again or part of a rebuild and come out where they were leave the
+## order alone.
+expect {
+	table = TableCore.begin_changes(Table.from_list(numbered(0, 200).map(|{ key, .. }| { key, row: key * 10 }))?)
+	view = View.build(table, { query: { keep: |_, _| True, sort: |_, row| row }, window: { start: 0, count: 2 }, limit: 8, site: "view expect" })
+	many = |keys, write| keys.fold(table, |acc, { key, .. }| write(acc, key))
+	answers = [
+		table,
+		table.put(150, 1500),
+		table.put(150, 1505),
+		table.put(150, 1515),
+		table.put(150, 1515).put(151, 1520).put(152, 1525),
+		table.put(150, 1510).put(151, 1500),
+		table.insert(300, 3000),
+		table.remove(150),
+		table.remove(150).insert(150, 1500),
+		table.remove(150).insert(300, 1500),
+		many(numbered(100, 180), |acc, key| acc.remove(key)),
+		many(numbered(100, 180), |acc, key| acc.put(key, key * 10 + 5)),
+		table.update_all(|_, row| row + 1),
+		table.update_all(|_, row| 5000 - row),
+	].map(
+		|written| {
+			{ how, reached, reordered, .. } = view.follow(written)
+			(how, reached, reordered)
+		},
+	)
+	answers == [
+		(Unchanged, False, False),
+		(Absorbed, False, False),
+		(Absorbed, False, False),
+		(Absorbed, False, True),
+		(Absorbed, False, False),
+		(Absorbed, False, True),
+		(Absorbed, False, True),
+		(Absorbed, False, True),
+		(Absorbed, False, False),
+		(Absorbed, False, True),
+		(Rebuilt(Many), True, True),
+		(Rebuilt(Many), True, False),
+		(Rebuilt(Rewritten), True, False),
+		(Rebuilt(Rewritten), True, True),
+	]
 }

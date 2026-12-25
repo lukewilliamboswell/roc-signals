@@ -129,7 +129,7 @@ nothing comes back.
 {{ sample(file="tasks/Convert.roc", region="save") }}
 
 Issue a save in the turn of the click that asked for it, as here: the click
-posts the file to an outbox in the state, and the `on_post` site issues the
+posts the file to an outbox, and its `on_post` issues the
 command in that same turn, inside the browser's click listener, so the browser sees
 the user's gesture. A save issued later, from a job's answer for example,
 runs without one: Chrome starts the first such download but may hold back a

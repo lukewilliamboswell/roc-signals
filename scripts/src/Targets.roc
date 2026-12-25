@@ -27,11 +27,16 @@ Targets := [].{
 		{ name: "scm-parse", main: "fuzz/scm-parse/main.roc", property: "fuzz/scm-parse/FuzzScmParseProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "protocol-facts", main: "fuzz/protocol-facts/main.roc", property: "fuzz/protocol-facts/FuzzProtocolFactsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "service-effects", main: "fuzz/service-effects/main.roc", property: "fuzz/service-effects/FuzzServiceEffectsProperty.roc", suite: "fuzz/service-effects/main.roc" },
+		{ name: "shared-answers", main: "fuzz/shared-answers/main.roc", property: "fuzz/shared-answers/FuzzSharedAnswersProperty.roc", suite: "fuzz/shared-answers/main.roc" },
+		{ name: "gathered-answers", main: "fuzz/gathered-answers/main.roc", property: "fuzz/gathered-answers/FuzzGatheredAnswersProperty.roc", suite: "fuzz/gathered-answers/main.roc" },
 		{ name: "service-wire", main: "fuzz/service-wire/main.roc", property: "fuzz/service-wire/FuzzServiceWireProperty.roc", suite: "fuzz/service-wire/main.roc" },
 		{ name: "wire", main: "fuzz/wire/main.roc", property: "fuzz/wire/FuzzWireProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
-		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "wire-encode-scaling", main: "fuzz/wire-encode-scaling/main.roc", property: "fuzz/wire-encode-scaling/FuzzWireEncodeScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
 		{ name: "turns", main: "fuzz/turns/main.roc", property: "fuzz/turns/FuzzTurnsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
-		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
+		{ name: "structure", main: "fuzz/structure/main.roc", property: "fuzz/structure/FuzzStructureProperty.roc", suite: "fuzz/structure/main.roc" },
+		{ name: "block-readers", main: "fuzz/block-readers/main.roc", property: "fuzz/block-readers/FuzzBlockReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "branch-templates", main: "fuzz/branch-templates/main.roc", property: "fuzz/branch-templates/FuzzBranchTemplatesProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
+		{ name: "edited-fields", main: "fuzz/edited-fields/main.roc", property: "fuzz/edited-fields/FuzzEditedFieldsProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "dom", main: "fuzz/dom/main.roc", property: "fuzz/dom/FuzzDomProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "markup", main: "fuzz/markup/main.roc", property: "fuzz/markup/FuzzMarkupProperty.roc", suite: "fuzz/suites/FuzzRendering.roc" },
 		{ name: "ingress-phases", main: "fuzz/ingress-phases/main.roc", property: "fuzz/ingress-phases/FuzzIngressPhasesProperty.roc", suite: "fuzz/ingress-phases/main.roc" },
@@ -40,11 +45,15 @@ Targets := [].{
 		{ name: "startup-placeholders", main: "fuzz/startup-placeholders/main.roc", property: "fuzz/startup-placeholders/FuzzStartupPlaceholdersProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
 		{ name: "table-view", main: "fuzz/table-view/main.roc", property: "fuzz/table-view/FuzzTableViewProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
 		{ name: "keyed-selection", main: "fuzz/keyed-selection/main.roc", property: "fuzz/keyed-selection/FuzzKeyedSelectionProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "selectable-table", main: "fuzz/selectable-table/main.roc", property: "fuzz/selectable-table/FuzzSelectableTableProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
 		{ name: "masks", main: "fuzz/masks/main.roc", property: "fuzz/masks/FuzzMasksProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "selection-algebra", main: "fuzz/selection-algebra/main.roc", property: "fuzz/selection-algebra/FuzzSelectionAlgebraProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "ordered-place-matrix", main: "fuzz/ordered-place-matrix/main.roc", property: "fuzz/ordered-place-matrix/FuzzOrderedPlaceMatrixProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "ordered-table-changes", main: "fuzz/ordered-table-changes/main.roc", property: "fuzz/ordered-table-changes/FuzzOrderedTableChangesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
+		{ name: "selected-rows", main: "fuzz/selected-rows/main.roc", property: "fuzz/selected-rows/FuzzSelectedRowsProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "ordered-view", main: "fuzz/ordered-view/main.roc", property: "fuzz/ordered-view/FuzzOrderedViewProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "selection-gestures", main: "fuzz/selection-gestures/main.roc", property: "fuzz/selection-gestures/FuzzSelectionGesturesProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
+		{ name: "view-ranges", main: "fuzz/view-ranges/main.roc", property: "fuzz/view-ranges/FuzzViewRangesProperty.roc", suite: "fuzz/suites/FuzzLifecycle.roc" },
 		{ name: "result-readers", main: "fuzz/result-readers/main.roc", property: "fuzz/result-readers/FuzzResultReadersProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
 		{ name: "handoff-wire", main: "fuzz/handoff-wire/main.roc", property: "fuzz/handoff-wire/FuzzHandoffWireProperty.roc", suite: "fuzz/handoff-wire/main.roc" },
 		{ name: "port-json", main: "fuzz/port-json/main.roc", property: "fuzz/port-json/FuzzPortJsonProperty.roc", suite: "fuzz/suites/FuzzCodecs.roc" },
@@ -65,23 +74,33 @@ Targets := [].{
 		{ name: "log-scroll-map", main: "examples/log-explorer/fuzz-scroll-map.roc", property: "examples/log-explorer/FuzzLogScrollMapProperty.roc", suite: "fuzz/suites/FuzzExampleData.roc" },
 		{ name: "table-changes", main: "fuzz/table-changes/main.roc", property: "fuzz/table-changes/FuzzTableChangesProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "table-write-matrix", main: "fuzz/table-write-matrix/main.roc", property: "fuzz/table-write-matrix/FuzzTableWriteMatrixProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
-		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "oracle-scaling", main: "fuzz/oracle-scaling/main.roc", property: "fuzz/oracle-scaling/FuzzOracleScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "keyed-turn-scaling", main: "fuzz/keyed-turn-scaling/main.roc", property: "fuzz/keyed-turn-scaling/FuzzKeyedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "ordered-write-scaling", main: "fuzz/ordered-write-scaling/main.roc", property: "fuzz/ordered-write-scaling/FuzzOrderedWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "ordered-turn-scaling", main: "fuzz/ordered-turn-scaling/main.roc", property: "fuzz/ordered-turn-scaling/FuzzOrderedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "cell-turn-scaling", main: "fuzz/cell-turn-scaling/main.roc", property: "fuzz/cell-turn-scaling/FuzzCellTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "view-window-scaling", main: "fuzz/view-window-scaling/main.roc", property: "fuzz/view-window-scaling/FuzzViewWindowScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "view-query-scaling", main: "fuzz/view-query-scaling/main.roc", property: "fuzz/view-query-scaling/FuzzViewQueryScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "view-selection-scaling", main: "fuzz/view-selection-scaling/main.roc", property: "fuzz/view-selection-scaling/FuzzViewSelectionScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "table-reclaim-scaling", main: "fuzz/table-reclaim-scaling/main.roc", property: "fuzz/table-reclaim-scaling/FuzzTableReclaimScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "effects-scaling", main: "fuzz/effects-scaling/main.roc", property: "fuzz/effects-scaling/FuzzEffectsScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "port-json-scaling", main: "fuzz/port-json-scaling/main.roc", property: "fuzz/port-json-scaling/FuzzPortJsonScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "boot-scaling", main: "fuzz/boot-scaling/main.roc", property: "fuzz/boot-scaling/FuzzBootScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "each-turn-scaling", main: "fuzz/each-turn-scaling/main.roc", property: "fuzz/each-turn-scaling/FuzzEachTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
-		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScaling.roc" },
+		{ name: "row-mount-scaling", main: "fuzz/row-mount-scaling/main.roc", property: "fuzz/row-mount-scaling/FuzzRowMountScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "table-write-scaling", main: "fuzz/table-write-scaling/main.roc", property: "fuzz/table-write-scaling/FuzzTableWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "table-walk-scaling", main: "fuzz/table-walk-scaling/main.roc", property: "fuzz/table-walk-scaling/FuzzTableWalkScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "table-versions", main: "fuzz/table-versions/main.roc", property: "fuzz/table-versions/FuzzTableVersionsProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "update-values", main: "fuzz/update-values/main.roc", property: "fuzz/update-values/FuzzUpdateValuesProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "follow-scaling", main: "fuzz/follow-scaling/main.roc", property: "fuzz/follow-scaling/FuzzFollowScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "settle-scaling", main: "fuzz/settle-scaling/main.roc", property: "fuzz/settle-scaling/FuzzSettleScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "oracle-scaling", main: "fuzz/oracle-scaling/main.roc", property: "fuzz/oracle-scaling/FuzzOracleScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "keyed-turn-scaling", main: "fuzz/keyed-turn-scaling/main.roc", property: "fuzz/keyed-turn-scaling/FuzzKeyedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "ordered-write-scaling", main: "fuzz/ordered-write-scaling/main.roc", property: "fuzz/ordered-write-scaling/FuzzOrderedWriteScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "ordered-turn-scaling", main: "fuzz/ordered-turn-scaling/main.roc", property: "fuzz/ordered-turn-scaling/FuzzOrderedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "cell-turn-scaling", main: "fuzz/cell-turn-scaling/main.roc", property: "fuzz/cell-turn-scaling/FuzzCellTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "view-window-scaling", main: "fuzz/view-window-scaling/main.roc", property: "fuzz/view-window-scaling/FuzzViewWindowScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "view-query-scaling", main: "fuzz/view-query-scaling/main.roc", property: "fuzz/view-query-scaling/FuzzViewQueryScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "view-selection-scaling", main: "fuzz/view-selection-scaling/main.roc", property: "fuzz/view-selection-scaling/FuzzViewSelectionScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "replaced-turn-scaling", main: "fuzz/replaced-turn-scaling/main.roc", property: "fuzz/replaced-turn-scaling/FuzzReplacedTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "table-reclaim-scaling", main: "fuzz/table-reclaim-scaling/main.roc", property: "fuzz/table-reclaim-scaling/FuzzTableReclaimScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "effects-scaling", main: "fuzz/effects-scaling/main.roc", property: "fuzz/effects-scaling/FuzzEffectsScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "port-json-scaling", main: "fuzz/port-json-scaling/main.roc", property: "fuzz/port-json-scaling/FuzzPortJsonScalingProperty.roc", suite: "fuzz/suites/FuzzScalingData.roc" },
+		{ name: "boot-scaling", main: "fuzz/boot-scaling/main.roc", property: "fuzz/boot-scaling/FuzzBootScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "each-turn-scaling", main: "fuzz/each-turn-scaling/main.roc", property: "fuzz/each-turn-scaling/FuzzEachTurnScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "dispose-scaling", main: "fuzz/dispose-scaling/main.roc", property: "fuzz/dispose-scaling/FuzzDisposeScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "document-key-scaling", main: "fuzz/document-key-scaling/main.roc", property: "fuzz/document-key-scaling/FuzzDocumentKeyScalingProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "mount-cost", main: "fuzz/mount-cost/main.roc", property: "fuzz/mount-cost/FuzzMountCostProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "row-cost", main: "fuzz/row-cost/main.roc", property: "fuzz/row-cost/FuzzRowCostProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
+		{ name: "turn-cost", main: "fuzz/turn-cost/main.roc", property: "fuzz/turn-cost/FuzzTurnCostProperty.roc", suite: "fuzz/suites/FuzzScalingTurns.roc" },
+		{ name: "row-width-scaling", main: "fuzz/row-width-scaling/main.roc", property: "fuzz/row-width-scaling/FuzzRowWidthScalingProperty.roc", suite: "fuzz/suites/FuzzScalingViews.roc" },
 		{ name: "view-follow", main: "fuzz/view-follow/main.roc", property: "fuzz/view-follow/FuzzViewFollowProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-admission", main: "fuzz/fx-admission/main.roc", property: "fuzz/fx-admission/FuzzFxAdmissionProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
 		{ name: "fx-core", main: "fuzz/fx-core/main.roc", property: "fuzz/fx-core/FuzzFxCoreProperty.roc", suite: "fuzz/suites/FuzzSyntax.roc" },
@@ -152,20 +171,31 @@ Targets := [].{
 
 	## Exact compiler compatibility is shared with the CLI and Node drivers:
 	## a `native-fuzz` row of `cli/compiler-profiles.tsv` names a compiler
-	## whose speed build of a fuzz target cannot be used.
+	## whose speed build of a fuzz target cannot be used. Every run asks for
+	## speed but `fuzz-smoke -- --dev`, which asks for a development build.
 	fuzz_opt : SpecSuite.Options -> Str
-	fuzz_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-fuzz", requested: "speed" })
+	fuzz_opt = |o| CompilerProfile.effective({ compiler: o.nightly, target: "native-fuzz", requested: o.fuzz_opt })
 
-	fuzz_profile : SpecSuite.Options -> Str
-	fuzz_profile = |o| if Targets.fuzz_opt(o) == "speed" {
-		"fixed-examples-plain"
-	} else {
-		"fixed-examples-plain-${Targets.fuzz_opt(o)}"
+	## The build a suite's own report is of. A speed build is `--specialize=no`,
+	## as apps on Roc 0.1.0 ship; contributing.md ("What runs where") says what
+	## is then not covered.
+	fuzz_build : SpecSuite.Options -> Scaling.Lowering
+	fuzz_build = |o| Targets.build_of(Targets.fuzz_opt(o))
+
+	build_of : Str -> Scaling.Lowering
+	build_of = |opt| {
+		label = if (opt == "speed") "speed-specialize-no" else opt
+		Scaling.lowerings.find_first(|build| build.label == label) ?? crash "no lowering is named ${label}"
 	}
+
+	## The profile a report carries. It names the build, so a report never
+	## stands for another one.
+	fuzz_profile : SpecSuite.Options -> Str
+	fuzz_profile = |o| "fixed-examples-plain-${Targets.fuzz_build(o).label}"
 
 	fuzz_notice! : SpecSuite.Options => {}
 	fuzz_notice! = |o| {
-		notice = CompilerProfile.notice({ compiler: o.nightly, target: "native-fuzz", requested: "speed" })
+		notice = CompilerProfile.notice({ compiler: o.nightly, target: "native-fuzz", requested: o.fuzz_opt })
 		if !notice.is_empty() {
 			Proc.note!(notice)
 		}
@@ -298,7 +328,7 @@ Targets := [].{
 		var $jobs = []
 		for suite in suites {
 			SpecSuite.fresh_dir!("${o.build_dir}/fuzz-suites/${suite.name}")?
-			$jobs = $jobs.append({ program: o.compiler, args: ["build", "--fuzz", "--opt=${Targets.fuzz_opt(o)}", "--timings", suite.main, "--output=${Targets.exe_of(o, suite)}"], cwd: o.root })
+			$jobs = $jobs.append({ program: o.compiler, args: ["build", "--fuzz"].concat(Targets.fuzz_build(o).flags).concat(["--timings", suite.main, "--output=${Targets.exe_of(o, suite)}"]), cwd: o.root })
 		}
 		raw_results = Proc.parallel!($jobs, Proc.compiler_jobs!(FuzzTarget)?)?
 		results = Targets.check_suite_builds!(o, suites, raw_results, False)?
@@ -356,23 +386,14 @@ Targets := [].{
 	## from covered build_fuzz_all!; it never supplies a campaign.
 	smoke_build_job : SpecSuite.Options, Fuzz -> Proc.Job
 	smoke_build_job = |o, t| {
-		args = ["build", "--opt=${Targets.fuzz_opt(o)}"].concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"])
+		args = ["build"].concat(Targets.fuzz_build(o).flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", t.suite, "--output=${Targets.smoke_exe_of(o, t)}"])
 		{ program: o.compiler, args, cwd: o.root }
 	}
 
-	## Check every declared example of each selected target. A failed build
-	## result blocks only its own replay; other built targets are checked.
-	## One outcome per target: the failed builds', then the replays'.
-	## Process spawn/poll and filesystem errors remain fatal batch errors,
-	## as in Proc.parallel!. Durable reports, saved input
-	## hashes, traces and outer allocation balance are judged by one helper.
-	## Compiler and replay batch wall times are reported separately; neither
-	## is a per-target timing when the scheduler admits several processes.
-	fuzz_smoke_all! : SpecSuite.Options, List(Fuzz) => Try(List({ name : Str, problems : List(Str) }), _)
-	fuzz_smoke_all! = |o, fuzzes| {
-		if fuzzes.is_empty() {
-			return Err(NoFuzzTargets)
-		}
+	## Build the suites of the selected targets without coverage, each once.
+	## A target whose suite did not build is an outcome; the others are ready.
+	smoke_builds! : SpecSuite.Options, List(Fuzz) => Try({ outcomes : List({ name : Str, problems : List(Str) }), ready : List(Fuzz), elapsed : _ }, _)
+	smoke_builds! = |o, fuzzes| {
 		for target in fuzzes {
 			SpecSuite.fresh_dir!("${o.build_dir}/fuzz-smoke/${target.name}")?
 		}
@@ -405,25 +426,43 @@ Targets := [].{
 				$ready = $ready.append(outcome.target)
 			}
 		}
+		Ok({ outcomes: $outcomes, ready: $ready, elapsed: build_elapsed })
+	}
+
+	## Check every declared example of each selected target. A failed build
+	## result blocks only its own replay; other built targets are checked.
+	## One outcome per target: the failed builds', then the replays'.
+	## Process spawn/poll and filesystem errors remain fatal batch errors,
+	## as in Proc.parallel!. Durable reports, saved input
+	## hashes, traces and outer allocation balance are judged by one helper.
+	## Compiler and replay batch wall times are reported separately; neither
+	## is a per-target timing when the scheduler admits several processes.
+	fuzz_smoke_all! : SpecSuite.Options, List(Fuzz) => Try(List({ name : Str, problems : List(Str) }), _)
+	fuzz_smoke_all! = |o, fuzzes| {
+		if fuzzes.is_empty() {
+			return Err(NoFuzzTargets)
+		}
+		{ outcomes: unbuilt, ready, elapsed: build_elapsed } = Targets.smoke_builds!(o, fuzzes)?
 		check_start = Monotonic.now!()
 		checked = Proc.parallel!(
-			$ready.map(|target| { program: Targets.smoke_exe_of(o, target), args: ["--target=${target.name}", "check", "--timeout=1800", "--profile=${Targets.fuzz_profile(o)}", "--report-dir=${o.build_dir}/fuzz-smoke/${target.name}/report"], cwd: "${o.build_dir}/fuzz-smoke/${target.name}" }),
+			ready.map(|target| { program: Targets.smoke_exe_of(o, target), args: ["--target=${target.name}", "check", "--timeout=1800", "--profile=${Targets.fuzz_profile(o)}", "--report-dir=${o.build_dir}/fuzz-smoke/${target.name}/report"], cwd: "${o.build_dir}/fuzz-smoke/${target.name}" }),
 			Proc.cpus!(),
 		)?
 		check_elapsed = check_start.elapsed!()
 		Proc.note!("== fuzz-smoke fixed replay batch: ${check_elapsed.to_str()}")
 		var $judges = []
 		var $known = []
-		for outcome in List.map2($ready, checked, |target, result| { target, code: result.code, output: result.output }) {
+		for outcome in List.map2(ready, checked, |target, result| { target, code: result.code, output: result.output }) {
 			dir = "${o.build_dir}/fuzz-smoke/${outcome.target.name}"
 			Path.write_utf8!(Path.utf8("${dir}/check.log"), outcome.output)?
 			build = Targets.smoke_build_job(o, outcome.target)
 			# A scaling gate a known compiler defect fails in this build is
 			# judged against that defect (`Scaling.judge_check`) rather than
 			# held to a clean report.
-			known = Scaling.expected_for_member(Scaling.known_defects, { compiler: o.nightly, suite: outcome.target.suite, lowering: Targets.fuzz_opt(o), member: outcome.target.name })
+			own = Targets.fuzz_build(o).label
+			known = Scaling.expected_for_member(Scaling.known_defects, { compiler: o.nightly, suite: outcome.target.suite, lowering: own, member: outcome.target.name })
 			if !known.is_empty() {
-				verdict = Targets.judge_known!(outcome.target.name, "${Targets.fuzz_opt(o)}, ${o.nightly}", outcome.code, "${dir}/report", known)?
+				verdict = Targets.judge_known!(outcome.target.name, "${own}, ${o.nightly}", outcome.code, "${dir}/report", known)?
 				$known = $known.append({ name: outcome.target.name, problems: verdict })
 			} else {
 				$judges = $judges.append({
@@ -438,6 +477,8 @@ Targets := [].{
 						outcome.target.property,
 						"--profile",
 						Targets.fuzz_profile(o),
+						"--requested",
+						Targets.build_of(o.fuzz_opt).label,
 						"--binary",
 						Targets.smoke_exe_of(o, outcome.target),
 						"--build-exit",
@@ -464,42 +505,45 @@ Targets := [].{
 			}
 		}
 		judged = Proc.parallel!($judges, Proc.cpus!())?
-		$outcomes = $outcomes.concat($known)
-		for outcome in List.map2($ready.drop_if(|t| $known.any(|k| k.name == t.name)), judged, |target, result| { target, code: result.code, output: result.output }) {
+		var $outcomes = unbuilt.concat($known)
+		for outcome in List.map2(ready.drop_if(|t| $known.any(|k| k.name == t.name)), judged, |target, result| { target, code: result.code, output: result.output }) {
 			$outcomes = $outcomes.append({ name: outcome.target.name, problems: if (outcome.code == 0) [] else ["fuzz smoke ${outcome.target.name}: ${outcome.output.trim()}; see ${o.build_dir}/fuzz-smoke/${outcome.target.name}"] })
 		}
-		lowered = Targets.lowered_replays!(o, fuzzes)?
+		mounted = Targets.mount_problems!(ready.map(|target| { name: target.name, label: Targets.fuzz_build(o).label, report: "${o.build_dir}/fuzz-smoke/${target.name}/report" }), o.nightly)
+		lowered = Targets.lowered_replays!(o, fuzzes)?.concat(mounted)
 		Ok($outcomes.map(|outcome| { ..outcome, problems: outcome.problems.concat(lowered.keep_if(|l| l.name == outcome.name).map(|l| l.problems).join()) }))
 	}
 
 	## Suites whose fixed examples `fuzz-smoke` also replays on builds in
-	## these lowerings, beside its own profile. Their members are
+	## these lowerings, but for the one its own profile is. Their members are
 	## allocation-scaling gates: a lost hold on a column, the route list or
-	## a table's rows has shown under Boxy (`--specialize=no`, the default
-	## of the development and shipping builds) and not in a specialized
-	## build, so each must pass in every lowering an app may ship
-	## (roc-lang/roc#13624).
+	## a table's rows has shown in one of these builds and not in another, so
+	## each must pass in every lowering an app may ship (roc-lang/roc#13624).
 	lowered_suites : List({ suite : Str, builds : List({ label : Str, flags : List(Str) }) })
-	lowered_suites = [
-		{
-			suite: "fuzz/suites/FuzzScaling.roc",
-			builds: Scaling.lowerings,
-		},
-	]
+	lowered_suites = Scaling.gates.map(|suite| { suite, builds: Scaling.lowerings })
 
 	## Build each selected member's lowered suite once per lowering and
 	## replay the member's fixed examples on each build. A failed build, or
 	## a replay that does not pass, is a problem of the member; the profile
-	## its own replay used is still judged by `fuzz_smoke_all!`.
+	## its own replay used is still judged by `fuzz_smoke_all!`. A run that
+	## asked for a development build replays that build alone, and says so.
 	lowered_replays! : SpecSuite.Options, List(Fuzz) => Try(List({ name : Str, problems : List(Str) }), _)
 	lowered_replays! = |o, fuzzes| {
+		if o.fuzz_opt == "dev" {
+			for entry in Targets.lowered_suites.keep_if(|entry| fuzzes.any(|member| member.suite == entry.suite)) {
+				Proc.note!("SKIP ${entry.suite} (${Str.join_with(entry.builds.map(|build| build.label).drop_if(|label| label == "dev"), ", ")}): --dev replays the development build alone; CI replays every lowering")
+			}
+			return Ok([])
+		}
 		var $builds = []
 		for entry in Targets.lowered_suites {
 			if fuzzes.any(|member| member.suite == entry.suite) {
 				suite_dir = "${o.build_dir}/fuzz-lowered/${entry.suite.drop_suffix(".roc")}"
 				for build in entry.builds {
-					if build.label == "speed" and Targets.fuzz_opt(o) != "speed" {
-						Proc.note!("SKIP ${entry.suite} (speed) on ${o.nightly}: native-fuzz profile substitutes --opt=${Targets.fuzz_opt(o)}")
+					if build.label == Targets.fuzz_build(o).label {
+						# The suite's own build is this one, and is judged by
+						# `fuzz_smoke_all!`.
+						{}
 					} else {
 						SpecSuite.fresh_dir!("${suite_dir}/${build.label}")?
 						$builds = $builds.append({ suite: entry.suite, label: build.label, exe: "${suite_dir}/${build.label}/target", job: { program: o.compiler, args: ["build"].concat(build.flags).concat(CompilerProfile.build_cache(o.nightly).flags).concat(["--timings", entry.suite, "--output=${suite_dir}/${build.label}/target"]), cwd: o.root } })
@@ -535,14 +579,33 @@ Targets := [].{
 			}
 			$problems = $problems.append({ name: r.name, problems: found })
 		}
-		Ok($problems)
+		Ok($problems.concat(Targets.mount_problems!($replays.map(|r| { name: r.name, label: r.label, report: r.report }), o.nightly)))
+	}
+
+	## Judge what a view costs to mount in each build that ran the
+	## `mount-cost`, `row-cost` or `turn-cost` gate, printing each part's cost
+	## beside its limit (`Scaling.judge_mount`).
+	mount_problems! : List({ name : Str, label : Str, report : Str }), Str => List({ name : Str, problems : List(Str) })
+	mount_problems! = |replays, compiler| {
+		var $found = []
+		for { name, label, report } in replays {
+			if Scaling.mount_limits.any(|limit| limit.gate == name) {
+				json = Path.read_utf8!(Path.utf8("${report}/report.json")) ?? ""
+				verdict = Scaling.judge_mount({ gate: name, build: "${label}, ${compiler}", report: json })
+				for note in verdict.notes {
+					Proc.note!(note)
+				}
+				$found = $found.append({ name, problems: verdict.problems })
+			}
+		}
+		$found
 	}
 
 	## Judge a scaling gate's replay against the known compiler defects of
 	## its build, printing an `XFAIL` line for each expected failure; the
 	## problems are the failures no defect explains and the defects that no
 	## longer show.
-	judge_known! : Str, Str, I32, Str, List({ subject : Str, defect : Str }) => Try(List(Str), _)
+	judge_known! : Str, Str, I32, Str, List({ subject : Str, excuses : Scaling.Excuse, defect : Str }) => Try(List(Str), _)
 	judge_known! = |member, build, code, report, known| {
 		log = Path.read_utf8!(Path.utf8("${report}/run.log")) ?? ""
 		json = Path.read_utf8!(Path.utf8("${report}/report.json")) ?? ""
@@ -590,9 +653,11 @@ Targets := [].{
 			"storage-text-unit.mjs",
 			"storage-failure-coalesce-unit.mjs",
 			"synthetic-pointer-unit.mjs",
+			"document-keys-unit.mjs",
 			"stack-exhaustion-unit.mjs",
 			"serve-range-unit.mjs",
 			"long-timer-unit.mjs",
+			"answer-routes-unit.mjs",
 			"port-answer-unit.mjs",
 			"ingress-unit.mjs",
 			"conduit-urls.mjs",
@@ -628,10 +693,9 @@ Targets := [].{
 		}
 		# The runtime's scaling guard, smoke sizes, on the development build.
 		rs_opt = SpecSuite.web_opt(o, "dev")
-		rs_lowering = SpecSuite.lowering_of(o, "tests/apps/runtime-scaling/main.roc", rs_opt)
-		scaling = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", SpecSuite.wasm_of(o, "runtime-scaling"), rs_opt, "smoke", rs_lowering], cwd: o.root })?
+		scaling = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", SpecSuite.wasm_of(o, "runtime-scaling"), rs_opt, "smoke"], cwd: o.root })?
 		if scaling != 0 {
-			$failures = $failures.append("runtime-scaling.mjs smoke ${rs_opt} ${rs_lowering} failed (exit ${scaling.to_str()})")
+			$failures = $failures.append("runtime-scaling.mjs smoke ${rs_opt} failed (exit ${scaling.to_str()})")
 		}
 		facts = Proc.status!({ program: o.node, args: ["tests/runtime/protocol-production.mjs", dev], cwd: o.root })?
 		if facts != 0 {
@@ -691,8 +755,7 @@ Targets := [].{
 	## `SpecSuite.build!`: the protocol facts, names, namespaces and Unicode
 	## classes against the native oracle; the effect channel
 	## (tests/apps/effects), controlled inputs, focus and containment
-	## (tests/apps/controls), an outbox posted twice in one turn
-	## (tests/apps/outbox), worker jobs in real Web Workers and the work
+	## (tests/apps/controls), worker jobs in real Web Workers and the work
 	## monitor (tests/apps/workers), file handles (tests/apps/files),
 	## operations on files (tests/apps/file-effects), preparations and the
 	## pool's placement (tests/apps/prepared), ports with real handlers
@@ -740,7 +803,6 @@ Targets := [].{
 				.concat(Targets.browser!(o, "keys-browser.mjs", ["--wasm", controls])?)
 				.concat(Targets.browser!(o, "dialogs-browser.mjs", ["--wasm", controls, "--runner", SpecSuite.runner_of(o, "controls")])?)
 				.concat(Targets.browser!(o, "layout-browser.mjs", ["--wasm", SpecSuite.wasm_of(o, "table"), "--runner", SpecSuite.runner_of(o, "table")])?)
-				.concat(Targets.browser!(o, "outbox-browser.mjs", ["--wasm", SpecSuite.wasm_of(o, "outbox")])?)
 				.concat(Targets.browser!(o, "services-browser.mjs", ["--wasm", services])?)
 				.concat(Targets.browser!(o, "environment-browser.mjs", ["--wasm", services])?)
 				.concat(Targets.browser!(o, "persistence-browser.mjs", ["--wasm", services, "--runner", SpecSuite.runner_of(o, "services")])?)
@@ -870,7 +932,7 @@ Targets := [].{
 					job = SpecSuite.build_job(o, opt, main, "wasm32", wasm)
 					Proc.run!({ ..job, args: job.args.drop_if(|arg| arg.starts_with("--specialize=")).concat(lowering.flags) })?
 					Proc.note!("== runtime scaling: --opt=${opt}, ${lowering.label}")
-					code = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", wasm, opt, "full", lowering.label], cwd: o.root })?
+					code = Proc.status!({ program: o.node, args: ["tests/runtime/runtime-scaling.mjs", wasm, opt, "full"], cwd: o.root })?
 					if code != 0 {
 						$problems = $problems.append("runtime-scaling.mjs ${opt} ${lowering.label} failed (exit ${code.to_str()})")
 					}
@@ -931,6 +993,23 @@ expect {
 	]
 	Targets.suite_builds(members).map(|suite| suite.main) == ["One.roc", "Two.roc"]
 }
+
+## A speed build is the one that ships.
+expect Targets.build_of("speed") == { label: "speed-specialize-no", flags: ["--opt=speed", "--specialize=no"] }
+expect Targets.build_of("dev") == { label: "dev", flags: ["--opt=dev"] }
+
+## A known defect names suites that hold the member it excuses.
+expect Scaling.known_defects.all(
+	|known| known.subjects.all(
+		|subject| {
+			member = subject.split_on(" ").first() ?? ""
+			match Targets.fuzz_targets.find_first(|target| target.name == member) {
+				Ok(target) => known.suites.contains(target.suite)
+				Err(_) => known.suites.contains(Scaling.suite)
+			}
+		},
+	),
+)
 
 ## Only real package manifests bypass app discovery, never an app with that name.
 expect !Targets.is_target("fuzz/dom/fuzz-package.roc", "## Private members\npackage [Property] { star: platform \"release\" }\n")

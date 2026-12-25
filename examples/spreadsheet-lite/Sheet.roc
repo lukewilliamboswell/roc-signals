@@ -32,7 +32,7 @@ Sheet := [].{
 	source_at = |sources, index| sources.get(index) ?? ""
 
 	put_slot : List(Formula.Slot), U64, Formula.Slot -> List(Formula.Slot)
-	put_slot = |slots, index, slot| slots.set(index, slot) ?? slots
+	put_slot = |slots, index, slot| if (index < slots.len()) (slots.set(index, slot) ?? crash "Sheet.put_slot: index") else slots
 
 	## Resolve one cell, walking its dependency edges first. A dependency that is
 	## still `Busy` means this cell is part of a reference cycle.
@@ -144,7 +144,7 @@ Sheet := [].{
 	## `sources` with `text` in the cell at `index`. An index past the last
 	## cell names no cell, so it changes nothing.
 	with_source : List(Str), U64, Str -> List(Str)
-	with_source = |sources, index, text| sources.set(index, text) ?? sources
+	with_source = |sources, index, text| if (index < sources.len()) (sources.set(index, text) ?? crash "Sheet.with_source: index") else sources
 
 	## `sources` with what was typed into each cell of `row`. Folded over a
 	## sheet's rows from `blank_sources`, in any order, it gives the sources

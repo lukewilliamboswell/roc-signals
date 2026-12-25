@@ -2,14 +2,17 @@
 // excludes fill/setup costs. Keyed samples release one earlier row, O(J_previous = 1).
 // A self-comparison at two sizes catches copies that allocation counts miss:
 // a keyed write of a table, one element of a list in a store cell and of one
-// in local state, and a small write beside them.
+// in local state, and a small write beside them. So does an answer that
+// sends one of the many requests that wait for a slot, through the entry
+// that a page's answers take.
 //
 // `node tests/runtime/write-scaling.mjs MODULE.wasm dev|size specialized|boxy`
 // names the build: its optimizer and the compiler's lowering of it. The
 // development and size optimizers lower with Boxy unless the build asks for
 // `--specialize=yes`, and what a sparse write costs follows the lowering:
-// the same source and engine are flat in every kind when specialized, and
-// copy in three kinds under Boxy. Each lowering asserts the kinds that are
+// the same source and engine are flat in every kind of write when specialized,
+// and copy in three kinds under Boxy. The answer is asserted under Boxy alone,
+// where it has been measured. Each lowering asserts the kinds that are
 // flat in it, so a regression fails; the kinds that still copy for a
 // compiler defect are measured and printed beside it, so a fix shows, and
 // nothing is claimed for them.
@@ -24,7 +27,7 @@ const boxy = "Boxy lowering (--specialize=no) copies the written value; the same
 // What each lowering guarantees. A copying kind names the defect that copies it.
 const expectations = {
   specialized: { flat: ["keyed", "small", "cell", "local"], copying: {} },
-  boxy: { flat: ["small"], copying: { keyed: boxy, cell: boxy, local: boxy } },
+  boxy: { flat: ["small", "answer"], copying: { keyed: boxy, cell: boxy, local: boxy } },
 };
 assert.ok(file && ["dev", "size"].includes(build) && expectations[lowering], "usage: node tests/runtime/write-scaling.mjs MODULE.wasm dev|size specialized|boxy");
 const module = await WebAssembly.compile(await readFile(file));
@@ -36,6 +39,9 @@ for (const entry of WebAssembly.Module.imports(module)) {
 const wasm = (await WebAssembly.instantiate(module, imports)).exports;
 const text = new TextDecoder("utf-8", { fatal: true });
 const labels = new Map(), listeners = new Map(), templates = new Map(), content = new Map();
+// The requests in flight, oldest first, and how many wait for a slot.
+const flying = [];
+let waiting = 0;
 function batch() {
   assert.equal(wasm.fault(), 0, "engine fault");
   // Every call may grow memory: retain no view across calls.
@@ -45,6 +51,9 @@ function batch() {
   const u8 = () => bytes.getUint8(at++);
   const u32 = () => { const value = bytes.getUint32(at, true); at += 4; return value; };
   const str = () => { const length = u32(); const value = text.decode(new Uint8Array(bytes.buffer, bytes.byteOffset + at, length)); at += length; return value; };
+  const u64 = () => { const value = bytes.getBigUint64(at, true); at += 8; return value; };
+  // A timer's request after its id: kind, no progress, no handles, the delay.
+  const timer = () => { assert.equal(u8() + 256 * u8(), 3); assert.equal(u32(), 0); assert.equal(u32(), 0); assert.equal(u32(), 4); assert.equal(u32(), 1000); };
   // Element and attribute names carry their resolved namespace, prefix and
   // local name (Appendix B "expanded-name"). This fixture
   // emits only HTML elements, unnamespaced attributes and ordinary children.
@@ -63,6 +72,9 @@ function batch() {
     else if (op === 5) { content.delete(u32()); }
     else if (op === 6) { u32(); u32(); }
     else if (op === 4) { u32(); u32(); }
+    else if (op === 32) { flying.push(u64()); timer(); }
+    else if (op === 34) { u64(); timer(); waiting += 1; }
+    else if (op === 35) { u64(); flying.push(u64()); waiting -= 1; }
     else throw new Error(`unexpected fixture opcode ${op}`);
   }
   assert.equal(at, bytes.byteLength, "complete command framing");
@@ -79,8 +91,21 @@ function click(label, measured = false) {
   batch();
   return { bytes, allocations };
 }
-function median(label) {
-  const samples = Array.from({ length: 21 }, () => click(label, true));
+// The answer of the oldest timer: final, tag 5, no handles, its eight-byte time.
+const fired = Uint8Array.of(32, 1, 5, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+function answer() {
+  const id = flying.shift();
+  assert.ok(id !== undefined, "a request is in flight");
+  wasm.reset_metrics();
+  const pointer = wasm.payload_reserve(fired.length);
+  new Uint8Array(wasm.memory.buffer, pointer, fired.length).set(fired);
+  wasm.event_service(id);
+  const bytes = Number(wasm.metric(2)), allocations = Number(wasm.metric(0));
+  batch();
+  return { bytes, allocations };
+}
+function median(turn) {
+  const samples = Array.from({ length: 21 }, turn);
   return { bytes: samples.map(x => x.bytes).sort((a,b) => a-b)[10], allocations: samples.map(x => x.allocations).sort((a,b) => a-b)[10] };
 }
 wasm.init(); batch();
@@ -89,21 +114,31 @@ for (const size of [1000, 10000]) {
   click(`Fill ${size}`);
   assert.ok([...content.values()].includes("a long row name 7"));
   click("Rename"); // Establish a one-key previous record outside measurement.
-  const keyed = median("Rename");
+  const keyed = median(() => click("Rename", true));
   click("Count");
-  const small = median("Count");
+  const small = median(() => click("Count", true));
   assert.ok([...content.values()].includes(`Count ${size === 1000 ? 22 : 44}`));
   assert.ok([...content.values()].includes(`a long row name 7${"!".repeat(22)}`));
   // Each fill replaces the list, so its reading starts again from zero.
   click(`Values ${size}`);
   click("Bump value");
-  const cell = median("Bump value");
+  const cell = median(() => click("Bump value", true));
   assert.ok([...content.values()].includes("Value 22"));
   click(`Local ${size}`);
   click("Bump local");
-  const local = median("Bump local");
+  const local = median(() => click("Bump local", true));
   assert.ok([...content.values()].includes("Local 22"));
-  results.push({ size, keyed, small, cell, local });
+  // A tenth as many timers: each that waits costs a page that is held some 200
+  // bytes, so the growth allowed below is passed many times over.
+  const waited = waiting, timers = size / 10;
+  click(`Post ${timers}`);
+  assert.ok(waiting >= waited + timers - 32 && flying.length === 32, `${waiting} wait and ${flying.length} are in flight`);
+  const before = waiting;
+  answer();
+  const answered = median(answer);
+  assert.equal(waiting, before - 22, "each answer sends one that waits");
+  assert.ok([...content.values()].includes(`Fired ${size === 1000 ? 22 : 44}`));
+  results.push({ size, keyed, small, cell, local, answer: answered });
 }
 try {
   // The measurements come first, so a failure names every kind that copies.
@@ -120,9 +155,9 @@ try {
   }
   const copied = expectations[lowering].flat.flatMap(kind => {
     const { low, high, flat } = growth(kind);
-    return flat ? [] : [`${kind} write allocates ${low} B at size 1000 and ${high} B at size 10000 (allowed: ${low + 1024})`];
+    return flat ? [] : [`${kind} turn allocates ${low} B at size 1000 and ${high} B at size 10000 (allowed: ${low + 1024})`];
   });
-  assert.deepEqual(copied, [], `a sparse write's allocation grows with the data it writes in a ${lowering} ${build} build`);
+  assert.deepEqual(copied, [], `a turn's allocation grows with data that it doesn't change in a ${lowering} ${build} build`);
 } finally {
   wasm.drop();
   assert.equal(Number(wasm.metric(4)), 0, "no live allocations after drop");

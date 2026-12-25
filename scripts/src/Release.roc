@@ -44,7 +44,37 @@ Release := [].{
 
 	## The production package's pure source closure, relative to engine/.
 	engine_files : List(Str)
-	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "HandlerCore", "Layout", "MarkupAdvice", "OrderedTableCore", "OrderedView", "PosSeq", "ReadyIndex", "Reconcile", "Seq", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Url", "View", "Web", "Wire", "WireCodec"].map(|name| "${name}.roc")
+	engine_files = ["Core", "Engine", "EngineHost", "EngineMarkup", "EntryRoutes", "FxCore", "Gestures", "HandlerCore", "IdIndex", "Layout", "MarkupAdvice", "OrderedTableCore", "OrderedView", "PosSeq", "PostStack", "Readers", "Reconcile", "SelectionCore", "Seq", "SerialSet", "Services", "Sig", "SignalCore", "Spelling", "TableCore", "Text", "Url", "View", "Web", "Wire", "WireCodec"].map(|name| "${name}.roc")
+
+	## One problem for each Roc file that a release would leave out, and for
+	## each it names that is gone. `engine_files` and `bundle_files` are
+	## written out, so that the tool can hold them as values, and each must
+	## name every module of its folder but the roots that no app builds with.
+	list_problems! : {} => Try(List(Str), _)
+	list_problems! = |_| {
+		engine_modules = SpecSuite.files_with!("engine", ".roc")?
+		platform_modules = SpecSuite.files_with!("platform", ".roc")?
+		Ok(
+			Release.unequal({ name: "engine_files", listed: Release.engine_files.map(|file| "engine/${file}"), found: engine_modules.drop_if(|file| file == "engine/main.roc" or file == "engine/main-fuzz.roc") })
+				.concat(Release.unequal({ name: "bundle_files", listed: Release.bundle_files.keep_if(|file| file.ends_with(".roc")).map(|file| "platform/${file}"), found: platform_modules.drop_if(|file| file == "platform/crypto-abi.roc" or file == "platform/main-fuzz.roc") })),
+		)
+	}
+
+	unequal : { name : Str, listed : List(Str), found : List(Str) } -> List(Str)
+	unequal = |{ name, listed, found }| {
+		left_out = found.drop_if(|file| listed.contains(file)).map(|file| "Release.${name} leaves out ${file}, so a release would not carry it")
+		gone = listed.drop_if(|file| found.contains(file)).map(|file| "Release.${name} names ${file}, which is not there")
+		var $seen = Set.empty()
+		var $duplicates = []
+		for file in listed {
+			if $seen.contains(file) {
+				$duplicates = $duplicates.append("Release.${name} lists ${file} more than once")
+			} else {
+				$seen = $seen.insert(file)
+			}
+		}
+		left_out.concat(gone).concat($duplicates)
+	}
 
 	engine_bundle! : SpecSuite.Options, Str => Try(Str, _)
 	engine_bundle! = |o, out| {
@@ -281,9 +311,67 @@ Release := [].{
 	notes = |version, bundle_url, { compiler, tooling }|
 		\\# Roc Signals ${version}
 		\\
+		\\## Breaking: an outbox is made with what sends it
+		\\
+		\\An outbox was a value in a state or a cell, and an `Engine.on_post` on the page sent it. A second post in a turn ended the app, and a post while no `on_post` was on the page was lost. Now an outbox and its sender are made together, and every post is sent.
+		\\
+		\\For an outbox of the store, the list of senders is what changes most. Before:
+		\\
+		\\```roc
+		\\store = Engine.store(App, { importing: Engine.cell(Engine.outbox({})), saving: Engine.cell(Engine.outbox({})), left_out: Engine.cell(0) }.Engine.Cells)
+		\\cells : { importing : Engine.Cell(_, Engine.Outbox(Import)), saving : Engine.Cell(_, Engine.Outbox(File)), left_out : Engine.Cell(_, U64) }
+		\\
+		\\# In a decision:
+		\\[cells.saving.update(|box| box.post(file)), cells.left_out.set(left_out)]
+		\\
+		\\# On the page:
+		\\Engine.on_post(
+		\\	cells.saving.signal(),
+		\\	|file| [Files.save_file(file, { suggested_name: file.name() })],
+		\\	Engine.react_by(cells.left_out.signal(), |left_out, _, answer| saved(left_out, answer)),
+		\\),
+		\\Engine.on_post_by(cells.importing.signal(), cells.book.signal(), import_request, Engine.react(imported)),
+		\\```
+		\\
+		\\After:
+		\\
+		\\```roc
+		\\store = Engine.store(App, { importing: Engine.outbox_cell({}), saving: Engine.outbox_cell({}), left_out: Engine.cell(0) }.Engine.Cells)
+		\\cells : { importing : Engine.OutboxCell(_, Import), saving : Engine.OutboxCell(_, File), left_out : Engine.Cell(_, U64) }
+		\\
+		\\# In a decision:
+		\\[cells.saving.post(file), cells.left_out.set(left_out)]
+		\\
+		\\# Where the program starts, as `|boot| start(boot).sending(senders())`:
+		\\senders : () -> List(Engine.StoreSender(_))
+		\\senders = || [
+		\\	cells.saving.sent_by(
+		\\		Engine.on_post(
+		\\			|file| [Files.save_file(file, { suggested_name: file.name() })],
+		\\			Engine.react_by(cells.left_out.signal(), |left_out, _, answer| saved(left_out, answer)),
+		\\		),
+		\\	),
+		\\	cells.importing.sent_by(Engine.on_post_by(cells.book.signal(), import_request, Engine.react(imported))),
+		\\]
+		\\```
+		\\
+		\\- **An outbox of a component or a row:** write `Engine.outbox(Engine.on_post(plan, reaction), |box| body)` in place of the field in its state. A handler posts with `box.post(item)`, or with `box.post_by(signal, |value, payload| [item])`, and is joined to one that writes a state with `also`. States from around the outbox need one more `lift` in `body`.
+		\\- **An outbox of the store for a component:** a component that takes an outbox takes `cells.saving.outbox()` too.
+		\\- **No sender, or two:** an app whose store has such an outbox doesn't start, and the message names it. `Engine.mounts(main)` finds it when the app compiles.
+		\\- **Tests:** `store.after(writes).posted(cells.saving)` is the list of what the writes posted. `box.last()` is gone.
+		\\- **Order:** all posts of a turn are sent in the order in which they were made, whichever outbox they went to. The order of the list of senders and the place on the page mean nothing. What watching sites ask for in the same turn now goes before the posts. In an app that has both, requests can get other numbers, which the `run-effect` steps of its specs name.
+		\\- **Several posts in a turn** are all sent. An outbox of a list, kept only because one turn took one post, can become an outbox of the items.
+		\\- **When a part of the page goes away,** its kept requests, such as HTTP requests and port calls, are still answered, and what those answers post is sent. Requests that stop with their part, such as timers and worker jobs, have no answer.
+		\\- **`sender.restarted_by(signal)`** starts a sender afresh when a value changes. It replaces a `remount_on` around an `on_post`.
+		\\- **Group resets:** the `reset` of a group of cells takes no post back. A write that emptied an outbox can go.
+		\\
+		\\A posted request also waits for a slot now, where it was answered `Refused` with too many in flight. A queue that an app kept for that can go. Subscriptions have slots of their own, as many as `max_inflight`, so an app that left one free for an interval can use it for its requests.
+		\\
+		\\For a host, protocol 28 adds `SERVICE_WAIT` (34), `SERVICE_SEND` (35), `SERVICE_DROP` (36) and `NOTICE` (37). The first hands over a request that waits, the next two start or forget it by its ticket, and the last is a sentence for the developer's log. Tickets are neither consecutive nor in the order of the requests.
+		\\
 		\\## Breaking: typed safety upgrades across views, tables, timers and requests
 		\\
-		\\Runtime data can no longer poison an app on duplicate `each` keys, tied table-view sort keys, zero timer/interval periods, oversized HTTP/upload/worker responses, repeated storage-write failures, or malformed synthetic pointer events. Rebuild modules with this release's protocol 26 runtime, startup helper and worker.
+		\\Runtime data can no longer poison an app on duplicate `each` keys, tied table-view sort keys, zero timer/interval periods, oversized HTTP/upload/worker responses, repeated storage-write failures, or malformed synthetic pointer events. Rebuild modules with this release's protocol 28 runtime, startup helper and worker.
 		\\
 		\\- **Keyed `Engine.Rows` for `each` and `Html.select`:** `Engine.each` and `Html.select` now take `Signal(ctx, Engine.Rows(item))` instead of a plain list and key function. Construct rows with `Engine.Rows.from_list` (returning `Err(DuplicateKey(key))` at the door), `Engine.Rows.distinct` (keeping the first item per key), or `Engine.Rows.by_position`.
 		\\- **Total-order table views:** A table assigns each key a monotonic entry serial when it enters (preserved by `put` and `update`, renewed on remove+reinsert). `Engine.QueryPlan` is now `{ keep : k, v -> Bool, sort : k, v -> s }` ordered by `s.order_relative_to`, breaking equal-sort ties by entry serial so tied sort values never poison. `QueryPlan.compare` and `Engine.sort_by` are removed.
@@ -309,6 +397,12 @@ Release := [].{
 		\\
 		\\The pure Roc engine ships as a separate package. Web apps continue to import `pf.Engine` and the other Web modules from the platform bundle. The Web bundle resolves its engine from this same release. Other platforms can depend on the engine package directly.
 		\\
+		\\A platform's own builder can ask whether a signal is a constant: `EngineHost.constant_value(signal)` gives its value, or `Err(Varies)` for any signal that can change. The builder can then leave out an attribute that has the host's default. A builder that takes its props as one signal declares its attributes with `EngineHost.attrs_s(signal, names, values)`: a write works the signal out once for all of them, and sends those that changed.
+		\\
+		\\## A part of a keyed list
+		\\
+		\\`Engine.Rows.slice(rows, { start, count })` is a part of rows whose keys were already checked. It copies no row and compares no key, so a list can draw a part of a large page at the cost of that part. `Engine.Rows.union(rows, more)` adds the rows of `more` whose keys `rows` doesn't have, and `Engine.Rows.keys(rows)` gives the keys in order.
+		\\
 		\\## Keyed selections and ordered tables
 		\\
 		\\Use `Engine.keyed`, `Engine.keyed_maybe` and `Engine.keyed_table` to read selections by row key. A table view's row callbacks use `Engine.ViewRow` for their context.
@@ -331,7 +425,7 @@ Release := [].{
 		\\
 		\\## Compiler compatibility and contributor checks
 		\\
-		\\Checked markup uses published roc-parser 6.0.0-rc.5. Contributor fuzz checks use roc-star 0.9.0 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
+		\\Checked markup uses published roc-parser 8.0.0. Contributor fuzz checks use roc-star 0.9.0 suites, sharing builds while retaining each property's examples, corpus and strict leak checks. Compiler workarounds carry upstream TODOs and remain separate from application semantics.
 		\\
 		\\## Checked links and typed clicks
 		\\
@@ -423,6 +517,10 @@ expect {
 	markers = [":never-drawn)", ":never-written)", ":never-runs)", ":never-started`"]
 	text.contains("\n## Upgrading specs\n") and steps.all(|step| text.contains("`${step}`")) and markers.all(|marker| text.contains(marker))
 }
+
+## A module that a release would leave out is a problem, and so is one it
+## names that is gone.
+expect Release.unequal({ name: "files", listed: ["a.roc", "b.roc"], found: ["b.roc", "c.roc"] }) == ["Release.files leaves out c.roc, so a release would not carry it", "Release.files names a.roc, which is not there"]
 
 ## The entry point and its modules are archived; a fuzz target is not.
 expect [Release.is_archived("e/main.roc"), Release.is_archived("e/fuzz-csv.roc"), Release.is_archived("e/Api.roc"), Release.is_archived("e/Fuzzy.roc")] == [True, False, True, True]
