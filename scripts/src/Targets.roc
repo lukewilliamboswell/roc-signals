@@ -751,6 +751,31 @@ Targets := [].{
 		Ok($problems)
 	}
 
+	## Rebuild the same Store with reversed cell positions and a new view.
+	## Include a shipping build that never imports the development package.
+	store_reload! : SpecSuite.Options => Try(List(Str), _)
+	store_reload! = |o| {
+		dir = "${o.build_dir}/store-reload"
+		Path.create_all!(Path.utf8(dir))?
+		fixture = "tests/apps/store-reload"
+		builds = [
+			{ flag: "wasm", source: "dev", opt: "dev" },
+			{ flag: "after", source: "after", opt: "dev" },
+			{ flag: "incompatible", source: "incompatible", opt: "dev" },
+			{ flag: "renamed", source: "renamed", opt: "dev" },
+			{ flag: "explicit-renamed", source: "explicit-renamed", opt: "dev" },
+			{ flag: "rejected", source: "rejected", opt: "dev" },
+			{ flag: "production", source: "main", opt: "size" },
+		]
+		jobs = builds.map(|{ source, opt, .. }| SpecSuite.build_job(o, opt, "${fixture}/${source}.roc", "wasm32", "${dir}/${source}.wasm"))
+		results = Proc.parallel!(jobs, Proc.compiler_jobs!(App)?)?
+		failures = List.map2(jobs, results, |job, result| { job, code: result.code }).keep_if(|result| !SpecSuite.build_succeeded(result.code))
+		if !failures.is_empty() {
+			return Ok(failures.map(|{ job, code }| "${Proc.show(job)} exited with ${code.to_str()}"))
+		}
+		Targets.browser!(o, "store-reload-browser.mjs", builds.map(|{ flag, source, .. }| ["--${flag}", "${dir}/${source}.wasm"]).fold([], List.concat))
+	}
+
 	## The runtime contract tests in Chrome, on test apps built by
 	## `SpecSuite.build!`: the protocol facts, names, namespaces and Unicode
 	## classes against the native oracle; the effect channel
@@ -783,6 +808,8 @@ Targets := [].{
 				.concat(Targets.browser!(o, "public-assets.test.mjs", [])?)
 				.concat(Targets.browser!(o, "protocol-facts-browser.mjs", [])?)
 				.concat(Targets.browser!(o, "picture-browser.mjs", [])?)
+				.concat(Targets.store_reload!(o)?)
+				.concat(Targets.browser!(o, "store-serve.mjs", [])?)
 				.concat(Targets.browser!(o, "startup-annotations-browser.mjs", [])?)
 				.concat(Targets.browser!(o, "startup-corpus-browser.mjs", ["--wasm", SpecSuite.wasm_of(o, "startup-corpus"), "--runner", SpecSuite.runner_of(o, "startup-corpus"), "--template", "tests/apps/startup-corpus/index.html"])?)
 				.concat(Targets.browser!(o, "picture-parent-browser.mjs", [])?)

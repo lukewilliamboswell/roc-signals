@@ -7,18 +7,14 @@ import cli.Stdout
 import cli.System
 import cli.Tcp
 import "dev-client.js" as dev_client : Str
+import "store-reload.mjs" as store_client : Str
 import Bundle
 import Compiler
 import Http
 import Project
 
-## `serve [--port N]`: build the app for development, serve it on
-## `127.0.0.1`, and keep it current. When a Roc module changes the app is
-## rebuilt, and on success every open page reloads; when the build fails
-## the pages show the compiler's report over the app and keep the last
-## working build. When another file changes (the page, a script, a style)
-## the pages reload without a build. "Hot reloading" here means a page
-## reload: nothing of the running app is carried across a code change.
+## Ordinary builds reload the page. Store builds replace the module on
+## a dedicated page so the production loader cannot also mount the app.
 ##
 ## One loop does everything, one step at a time: it accepts a connection
 ## (waiting at most 50 ms), answers it, looks for changed files every 100 ms,
@@ -27,16 +23,24 @@ import Project
 Serve :: [].{
 
 	## Serve until interrupted (Ctrl-C).
-	run! : { port : U16 } => Try({}, _)
-	run! = |{ port }| {
-		if !(Path.exists!(Path.utf8("main.roc"))?) {
+	run! : { port : U16, store_reload : Bool } => Try({}, _)
+	run! = |{ port, store_reload }| {
+		entry = if (store_reload) "dev.roc" else "main.roc"
+		output = if (store_reload) "${work_dir}/store.wasm" else "${work_dir}/app.wasm"
+		dev_build : Compiler.Build
+		dev_build = { entry, target: "wasm32", opt: "dev", output }
+		side_build = { ..dev_build, output: Compiler.side_of(output) }
+		if store_reload and !(Path.exists!(Path.utf8(entry))?) {
+			return Err(NoDevRoc)
+		}
+		if !store_reload and !(Path.exists!(Path.utf8("main.roc"))?) {
 			return Err(NoMainRoc)
 		}
-		if !(Path.exists!(Path.utf8("index.html"))?) {
+		if !store_reload and !(Path.exists!(Path.utf8("index.html"))?) {
 			return Err(NoIndexHtml)
 		}
 		version = Compiler.version!()?
-		note = Serve.platform_note(Path.read_utf8!(Path.utf8("main.roc"))?)
+		note = if (store_reload) "" else Serve.platform_note(Path.read_utf8!(Path.utf8("main.roc"))?)
 		if !note.is_empty() {
 			Stdout.line!(note)?
 		}
@@ -53,13 +57,13 @@ Serve :: [].{
 		)?
 		Path.create_all!(Path.utf8(work_dir))?
 		Stdout.line!("Building the app...")?
+		var $stamps = Project.stamps!()?
 		started = Monotonic.now!()
 		first = Compiler.build!(dev_build)?
 		var $failure = report!(first, { version, started, reason: "" })?
-		Stdout.line!("Serving the app at http://127.0.0.1:${bound.to_str()}/ (press Ctrl-C to stop). Pages reload when you save a change, and show build errors over the app.")?
+		Stdout.line!("Serving the app at http://127.0.0.1:${bound.to_str()}/ (press Ctrl-C to stop). Pages update when you save a change, and show build errors over the app.")?
 
 		var $clients = []
-		var $stamps = Project.stamps!()?
 		var $waiting = []
 		var $build = Idle
 		var $last_poll = Monotonic.now!()
@@ -71,7 +75,7 @@ Serve :: [].{
 			}
 			match listener.accept!({ accept_timeout: After(Duration.millis(50)), io_timeout: Duration.seconds(1) }) {
 				Ok(connection) =>
-					match answer!(connection, $failure) {
+					match answer!(connection, $failure, { store_reload, output }) {
 						Ok(Subscribed) => {
 							$clients = $clients.append(connection)
 						}
@@ -100,7 +104,7 @@ Serve :: [].{
 						Stdout.line!("${reason} changed; rebuilding...")?
 						command = Compiler.command!(side_build)?
 						child = command.spawn!() ? |_| RocMissing
-						$build = Running({ child, started: Monotonic.now!(), reason })
+						$build = Running({ child, started: Monotonic.now!(), reason, swap: store_reload and waiting.all(|path| path.ends_with(".roc")) })
 					} else {
 						Stdout.line!("${reason} changed; reloading the open pages.")?
 						$clients = broadcast!($clients, Http.event("reload", reason))
@@ -110,16 +114,17 @@ Serve :: [].{
 				}
 			}
 			match $build {
-				Running({ child, started: build_started, reason }) =>
+				Running({ child, started: build_started, reason, swap }) =>
 					match child.poll!() {
-						Ok(Finished(output)) => {
+						Ok(Finished(result)) => {
 							$build = Idle
-							outcome = Compiler.finish!(dev_build.output, output.status, output.stdout_bytes)?
+							outcome = Compiler.finish!(dev_build.output, result.status, result.stdout_bytes)?
 							$failure = report!(outcome, { version, started: build_started, reason })?
 							$clients = match $failure {
 								Clean if $waiting.is_empty() => {
-									Stdout.line!("Reloading the open pages.")?
-									broadcast!($clients, Http.event("reload", reason))
+									Stdout.line!(if (swap) "Updating the open pages." else "Reloading the open pages.")?
+									event = if (swap) "store" else "reload"
+									broadcast!($clients, Http.event(event, reason))
 								}
 								Clean => $clients
 								Failed(text) => broadcast!($clients, Http.event("failed", text))
@@ -154,11 +159,7 @@ Serve :: [].{
 
 work_dir = ".signals/serve"
 
-dev_build : Compiler.Build
-dev_build = { target: "wasm32", opt: "dev", output: "${work_dir}/app.wasm" }
-
-side_build : Compiler.Build
-side_build = { ..dev_build, output: Compiler.side_of(dev_build.output) }
+store_page = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Store reload</title></head><body><div id=\"app\"></div></body></html>"
 
 ## The first free port from `port`, trying ten.
 listen! : U16 => Try({ listener : Tcp.Listener, bound : U16 }, _)
@@ -188,7 +189,7 @@ report! = |outcome, { version, started, .. }| {
 		}
 		Failed(text) => {
 			note = Compiler.mismatch_note(version)
-			Stdout.line!("${text.trim()}\n\nThe build failed after ${seconds} s. Open pages show the errors above and keep the last build that worked; they reload when the app builds again.${if (note.is_empty()) "" else "\n${note}"}")?
+			Stdout.line!("${text.trim()}\n\nThe build failed after ${seconds} s. Open pages show the errors above and keep the last build that worked; they update when the app builds again.${if (note.is_empty()) "" else "\n${note}"}")?
 			Ok(Failed(Str.join_with([Compiler.plain(text).trim(), note].drop_if(Str.is_empty), "\n\n")))
 		}
 	}
@@ -223,8 +224,8 @@ max_request_headers : U64
 max_request_headers = 128
 
 ## Answer one request.
-answer! : Tcp.Connection, [Clean, Failed(Str)] => Try([Subscribed, Answered], _)
-answer! = |connection, failure| {
+answer! : Tcp.Connection, [Clean, Failed(Str)], { store_reload : Bool, output : Str } => Try([Subscribed, Answered], _)
+answer! = |connection, failure, { store_reload, output }| {
 	line = connection.read_line!()?
 	var $header = line
 	var $range_header = Absent
@@ -242,7 +243,8 @@ answer! = |connection, failure| {
 	request_line = line.drop_suffix("\r")
 	request_method = Http.method(request_line) ?? Get
 	range = Http.parse_range_header($range_header)
-	match Http.route(request_line, Bundle.runtime_files.map(|f| f.path)) {
+	files = if (store_reload) Bundle.runtime_files.append({ path: "store-reload.mjs", text: store_client }) else Bundle.runtime_files
+	match Http.route(request_line, files.map(|f| f.path)) {
 		Events =>
 			match request_method {
 				Head => {
@@ -253,13 +255,14 @@ answer! = |connection, failure| {
 					connection.write_utf8!(Http.stream_head)?
 					match failure {
 						Failed(text) => connection.write_utf8!(Http.event("failed", text))?
+						Clean if store_reload => connection.write_utf8!(Http.event("store", "initial"))?
 						Clean => {}
 					}
 					Ok(Subscribed)
 				}
 			}
 		Page => {
-			page = Path.read_utf8!(Path.utf8("index.html")) ?? missing_page
+			page = if (store_reload) store_page else Path.read_utf8!(Path.utf8("index.html")) ?? missing_page
 			send!(
 				connection,
 				{
@@ -271,7 +274,7 @@ answer! = |connection, failure| {
 			)
 		}
 		Runtime(name) => {
-			text = Bundle.runtime_files.find_first(|f| f.path == name).map_ok(|f| f.text) ?? ""
+			text = files.find_first(|f| f.path == name).map_ok(|f| f.text) ?? ""
 			send_file!(
 				connection,
 				{
@@ -283,7 +286,7 @@ answer! = |connection, failure| {
 			)
 		}
 		Module =>
-			match Path.read_bytes!(Path.utf8(dev_build.output)) {
+			match Path.read_bytes!(Path.utf8(output)) {
 				Ok(bytes) => send_file!(
 					connection,
 					{
