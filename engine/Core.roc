@@ -2159,6 +2159,11 @@ Core := [].{
 	make_ask : Request, (Result -> Try(output, error)) -> Ask(output, error)
 	make_ask = |request, read| { request, read }
 
+	## Unwrap a typed request into its raw request and result reader, so peer
+	## frontends sharing platform services can dispatch an Ask without wrapping it.
+	unwrap_ask : Ask(output, error) -> { request : Request, read : (Result -> Try(output, error)) }
+	unwrap_ask = |{ request, read }| { request, read }
+
 	## Deliberately keep every raw result arm for a protocol-level reaction.
 	raw : Request -> Ask(Result, [])
 	raw = |request| { request, read: |raw_result| Ok(raw_result) }

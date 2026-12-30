@@ -34,6 +34,12 @@ EngineHost := [].{
 	## One service answer, non-final update, or the reason the engine refused to admit it.
 	ServiceOutcome : Services.Outcome
 
+	## Encoded platform service request operands, owned handles and admission policy.
+	ServiceRequestData : Services.RequestData
+
+	## Encoded fire-and-forget platform service command operands and owned handles.
+	ServiceCommandData : Services.CommandData
+
 	## Sampling interval requested for non-final service frames (minimum 16 ms).
 	UpdateProps : Core.ProgressProps
 
@@ -61,7 +67,7 @@ EngineHost := [].{
 
 	## The sent request for a typed platform asker using the shared
 	## request/result protocol.
-	service_request : Services.RequestData -> Engine.Request
+	service_request : ServiceRequestData -> Engine.Request
 	service_request = |data| ServiceRequest(Services.request(data))
 
 	## Read platform outcomes from the raw request/result protocol. The
@@ -132,7 +138,7 @@ EngineHost := [].{
 
 	## Construct a typed request. Its data crosses the host boundary only
 	## after admission, and its reader stays with the request's owning scope.
-	service_ask : Services.RequestData, (ServiceOutcome -> Try(output, error)) -> Engine.Ask(output, error)
+	service_ask : ServiceRequestData, (ServiceOutcome -> Try(output, error)) -> Engine.Ask(output, error)
 	service_ask = |data, read| Core.make_ask(
 		EngineHost.service_request(data),
 		|raw_result| match raw_result {
@@ -144,7 +150,7 @@ EngineHost := [].{
 
 	## Construct a command that crosses the host boundary without admission
 	## or a result. The host keeps its tokens valid through the batch.
-	service_command : Services.CommandData -> [ServiceCommand(Engine.ServiceCommand)]
+	service_command : ServiceCommandData -> [ServiceCommand(Engine.ServiceCommand)]
 	service_command = |data| ServiceCommand(Services.command(data))
 
 	## The value of a signal that can never change: [Engine.const], a text
@@ -321,6 +327,28 @@ EngineHost := [].{
 	## Give an adapter request its typed reader before it enters a plan.
 	make_ask : Engine.Request, (Engine.Result -> Try(output, error)) -> Engine.Ask(output, error)
 	make_ask = Core.make_ask
+
+	## Unwrap an [Engine.Ask] into its raw request and result reader, so a
+	## peer frontend sharing platform services can dispatch it without wrapping.
+	unwrap_ask : Engine.Ask(output, error) -> { request : Engine.Request, read : (Engine.Result -> Try(output, error)) }
+	unwrap_ask = Core.unwrap_ask
+
+	## Read a platform service request's encoded operands, owned handles and admission policy.
+	service_request_data : Engine.ServiceRequest -> ServiceRequestData
+	service_request_data = Services.request_data
+
+	## Read a platform service command's encoded operands and owned handles.
+	service_command_data : Engine.ServiceCommand -> ServiceCommandData
+	service_command_data = Services.command_data
+
+	## Encode a platform [ServiceOutcome] as an [Engine.Result] matching the
+	## engine's own admission and service delivery conventions (`Refused` maps
+	## to `Refused`, and all other outcomes wrap in `ServiceResult`).
+	service_result : ServiceOutcome -> Engine.Result
+	service_result = |outcome| match outcome {
+		Refused => Refused
+		_ => ServiceResult(Services.result(outcome))
+	}
 }
 
 HostTestAsker := [Live].{
@@ -697,4 +725,50 @@ expect {
 	)
 	(_, commands, _) = (EngineHost.driver(EngineHost.program_raw({}, view)).init)([])
 	!commands.is_empty()
+}
+
+## Unwrapping a platform Ask exposes its encoded request data, command operands
+## and typed reader for peer runtimes without adding a wrapper type.
+expect {
+	policy : EngineHost.ServicePolicy
+	policy = { dispose: Keep, supersede: Cancel, keep_current: Allow, delivery: OneShot, exclusive: 0 }
+	ask = EngineHost.service_ask(
+		{ kind: 99, payload: [1, 2], handles: [], policy, local_refusal: None },
+		|outcome| match outcome {
+			Answered({ tag: 100, payload: [n], handles: [] }) => Ok(n)
+			Refused => Err(Refused)
+			_ => Err(Bad)
+		},
+	)
+		.map_ok(|n| n.to_u64() * 10)
+	unwrapped = EngineHost.unwrap_ask(ask)
+	ask_ok = match unwrapped.request {
+		ServiceRequest(req) => {
+			data = EngineHost.service_request_data(req)
+			data.kind == 99
+				and data.payload == [1, 2]
+				and (unwrapped.read)(EngineHost.service_result(Answered({ tag: 100, payload: [7], handles: [] }))) == Ok(70)
+				and (unwrapped.read)(EngineHost.service_result(Refused)) == Err(Refused)
+		}
+		_ => Bool.False
+	}
+	cmd_ask = Engine.command(EngineHost.service_command({ kind: 231, payload: [9], handles: [] }))
+	cmd_ok = match EngineHost.unwrap_ask(cmd_ask).request {
+		ServiceCommand(cmd) => {
+			data = EngineHost.service_command_data(cmd)
+			data.kind == 231 and data.payload == [9]
+		}
+		_ => Bool.False
+	}
+	again_unwrapped = EngineHost.unwrap_ask(Engine.again({}))
+	again_ok = again_unwrapped.request == Self and (again_unwrapped.read)(Now) == Ok({})
+	outcomes_ok = [
+		Answered({ tag: 100, payload: [7], handles: [] }),
+		Update({ tag: 101, payload: [8], handles: [] }),
+		LocalRefused([3]),
+		Busy,
+		Refused,
+	].all(|outcome| EngineHost.service_outcome(EngineHost.service_result(outcome)) == Ok(outcome))
+	refused_direct = EngineHost.service_result(Refused) == Refused
+	ask_ok and cmd_ok and again_ok and outcomes_ok and refused_direct
 }
