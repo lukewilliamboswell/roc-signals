@@ -2003,6 +2003,11 @@ and typed result reader. An unawaited command carries only its kind, bytes and
 handles. The engine schedules both, while the platform owns the meanings of
 the operands and results. Each admitted request retains its reader and
 issued-for value with the owning scope. A kept request reparents with both.
+A platform that shares its service vocabulary with a peer frontend can unwrap
+a constructed `Ask` through `EngineHost.unwrap_ask`, inspect its encoded
+service request or command operands through `EngineHost.service_request_data`
+and `EngineHost.service_command_data`, and feed outcomes back into its reader
+through `EngineHost.service_result`.
 
 ### Admission and result delivery
 
