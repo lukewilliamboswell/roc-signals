@@ -11,9 +11,9 @@ import CompilerProfile
 ## same way, and knows which compiler the release was tested with.
 Compiler :: [].{
 
-	## A build of the app's `main.roc`, from the app's directory: for which
+	## A build of the app's entry module, from the app's directory: for which
 	## target, at which optimisation level, into which file.
-	Build : { target : Str, opt : Str, output : Str }
+	Build : { entry : Str, target : Str, opt : Str, output : Str }
 
 	## The compiler's version, from `roc version` (for example
 	## `nightly-2026-11-10-f7d1f19`). Fails with `RocMissing` when no `roc`
@@ -50,9 +50,12 @@ Compiler :: [].{
 	## platform `main.roc` to use in place of the release's bundle: it is
 	## how roc-signals' own tests run the tool against a working tree.
 	command! : Build => Try(Cmd.Command, _)
-	command! = |{ target, opt, output }| {
+	command! = |{ entry, target, opt, output }| {
 		compiler = Compiler.version!()?
-		profile = { compiler, target, requested: opt }
+		# The page-only Store preview never starts workers, which need the
+		# wasm32 fallback for https://github.com/roc-lang/roc/issues/13195.
+		profile_target = if (entry == "dev.roc") "store-page" else target
+		profile = { compiler, target: profile_target, requested: opt }
 		actual = CompilerProfile.effective(profile)
 		cache = CompilerProfile.build_cache(compiler)
 		if !cache.notice.is_empty() {
@@ -66,7 +69,7 @@ Compiler :: [].{
 			Ok(path) if !path.is_empty() => ["--replace-dep", Bundle.platform_url, path]
 			_ => []
 		}
-		args = ["build", "--target=${target}", "--opt=${actual}"].concat(cache.flags).concat(replace).concat(["main.roc", "--output=${output}"])
+		args = ["build", "--target=${target}", "--opt=${actual}"].concat(cache.flags).concat(replace).concat([entry, "--output=${output}"])
 		Ok(Cmd.new("roc").args(args.map(OsStr.from_str)).stdout(Capture).stderr(MergeWithStdout))
 	}
 

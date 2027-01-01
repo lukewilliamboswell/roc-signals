@@ -63,7 +63,7 @@ Dist :: [].{
 		version = Compiler.version!()?
 		Stdout.line!("Building the app with `roc build --opt=size`, which takes longer than a development build...")?
 		wasm = ".signals/build/app.wasm"
-		match Compiler.build!({ target: "wasm32", opt: "size", output: wasm })? {
+		match Compiler.build!({ entry: "main.roc", target: "wasm32", opt: "size", output: wasm })? {
 			Built(report) => {
 				shown = Compiler.report_on_success(report)
 				if !shown.is_empty() {
@@ -161,7 +161,7 @@ Dist :: [].{
 		}
 		runner = ".signals/build/picture-runner${if (target.ends_with("win")) ".exe" else ""}"
 		version = Compiler.version!()?
-		match Compiler.build!({ target, opt: "dev", output: runner })? {
+		match Compiler.build!({ entry: "main.roc", target, opt: "dev", output: runner })? {
 			Built(report) => {
 				shown = Compiler.report_on_success(report)
 				if !shown.is_empty() {

@@ -30,7 +30,7 @@ Signals :: [].{
 	}
 
 	## What the user asked for.
-	Command : [Help, CommandHelp(Str), Init(Str), Serve({ port : U16 }), Build(BuildProps), Test]
+	Command : [Help, CommandHelp(Str), Init(Str), Serve({ port : U16, store_reload : Bool }), Build(BuildProps), Test]
 
 	## Run the tool on the arguments `roc signals.roc` passed it. Every
 	## failure is explained in a sentence on standard error and ends the
@@ -68,10 +68,11 @@ Signals :: [].{
 			[command, "--help"] | [command, "-h"] if ["init", "serve", "build", "test"].contains(command) => Ok(CommandHelp(command))
 			["init"] => Ok(Init("."))
 			["init", dir] if !dir.starts_with("-") => Ok(Init(dir))
-			["serve"] => Ok(Serve({ port: 8000 }))
-			["serve", "--port", value] =>
+			["serve"] => Ok(Serve({ port: 8000, store_reload: False }))
+			["serve", "--store-reload"] => Ok(Serve({ port: 8000, store_reload: True }))
+			["serve", "--port", value] | ["serve", "--store-reload", "--port", value] | ["serve", "--port", value, "--store-reload"] =>
 				match U16.from_str(value) {
-					Ok(port) if port > 0 => Ok(Serve({ port: port }))
+					Ok(port) if port > 0 => Ok(Serve({ port, store_reload: args.len() == 4 }))
 					_ => Err(BadPort(value))
 				}
 			["build"] => Ok(Build({ pictures: [] }))
@@ -91,9 +92,9 @@ Signals :: [].{
 		\\from the app's directory:
 		\\
 		\\  roc signals.roc init [DIR]        Create an app in DIR, or in this directory.
-		\\  roc signals.roc serve [--port N]  Serve the app at http://127.0.0.1:8000/ (or
-		\\                                    port N), rebuilding it and reloading the page
-		\\                                    when you save a change.
+		\\  roc signals.roc serve [--store-reload] [--port N]
+		\\                                    Rebuild on save at http://127.0.0.1:8000/
+		\\                                    or the port you choose.
 		\\  roc signals.roc build             Build the app for deployment into dist/.
 		\\  roc signals.roc test              Run the app's specs, specs/*.scm.
 		\\
@@ -115,12 +116,14 @@ Signals :: [].{
 			"serve" =>
 				\\Develop the app in a browser, rebuilding and reloading when files change.
 				\\
-				\\Usage: roc signals.roc serve [--port N]
+				\\Usage: roc signals.roc serve [--store-reload] [--port N]
 				\\
-				\\Run from the app's directory, containing main.roc and index.html.
+				\\Ordinary serve uses main.roc and index.html in the app's directory.
 				\\The server listens on 127.0.0.1, starting at port 8000 or N (1 to 65535).
 				\\If that port is busy, it tries nearby ports and prints the address it uses.
-				\\Stop with Ctrl-C. Reloading starts the app again with its initial state.
+				\\Stop with Ctrl-C. Ordinary page reloads reset the app.
+				\\With --store-reload, serve dev.roc on a built-in page for effect-free
+				\\Store apps. Compatible scalar cells survive Roc edits.
 			"build" =>
 				\\Build the app for deployment to a static web host.
 				\\
@@ -168,6 +171,7 @@ Signals :: [].{
 			UnexpectedArguments({ command, extra }) => { code: 2, text: "${command} does not take ${Str.join_with(extra.map(|a| "\"${a}\""), " ")}. ${Signals.synopsis(command)}" }
 			BadPort(value) => { code: 2, text: "--port takes a port number from 1 to 65535, and \"${value}\" is not one." }
 			RocMissing => { code: 1, text: "The Roc compiler is not on your PATH as `roc`, so the app cannot be built. Install Roc ${Bundle.nightly}, the nightly roc-signals ${Bundle.version} was tested with, from https://github.com/roc-lang/nightlies/releases, and put it on your PATH as `roc`." }
+			NoDevRoc => { code: 1, text: "--store-reload needs dev.roc in the app directory. Use StoreReload.program_derived with an effect-free Store app." }
 			NoMainRoc => { code: 1, text: "There is no main.roc here, so there is no app to work on. Run this from your app's directory, or create an app with `roc signals.roc init my-app`." }
 			NoIndexHtml => { code: 1, text: "There is no index.html here, and the app needs a page to mount it. `roc signals.roc init` writes one; Getting Started shows what it holds: https://lukewilliamboswell.github.io/roc-signals/docs/getting-started/" }
 			NoSpecs => { code: 1, text: "There are no specs to run: specs/ holds no .scm files. `roc signals.roc init` writes specs/counter.scm as an example, and Testing describes the language: https://lukewilliamboswell.github.io/roc-signals/docs/testing/" }
@@ -202,7 +206,7 @@ Signals :: [].{
 	synopsis = |command|
 		match command {
 			"init" => "Use it as `roc signals.roc init [DIR]`."
-			"serve" => "Use it as `roc signals.roc serve [--port N]`."
+			"serve" => "Use it as `roc signals.roc serve [--store-reload] [--port N]`."
 			"build" => "Use it as `roc signals.roc build [--no-prerender | --picture URL...]`."
 			_ => "Use it as `roc signals.roc ${command}`, with nothing after it."
 		}
@@ -211,7 +215,7 @@ Signals :: [].{
 ## Each command line names its command, with the defaults filled in.
 expect {
 	actual = [["init"], ["init", "my-app"], ["serve"], ["serve", "--port", "9000"], ["build"], ["test"], [], ["help"]].map(Signals.parse)
-	expected = [Ok(Init(".")), Ok(Init("my-app")), Ok(Serve({ port: 8000 })), Ok(Serve({ port: 9000 })), Ok(Build({ pictures: [] })), Ok(Test), Ok(Help), Ok(Help)]
+	expected = [Ok(Init(".")), Ok(Init("my-app")), Ok(Serve({ port: 8000, store_reload: False })), Ok(Serve({ port: 9000, store_reload: False })), Ok(Build({ pictures: [] })), Ok(Test), Ok(Help), Ok(Help)]
 	actual == expected
 }
 
@@ -266,3 +270,7 @@ expect {
 			"The spec runner reported results for specs it was not given, or more than one for a spec:\nwhy",
 		]
 }
+
+expect Signals.parse(["serve", "--store-reload"]) == Ok(Serve({ port: 8000, store_reload: True }))
+expect Signals.parse(["serve", "--port", "8123", "--store-reload"]) == Ok(Serve({ port: 8123, store_reload: True }))
+expect Signals.parse(["serve", "--store-reload", "--port", "0"]) == Err(BadPort("0"))

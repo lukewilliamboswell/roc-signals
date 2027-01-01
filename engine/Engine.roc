@@ -2242,6 +2242,12 @@ Engine := [].{
 ## the record and generated lens still have the same single owner.
 EngineCell(st, a) :: { c : Core.Cell(st, a) }.{
 
+	## Let a record format visit the typed handle at its field path.
+	## The format receives the same handle the app uses.
+	encoder_for : format -> (EngineCell(st, a), output -> Try(output, error))
+		where [format.encode_cell : format, EngineCell(st, a), output -> Try(output, error)]
+	encoder_for = |format| |cell, output| format.encode_cell(cell, output)
+
 	## The cell's current value.
 	signal : Engine.Cell(st, a) -> Engine.Signal(ctx, a)
 		where [ctx.store : () -> Engine.Reach(ctx, st)]
