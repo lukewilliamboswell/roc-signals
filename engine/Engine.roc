@@ -2470,3 +2470,53 @@ StartWithRows := [StartWithRows]
 
 numbered : List(U64) -> Table(U64, U64)
 numbered = |keys| Table.from_list(keys.map(|key| { key, row: key })) ?? Table.empty({})
+
+## Public Engine.HandlerOf.filter_map, filter_map_by and when forward cleanly
+## over both constant and varying signals, skipping with zero work on Err/False.
+expect {
+	view = Engine.state(
+		0.U64,
+		|count| Engine.element(
+			"div",
+			[
+				Engine.on("fm", count.set_value(|n, add| n + add).filter_map(|text| U64.from_str(text))),
+				Engine.on(
+					"fmb",
+					count.set_value(|n, add| n + add).filter_map_by(
+						count.signal(),
+						|cur, text| match U64.from_str(text) {
+							Ok(v) if v > cur => Ok(v - cur)
+							_ => Err(TooSmall)
+						},
+					),
+				),
+				Engine.on("never", count.update(|n| n + 1).when(Engine.const(False))),
+				Engine.on("gated", count.update(|n| n + 1).when(count.signal().map(|n| n >= 5))),
+			],
+			[Engine.text_s(count.signal().map(U64.to_str))],
+		),
+	)
+	(m0, _) = Core.take_cmds(Core.mount(view), [])
+	fire = |inst, handler, payload| {
+		before = Core.evals(inst)
+		after = Core.event(inst, 1, handler, payload)
+		(clean, cmds) = Core.take_cmds(after, [])
+		(clean, Core.evals(clean) - before, cmds.drop_first(1), Core.settled(clean).is_ok())
+	}
+	(m1, e1, c1, s1) = fire(m0, 0, "nope")
+	(m2, e2, c2, s2) = fire(m1, 2, "")
+	(m3, e3, c3, s3) = fire(m2, 3, "")
+	(m4, e4, c4, s4) = fire(m3, 0, "5")
+	(m5, e5, c5, s5) = fire(m4, 1, "4")
+	(m6, e6, c6, s6) = fire(m5, 1, "8")
+	(_m7, e7, c7, s7) = fire(m6, 3, "")
+	{
+		skips: (e1, c1.is_empty(), e2, c2.is_empty(), e3, c3.is_empty(), e5, c5.is_empty()),
+		accepts: (e4, Str.from_utf8_lossy(c4).ends_with("5"), e6, Str.from_utf8_lossy(c6).ends_with("8"), e7, Str.from_utf8_lossy(c7).ends_with("9")),
+		settled: s1 and s2 and s3 and s4 and s5 and s6 and s7,
+	} == {
+		skips: (0, True, 0, True, 0, True, 0, True),
+		accepts: (1, True, 1, True, 1, True),
+		settled: True,
+	}
+}

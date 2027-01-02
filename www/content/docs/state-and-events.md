@@ -298,9 +298,12 @@ the decision explicitly chooses whether to write anything. A no-write arm
 can leave the browser showing no choice until a later state write.
 
 `handler.from_payload_by(reading, convert)` maps an arriving payload using
-a signal read before that handler writes. In `also`, the second handler
-reads after the first handler's writes, as with `handle_by`. To share a
-handler between controls with different payload types, bind a function that
+a signal read before that handler writes. `handler.filter_map(convert)`,
+`handler.filter_map_by(reading, convert)` and `handler.when(gate)` skip the
+handler with no writes (waking no readers and emitting no commands) when the
+conversion returns `Err(_)` or `gate` reads `False`. In `also`, the second
+handler reads after the first handler's writes, as with `handle_by`. To share
+a handler between controls with different payload types, bind a function that
 returns it: one Roc value has one payload type.
 
 `Html` controls set these properties for you. On a raw element use

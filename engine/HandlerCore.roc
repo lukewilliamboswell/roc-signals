@@ -11,6 +11,26 @@ HandlerCore := [].{
 		from_payload_by : HandlerOf(ctx, q), SignalCore.Value(ctx, b), (b, p -> q) -> HandlerOf(ctx, p)
 		from_payload_by = |{ h }, reading, convert| { h: h.from_payload_by(SignalCore.to_core(reading), convert) }
 
+		## Convert an incoming payload and run this handler only on `Ok(q)`.
+		## On `Err(_)`, skip the handler without writing any state, waking any
+		## readers, or emitting any commands.
+		filter_map : HandlerOf(ctx, q), (p -> Try(q, _)) -> HandlerOf(ctx, p)
+		filter_map = |{ h }, convert| { h: h.filter_map(convert) }
+
+		## Convert an incoming payload using a signal read when the event arrives,
+		## before this handler applies any writes, and run this handler only on
+		## `Ok(q)`. On `Err(_)`, skip the handler without writing any state,
+		## waking any readers, or emitting any commands.
+		filter_map_by : HandlerOf(ctx, q), SignalCore.Value(ctx, b), (b, p -> Try(q, _)) -> HandlerOf(ctx, p)
+		filter_map_by = |{ h }, reading, convert| { h: h.filter_map_by(SignalCore.to_core(reading), convert) }
+
+		## Run this handler only when `gate` reads `True` when the event arrives,
+		## before this handler applies any writes. When `gate` reads `False`,
+		## skip the handler without writing any state, waking any readers, or
+		## emitting any commands.
+		when : HandlerOf(ctx, p), SignalCore.Value(ctx, Bool) -> HandlerOf(ctx, p)
+		when = |{ h }, gate| { h: h.when(SignalCore.to_core(gate)) }
+
 		## Use a handler from the enclosing context inside a `state` or `derive` body
 		## nested in it.
 		lift : HandlerOf(ctx, p) -> HandlerOf(Core.In(ctx, s), p)

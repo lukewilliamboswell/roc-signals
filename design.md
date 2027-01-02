@@ -5311,6 +5311,9 @@ through an attach function rather than supplying an unchecked codec.
 
 ```roc
 HandlerOf.from_payload_by : HandlerOf(ctx, q), Signal(ctx, b), (b, p -> q) -> HandlerOf(ctx, p)
+HandlerOf.filter_map : HandlerOf(ctx, q), (p -> Try(q, _)) -> HandlerOf(ctx, p)
+HandlerOf.filter_map_by : HandlerOf(ctx, q), Signal(ctx, b), (b, p -> Try(q, _)) -> HandlerOf(ctx, p)
+HandlerOf.when : HandlerOf(ctx, p), Signal(ctx, Bool) -> HandlerOf(ctx, p)
 on_checked : HandlerOf(ctx, Bool) -> Attr(ctx)
 Html.Choices(a) := { key : a -> Str, label : a -> Str }
 Html.checkbox : Signal(ctx, Str), Signal(ctx, Bool), List(Attr(ctx)), HandlerOf(ctx, Bool) -> Elem(ctx)

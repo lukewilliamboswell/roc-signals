@@ -996,58 +996,7 @@ Core := [].{
 	## is the handler's answer, not a property known before it runs, so a
 	## handler that decides what to write from what it reads (`store_handler`)
 	## reports only the writes it made.
-	HandlerOf(ctx, p) := { run : (ctx, p -> (ctx, Sig.Wrote)) }.{
-
-		## Map an incoming payload using a reading taken before this handler writes.
-		from_payload_by : HandlerOf(ctx, q), Signal(ctx, b), (b, p -> q) -> HandlerOf(ctx, p)
-		from_payload_by = |{ run }, { read, .. }, convert| {
-			run: |env, payload| run(env, convert(read(env), payload)),
-		}
-
-		## Use a handler from the enclosing context inside a `state` or `derive` body
-		## nested in it.
-		lift : HandlerOf(ctx, p) -> HandlerOf(In(ctx, s), p)
-		lift = |{ run }| {
-			run: |e, p| {
-				{ outer, value } = e
-				(next, wrote) = run(outer, p)
-				(In.{ outer: next, value }, wrote)
-			},
-		}
-
-		## Use a handler from the enclosing context inside the row template
-		## of an `each` or a table view nested in it.
-		lift_row : HandlerOf(ctx, p) -> HandlerOf(row, p)
-			where [row.row_key : () -> KeyReach(row, ctx, k)]
-		lift_row = |{ run }| {
-			## The row context's type, named so its method can be called.
-			Row : row
-			swap = Row.row_key().swap
-			{ run: |e, p| swap(e, |outer| run(outer, p)) }
-		}
-
-		## One handler that runs `first` and then `second` for the same
-		## event, as one atomic write: `second` receives the environment
-		## `first` returned, so it sees `first`'s writes (two writes of one
-		## state compose), and the event reports the union of both write
-		## sets, which one pass settles from the outermost down
-		## (`Sig.at_state`). An element
-		## takes one handler per event, so this is how a click writes local
-		## state and also runs a decision, or a handler its owner passed
-		## down. Costs one closure call more per event.
-		also : HandlerOf(ctx, p), HandlerOf(ctx, p) -> HandlerOf(ctx, p)
-		also = |first, second| {
-			run_first = first.run
-			run_second = second.run
-			{
-				run: |e, p| {
-					(e1, w1) = run_first(e, p)
-					(e2, w2) = run_second(e1, p)
-					(e2, Sig.union(w1, w2))
-				},
-			}
-		}
-	}
+	HandlerOf(ctx, p) : CoreHandlerOf(ctx, p)
 
 	## A handle on one `state` layer holding an `s`, usable in context `ctx`.
 	##
@@ -3827,6 +3776,92 @@ Core := [].{
 		},
 	})
 
+}
+
+## Core.HandlerOf aliases this implementation. Keeping it outside Core's
+## namespace separates its method binders (such as `when`) from Core's own
+## operations while preserving its exact transparent representation.
+CoreHandlerOf(ctx, p) := { run : (ctx, p -> (ctx, Sig.Wrote)) }.{
+
+	## Map an incoming payload using a reading taken before this handler writes.
+	from_payload_by : CoreHandlerOf(ctx, q), Core.Signal(ctx, b), (b, p -> q) -> CoreHandlerOf(ctx, p)
+	from_payload_by = |{ run }, { read, .. }, convert| {
+		run: |env, payload| run(env, convert(read(env), payload)),
+	}
+
+	## Convert an incoming payload and run this handler only on `Ok(q)`.
+	## On `Err(_)`, skip the handler with no writes, waking no readers and
+	## emitting no commands.
+	filter_map : CoreHandlerOf(ctx, q), (p -> Try(q, _)) -> CoreHandlerOf(ctx, p)
+	filter_map = |{ run }, convert| {
+		run: |env, payload| match convert(payload) {
+			Ok(mapped) => run(env, mapped)
+			Err(_) => (env, Sig.none)
+		},
+	}
+
+	## Convert an incoming payload using a reading taken before this handler
+	## writes, and run this handler only on `Ok(q)`. On `Err(_)`, skip the
+	## handler with no writes, waking no readers and emitting no commands.
+	filter_map_by : CoreHandlerOf(ctx, q), Core.Signal(ctx, b), (b, p -> Try(q, _)) -> CoreHandlerOf(ctx, p)
+	filter_map_by = |{ run }, { read, .. }, convert| {
+		run: |env, payload| match convert(read(env), payload) {
+			Ok(mapped) => run(env, mapped)
+			Err(_) => (env, Sig.none)
+		},
+	}
+
+	## Run this handler only when `gate` reads `True` before this handler
+	## writes. When `gate` reads `False`, skip the handler with no writes,
+	## waking no readers and emitting no commands.
+	when : CoreHandlerOf(ctx, p), Core.Signal(ctx, Bool) -> CoreHandlerOf(ctx, p)
+	when = |{ run }, { read, .. }| {
+		run: |env, payload| if (read(env)) run(env, payload) else (env, Sig.none),
+	}
+
+	## Use a handler from the enclosing context inside a `state` or `derive` body
+	## nested in it.
+	lift : CoreHandlerOf(ctx, p) -> CoreHandlerOf(Core.In(ctx, s), p)
+	lift = |{ run }| {
+		run: |e, p| {
+			{ outer, value } = e
+			(next, wrote) = run(outer, p)
+			(Core.In.{ outer: next, value }, wrote)
+		},
+	}
+
+	## Use a handler from the enclosing context inside the row template
+	## of an `each` or a table view nested in it.
+	lift_row : CoreHandlerOf(ctx, p) -> CoreHandlerOf(row, p)
+		where [row.row_key : () -> Core.KeyReach(row, ctx, k)]
+	lift_row = |{ run }| {
+		## The row context's type, named so its method can be called.
+		Row : row
+		swap = Row.row_key().swap
+		{ run: |e, p| swap(e, |outer| run(outer, p)) }
+	}
+
+	## One handler that runs `first` and then `second` for the same
+	## event, as one atomic write: `second` receives the environment
+	## `first` returned, so it sees `first`'s writes (two writes of one
+	## state compose), and the event reports the union of both write
+	## sets, which one pass settles from the outermost down
+	## (`Sig.at_state`). An element
+	## takes one handler per event, so this is how a click writes local
+	## state and also runs a decision, or a handler its owner passed
+	## down. Costs one closure call more per event.
+	also : CoreHandlerOf(ctx, p), CoreHandlerOf(ctx, p) -> CoreHandlerOf(ctx, p)
+	also = |first, second| {
+		run_first = first.run
+		run_second = second.run
+		{
+			run: |e, p| {
+				(e1, w1) = run_first(e, p)
+				(e2, w2) = run_second(e1, p)
+				(e2, Sig.union(w1, w2))
+			},
+		}
+	}
 }
 
 ## The engine chooses mount identity and entry before the platform builds a
@@ -16742,4 +16777,327 @@ expect {
 	(after, cmds) = Core.take_cmds(Core.event(clean, 2, 265, ""), [])
 	expected = [0.U8].concat(put_presence(put_u16(put_u32([3], 2), 0), Present("266")))
 	cmds == expected and Core.settled(after).is_ok()
+}
+
+## HandlerOf.filter_map, filter_map_by and when return (env, Sig.none) when
+## skipped and preserve the inner handler's write set when accepted.
+expect {
+	handler : Core.HandlerOf({ count : U64, enabled : Bool }, U64)
+	handler = { run: |env, amount| ({ ..env, count: env.count + amount }, { ..Sig.one_layer(1), cells: 4 }) }
+	count_sig : Core.Signal({ count : U64, enabled : Bool }, U64)
+	count_sig = { mask: Sig.bit(0), read: |env| env.count, sel: NoSel }
+	enabled_sig : Core.Signal({ count : U64, enabled : Bool }, Bool)
+	enabled_sig = { mask: Sig.bit(0), read: |env| env.enabled, sel: NoSel }
+
+	fm = handler.filter_map(|text| U64.from_str(text))
+	fmb = handler.filter_map_by(
+		count_sig,
+		|before, text| match U64.from_str(text) {
+			Ok(n) if n > before => Ok(n - before)
+			_ => Err(Skipped)
+		},
+	)
+	gated = fm.when(enabled_sig)
+
+	base = { count: 10, enabled: False }
+	(fm_skip_env, fm_skip_wrote) = (fm.run)(base, "bad")
+	(fm_ok_env, fm_ok_wrote) = (fm.run)(base, "5")
+	(fmb_skip_env, fmb_skip_wrote) = (fmb.run)(base, "8")
+	(fmb_ok_env, fmb_ok_wrote) = (fmb.run)(base, "14")
+	(when_skip_env, when_skip_wrote) = (gated.run)(base, "5")
+	(when_ok_env, when_ok_wrote) = (gated.run)({ count: 10, enabled: True }, "5")
+
+	expected_wrote = { ..Sig.one_layer(1), cells: 4 }
+	{
+		fm_skip: fm_skip_env == base and fm_skip_wrote == Sig.none,
+		fm_ok: fm_ok_env.count == 15 and fm_ok_wrote == expected_wrote,
+		fmb_skip: fmb_skip_env == base and fmb_skip_wrote == Sig.none,
+		fmb_ok: fmb_ok_env.count == 14 and fmb_ok_wrote == expected_wrote,
+		when_skip: when_skip_env == base and when_skip_wrote == Sig.none,
+		when_ok: when_ok_env.count == 15 and when_ok_wrote == expected_wrote,
+	} == {
+		fm_skip: True,
+		fm_ok: True,
+		fmb_skip: True,
+		fmb_ok: True,
+		when_skip: True,
+		when_ok: True,
+	}
+}
+
+## Local State handlers wrapped with filter_map, filter_map_by and when leave
+## state unchanged, wake 0 readers and emit 0 DOM commands when skipped, and
+## update normally when accepted.
+expect {
+	view = Core.state(
+		False,
+		|gate| Core.state(
+			10.U64,
+			|total| Core.element(
+				"div",
+				[
+					Core.on("toggle", gate.update(|on| !on).lift()),
+					Core.on("fm", total.set_value(|n, add| n + add).filter_map(|text| U64.from_str(text))),
+					Core.on(
+						"fmb",
+						total.set_value(|n, add| n + add).filter_map_by(
+							total.signal(),
+							|cur, text| match U64.from_str(text) {
+								Ok(v) if v > cur => Ok(v - cur)
+								_ => Err(TooSmall)
+							},
+						),
+					),
+					Core.on("gated", total.update(|n| n + 1).when(gate.signal().lift())),
+				],
+				[Core.text_s(total.signal().map(U64.to_str))],
+			),
+		),
+	)
+	(m0, _) = Core.take_cmds(Core.mount(view), [])
+	fire = |inst, handler, payload| {
+		before = Core.evals(inst)
+		after = Core.event(inst, 1, handler, payload)
+		(clean, cmds) = Core.take_cmds(after, [])
+		(clean, Core.evals(clean) - before, cmds.drop_first(1), Core.settled(clean).is_ok())
+	}
+	# Skip filter_map, filter_map_by and when: 0 evals, 0 DOM commands.
+	(m1, e1, c1, s1) = fire(m0, 1, "not-a-number")
+	(m2, e2, c2, s2) = fire(m1, 2, "5")
+	(m3, e3, c3, s3) = fire(m2, 3, "")
+	# Accept filter_map (+5 -> 15), accept filter_map_by (22 -> +7 -> 22), toggle gate True, accept when (+1 -> 23).
+	(m4, e4, c4, s4) = fire(m3, 1, "5")
+	(m5, e5, c5, s5) = fire(m4, 2, "22")
+	(m6, e6, c6, s6) = fire(m5, 0, "")
+	(_m7, e7, c7, s7) = fire(m6, 3, "")
+	text_cmd = |text| put_str(put_u32([12], 2), text)
+	{
+		skips: (e1, c1.is_empty(), e2, c2.is_empty(), e3, c3.is_empty()),
+		toggle_no_total_eval: (e6, c6.is_empty()),
+		accepts: (e4, c4 == text_cmd("15"), e5, c5 == text_cmd("22"), e7, c7 == text_cmd("23")),
+		settled: s1 and s2 and s3 and s4 and s5 and s6 and s7,
+	} == {
+		skips: (0, True, 0, True, 0, True),
+		toggle_no_total_eval: (0, True),
+		accepts: (1, True, 1, True, 1, True),
+		settled: True,
+	}
+}
+
+FilterMapStoreTag := [FilterMapStoreTag]
+
+## Store handlers wrapped with filter_map, filter_map_by and when leave store
+## cells unchanged, wake 0 readers, enter 0 child sites and emit 0 DOM commands
+## when skipped, and apply writes normally when accepted.
+expect {
+	store = Core.store_of(FilterMapStoreTag.FilterMapStoreTag, { total: Core.cell(10.U64), open: Core.cell(False) }.Core.Cells)
+	cells = store.cells()
+	add_to_total = Core.store_handler(|delta| [cells.total.update(|n| n + delta)])
+	view = Core.element(
+		"div",
+		[
+			Core.on("toggle", Core.store_handler(|_| [cells.open.update(|on| !on)])),
+			Core.on("fm", add_to_total.filter_map(|text| U64.from_str(text))),
+			Core.on(
+				"fmb",
+				add_to_total.filter_map_by(
+					cells.total.signal(),
+					|cur, text| match U64.from_str(text) {
+						Ok(v) if v > cur => Ok(v - cur)
+						_ => Err(Ignored)
+					},
+				),
+			),
+			Core.on("gated", Core.store_handler(|_| [cells.total.update(|n| n + 1)]).when(cells.open.signal())),
+		],
+		[
+			Core.text_s(cells.total.signal().map(U64.to_str)),
+			Core.state(0.U64, |_| Core.element("p", [], [Core.text_s(cells.total.signal().map(U64.to_str))])),
+		],
+	)
+	(m0, _) = Core.take_cmds(Core.mount_store(32, store.initial(), view), [])
+	fire = |inst, handler, payload| {
+		started = Core.probe_start(inst)
+		before = Core.evals(started)
+		after = Core.event(started, 1, handler, payload)
+		(after2, facts) = Core.probe_take(after)
+		(clean, cmds) = Core.take_cmds(after2, [])
+		entered = facts.keep_oks(
+			|fact| match fact {
+				Entered(i) => Ok(i)
+				_ => Err(Other)
+			},
+		)
+		(clean, Core.evals(clean) - before, entered, cmds.drop_first(1), Core.settled(clean).is_ok())
+	}
+	(m1, e1, ent1, c1, s1) = fire(m0, 1, "bad")
+	(m2, e2, ent2, c2, s2) = fire(m1, 2, "10")
+	(m3, e3, ent3, c3, s3) = fire(m2, 3, "")
+	total_after_skips = (cells.total.get)(Core.split(m3).0)
+	(m4, e4, ent4, c4, s4) = fire(m3, 1, "5")
+	(m5, e5, ent5, c5, s5) = fire(m4, 2, "20")
+	(m6, _, _, _, s6) = fire(m5, 0, "")
+	(m7, e7, ent7, c7, s7) = fire(m6, 3, "")
+	total_after_accepts = (cells.total.get)(Core.split(m7).0)
+	{
+		skips_zero_work: (e1, ent1, c1.is_empty(), e2, ent2, c2.is_empty(), e3, ent3, c3.is_empty()),
+		total_after_skips,
+		accepts_work: (e4, ent4, !c4.is_empty(), e5, ent5, !c5.is_empty(), e7, ent7, !c7.is_empty()),
+		total_after_accepts,
+		settled: s1 and s2 and s3 and s4 and s5 and s6 and s7,
+	} == {
+		skips_zero_work: (0, [], True, 0, [], True, 0, [], True),
+		total_after_skips: 10,
+		accepts_work: (2, [0], True, 2, [0], True, 2, [0], True),
+		total_after_accepts: 21,
+		settled: True,
+	}
+}
+
+## filter_map, filter_map_by and when compose cleanly with lift and lift_row.
+expect {
+	view = Core.state(
+		0.U64,
+		|picked| Core.state(
+			True,
+			|allow| Core.element(
+				"div",
+				[],
+				[
+					Core.element(
+						"button",
+						[
+							Core.on("toggle", allow.update(|on| !on)),
+							Core.on("pick", picked.set_value(|_, v| v).filter_map(|text| U64.from_str(text)).lift().when(allow.signal())),
+						],
+						[],
+					),
+					Core.text_s(picked.signal().map(U64.to_str).lift()),
+					Core.element(
+						"ul",
+						[],
+						[
+							Core.each(
+								Core.const(Core.Rows.distinct([{ id: 10.U64, locked: True }, { id: 25.U64, locked: False }], |item| item.id.to_str())),
+								|row| Core.element(
+									"li",
+									[
+										Core.on(
+											"click",
+											picked.set_value(|_, v| v).lift().lift_row().filter_map_by(
+												row.item(),
+												|item, _| if (item.locked) Err(Locked) else Ok(item.id),
+											),
+										),
+									],
+									[Core.text_s(row.key())],
+								),
+							),
+						],
+					),
+				],
+			),
+		),
+	)
+	(m0, _) = Core.take_cmds(Core.mount(view), [])
+	# Node 1=div, 2=button (h0=toggle, h1=pick), 3=text(picked), 4=ul, 5=row 0 (locked, id 10), 6=row 1 (unlocked, id 25).
+	fire = |inst, node, handler, payload| {
+		before = Core.evals(inst)
+		after = Core.event(inst, node, handler, payload)
+		(clean, cmds) = Core.take_cmds(after, [])
+		(clean, Core.evals(clean) - before, cmds.drop_first(1), Core.settled(clean).is_ok())
+	}
+	# Row 0 is locked: filter_map_by over row.item() skips the lifted outer handler (0 evals, 0 cmds).
+	(m1, e_locked, c_locked, s1) = fire(m0, 5, 0, "")
+	# Row 1 is unlocked: writes 25 to outer picked state.
+	(m2, e_unlocked, c_unlocked, s2) = fire(m1, 6, 0, "")
+	# Button pick with invalid text skips via filter_map.
+	(m3, e_bad, c_bad, s3) = fire(m2, 2, 1, "nope")
+	# Toggle allow False, then valid text "99" skips via when.
+	(m4, _, _, s4) = fire(m3, 2, 0, "")
+	(m5, e_gated, c_gated, s5) = fire(m4, 2, 1, "99")
+	# Toggle allow True, then valid text "99" writes 99.
+	(m6, _, _, s6) = fire(m5, 2, 0, "")
+	(_m7, e_ok, c_ok, s7) = fire(m6, 2, 1, "99")
+	text_cmd = |text| put_str(put_u32([12], 3), text)
+	{
+		locked_skip: (e_locked, c_locked.is_empty()),
+		unlocked_accept: (e_unlocked, c_unlocked == text_cmd("25")),
+		bad_skip: (e_bad, c_bad.is_empty()),
+		gated_skip: (e_gated, c_gated.is_empty()),
+		lifted_accept: (e_ok, c_ok == text_cmd("99")),
+		settled: s1 and s2 and s3 and s4 and s5 and s6 and s7,
+	} == {
+		locked_skip: (0, True),
+		unlocked_accept: (1, True),
+		bad_skip: (0, True),
+		gated_skip: (0, True),
+		lifted_accept: (1, True),
+		settled: True,
+	}
+}
+
+## In first.also(second.filter_map_by(sig, f)) and first.also(second.when(gate)),
+## the second handler observes first's write; when second skips, Sig.union(w1, Sig.none)
+## preserves first's write cleanly without waking second's readers.
+expect {
+	view = Core.state(
+		0.U64,
+		|steps| Core.state(
+			0.U64,
+			|accepted| {
+				inc_steps = steps.update(|n| n + 1).lift()
+				record_even = accepted.set_value(|_, v| v).filter_map_by(
+					steps.signal().lift(),
+					|step_after_first, payload| if step_after_first % 2 == 0 {
+						U64.from_str(payload).map_ok(|n| step_after_first * 10 + n)
+					} else {
+						Err(OddStep)
+					},
+				)
+				bump_on_three = accepted.update(|n| n + 100).when(steps.signal().map(|n| n == 3).lift())
+				Core.element(
+					"div",
+					[
+						Core.on("step", inc_steps.also(record_even)),
+						Core.on("check3", inc_steps.also(bump_on_three)),
+					],
+					[
+						Core.text_s(steps.signal().map(U64.to_str).lift()),
+						Core.text_s(accepted.signal().map(U64.to_str)),
+					],
+				)
+			},
+		),
+	)
+	(m0, _) = Core.take_cmds(Core.mount(view), [])
+	# Node 1=div, 2=text(steps), 3=text(accepted).
+	fire = |inst, handler, payload| {
+		before = Core.evals(inst)
+		after = Core.event(inst, 1, handler, payload)
+		(clean, cmds) = Core.take_cmds(after, [])
+		(clean, Core.evals(clean) - before, cmds.drop_first(1), Core.settled(clean).is_ok())
+	}
+	# Turn 1: steps 0->1 (odd), so record_even skips -> only steps reader wakes (1 eval, only node 2 updates).
+	(m1, e1, c1, s1) = fire(m0, 0, "7")
+	# Turn 2: steps 1->2 (even), record_even sees step=2 and writes 2*10+7=27 -> both readers wake (2 evals).
+	(m2, e2, c2, s2) = fire(m1, 0, "7")
+	# Turn 3: check3 bumps steps 2->3, bump_on_three observes steps==3 and adds 100 -> 127 (2 evals).
+	(m3, e3, c3, s3) = fire(m2, 1, "")
+	# Turn 4: check3 bumps steps 3->4, bump_on_three observes steps==4 (False) and skips -> only steps wakes (1 eval).
+	(_m4, e4, c4, s4) = fire(m3, 1, "")
+	text_cmd = |node, text| put_str(put_u32([12], node), text)
+	{
+		turn1_skip_second: (e1, c1 == text_cmd(2, "1")),
+		turn2_both_write: (e2, c2 == text_cmd(2, "2").concat(text_cmd(3, "27"))),
+		turn3_when_sees_first: (e3, c3 == text_cmd(2, "3").concat(text_cmd(3, "127"))),
+		turn4_when_skips: (e4, c4 == text_cmd(2, "4")),
+		settled: s1 and s2 and s3 and s4,
+	} == {
+		turn1_skip_second: (1, True),
+		turn2_both_write: (2, True),
+		turn3_when_sees_first: (2, True),
+		turn4_when_skips: (1, True),
+		settled: True,
+	}
 }
