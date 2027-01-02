@@ -3667,7 +3667,8 @@ explicitly requests no timeout.
 **Resource limits:** node ids (2³² − 2 live nodes); a store description with
 2³² or more cells; any count the template
 encoding carries in one byte —
-static attributes, children, holes, hole path depth, row handlers — above 255;
+static attributes, children, hole path depth — above 255, or in two bytes —
+holes and row handlers — above 65,535;
 more follow-up turns of depth 2 or more in one host call than the breadth
 backstop allows.
 Each is checked before it could wrap. The runtime adds `resource_limit` for
@@ -5913,7 +5914,7 @@ a leading U+FEFF in names and values, including a worker's hosted arguments.
 Unknown closed-vocabulary names cannot become known names by dropping that
 character. Invalid UTF-8 is rejected at each strict protocol boundary.
 
-This appendix is protocol version **28**. The engine declares it
+This appendix is protocol version **29**. The engine declares it
 (`Core.protocol_version`), the host exports it (`protocol_version()`), the
 runtime refuses to mount a module of another version before running it, and
 the native spec runner refuses a program whose version differs from the one
@@ -5940,7 +5941,7 @@ roc-lang/roc#12953 workaround (see [Compiler Limitations](#compiler-limitations)
 
 | Symbol | Signature | Meaning |
 |---|---|---|
-| `roc_engine_version` | `() -> u32` | The protocol version (28) |
+| `roc_engine_version` | `() -> u32` | The protocol version (29) |
 | `roc_engine_keys` | `() -> List(U8)` | The program's declaration sections, described under Boot below. An invalid port catalogue is a `contract` crash |
 | `roc_engine_init` | `List(U8) -> { cmds, state, work }` | Mount with the boot bytes |
 | `roc_engine_event` | `Handle, List(U8), List(U8), u32, u32, List(U8) -> { cmds, state, work }` | One turn: state, recycled command buffer, recycled work buffer, node, handler, payload |
@@ -6450,8 +6451,8 @@ command batches and have no header.
 | Op | Name | Operands |
 |---|---|---|
 | 1 | `INST` | `node parent before tpl`, then per template hole in order: text/property → `str`; attribute → `presence:u8 [value:str]`; event → nothing; nested site → `u32` node id for its placeholder; reference → `u32` command node id for its element |
-| 2 | `TEXT` | `node hole:u8 str` — row text hole |
-| 3 | `HATTR` | `node hole:u8 presence:u8 [value:str]` — row attribute hole |
+| 2 | `TEXT` | `node hole:u16 str` — row text hole |
+| 3 | `HATTR` | `node hole:u16 presence:u8 [value:str]` — row attribute hole |
 | 4 | `MOVE` | `node before` (`0` = append to the parent's end) |
 | 5 | `REMOVE` | `node` |
 | 6 | `CLEAR` | `parent site` — remove all children; forget the site's rows |
@@ -6470,7 +6471,7 @@ command batches and have no header.
 | 19 | `RESERVED_19` | Rejected |
 | 20 | `RESERVED_20` | Rejected |
 | 21 | `PROP` | `node prop:u8 value:str` — set an element property from the closed table below |
-| 22 | `HPROP` | `node hole:u8 value:str` — set a row property hole |
+| 22 | `HPROP` | `node hole:u16 value:str` — set a row property hole |
 | 23 | `RELEASE` | `node` — release document-key and size/seen registrations owned by this node before removal; a row root owns observations on its template elements |
 | 24 | `TRANSITION` | `n:u32 (type:str)*n` — last command of a marked batch; types deduplicated in first-issue order |
 | 25 | `GUARD` | `on:u8`, strictly `0` or `1`; performed with effects, at most once per turn |
@@ -6593,11 +6594,11 @@ credentials through to a mount's fetch.
 node  := 1 expanded-name child-container:u8 nattr:u8 (expanded-name value:str)* nchild:u8 node*
        | 2 text:str
        | 3 comment:str
-holes := nholes:u8 hole*
+holes := nholes:u16 hole*
 hole  := kind:u8 depth:u8 (container:u8 child-index:u8){depth} extra
 extra := (kind 1, text)   —
        | (kind 2, attr)   expanded-name
-       | (kind 3, event)  handler:u8 type:str kind:u8 policies:u32
+       | (kind 3, event)  handler:u16 type:str kind:u8 policies:u32
        | (kind 4, site)   —
        | (kind 5, reference) —
        | (kind 6, property) prop:u8

@@ -420,7 +420,7 @@ Dom := [].{
 	## A template hole describes its static child path and kind-specific wire
 	## operands. Paths are resolved when a row is instantiated, before nested
 	## sites can shift its child positions.
-	THole : { kind : U8, path : List(U8), name : Str, attribute : ExpandedName, handler : U8, payload_kind : U8, policies : U32, property : U8 }
+	THole : { kind : U8, path : List(U8), name : Str, attribute : ExpandedName, handler : U16, payload_kind : U8, policies : U32, property : U8 }
 
 	## A stored template owns its wire bytes and ordered hole plan. Instances
 	## reuse that immutable description, while resolved hole targets belong to
@@ -471,6 +471,14 @@ Dom := [].{
 	## attributes"), and is a browser's in all else.
 	with_own_controls : {} -> Model
 	with_own_controls = |_| { ..Dom.new({}), policies: Protocol.policy_mask.bitwise_or(64) }
+
+	## Read a little-endian 16-bit unsigned command operand.
+	u16 : List(U8), U64 -> U16
+	u16 = |b, at| {
+		b0 = (b.get(at) ?? crash "executor: short command").to_u16()
+		b1 = (b.get(at + 1) ?? crash "executor: short command").to_u16()
+		b0 + b1.shl_wrap(8)
+	}
 
 	## Read a little-endian command operand independently of the engine's
 	## encoder. Every byte is bounds checked; a short operand is an executor
@@ -844,8 +852,8 @@ Dom := [].{
 	parse_tpl : List(U8), U32 -> Tpl
 	parse_tpl = |b, known| {
 		var $at = Dom.skip(b, 0)
-		n = Dom.byte(b, $at).to_u64()
-		$at = $at + 1
+		n = Dom.u16(b, $at).to_u64()
+		$at = $at + 2
 		var $holes = []
 		var $k = 0.U64
 		while $k < n {
@@ -858,8 +866,8 @@ Dom := [].{
 				$holes = $holes.append({ kind, path, name: "", attribute, handler: 0, payload_kind: 0, policies: 0, property: 0 })
 				$at = next
 			} else if kind == 3 {
-				hb = Dom.byte(b, $at)
-				(ev, next) = Dom.str(b, $at + 1)
+				hb = Dom.u16(b, $at)
+				(ev, next) = Dom.str(b, $at + 2)
 				payload_kind = Dom.byte(b, next)
 				policies = Dom.u32(b, next + 1)
 				Dom.check_listener({ event: ev, kind: payload_kind, policies }, known)
@@ -1635,11 +1643,11 @@ Dom := [].{
 				$d = Dom.set_row($dd, nid, root, site_id)
 			} else if op == 2 or op == 3 or op == 22 {
 				nid = Dom.u32(b, $at)
-				h = Dom.byte(b, $at + 4).to_u64()
+				h = Dom.u16(b, $at + 4).to_u64()
 				(presence, next) = if op == 3 {
-					Dom.attr_presence(b, $at + 5)
+					Dom.attr_presence(b, $at + 6)
 				} else {
-					(text, after) = Dom.str(b, $at + 5)
+					(text, after) = Dom.str(b, $at + 6)
 					(Present(text), after)
 				}
 				$at = next
@@ -2092,7 +2100,7 @@ Dom := [].{
 		le32 = |n| [n.bitwise_and(0xFF).to_u8_wrap(), n.shr_zf_wrap(8).bitwise_and(0xFF).to_u8_wrap(), 0, 0]
 		lstr = |t| le32(t.to_utf8().len().to_u32_wrap()).concat(t.to_utf8())
 		elem = |id, tag| [8.U8].concat(le32(id)).concat(le32(0.U32)).concat(le32(0.U32)).concat([0]).concat(lstr("")).concat(lstr(tag)).append(0)
-		tpl_bytes = [1.U8, 0].concat(lstr("")).concat(lstr("li")).concat([0, 0, 0, 0])
+		tpl_bytes = [1.U8, 0].concat(lstr("")).concat(lstr("li")).concat([0, 0, 0, 0, 0])
 		template = [7.U8].concat(le32(0.U32)).concat(le32(tpl_bytes.len().to_u32_wrap())).concat(tpl_bytes)
 		cmds =
 			elem(1.U32, "ul")
@@ -3965,4 +3973,68 @@ expect {
 		_ => False
 	}
 	refused and Dom.render(dom, { ..props, startup: Plain }).is_ok()
+}
+
+## A template with more than 255 holes decodes 16-bit LE hole counts, event
+## handler indices, and TEXT/HATTR/HPROP hole updates without wrapping U8.
+expect {
+	le16 = |n| [n.bitwise_and(0xFF).to_u8_wrap(), n.shr_zf_wrap(8).bitwise_and(0xFF).to_u8_wrap()]
+	le32 = |n| [n.bitwise_and(0xFF).to_u8_wrap(), n.shr_zf_wrap(8).bitwise_and(0xFF).to_u8_wrap(), n.shr_zf_wrap(16).bitwise_and(0xFF).to_u8_wrap(), n.shr_zf_wrap(24).bitwise_and(0xFF).to_u8_wrap()]
+	lstr = |t| le32(t.to_utf8().len().to_u32_wrap()).concat(t.to_utf8())
+	# Build a <div> with 19 child <div> columns, each with 16 <span> children
+	# (304 spans), plus a 20th child <input> (checked prop + click event).
+	# Total holes = 306:
+	#   0..255: text holes on spans 0..255
+	#   256: text hole on col 16, span 0
+	#   257: attr hole (title) on col 16, span 1
+	#   258..303: text holes on remaining spans
+	#   304: checked property hole on <input>
+	#   305: click event hole (handler 260) on <input>
+	span_with_text = [1.U8, 0].concat(lstr("")).concat(lstr("span")).concat([0, 0, 1, 2]).concat(lstr(""))
+	col_elem = [1.U8, 0].concat(lstr("")).concat(lstr("div")).concat([0, 0, 16]).concat((0.U64..<16).iter().fold([], |acc, _| acc.concat(span_with_text)))
+	input_elem = [1.U8, 0].concat(lstr("")).concat(lstr("input")).concat([0, 0, 0])
+	var $tree = [1.U8, 0].concat(lstr("")).concat(lstr("div")).concat([0, 0, 20])
+	for _ in 0.U64..<19 {
+		$tree = $tree.concat(col_elem)
+	}
+	$tree = $tree.concat(input_elem)
+	var $htab = le16(306.U16)
+	var $inst_vals = []
+	var $idx = 0.U64
+	while $idx < 304 {
+		col = ($idx // 16).to_u8_wrap()
+		sub = ($idx % 16).to_u8_wrap()
+		if $idx == 257 {
+			# Attr hole on span element (depth 2: [0, col, 0, sub])
+			$htab = $htab.concat([2, 2, 0, col, 0, sub, 3]).concat(lstr("")).concat(lstr("title"))
+			$inst_vals = $inst_vals.append(1).concat(lstr("init-attr"))
+		} else {
+			# Text hole on span's text child (depth 3: [0, col, 0, sub, 0, 0])
+			$htab = $htab.concat([1, 3, 0, col, 0, sub, 0, 0])
+			$inst_vals = $inst_vals.concat(lstr("t${$idx.to_str()}"))
+		}
+		$idx = $idx + 1
+	}
+	# Hole 304: checked property (kind 6, depth 1, [0, 19], prop 2)
+	$htab = $htab.concat([6, 1, 0, 19, 2])
+	$inst_vals = $inst_vals.concat(lstr("false"))
+	# Hole 305: click event (kind 3, depth 1, [0, 19], handler 260, "click", kind 1, policies 0)
+	$htab = $htab.concat([3, 1, 0, 19]).concat(le16(260.U16)).concat(lstr("click")).append(1).concat(le32(0.U32))
+	tpl_bytes = $tree.concat($htab)
+	define = [7.U8].concat(le32(0.U32)).concat(le32(tpl_bytes.len().to_u32_wrap())).concat(tpl_bytes)
+	inst = [1.U8].concat(le32(1.U32)).concat(le32(0.U32)).concat(le32(0.U32)).concat(le32(0.U32)).concat($inst_vals)
+	updates = [2.U8].concat(le32(1.U32)).concat(le16(256.U16)).concat(lstr("updated-256"))
+		.concat([3.U8]).concat(le32(1.U32)).concat(le16(257.U16)).append(1).concat(lstr("updated-attr"))
+		.concat([22.U8]).concat(le32(1.U32)).concat(le16(304.U16)).concat(lstr("true"))
+	dom = Dom.apply(Dom.new({}), [0.U8].concat(define).concat(inst).concat(updates))
+	row = Dom.node(dom, Dom.lookup(dom, 1))
+	t0 = Dom.node(dom, row.ht.get(0) ?? 0).text
+	t1 = Dom.node(dom, row.ht.get(1) ?? 0).text
+	t48 = Dom.node(dom, row.ht.get(48) ?? 0).text
+	t256 = Dom.node(dom, row.ht.get(256) ?? 0).text
+	a257 = Dom.attr_of(Dom.node(dom, row.ht.get(257) ?? 0), "title")
+	input_idx = row.ht.get(304) ?? 0
+	p304 = Dom.live_value(Dom.node(dom, input_idx), "checked")
+	click_handler = Dom.target(dom, input_idx, "click", Bool.True).map_ok(|h| h.handler)
+	t0 == "t0" and t1 == "t1" and t48 == "t48" and t256 == "updated-256" and a257 == "updated-attr" and p304 == "true" and click_handler == Ok(260)
 }

@@ -457,8 +457,10 @@ Some branches have no template, and each row mounts them as a page does
   own were shown;
 - an observer of size or sight, and a document key handler;
 - a view that reports to its parent element;
-- more than 255 attributes, children or holes. A template counts in single
-  bytes, and a page has no such limit.
+- more than 255 attributes or children on one element, depth 255 or more, or
+  more than 65,535 holes. A template counts per-element attributes, children
+  and path depth in single bytes and holes in two bytes, and a page has no such
+  limit.
 
 A branch in a `state`, a `derive` or another layer inside the row isn't in the
 row's context, so it is mounted as on a page too.

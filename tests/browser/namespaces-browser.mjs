@@ -27,7 +27,7 @@ try {
     const memory = new WebAssembly.Memory({ initial: 2 });
     let length = 0;
     const root = document.createElement("div"); document.body.append(root);
-    const exports = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 28,
+    const exports = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 29,
       boot_keys() { new Uint8Array(memory.buffer).set(declarations); length = declarations.length; },
       cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 65536,
       init() { new Uint8Array(memory.buffer)[0] = 0; length = 1; return 0; },
@@ -101,17 +101,17 @@ try {
     const tree = [1, ...name(0, "div"), 0, 0, 1,
       1, ...name(0, "template"), 1, 0, 2,
         3, ...text("clone comment"), 1, ...name(0, "span"), 0, 0, 1, 2, ...text(""),
-      4, // text, attribute, command alias and a row-owned inert observation
+      4, 0, // text, attribute, command alias and a row-owned inert observation
       1, 3, 0, 0, 1, 1, 0, 0,
       2, 2, 0, 0, 1, 1, ...name(3, "title"),
       5, 1, 0, 0,
-      3, 2, 0, 0, 1, 1, 0, ...text("size"), 7, ...word(8)];
+      3, 2, 0, 0, 1, 1, 0, 0, ...text("size"), 7, ...word(8)];
     const instance = (id, alias, value) => [1, ...word(id), ...word(0), ...word(0), ...word(0), ...text(value), 1, ...text(value + " title"), ...word(alias)];
     apply([7, ...word(0), ...word(tree.length), ...tree], instance(30, 31, "first"), instance(40, 41, "second"));
     const row = runtime.lookup(30), cloned = runtime.lookup(31), other = runtime.lookup(41), span = cloned.content.lastChild;
     check("inert content observations retain explicit row ownership", runtime.observationOwners.get(row)?.size === 1 && runtime.observations.has(span) && !span.isConnected);
     check("template clone preserves static comments and resolves content hole paths", cloned.childNodes.length === 0 && cloned.content.firstChild.data === "clone comment" && span.textContent === "first" && span.getAttribute("title") === "first title" && other.content.lastChild.textContent === "second");
-    apply([2, ...word(30), 0, ...text("changed")], [3, ...word(30), 1, 1, ...text("changed title")], [10, ...word(32), ...word(31), ...word(0), ...text("nested")]);
+    apply([2, ...word(30), 0, 0, ...text("changed")], [3, ...word(30), 1, 0, 1, ...text("changed title")], [10, ...word(32), ...word(31), ...word(0), ...text("nested")]);
     check("cloned content target metadata supports hole updates and nested insertion", span.textContent === "changed" && span.getAttribute("title") === "changed title" && cloned.content.lastChild === runtime.lookup(32) && cloned.content.textContent === "changednested");
     apply([4, ...word(30), ...word(0)]);
     check("moving a row preserves exact content nodes and cached hole targets", runtime.lookup(30) === row && runtime.lookup(31) === cloned && cloned.content.firstChild.data === "clone comment" && row.lastChild === cloned);
@@ -146,7 +146,7 @@ try {
       check(`xmlns receives exact attributes/comments from ordinary commands ${id}`, runtime.lookup(id) === node && node.attributes.length === 1 && node.getAttribute("title") === "fresh title" && node.firstChild === runtime.lookup(id + 1) && node.firstChild.data === "fresh comment");
     }
     for (const [site, expanded, uri, local, type] of [[3, name(1, "h:row"), svg, "h:row", SVGElement], [4, name(2, "h:row"), math, "h:row", MathMLElement], [5, name(4, "xmlns", "", "urn:row"), "urn:row", "xmlns", Element]]) {
-      const body = [1, ...expanded, 0, 1, ...name(3, "title"), ...text("template command"), 2, 2, ...text("row text"), 3, ...text("row comment"), 0];
+      const body = [1, ...expanded, 0, 1, ...name(3, "title"), ...text("template command"), 2, 2, ...text("row text"), 3, ...text("row comment"), 0, 0];
       const first = factoryId, second = factoryId + 1; factoryId += 2;
       apply([7, ...word(site), ...word(body.length), ...body], [1, ...word(first), ...word(0), ...word(0), ...word(site)], [1, ...word(second), ...word(0), ...word(0), ...word(site)]);
       const row = runtime.lookup(first), another = runtime.lookup(second), child = row.firstChild;
@@ -164,7 +164,7 @@ try {
     const fresh = (wrapper, doc = document) => {
       const memory = new WebAssembly.Memory({ initial: 2 });
       let length = 0, reserved = 0, initCalls = 0, boot;
-      const x = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 28,
+      const x = { memory, dbg_len: () => 0, dbg_ptr: () => 0, protocol_version: () => 29,
         boot_keys() { new Uint8Array(memory.buffer).set(declarations); length = declarations.length; },
         cmd_ptr: () => 0, cmd_len: () => length,
         payload_reserve(size) { reserved = size; return 65536; },
@@ -205,7 +205,7 @@ try {
     ];
     for (const code of [1, 2]) for (const local of ["h:DIV", "H:div", ":x", "é:x", "_x:y"]) invalid.push([`unconstructible foreign colon ${code}/${local}`, element(1, 0, name(code, local))]);
     for (const uri of [xml, "urn:bad\u0000", "urn:bad\u000b", "urn:bad\ufffe", "urn:bad\uffff"]) invalid.push([`unconstructible xmlns URI ${JSON.stringify(uri)}`, element(1, 0, name(4, "xmlns", "", uri))]);
-    const badPath = container => [1, ...name(0, "div"), 0, 0, 1, 2, ...text("x"), 1, 1, 1, container, 0];
+    const badPath = container => [1, ...name(0, "div"), 0, 0, 1, 2, ...text("x"), 1, 0, 1, 1, container, 0];
     for (const [label, code] of [["unknown hole container", 2], ["content path on ordinary element", 1]]) {
       const body = badPath(code); invalid.push([label, [7, ...word(0), ...word(body.length), ...body]]);
     }

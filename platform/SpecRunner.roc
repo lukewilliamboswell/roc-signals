@@ -7733,11 +7733,11 @@ expect {
 ## that same resolved element. Its sibling event hole keeps its own kind.
 expect {
 	tree = SpecRunner.put_str(SpecRunner.put_str([1, 0], ""), "input").concat([0, 0, 0])
-	holes = SpecRunner.put_u32(SpecRunner.put_str([2, 6, 0, 2, 3, 0, 0], "change").append(1), 1)
+	holes = SpecRunner.put_u32(SpecRunner.put_str([2, 0, 6, 0, 2, 3, 0, 0, 0], "change").append(1), 1)
 	template = tree.concat(holes)
 	define = SpecRunner.put_u32(SpecRunner.put_u32([7], 0), template.len().to_u32_wrap()).concat(template)
 	instance = SpecRunner.put_str(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32([1], 1), 0), 0), 0), "false")
-	update = SpecRunner.put_str(SpecRunner.put_u32([22], 1).append(0), "true")
+	update = SpecRunner.put_str(SpecRunner.put_u32([22], 1).concat([0, 0]), "true")
 	decoded = Dom.apply_full(Dom.new({}), [0].concat(define).concat(instance).concat(update))
 	i = Dom.lookup(decoded.dom, 1)
 	{ checked: Dom.live_value(Dom.node(decoded.dom, i), "checked"), target: Dom.target(decoded.dom, i, "change", Bool.True)?, writes: decoded.written, ops: decoded.ops } == {
@@ -7770,13 +7770,13 @@ expect {
 	i = Dom.lookup(present, 1)
 	removed = Dom.apply(present, [0].concat(removed_alt))
 	static_attrs = SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_str(SpecRunner.put_str([1, 0], ""), "img").concat([0, 1, 3]), ""), "alt"), "")
-	template = SpecRunner.put_str(SpecRunner.put_str(static_attrs.concat([0, 1, 2, 0, 3]), ""), "aria-label")
+	template = SpecRunner.put_str(SpecRunner.put_str(static_attrs.concat([0, 1, 0, 2, 0, 3]), ""), "aria-label")
 	define = SpecRunner.put_u32(SpecRunner.put_u32([7], 0), template.len().to_u32_wrap()).concat(template)
 	instance = SpecRunner.put_str(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32([1], 2), 0), 0), 0).append(1), "")
 	row_present = Dom.apply(removed, [0].concat(define).concat(instance))
 	row = Dom.lookup(row_present, 2)
-	row_absent = Dom.apply(row_present, SpecRunner.put_u32([0, 3], 2).concat([0, 0]))
-	row_restored = Dom.apply(row_absent, SpecRunner.put_str(SpecRunner.put_u32([0, 3], 2).concat([0, 1]), ""))
+	row_absent = Dom.apply(row_present, SpecRunner.put_u32([0, 3], 2).concat([0, 0, 0]))
+	row_restored = Dom.apply(row_absent, SpecRunner.put_str(SpecRunner.put_u32([0, 3], 2).concat([0, 0, 1]), ""))
 	actual = {
 		plain_empty: SpecRunner.attr_value(present, i, "alt")?,
 		ordinary_checked: SpecRunner.attr_value(present, i, "checked")?,

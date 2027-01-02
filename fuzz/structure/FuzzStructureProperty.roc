@@ -1482,13 +1482,13 @@ expect {
 ## or property setter is an update, even when addressed by an ordinary id.
 expect {
 	input = SpecRunner.put_str(SpecRunner.put_str([1, 0], ""), "input").concat([0, 0, 0])
-	text = SpecRunner.put_str([2], "initial").concat([1, 1, 0])
-	attribute = input.concat(SpecRunner.put_str(SpecRunner.put_str([1, 2, 0, 3], ""), "aria-label"))
-	property = input.concat([1, 6, 0, 1])
+	text = SpecRunner.put_str([2], "initial").concat([1, 0, 1, 0])
+	attribute = input.concat(SpecRunner.put_str(SpecRunner.put_str([1, 0, 2, 0, 3], ""), "aria-label"))
+	property = input.concat([1, 0, 6, 0, 1])
 	row = SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32(SpecRunner.put_u32([1], 1), 0), 0), 0)
-	text_update = SpecRunner.put_str(SpecRunner.put_u32([2], 1).append(0), "later")
-	attribute_update = SpecRunner.put_str(SpecRunner.put_u32([3], 1).concat([0, 1]), "later")
-	property_update = SpecRunner.put_str(SpecRunner.put_u32([22], 1).append(0), "later")
+	text_update = SpecRunner.put_str(SpecRunner.put_u32([2], 1).concat([0, 0]), "later")
+	attribute_update = SpecRunner.put_str(SpecRunner.put_u32([3], 1).concat([0, 0, 1]), "later")
+	property_update = SpecRunner.put_str(SpecRunner.put_u32([22], 1).concat([0, 0]), "later")
 	ordinary_property = SpecRunner.put_str(SpecRunner.put_u32([21], 1).append(1), "later")
 	cases = [
 		{ template: text, initial: SpecRunner.put_str(row, "initial"), update: text_update },

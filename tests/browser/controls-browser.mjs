@@ -287,8 +287,8 @@ for (const [button, where] of [
     const tpl = [];
     byte(1); byte(0); str(""); str("div"); byte(0); byte(0); byte(1);
     byte(1); byte(0); str(""); str("input"); byte(0); byte(0); byte(0);
-    byte(2); byte(5); byte(1); byte(0); byte(0);
-    byte(3); byte(1); byte(0); byte(0); byte(7); str("click"); byte(1); word(0);
+    byte(2); byte(0); byte(5); byte(1); byte(0); byte(0);
+    byte(3); byte(1); byte(0); byte(0); byte(7); byte(0); str("click"); byte(1); word(0);
     tpl.push(...bytes); bytes.length = 0;
     byte(7); word(1); word(tpl.length); bytes.push(...tpl);
     byte(1); word(10); word(0); word(0); word(1); word(11);
@@ -467,7 +467,7 @@ for (const [button, where] of [
     document.querySelector('[aria-label="Custom colon event"]').dispatchEvent(new Event("x:y", { bubbles: true }));
     const word = (n) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
     return {
-      changed, expected: [0, 22, ...word(rowId), 1, 4, 0, 0, 0, 116, 114, 117, 101],
+      changed, expected: [0, 22, ...word(rowId), 1, 0, 4, 0, 0, 0, 116, 114, 117, 101],
       equal, checked: checkbox.checked, same: checkbox === document.querySelector('[aria-label="Property check a"]'),
       custom: document.querySelector('[data-testid="custom-event-log"]').textContent,
       attrs: [document.querySelector('[data-testid="ordinary-progress"]').getAttribute("value"), document.querySelector('[data-testid="ordinary-custom-value"]').getAttribute("value"), document.querySelector('[data-testid="ordinary-custom-value"]').value ?? null],
@@ -535,21 +535,21 @@ for (const mode of ["initial", "changed"]) {
       const template = (id, tag, property) => {
         const outer = bytes; bytes = [];
         byte(1); byte(0); str(""); str(tag); byte(0); byte(0); byte(0);
-        byte(1); byte(6); byte(0); byte(property);
+        byte(1); byte(0); byte(6); byte(0); byte(property);
         const tpl = bytes; bytes = outer;
         byte(7); word(id); word(tpl.length); bytes.push(...tpl);
       };
       const inst = (id, parent, tpl, value) => { byte(1); word(id); word(parent); word(0); word(tpl); str(value); };
-      const hprop = (id, hole, value) => { byte(22); word(id); byte(hole); str(value); };
+      const hprop = (id, hole, value) => { byte(22); word(id); byte(hole & 255); byte((hole >>> 8) & 255); str(value); };
       const attrTemplate = (id) => {
         const outer = bytes; bytes = [];
         byte(1); byte(0); str(""); str("img"); byte(0); byte(2); byte(3); str(""); str("alt"); str(""); byte(3); str(""); str("data-static"); str(""); byte(0);
-        byte(1); byte(2); byte(0); byte(3); str(""); str("aria-label");
+        byte(1); byte(0); byte(2); byte(0); byte(3); str(""); str("aria-label");
         const tpl = bytes; bytes = outer;
         byte(7); word(id); word(tpl.length); bytes.push(...tpl);
       };
       const attrInst = (id, tpl, present, value = "") => { byte(1); word(id); word(0); word(0); word(tpl); byte(present); if (present === 1) str(value); };
-      const hattr = (id, present, value = "") => { byte(3); word(id); byte(0); byte(present); if (present === 1) str(value); };
+      const hattr = (id, present, value = "") => { byte(3); word(id); byte(0); byte(0); byte(present); if (present === 1) str(value); };
       const close = () => { if (!rt.poisoned) rt.contain(new Error("fixture done"), "executor"); root.remove(); };
       return { root, rt, byte, word, str, elem, attr, prop, listen, apply, template, inst, hprop, attrTemplate, attrInst, hattr, close };
     };
@@ -631,7 +631,7 @@ for (const mode of ["initial", "changed"]) {
           bad.attrTemplate(1);
           if (command === "HATTR") bad.attrInst(10, 1, 1);
           bad.apply();
-          if (command === "HATTR") { bad.byte(3); bad.word(10); bad.byte(0); }
+          if (command === "HATTR") { bad.byte(3); bad.word(10); bad.byte(0); bad.byte(0); }
           else { bad.byte(1); bad.word(10); bad.word(0); bad.word(0); bad.word(1); }
         }
         bad.byte(1);
@@ -743,14 +743,14 @@ for (const mode of ["initial", "changed"]) {
         bytes.push(1, 0); str(""); str("div"); bytes.push(0, 0, 2);
         bytes.push(1, 0); str(""); str("div"); bytes.push(0, 1, 3); str(""); str(name); str(value); bytes.push(0);
         bytes.push(1, 0); str(""); str("div"); bytes.push(0, 0, 0);
-        bytes.push(1, 2, 1, 0, 1, 3); str(""); str(name);
+        bytes.push(1, 0, 2, 1, 0, 1, 3); str(""); str(name);
         const template = bytes; bytes = outer;
         bytes.push(7); word(1); word(template.length); bytes.push(...template);
         bytes.push(1); word(2); word(0); word(0); word(1); bytes.push(1); str(value);
         apply();
         const row = rt.statics[2];
         const initial = [rt.statics[1], row.children[0], row.children[1]].map((el) => el.getAttribute(name));
-        bytes.push(3); word(2); bytes.push(0, 1); str(next); apply();
+        bytes.push(3); word(2); bytes.push(0, 0, 1); str(next); apply();
         results.push([name, value, initial, row.children[1].getAttribute(name)]);
         rt.unmount(); root.remove();
       }

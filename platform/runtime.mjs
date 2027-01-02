@@ -187,7 +187,7 @@ import { checkedI64, i64Bytes, i32Bytes, checkedLanguages, browserLanguages, che
 // text is never interpreted as absence, including empty or false text.
 
 // The wire protocol version this runtime implements (design.md, Appendix B).
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 29;
 
 // Each of the ingress queue's two budgets, and its drain budget (see
 // "Ingress" above).
@@ -703,16 +703,17 @@ function applyHoleCommand(reader) {
   let at = reader.at;
   const node = dv.getUint32(at, true);
   const row = this.lookup(node);
-  const hole = this.templates[row.__site].holes[u8[at + 4]];
-  const n = dv.getUint32(at + 5, true);
-  const target = row.__ht[u8[at + 4]];
-  const v = readStr(u8, at + 9, n);
+  const index = dv.getUint16(at + 4, true);
+  const hole = this.templates[row.__site].holes[index];
+  const n = dv.getUint32(at + 6, true);
+  const target = row.__ht[index];
+  const v = readStr(u8, at + 10, n);
   if (op === this.protocol.OP_TEXT) { if (this.startup) { if (target.nodeValue !== v) throw new Error("startup: initial hole text assertion"); } else target.nodeValue = v; }
   else {
     if (hole.kind !== HOLE_PROP) throw new Error("HPROP names a non-property hole");
     setProp(target, hole.prop, v, node, this);
   }
-  at += 9 + n;
+  at += 10 + n;
   return at;
 }
 function applyNodeCommand(reader) {
@@ -942,10 +943,10 @@ const COMMAND_APPLIERS = {
     const { dv, u8 } = reader;
     let at = reader.at;
     const row = this.lookup(dv.getUint32(at, true));
-    const index = u8[at + 4];
+    const index = dv.getUint16(at + 4, true);
     const hole = this.templates[row.__site].holes[index];
     if (hole.kind !== HOLE_ATTR) throw new Error("HATTR names a non-attribute hole");
-    at += 5;
+    at += 6;
     at = applyAttribute(this, u8, dv, at, row.__ht[index], hole.name);
     return at;
   },
@@ -5476,7 +5477,8 @@ export class RocEngineRuntime {
     const root = templateNode(reader);
     at = reader.at;
     const holes = [];
-    const count = u8[at++];
+    const count = dv.getUint16(at, true);
+    at += 2;
     for (let i = 0; i < count; i += 1) {
       const kind = u8[at++];
       const depth = u8[at++];
@@ -5486,7 +5488,8 @@ export class RocEngineRuntime {
       const hole = { kind, path, name: null, handler: 0, prop: 0, entry: null };
       if (kind === HOLE_ATTR) { reader.at = at; hole.name = expandedName(reader, false); at = reader.at; }
       else if (kind === HOLE_CLICK) {
-        hole.handler = u8[at++];
+        hole.handler = dv.getUint16(at, true);
+        at += 2;
         hole.name = str();
         const payloadKind = u8[at++];
         const policies = dv.getUint32(at, true);
@@ -5802,9 +5805,10 @@ export class RocEngineRuntime {
             }
             break;
           }
-          case this.protocol.OP_HATTR: at += 5; skipAttribute(); break;
-          case this.protocol.OP_TEXT: case this.protocol.OP_HPROP: case this.protocol.OP_PROP:
-            if (mode === "preflight" && op === this.protocol.OP_PROP && !this.protocol.PROPS[u8[at + 4]]) throw new Error(`unknown element property ${u8[at + 4]}`);
+          case this.protocol.OP_HATTR: at += 6; skipAttribute(); break;
+          case this.protocol.OP_TEXT: case this.protocol.OP_HPROP: at += 6; skipString(); break;
+          case this.protocol.OP_PROP:
+            if (mode === "preflight" && !this.protocol.PROPS[u8[at + 4]]) throw new Error(`unknown element property ${u8[at + 4]}`);
             at += 5; skipString(); break;
           case this.protocol.OP_MOVE: case this.protocol.OP_CLEAR: at += 8; break;
           case this.protocol.OP_RELEASE: case this.protocol.OP_REMOVE: at += 4; break;

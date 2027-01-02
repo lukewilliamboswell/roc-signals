@@ -101,9 +101,9 @@ try {
     const fake = __fakeLayout(), f = __layoutFixture({ window: fake.window });
     const { join, str, u32 } = f;
     const tree = join([1, 0], str(""), str("section"), [0, 0, 1, 1, 0], str(""), str("div"), [0, 0, 0]);
-    const hole = (handler, type, kind) => join([3, 1, 0, 0, handler], str(type), [kind], u32(8));
+    const hole = (handler, type, kind) => join([3, 1, 0, 0, handler & 255, (handler >>> 8) & 255], str(type), [kind], u32(8));
     const reference = [5, 1, 0, 0];
-    const template = join(tree, [3], hole(0, "size", 7), hole(1, "seen", 8), reference);
+    const template = join(tree, [3, 0], hole(0, "size", 7), hole(1, "seen", 8), reference);
     f.raw(join([7], u32(1), u32(template.length), template), join([1], u32(7), u32(0), u32(0), u32(1), u32(9)));
     const target = f.rt.statics[9], owner = f.rt.statics[7];
     const registered = [fake.instances.length, f.rt.observationOwners.get(owner).size, f.rt.observations.get(target).size];

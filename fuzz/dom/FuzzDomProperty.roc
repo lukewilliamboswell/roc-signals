@@ -25,9 +25,9 @@ commands = |{ count, shape }| {
 			# is intrinsic DOM data and has no emitted command or engine address.
 			# Aliases occupy count+1..2*count, disjoint from row ids and dense like
 			# the engine allocator, so address capacity scales with this workload.
-			[1.U8, 0].concat(text("")).concat(text("template")).concat([1, 0, 1, 1, 0]).concat(text("")).concat(text("span")).concat([0, 0, 1, 2]).concat(text("row text")).concat([1, 5, 1, 1, 0])
+			[1.U8, 0].concat(text("")).concat(text("template")).concat([1, 0, 1, 1, 0]).concat(text("")).concat(text("span")).concat([0, 0, 1, 2]).concat(text("row text")).concat([1, 0, 5, 1, 1, 0])
 		} else {
-			[1.U8, 0].concat(text("")).concat(text("li")).concat([0, 0, 1, 2]).concat(text("row text")).append(0)
+			[1.U8, 0].concat(text("")).concat(text("li")).concat([0, 0, 1, 2]).concat(text("row text")).concat([0, 0])
 		}
 		$bytes = $bytes.append(7).concat(u32(0)).concat(u32(template.len().to_u32_wrap())).concat(template)
 	}

@@ -194,7 +194,7 @@ try {
       ...coldGet, 29];
     const f = fixture(), memory = new WebAssembly.Memory({ initial: 4 }); let length = 0; const calls = [], effects = [];
     const write = bytes => { new Uint8Array(memory.buffer).set(bytes); length = bytes.length; };
-    const host = { memory, protocol_version: () => 28, dbg_len: () => 0, dbg_ptr: () => 0,
+    const host = { memory, protocol_version: () => 29, dbg_len: () => 0, dbg_ptr: () => 0,
       boot_keys() { write(declarations); }, cmd_ptr: () => 0, cmd_len: () => length, payload_reserve: () => 200000,
       init() { calls.push('init'); write(batch); return 0; },
       handles_begin() {},
@@ -353,7 +353,7 @@ try {
     node(nested, 2, [13], [[2, ...facts(3, [14]), ...text('nested')]]);
     node(tail, 5, [12], [[2, ...facts(6), ...text('tail')]]);
     const templateElement = (tag, children) => [1, ...htmlName(tag), 0, 0, children.length, ...children.flat()];
-    const template = [...templateElement('div', [[2, ...text('')], templateElement('span', [[2, ...text('tail')]])]), 2, 4, 1, 0, 0, 5, 1, 0, 1];
+    const template = [...templateElement('div', [[2, ...text('')], templateElement('span', [[2, ...text('tail')]])]), 2, 0, 4, 1, 0, 0, 5, 1, 0, 1];
     const rowBatch = [0, 28, 1, ...word(2), 7, ...word(1), ...word(template.length), ...template,
       1, ...word(10), ...word(0), ...word(0), ...word(1), ...word(11), ...word(12),
       8, ...word(13), ...word(0), ...word(11), ...htmlName('p'), 0,

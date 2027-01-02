@@ -66,8 +66,8 @@ await page.evaluate(async () => {
   const str = (text) => { const bytes = encoder.encode(text); return join(u32(bytes.length), bytes); };
   const element = (style, children = []) => join([1, 0], str(""), str("div"), [0, 1, 3], str(""), str("style"), str(style), [children.length], ...children);
   const hole = (kind, path, extra) => join([kind, path.length], path.flatMap(index => [0, index]), extra);
-  const event = (handler, type, policies) => join([handler], str(type), [3], u32(policies));
-  const template = join(element("position:relative;width:600px;height:300px", [element("position:absolute;left:20px;top:20px;width:100px;height:100px;touch-action:none")]), [7],
+  const event = (handler, type, policies) => join([handler & 255, (handler >>> 8) & 255], str(type), [3], u32(policies));
+  const template = join(element("position:relative;width:600px;height:300px", [element("position:absolute;left:20px;top:20px;width:100px;height:100px;touch-action:none")]), [7, 0],
     hole(6, [], [3]), hole(6, [0], [3]), hole(5, [0], []),
     hole(3, [0], event(0, "pointerdown", 4)), hole(3, [0], event(1, "pointermove", 8)),
     hole(3, [0], event(2, "pointerup", 0)), hole(3, [0], event(3, "pointercancel", 0)));

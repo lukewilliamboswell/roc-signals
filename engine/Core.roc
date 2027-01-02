@@ -3595,7 +3595,7 @@ Core := [].{
 	## host exports it, and the runtime refuses an instance whose version it does
 	## not implement.
 	protocol_version : U32
-	protocol_version = 28
+	protocol_version = 29
 
 	## What the host drives: the protocol version, the declaration sections (read
 	## before mount), mount once with the boot bytes, then one turn per
@@ -3925,8 +3925,8 @@ result_event = |inst, buf, wbuf, node, handler, payload| {
 # Command stream (little endian, u32 ids, strings are u32 length + bytes):
 #   1 INST     node parent before tpl  then per template hole: text/attr/prop: str,
 #              click: nothing, bind: u32 node id for the hole's placeholder
-#   2 TEXT     node hole:u8 str        (row text hole)
-#   3 HATTR    node hole:u8 str        (row attribute hole)
+#   2 TEXT     node hole:u16 str       (row text hole)
+#   3 HATTR    node hole:u16 presence:u8 [str] (row attribute hole)
 #   4 MOVE     node before             (0 = append to its parent)
 #   5 REMOVE   node
 #   6 CLEAR    parent site             (remove all children; drop site rows)
@@ -4795,8 +4795,11 @@ SitesBody(st) := { root : Inst(Root(st)), tx : Tx, programs : Catalogue }
 ## and slot (resolved through the site's current path).
 Route := [NoRoute, Route(List(U32), U32), RowOf(U32, U32)]
 
+## A shown control's address on its owner: either a plain `PROP` or a row template hole.
+ShownTarget : [PlainProp, RowHole(U16)]
+
 ## Changed shown addresses are consumed only by rows on the active call path.
-ShownChange : [SetShown({ node : U32, hole : U16, property : U8, value : Str }), DropShown(U32)]
+ShownChange : [SetShown({ node : U32, target : ShownTarget, property : U8, value : Str }), DropShown(U32)]
 
 Tx : {
 	cmds : List(U8),
@@ -6099,7 +6102,7 @@ mount_attr = |block, env, attr, id, path, value_control, element_name, tx| {
 		PropertyV(index, held) => {
 			value = Box.unbox(held)
 			encoded = (value.read)(env)
-			next = shown_fact(emit_op(count_property(count_evals(tx, 1), index), 21, |commands| put_str(put_u32(commands, id).append(index), encoded)), id, 256, index, encoded)
+			next = shown_fact(emit_op(count_property(count_evals(tx, 1), index), 21, |commands| put_str(put_u32(commands, id).append(index), encoded)), id, PlainProp, index, encoded)
 			(add_hole(block, { node: id, mask: eff_mask(value), attr: NoAttribute, reference: NotReference, property: index, part: Whole, read: |context| Present((value.read)(context)), last: Present(encoded), dirty: False }), next)
 		}
 		On(ev, handler) => mount_handler(block, ev, handler, id, path, tx)
@@ -6310,7 +6313,7 @@ refresh = |{ holes, handlers, children, child_facts, nodes, tops, reads, readers
 				$tx = t1
 			} else {
 				$tx = if property != 0 {
-					shown_fact(emit_op(count_property(t1, property), 21, |commands| put_str(put_u32(commands, node).append(property), observed_text(v))), node, 256, property, observed_text(v))
+					shown_fact(emit_op(count_property(t1, property), 21, |commands| put_str(put_u32(commands, node).append(property), observed_text(v))), node, PlainProp, property, observed_text(v))
 				} else match reference {
 					Reference(path, value_control) => with_fx(t1, |fx| add_ref(drop_name(fx, { node, name: observed_text(last), path }), { name: observed_text(v), node, path, value_control }))
 					NotReference => match attr {
@@ -6378,7 +6381,7 @@ fire_leaf = |block, env, h, payload, site, tx| {
 					{ holes, handlers, children, child_facts, nodes, tops, reads, readers } = block
 					{ list, prev } = holes.replace(hole, { node: 0, mask: Sig.empty, attr: NoAttribute, reference: NotReference, property: 0, part: Whole, read: |_| Absent, last: Absent, dirty: False }) ?? crash "internal: paired shown hole"
 					next = { ..prev, last: Present(value), dirty: True }
-					fact = shown_fact(tx, prev.node, 256, property, value)
+					fact = shown_fact(tx, prev.node, PlainProp, property, value)
 					({ holes: list.set(hole, next) ?? crash "internal: paired shown hole", handlers, children, child_facts, nodes, tops, reads, readers }, reported, { ..fact, observations: { ..fact.observations, echo: InBlock(hole) } })
 				}
 			}
@@ -7709,8 +7712,8 @@ index_remove = |{ hs, vals, count, bits, by_slot }, slot| {
 ##
 ## Template encoding: node := 1 expanded-name container:u8 nattr:u8
 ## (expanded-name value:str)* nchild:u8 node* | 2 text:str | 3 comment:str;
-## then nholes:u8, each hole := kind:u8 depth:u8 (container:u8 index:u8)*, followed by an attribute name, an event declaration
-## (handler index, bare event name, payload kind and policy bits), or a
+## then nholes:u16, each hole := kind:u8 depth:u8 (container:u8 index:u8)*, followed by an attribute name, an event declaration
+## (handler:u16 index, bare event name, payload kind and policy bits), or a
 ## property index for those hole kinds.
 ## Hole kinds: 1 text, 2 attr, 3 event, 4 bind (placeholder for a nested
 ## site), 5 reference (an element addressed by a minted node id), 6 property.
@@ -7749,6 +7752,11 @@ put_path = |buf, kind, path| path.fold(buf.append(kind).append(narrow(path.len()
 ## B). Beyond 255 it is a resource limit, never a wrap.
 narrow : U64, Str -> U8
 narrow = |n, what| if (n > 255) crash "resource_limit: a row template's ${what} is ${n.to_str()}; the template encoding allows at most 255" else n.to_u8_wrap()
+
+## A count the template encoding carries in two bytes (design.md, Appendix
+## B). Beyond 65535 it is a resource limit, never a wrap.
+narrow_u16 : U64, Str -> U16
+narrow_u16 = |n, what| if (n > 65_535) crash "resource_limit: a row template's ${what} is ${n.to_str()}; the template encoding allows at most 65535" else n.to_u16_wrap()
 
 val_hole : Plan(ctx), { kind : U8, value : Signal(ctx, Reading), part : [Whole, Part(U8)], extra : List(U8), counter : U64, evaluated : Bool } -> Plan(ctx)
 val_hole = |{ tree, htab, holes, handlers, mounts, branches, ncols, kreads, adoption_problem, initial_problem }, { kind, value: v, part, extra, counter, evaluated }| {
@@ -7842,7 +7850,7 @@ compile_elem = |plan, elem, path, depth, site, placed, enclosing| {
 								$ncols = width
 							}
 						}
-						$htab = put_u32(put_str(put_path($htab, 3, path).append(narrow($handlers.len(), "event handler count")), ev.event).append(ev.kind), ev.policies)
+						$htab = put_u32(put_str(put_u16(put_path($htab, 3, path), narrow_u16($handlers.len(), "event handler count")), ev.event).append(ev.kind), ev.policies)
 						$holes = $holes.append({ is_observation: ev.kind == 7 or ev.kind == 8, evaluated: False, kind: 3, mask: Sig.empty, smask: Sig.empty, selector: no_selector({}), part: Whole, read: |_| Absent, col: $handlers.len(), live: False, ctl: 0, value_control: False, property: 0 })
 						$handlers = $handlers.append(bound)
 					}
@@ -7918,7 +7926,7 @@ compile = |elem, depth, site, kind, enclosing| {
 }
 
 template_bytes : Plan(ctx) -> List(U8)
-template_bytes = |plan| plan.tree.append(narrow(plan.holes.len(), "hole count")).concat(plan.htab)
+template_bytes = |plan| put_u16(plan.tree, narrow_u16(plan.holes.len(), "hole count")).concat(plan.htab)
 
 ## ------------------------------------------------------------------
 ## The branches in a row (design.md, "A branch in a row"). A branch of a
@@ -7972,7 +7980,9 @@ row_scope : EachCfg(r, find) -> RowScope
 row_scope = |cfg| { depth: cfg.depth, cap: Sig.mask_or(cfg.plan.kreads, Sig.without(Sig.all_layer_bits, Sig.upto(cfg.depth))), over: cfg.over }
 
 ## The holes a template of `elem` would have, or why it can have none. A
-## template counts in single bytes, where a page has no such limit. It also
+## template counts an element's attributes, children and path depth in single
+## bytes and its holes and row handlers in two bytes, where a page has no such
+## limit. It also
 ## has no place for a control that reports what a person did to it, for what a
 ## view reports on its parent, or for a dialog that is shown, whose order the
 ## row keeps.
@@ -8011,7 +8021,7 @@ template_holes = |elem, above| match elem {
 		for kid in kids {
 			$holes = $holes + template_holes(kid, above + 1)?
 		}
-		if ($holes > 255) Err(NoTemplate) else Ok($holes)
+		if ($holes > 65_535) Err(NoTemplate) else Ok($holes)
 	}
 	Placed(_, child) => template_holes(child, above)
 	Text(_) => Ok(0)
@@ -8250,7 +8260,7 @@ refresh_branch = |body, index, made, env, pass, scope, place, tx| match body {
 						with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path }), { name: observed_text(v), node: id, path, value_control: hole.value_control }))
 					} else {
 						op = if (hole.kind == 1) 2 else if (hole.kind == 6) 22 else 3
-						emit_op(bump($tx, hole.ctl, if (hole.ctl == 0) 0 else 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(at.to_u8_wrap()), v) else put_str(put_u32(c, node).append(at.to_u8_wrap()), observed_text(v)))
+						emit_op(bump($tx, hole.ctl, if (hole.ctl == 0) 0 else 1), op, |c| if (hole.kind == 2) put_presence(put_u16(put_u32(c, node), at.to_u16_wrap()), v) else put_str(put_u16(put_u32(c, node), at.to_u16_wrap()), observed_text(v)))
 					}
 					$lasts = $lasts.set(hole.col, v) ?? crash "internal: Core.refresh_branch: last"
 				}
@@ -8491,13 +8501,16 @@ ShownMap : {
 	last : U64,
 }
 
-ShownEntry : { node : U32, hole : U16, property : U8, value : Str, prev : U64, next : U64 }
+ShownEntry : { node : U32, target : ShownTarget, property : U8, value : Str, prev : U64, next : U64 }
 
 shown_empty : ShownMap
 shown_empty = { owners: Dict.empty(), entries: Dict.empty(), first: 0, last: 0 }
 
-shown_address : U32, U16 -> U64
-shown_address = |node, hole| node.to_u64().shl_wrap(16).bitwise_or(hole.to_u64())
+shown_address : U32, ShownTarget -> U64
+shown_address = |node, target| match target {
+	PlainProp => node.to_u64().shl_wrap(17).bitwise_or(65_536)
+	RowHole(hole) => node.to_u64().shl_wrap(17).bitwise_or(hole.to_u64())
+}
 
 ## Unlink one known entry without walking any other shown descendant.
 shown_unlink : ShownMap, U64 -> ShownMap
@@ -8528,10 +8541,10 @@ shown_unlink = |shown, address| {
 	}
 }
 
-## One owner has at most the template's 255 holes, or one plain PROP.
-shown_remove : ShownMap, U32, U16 -> ShownMap
-shown_remove = |shown, node, hole| {
-	address = shown_address(node, hole)
+## One owner has at most the template's 65535 holes, or one plain PROP.
+shown_remove : ShownMap, U32, ShownTarget -> ShownMap
+shown_remove = |shown, node, target| {
+	address = shown_address(node, target)
 	keys = shown.owners.get(node) ?? return shown
 	owners = shown.owners.remove(node)
 	kept = keys.keep_if(|key| key != address)
@@ -8548,9 +8561,9 @@ shown_remove = |shown, node, hole| {
 	)
 }
 
-shown_record : ShownMap, { node : U32, hole : U16, property : U8, value : Str } -> ShownMap
+shown_record : ShownMap, { node : U32, target : ShownTarget, property : U8, value : Str } -> ShownMap
 shown_record = |shown, fact| {
-	address = shown_address(fact.node, fact.hole)
+	address = shown_address(fact.node, fact.target)
 	match shown.entries.get(address) {
 		Ok(entry) => { ..shown, entries: shown.entries.insert(address, { ..entry, value: fact.value }) }
 		Err(_) => {
@@ -8563,7 +8576,7 @@ shown_record = |shown, fact| {
 			}
 			{
 				owners,
-				entries: $entries.insert(address, { node: fact.node, hole: fact.hole, property: fact.property, value: fact.value, prev: shown.last, next: 0 }),
+				entries: $entries.insert(address, { node: fact.node, target: fact.target, property: fact.property, value: fact.value, prev: shown.last, next: 0 }),
 				first: if shown.first == 0 {
 					address
 				} else {
@@ -8575,16 +8588,16 @@ shown_record = |shown, fact| {
 	}
 }
 
-shown_observation : Tx, U32, U16, U8, [Absent, Present(Str)] -> Tx
-shown_observation = |tx, node, hole, property, value| {
+shown_observation : Tx, U32, ShownTarget, U8, [Absent, Present(Str)] -> Tx
+shown_observation = |tx, node, target, property, value| {
 	if property != 6 and property != 7 {
 		return tx
 	}
-	shown_fact(tx, node, hole, property, observed_text(value))
+	shown_fact(tx, node, target, property, observed_text(value))
 }
 
-shown_fact : Tx, U32, U16, U8, Str -> Tx
-shown_fact = |tx, node, hole, property, value| {
+shown_fact : Tx, U32, ShownTarget, U8, Str -> Tx
+shown_fact = |tx, node, target, property, value| {
 	if property != 6 and property != 7 {
 		return tx
 	}
@@ -8593,7 +8606,7 @@ shown_fact = |tx, node, hole, property, value| {
 	} else {
 		tx.observations.shown_nodes.insert(node, {})
 	}
-	{ ..tx, observations: { echo: tx.observations.echo, shown: tx.observations.shown.append(SetShown({ node, hole, property, value })), shown_nodes } }
+	{ ..tx, observations: { echo: tx.observations.echo, shown: tx.observations.shown.append(SetShown({ node, target, property, value })), shown_nodes } }
 }
 
 ## The shown column after the changes from `start` on, which are all of the row
@@ -8622,7 +8635,7 @@ shown_since = |shown, start, tx| {
 			}
 			SetShown(fact) => {
 				$shown = if fact.value == "hidden" or fact.value == "false" {
-					shown_remove($shown, fact.node, fact.hole)
+					shown_remove($shown, fact.node, fact.target)
 				} else {
 					shown_record($shown, fact)
 				}
@@ -8652,7 +8665,7 @@ row_echo = |cols, plan, slot, handler, payload, path, tx| match echo_of(handler,
 		lasts2 = columns.set(hole.col, column.set(si, Present(echo.value)) ?? crash "internal: Core.row_echo: paired row shown slot") ?? crash "internal: Core.row_echo: paired row shown column"
 		node = rnodes.get(si) ?? crash "internal: Core.row_echo: paired row node"
 		start = tx.observations.shown.len()
-		t2 = shown_fact(tx, node, echo.hole.to_u16_wrap(), echo.property, echo.value)
+		t2 = shown_fact(tx, node, RowHole(echo.hole.to_u16_wrap()), echo.property, echo.value)
 		shown2 = row_shown_since(shown, si, start, t2)
 		dirty2 = if !Sig.any_bit(pend.get(si) ?? Sig.empty) {
 			dirty.append(slot)
@@ -8673,10 +8686,9 @@ move_row = |cols, slot, before, tx| {
 	var $address = shown.first
 	while $address != 0 {
 		entry = shown.entries.get($address) ?? crash "internal: Core.move_row: shown move link"
-		$tx = if entry.hole == 256 {
-			emit_op($tx, 21, |c| put_str(put_u32(c, entry.node).append(entry.property), entry.value))
-		} else {
-			emit_op($tx, 22, |c| put_str(put_u32(c, entry.node).append(entry.hole.to_u8_wrap()), entry.value))
+		$tx = match entry.target {
+			PlainProp => emit_op($tx, 21, |c| put_str(put_u32(c, entry.node).append(entry.property), entry.value))
+			RowHole(hole) => emit_op($tx, 22, |c| put_str(put_u16(put_u32(c, entry.node), hole), entry.value))
 		}
 		$address = entry.next
 	}
@@ -8857,7 +8869,7 @@ place_row = |cfg, cols, env, item, key, before, keyed, tx| {
 					part_value($values, nth.to_u64())
 				}
 			}
-			$t = shown_observation($t, node, $hi.to_u16_wrap(), hole.property, v)
+			$t = shown_observation($t, node, RowHole($hi.to_u16_wrap()), hole.property, v)
 			$ev = $ev + if (worked) 1 else 0
 			if hole.ctl == w_set_value {
 				$set_value = $set_value + 1
@@ -9455,8 +9467,8 @@ settle = |cfg, cols, env, pass, tx| {
 						$tx = with_fx($tx, |fx| add_ref(drop_name(fx, { node: id, name: observed_text(old), path: cfg.path.concat([slot, hi.to_u32_wrap()]) }), { name: observed_text(v), node: id, path: cfg.path.concat([slot, hi.to_u32_wrap()]), value_control: hole.value_control }))
 					} else {
 						op = if (hole.kind == 1) 2 else if (hole.kind == 6) 22 else 3
-						hidx = hi.to_u8_wrap()
-						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u32(c, node).append(hidx), v) else put_str(put_u32(c, node).append(hidx), observed_text(v))), node, hi.to_u16_wrap(), hole.property, v)
+						hidx = hi.to_u16_wrap()
+						$tx = shown_observation(emit_op(bump($tx, hole.ctl, 1), op, |c| if (hole.kind == 2) put_presence(put_u16(put_u32(c, node), hidx), v) else put_str(put_u16(put_u32(c, node), hidx), observed_text(v))), node, RowHole(hidx), hole.property, v)
 					}
 					$lasts = list.set(hole.col, prev.set(si, v) ?? crash "internal: Core.settle: lasts") ?? crash "internal: Core.settle: lasts"
 				}
@@ -13396,7 +13408,7 @@ expect {
 	plan = compile(row, 1, [0], "an each", root_enclosing)
 	actual = { bytes: template_bytes(plan), kind: plan.holes.first().map_ok(|hole| hole.kind), columns: plan.ncols }
 	actual == {
-		bytes: put_str(put_str([1, 0], ""), "button").concat([0, 0, 0, 1, 5, 0]),
+		bytes: put_str(put_str([1, 0], ""), "button").concat([0, 0, 0, 1, 0, 5, 0]),
 		kind: Ok(5),
 		columns: 0,
 	}
@@ -13476,7 +13488,7 @@ expect {
 	plan = compile(row, 1, [0], "an each", root_enclosing)
 	element = put_str(put_str([1, 0], ""), "input").concat([0, 1])
 	attribute = put_str(put_str(element.append(3), ""), "type")
-	expected = put_str(attribute, "checkbox").concat([0, 1, 6, 0, 2])
+	expected = put_str(attribute, "checkbox").concat([0, 1, 0, 6, 0, 2])
 	template_bytes(plan) == expected
 }
 
@@ -13961,7 +13973,7 @@ expect {
 	(clean, _) = Core.take_cmds(mounted, [])
 	closed = Core.event(clean, 2, 0, Str.from_utf8([0]) ?? crash "internal: Core.expect: UTF8")
 	(_, commands) = Core.take_cmds(closed, [])
-	commands.drop_first(1) == put_str(put_u32([22], 2).append(0), "true") and Core.evals(closed) == before + 1 and Core.settled(closed).is_ok()
+	commands.drop_first(1) == put_str(put_u16(put_u32([22], 2), 0), "true") and Core.evals(closed) == before + 1 and Core.settled(closed).is_ok()
 }
 
 ## A row with no nested sites whose toggle handler removes the row itself
@@ -14285,7 +14297,7 @@ expect {
 	(clean, _) = Core.take_cmds(mounted, [])
 	moved = Core.event(clean, 1, 0, "")
 	(_, commands) = Core.take_cmds(moved, [])
-	expected = put_u32(put_u32([4], 4), 2).concat(put_str(put_u32([22], 4).append(1), "true")).concat(put_u32(put_u32([4], 2), 0)).concat(put_str(put_u32([22], 2).append(1), "true"))
+	expected = put_u32(put_u32([4], 4), 2).concat(put_str(put_u16(put_u32([22], 4), 1), "true")).concat(put_u32(put_u32([4], 2), 0)).concat(put_str(put_u16(put_u32([22], 2), 1), "true"))
 	commands.drop_first(1) == expected and Core.settled(moved).is_ok()
 }
 
@@ -14405,12 +14417,12 @@ expect {
 	(clean, echo_commands) = Core.take_cmds(echoed, [])
 	moved = Core.event(clean, 1, 0, "")
 	(_, commands) = Core.take_cmds(moved, [])
-	var $ok = echo_commands.is_empty() and commands.len() == 103
+	var $ok = echo_commands.is_empty() and commands.len() == 107
 	var $at = 1.U64
 	for nested in [first_nested, second_nested] {
 		row_node = get_u32(commands, $at + 1, "moved row")
-		$ok = $ok and commands.get($at) == Ok(4) and commands.get($at + 9) == Ok(22) and commands.get($at + 23) == Ok(21) and commands.get($at + 37) == Ok(22) and get_u32(commands, $at + 10, "first shown") == row_node and get_u32(commands, $at + 24, "nested shown") == nested and get_u32(commands, $at + 38, "last shown") == row_node and commands.get($at + 14) == Ok(0) and commands.get($at + 42) == Ok(4)
-		$at = $at + 51
+		$ok = $ok and commands.get($at) == Ok(4) and commands.get($at + 9) == Ok(22) and commands.get($at + 24) == Ok(21) and commands.get($at + 38) == Ok(22) and get_u32(commands, $at + 10, "first shown") == row_node and get_u32(commands, $at + 25, "nested shown") == nested and get_u32(commands, $at + 39, "last shown") == row_node and commands.get($at + 14) == Ok(0) and commands.get($at + 15) == Ok(0) and commands.get($at + 43) == Ok(4) and commands.get($at + 44) == Ok(0)
+		$at = $at + 53
 	}
 	$ok and Core.settled(moved).is_ok()
 }
@@ -16624,4 +16636,110 @@ expect {
 	(clean, _) = Core.take_cmds(Core.mount(Core.element("main", [], [Core.each(Core.const(Core.Rows.distinct(["a"], |key| key)), row)])), [])
 	(after, commands) = Core.take_cmds(Core.event(clean, 2, 0, "typed"), [])
 	commands.take_last(5) == "fixed".to_utf8() and Core.settled(after).is_ok()
+}
+
+## A row template with more than 255 dynamic holes (305 holes across a
+## 19-column grid row plus a control cell) encodes its 16-bit LE hole count
+## and emits 16-bit LE hole indices in TEXT, HATTR and HPROP without wrapping.
+expect {
+	columns = |tick, col| {
+		# 19 columns x 16 holes (1 class_s + 15 text_s) = 304 holes.
+		# Only column 0's class (hole 0) and column 16's class/first text
+		# (holes 256 and 257) depend on `tick`; all other holes read the row.
+		class_sig = if (col == 0 or col == 16) tick.map(|n| "c${col.to_str()}-${n.to_str()}") else Core.const("c${col.to_str()}")
+		var $spans = []
+		var $sub = 0.U64
+		while $sub < 15 {
+			text_sig = if (col == 16 and $sub == 0) tick.map(|n| "v${n.to_str()}") else Core.const("s")
+			$spans = $spans.append(Core.element("span", [], [Core.text_s(text_sig)]))
+			$sub = $sub + 1
+		}
+		Core.element("td", [Core.class_s(class_sig)], $spans)
+	}
+	view = Core.state(
+		0.U64,
+		|tick| Core.element(
+			"div",
+			[Core.on("click", tick.update(|n| n + 1))],
+			[
+				Core.element(
+					"table",
+					[],
+					[
+						Core.element(
+							"tbody",
+							[],
+							[
+								Core.each(
+									Core.const(Core.Rows.distinct(["r0"], |k| k)),
+									|_| {
+										lifted = tick.signal().lift_row()
+										var $cells = []
+										var $col = 0.U64
+										while $col < 19 {
+											$cells = $cells.append(columns(lifted, $col))
+											$col = $col + 1
+										}
+										# Hole 304: dynamic checkbox property past the U8 boundary.
+										check_cell = Core.element("td", [], [Core.element("input", [Core.attr("type", "checkbox"), Core.prop_s(Core.Prop.checked, lifted.map(|n| n > 0))], [])])
+										Core.element("tr", [], $cells.append(check_cell))
+									},
+								),
+							],
+						),
+					],
+				),
+			],
+		),
+	)
+	mounted = Core.mount(view)
+	(clean, mount_cmds) = Core.take_cmds(mounted, [])
+	updated = Core.event(clean, 1, 0, "")
+	(after, update_cmds) = Core.take_cmds(updated, [])
+	# Node 1=div, 2=table, 3=tbody, 4=row tr (each is sole child of tbody).
+	row_id = 4.U32
+	expected_updates = [0.U8]
+		.concat(put_presence(put_u16(put_u32([3], row_id), 0), Present("c0-1")))
+		.concat(put_presence(put_u16(put_u32([3], row_id), 256), Present("c16-1")))
+		.concat(put_str(put_u16(put_u32([2], row_id), 257), "v1"))
+		.concat(put_str(put_u16(put_u32([22], row_id), 304), "true"))
+	!mount_cmds.is_empty() and update_cmds == expected_updates and Core.settled(clean).is_ok() and Core.settled(after).is_ok()
+}
+
+## A row template with more than 255 event handlers (266 handlers across
+## nested groups) encodes 16-bit LE handler indices and routes events above 255.
+expect {
+	view = Core.state(
+		0.U64,
+		|count| Core.element(
+			"div",
+			[],
+			[
+				Core.each(
+					Core.const(Core.Rows.distinct(["r0"], |k| k)),
+					|_| {
+						var $groups = []
+						var $g = 0.U64
+						while $g < 19 {
+							var $buttons = []
+							var $b = 0.U64
+							while $b < 14 {
+								delta = $g * 14 + $b + 1
+								$buttons = $buttons.append(Core.element("button", [Core.on("click", count.update(|n| n + delta).lift_row())], []))
+								$b = $b + 1
+							}
+							$groups = $groups.append(Core.element("div", [], $buttons))
+							$g = $g + 1
+						}
+						Core.element("section", [Core.attr_s("data-sum", count.signal().map(U64.to_str).lift_row())], $groups)
+					},
+				),
+			],
+		),
+	)
+	(clean, _) = Core.take_cmds(Core.mount(view), [])
+	# Node 1=div, 2=row section (each is sole child of div); handler 265 adds 266 to count (hole 0 is data-sum).
+	(after, cmds) = Core.take_cmds(Core.event(clean, 2, 265, ""), [])
+	expected = [0.U8].concat(put_presence(put_u16(put_u32([3], 2), 0), Present("266")))
+	cmds == expected and Core.settled(after).is_ok()
 }

@@ -49,6 +49,7 @@ function batch() {
   if (!bytes.byteLength) return;
   let at = 0;
   const u8 = () => bytes.getUint8(at++);
+  const u16 = () => { const value = bytes.getUint16(at, true); at += 2; return value; };
   const u32 = () => { const value = bytes.getUint32(at, true); at += 4; return value; };
   const str = () => { const length = u32(); const value = text.decode(new Uint8Array(bytes.buffer, bytes.byteOffset + at, length)); at += length; return value; };
   const u64 = () => { const value = bytes.getBigUint64(at, true); at += 8; return value; };
@@ -68,7 +69,7 @@ function batch() {
     else if (op === 12) { content.set(u32(), str()); }
     else if (op === 7) { const id = u32(), length = u32(); templates.set(id, length); at += length; }
     else if (op === 1) { const node = u32(); u32(); u32(); assert.ok(templates.has(u32())); content.set(node, str()); }
-    else if (op === 2) { const node = u32(); assert.equal(u8(), 0); content.set(node, str()); }
+    else if (op === 2) { const node = u32(); assert.equal(u16(), 0); content.set(node, str()); }
     else if (op === 5) { content.delete(u32()); }
     else if (op === 6) { u32(); u32(); }
     else if (op === 4) { u32(); u32(); }

@@ -289,7 +289,7 @@ try {
   check("file-bearing completions retain browser data without page staging in the gap", staged, [[0, 1, null], [1, true, 1, null]]);
   const templates = await page.evaluate(() => {
     const f = __transitionFixture();
-    const template = f.join([1, 0], f.str(""), f.str("p"), [0, 0, 1, 2], f.str(""), [1, 1, 1, 0, 0]);
+    const template = f.join([1, 0], f.str(""), f.str("p"), [0, 0, 1, 2], f.str(""), [1, 0, 1, 1, 0, 0]);
     let parses = 0; const original = f.rt.parseTemplate.bind(f.rt); f.rt.parseTemplate = (...args) => { parses++; return original(...args); };
     f.raw(1, f.join([7], f.u32(1), f.u32(template.length), template), f.join([1], f.u32(2), f.u32(0), f.u32(0), f.u32(1), f.str("row")), f.title("once"), f.mark());
     const before = [parses, f.root.textContent, f.effects.length]; f.starts[0].update();

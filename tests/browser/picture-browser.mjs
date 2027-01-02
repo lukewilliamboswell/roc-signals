@@ -63,7 +63,7 @@ try {
     const word = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
     const text = value => { const bytes = [...new TextEncoder().encode(value)]; return [...word(bytes.length), ...bytes]; };
     const checks = [], check = (name, ok) => checks.push([name, !!ok]);
-    const fixture = ({ marked = true, batch = [0], version = 28, trap = false, authoredInert = null, ownedInert = false, invalidInert = false, namespacedInert = false, bootTrap = null, beforeInit = () => {} } = {}) => {
+    const fixture = ({ marked = true, batch = [0], version = 29, trap = false, authoredInert = null, ownedInert = false, invalidInert = false, namespacedInert = false, bootTrap = null, beforeInit = () => {} } = {}) => {
       const root = document.createElement("div");
       if (marked) root.setAttribute("data-roc-picture", "");
       if (authoredInert !== null) root.setAttribute("inert", authoredInert);
@@ -114,7 +114,7 @@ try {
     fresh.click();
     check("post-mount input uses the normal event turn", mounted.events === 1);
     mounted.cleanup();
-    const template = [1, 0, ...text(""), ...text("div"), 0, 0, 1, 2, ...text(""), 1, 1, 1, 0, 0];
+    const template = [1, 0, ...text(""), ...text("div"), 0, 0, 1, 2, ...text(""), 1, 0, 1, 1, 0, 0];
     const row = fixture({ batch: [0, 7, ...word(0), ...word(template.length), ...template, 1, ...word(1), ...word(0), ...word(0), ...word(0), ...text("prepared row")] }); row.runtime.mount();
     check("first-batch pure preflight validates template shapes before construction", !row.runtime.poisoned && row.root.firstChild?.textContent === "prepared row" && row.runtime.templates[0]?.holes.length === 1); row.cleanup();
     let timingRoot, trace = [];
@@ -124,7 +124,7 @@ try {
     });
     const first = [8, ...word(1), ...word(0), ...word(0), 0, ...text(""), ...text("span"), 0];
     const attribute = value => [9, ...word(1), 3, ...text(""), ...text("title"), 1, ...text(value)];
-    const ceTemplate = [1, 0, ...text(""), ...text("picture-timing"), 0, 0, 0, 0];
+    const ceTemplate = [1, 0, ...text(""), ...text("picture-timing"), 0, 0, 0, 0, 0];
     const ceCommands = [...first, ...attribute("before"), 7, ...word(0), ...word(ceTemplate.length), ...ceTemplate, 1, ...word(2), ...word(0), ...word(0), ...word(0), ...attribute("after"), 8, ...word(3), ...word(0), ...word(0), 0, ...text(""), ...text("p"), 0];
     const normalCE = fixture({ marked: false, batch: [0, ...ceCommands] }); normalCE.root.replaceChildren(); timingRoot = normalCE.root; normalCE.runtime.mount(); const normalTrace = trace; trace = []; normalCE.cleanup();
     const pictureCE = fixture({ batch: [0, ...ceCommands] }); timingRoot = pictureCE.root; pictureCE.runtime.mount();
